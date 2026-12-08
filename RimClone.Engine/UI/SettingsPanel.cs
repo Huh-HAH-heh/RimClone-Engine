@@ -46,7 +46,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"FPS: {framesPerSecond:0.0}");
         ImGui.Text("RMB + drag: rotate the triangle"u8);
         ImGui.Text("Mouse wheel: zoom"u8);
-        ImGui.Text("ESC: close application"u8);
+        ImGui.Text("ESC: show/hide settings"u8);
 
         ImGui.End();
     }
