@@ -6,6 +6,7 @@ using Brutal.Strings;
 using Brutal.VulkanApi;
 
 using RimClone.Engine.Graphics;
+using RimClone.Engine.Terrain;
 using RimClone.Engine.UI;
 
 internal static class Program
@@ -32,7 +33,13 @@ internal static class Program
                     Size = new int2(1280, 720)
                 });
 
-            using var renderer = new VulkanTriangleRenderer(window);
+            var terrainScene = new TerrainDemoScene();
+            TerrainSurfacePacket[] initialTerrain = terrainScene.BuildInitial();
+
+            using var renderer = new VulkanTerrainRenderer(window);
+            foreach (TerrainSurfacePacket packet in initialTerrain)
+                renderer.UploadTerrainChunk(packet);
+
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
             using var guiBackend = new VulkanBackend(
                 new VulkanBackend.CreateInfo
@@ -47,11 +54,14 @@ internal static class Program
                     DescriptorPoolSize = 64
                 });
 
-            Console.WriteLine("RimClone Engine started: BRUTAL + Vulkan 1.3 + Dear ImGui.");
+            int initialTriangles = initialTerrain.Sum(packet => packet.TriangleCount);
+            Console.WriteLine(
+                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | terrain=0.20m | " +
+                $"tiles={initialTerrain.Length} triangles={initialTriangles}");
 
             try
             {
-                Run(window, renderer, platformBackend, guiBackend);
+                Run(window, renderer, platformBackend, guiBackend, terrainScene);
             }
             finally
             {
@@ -67,14 +77,15 @@ internal static class Program
 
     private static void Run(
         GlfwWindow window,
-        VulkanTriangleRenderer renderer,
+        VulkanTerrainRenderer renderer,
         GlfwBackend platformBackend,
-        VulkanBackend guiBackend)
+        VulkanBackend guiBackend,
+        TerrainDemoScene terrainScene)
     {
         var settingsPanel = new SettingsPanel();
 
         var rotation = 0.45f;
-        var cameraDistance = 3.2f;
+        var cameraDistance = 18.0f;
         var autoRotate = true;
         var settingsVisible = true;
         var rightMouseDown = false;
@@ -82,10 +93,18 @@ internal static class Program
         var hasCursorPosition = false;
         var previousCursorPosition = default(double2);
 
+        bool carveRequested = false;
+        Task<TerrainSurfaceChangeSet>? terrainBuild = null;
+
         window.OnKey += (_, key, _, action, _) =>
         {
-            if (key == GlfwKey.Escape && action == GlfwKeyAction.Press)
+            if (action != GlfwKeyAction.Press)
+                return;
+
+            if (key == GlfwKey.Escape)
                 settingsVisible = !settingsVisible;
+            else if (key == GlfwKey.E)
+                carveRequested = true;
         };
 
         window.OnMouseButton += (_, button, action, _) =>
@@ -110,7 +129,7 @@ internal static class Program
         window.OnScroll += (_, offset) =>
         {
             if (!ImGui.GetIO().WantCaptureMouse)
-                cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 0.18f, 2.2f, 6.0f);
+                cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 0.55f, 10.0f, 30.0f);
         };
 
         var previousTime = Glfw.Time;
@@ -119,12 +138,46 @@ internal static class Program
         {
             Glfw.PollEvents();
 
+            if (carveRequested)
+            {
+                carveRequested = false;
+
+                if (!terrainScene.IsBuilding)
+                    terrainBuild = terrainScene.CarveTestSphereAsync();
+            }
+
+            if (terrainBuild is { IsCompleted: true })
+            {
+                try
+                {
+                    TerrainSurfaceChangeSet changes = terrainBuild.GetAwaiter().GetResult();
+
+                    foreach (TerrainChunkCoord coordinate in changes.Removed)
+                        renderer.RemoveTerrainChunk(coordinate);
+
+                    foreach (TerrainSurfacePacket packet in changes.Updated)
+                        renderer.UploadTerrainChunk(packet);
+
+                    Console.WriteLine(
+                        $"Terrain edit committed: updated={changes.Updated.Length} " +
+                        $"removed={changes.Removed.Length}");
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"Terrain build failed: {error}");
+                }
+                finally
+                {
+                    terrainBuild = null;
+                }
+            }
+
             var currentTime = Glfw.Time;
             var deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
             if (autoRotate)
-                rotation += (float)deltaTime * 0.65f;
+                rotation += (float)deltaTime * 0.30f;
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
@@ -137,6 +190,8 @@ internal static class Program
                     ref rotation,
                     ref cameraDistance,
                     ref autoRotate,
+                    ref carveRequested,
+                    terrainScene.IsBuilding,
                     deltaTime > 0.0 ? 1.0 / deltaTime : 0.0);
             }
 
