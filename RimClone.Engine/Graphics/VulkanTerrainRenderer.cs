@@ -1,0 +1,790 @@
+using System.Runtime.InteropServices;
+
+using Brutal;
+using Brutal.GlfwApi;
+using Brutal.ImGuiApi;
+using Brutal.ImGuiApi.Backends;
+using Brutal.Memory;
+using Brutal.Numerics;
+using Brutal.ShaderCApi;
+using Brutal.Strings;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
+
+using RimClone.Engine.Terrain;
+
+namespace RimClone.Engine.Graphics;
+
+/// <summary>
+/// Vulkan renderer for immutable terrain surface packets. Each render tile owns
+/// one persistent VMA vertex buffer; camera changes only update push constants.
+/// A changed tile is uploaded into a replacement buffer before its old buffer
+/// is released.
+/// </summary>
+internal sealed unsafe class VulkanTerrainRenderer : IDisposable
+{
+    private readonly Instance _instance;
+    private readonly PhysicalDevice _physicalDevice;
+    private readonly VkSurfaceKHR _surface;
+    private readonly DeviceEx _device;
+    private readonly Queue _graphicsQueue;
+    private readonly VmaAllocator _allocator;
+
+    private readonly VkSwapchainKHR _swapchain;
+    private readonly VkFormat _colorFormat;
+    private readonly VkExtent2D _extent;
+    private readonly VkImage[] _swapchainImages;
+    private readonly VkImageView[] _imageViews;
+    private readonly VkFramebuffer[] _framebuffers;
+    private readonly VkRenderPass _renderPass;
+
+    private readonly VkImage _depthImage;
+    private readonly VmaAllocation _depthAllocation;
+    private readonly VkImageView _depthView;
+
+    private readonly VkPipelineLayout _terrainPipelineLayout;
+    private readonly VkPipeline _terrainPipeline;
+
+    private readonly VkCommandPool _commandPool;
+    private readonly CommandBuffer _commandBuffer;
+    private readonly VkSemaphore _imageAvailable;
+    private readonly VkSemaphore[] _renderFinished;
+    private readonly VkFence _frameFence;
+
+    private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
+    private bool _disposed;
+
+    public DeviceEx Device => _device;
+    public Queue GraphicsQueue => _graphicsQueue;
+    public VkRenderPass RenderPass => _renderPass;
+    public int MinImageCount { get; }
+    public int ImageCount => _swapchainImages.Length;
+    public int TerrainChunkCount => _terrainChunks.Count;
+
+    public VulkanTerrainRenderer(GlfwWindow window)
+    {
+        _ = Vulkan.GetInstanceProcAddr;
+
+        var instanceExtensions = new HashSet<string>();
+        VulkanHelpers.AddPlatformRequiredExtensions(instanceExtensions);
+
+        var glfwExtensions = Glfw.GetRequiredInstanceExtensions(out var glfwExtensionCount);
+        for (var i = 0; i < glfwExtensionCount; i++)
+            instanceExtensions.Add(Utf8.GetString(glfwExtensions[i]));
+
+        _instance = Vulkan.CreateInstance(
+            new Instance.CreateInfo
+            {
+                AppInfo = new VkApplicationInfo
+                {
+                    ApiVersion = (int)VulkanHelpers.Api.VERSION_1_3
+                },
+                Flags = VulkanHelpers.GetPlatformRequiredInstanceCreateFlags(),
+                EnabledExtensions = instanceExtensions,
+                EnabledLayers = []
+            });
+
+        if (Glfw.CreateWindowSurface(_instance.VkHandle, window, out var surfaceHandle) != (int)VkResult.Success)
+            throw new InvalidOperationException("GLFW failed to create the Vulkan surface.");
+
+        _surface = new VkSurfaceKHR((nint)surfaceHandle);
+
+        PhysicalDevice? selectedDevice = null;
+        int selectedQueueFamily = -1;
+
+        foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
+        {
+            VkQueueFamilyProperties[] families =
+                new VkQueueFamilyProperties[candidate.GetQueueFamilyProperties_Count()];
+            candidate.GetQueueFamilyProperties_Write(families);
+
+            for (int i = 0; i < families.Length; i++)
+            {
+                bool supportsGraphics =
+                    (families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0;
+
+                if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
+                {
+                    selectedDevice = candidate;
+                    selectedQueueFamily = i;
+                    break;
+                }
+            }
+
+            if (selectedDevice is not null)
+                break;
+        }
+
+        _physicalDevice = selectedDevice
+            ?? throw new InvalidOperationException(
+                "No Vulkan GPU supports both graphics and presentation.");
+
+        var deviceExtensions = new HashSet<string>();
+        VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
+        VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _physicalDevice);
+
+        float queuePriority = 1.0f;
+        _device = _physicalDevice.CreateDevice(
+            new DeviceEx.CreateInfo
+            {
+                Extensions = deviceExtensions,
+                QueueCreateInfos =
+                [
+                    new VkDeviceQueueCreateInfo
+                    {
+                        QueueFamilyIndex = selectedQueueFamily,
+                        QueueCount = 1,
+                        QueuePriorities = &queuePriority
+                    }
+                ]
+            });
+
+        _graphicsQueue = _device.GetQueue(selectedQueueFamily, 0);
+
+        _allocator = _device.CreateVmaAllocator(
+            new VmaAllocatorCreateInfo
+            {
+                Instance = _instance,
+                PhysicalDevice = _physicalDevice,
+                Device = _device,
+                VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3
+            });
+
+        VkSurfaceCapabilitiesKHR capabilities =
+            _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
+
+        int imageCount = Math.Max(capabilities.MinImageCount, 2);
+        if (capabilities.MaxImageCount > 0)
+            imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
+        MinImageCount = imageCount;
+
+        VkExtent2D extent = capabilities.CurrentExtent;
+        if (extent.Width == -1 && extent.Height == -1)
+        {
+            extent = new VkExtent2D(
+                Math.Clamp(window.FramebufferSize.X, capabilities.MinImageExtent.Width, capabilities.MaxImageExtent.Width),
+                Math.Clamp(window.FramebufferSize.Y, capabilities.MinImageExtent.Height, capabilities.MaxImageExtent.Height));
+        }
+
+        _extent = extent;
+
+        Span<VkSurfaceFormatKHR> surfaceFormats =
+            stackalloc VkSurfaceFormatKHR[_physicalDevice.GetSurfaceFormatsKHR_Count(_surface)];
+        _physicalDevice.GetSurfaceFormatsKHR_Write(_surface, surfaceFormats);
+        if (surfaceFormats.IsEmpty)
+            throw new InvalidOperationException("The Vulkan surface exposes no image formats.");
+
+        VkSurfaceFormatKHR surfaceFormat = surfaceFormats[0];
+        _colorFormat = surfaceFormat.Format;
+
+        VkCompositeAlphaFlagsKHR[] alphaModes =
+        [
+            VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
+            VkCompositeAlphaFlagsKHR.PreMultipliedBitKHR,
+            VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
+            VkCompositeAlphaFlagsKHR.InheritBitKHR
+        ];
+        VkCompositeAlphaFlagsKHR compositeAlpha =
+            alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
+
+        _swapchain = _device.CreateSwapchainKHR(
+            new VkSwapchainCreateInfoKHR
+            {
+                Surface = _surface,
+                MinImageCount = imageCount,
+                ImageFormat = _colorFormat,
+                ImageColorSpace = surfaceFormat.ColorSpace,
+                ImageExtent = _extent,
+                ImageArrayLayers = 1,
+                ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
+                ImageSharingMode = VkSharingMode.Exclusive,
+                PreTransform = capabilities.CurrentTransform,
+                CompositeAlpha = compositeAlpha,
+                PresentMode = VkPresentModeKHR.FifoKHR,
+                Clipped = true
+            },
+            null);
+
+        _swapchainImages = new VkImage[_device.GetSwapchainImagesKHR_Count(_swapchain)];
+        _device.GetSwapchainImagesKHR_Write(_swapchain, _swapchainImages);
+
+        VkImageSubresourceRange colorRange = new()
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            LevelCount = 1,
+            LayerCount = 1
+        };
+
+        _imageViews = new VkImageView[_swapchainImages.Length];
+        for (int i = 0; i < _swapchainImages.Length; i++)
+        {
+            _imageViews[i] = _device.CreateImageView(
+                new VkImageViewCreateInfo
+                {
+                    Image = _swapchainImages[i],
+                    ViewType = VkImageViewType._2D,
+                    Format = _colorFormat,
+                    SubresourceRange = colorRange
+                },
+                null);
+        }
+
+        (_depthImage, _depthAllocation, _depthView) = CreateDepthResources();
+        _renderPass = CreateRenderPass();
+        _framebuffers = CreateFramebuffers();
+
+        _terrainPipelineLayout = CreateTerrainPipelineLayout();
+        _terrainPipeline = CreateTerrainPipeline();
+
+        _commandPool = _device.CreateCommandPool(
+            new VkCommandPoolCreateInfo
+            {
+                QueueFamilyIndex = selectedQueueFamily,
+                Flags = VkCommandPoolCreateFlags.ResetCommandBufferBit
+            },
+            null);
+
+        _commandBuffer = _device.AllocateCommandBuffer(
+            new VkCommandBufferAllocateInfo
+            {
+                CommandPool = _commandPool,
+                Level = VkCommandBufferLevel.Primary
+            });
+
+        _imageAvailable = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+        _renderFinished = new VkSemaphore[_swapchainImages.Length];
+        for (int i = 0; i < _renderFinished.Length; i++)
+            _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+
+        _frameFence = _device.CreateFence(VkFenceCreateFlags.SignaledBit, null);
+    }
+
+    private (VkImage Image, VmaAllocation Allocation, VkImageView View) CreateDepthResources()
+    {
+        VkImageCreateInfo imageInfo = new()
+        {
+            ImageType = VkImageType._2D,
+            Format = VkFormat.D32SFloat,
+            Extent = new VkExtent3D
+            {
+                Width = _extent.Width,
+                Height = _extent.Height,
+                Depth = 1
+            },
+            MipLevels = 1,
+            ArrayLayers = 1,
+            Samples = VkSampleCountFlags._1Bit,
+            Tiling = VkImageTiling.Optimal,
+            Usage = VkImageUsageFlags.DepthStencilAttachmentBit,
+            SharingMode = VkSharingMode.Exclusive,
+            InitialLayout = VkImageLayout.Undefined
+        };
+
+        VkResult result = _allocator.CreateImage(
+            imageInfo,
+            new VmaAllocationCreateInfo { Usage = VmaMemoryUsage.Auto },
+            out VkImage image,
+            out VmaAllocation allocation,
+            out _);
+
+        if (result != VkResult.Success)
+            throw new InvalidOperationException($"VMA depth image allocation failed: {result}.");
+
+        VkImageSubresourceRange range = new()
+        {
+            AspectMask = VkImageAspectFlags.DepthBit,
+            LevelCount = 1,
+            LayerCount = 1
+        };
+
+        VkImageView view = _device.CreateImageView(
+            new VkImageViewCreateInfo
+            {
+                Image = image,
+                ViewType = VkImageViewType._2D,
+                Format = VkFormat.D32SFloat,
+                SubresourceRange = range
+            },
+            null);
+
+        return (image, allocation, view);
+    }
+
+    private VkRenderPass CreateRenderPass()
+    {
+        VkAttachmentDescription* attachments = stackalloc VkAttachmentDescription[2];
+
+        attachments[0] = new VkAttachmentDescription
+        {
+            Format = _colorFormat,
+            Samples = VkSampleCountFlags._1Bit,
+            LoadOp = VkAttachmentLoadOp.Clear,
+            StoreOp = VkAttachmentStoreOp.Store,
+            StencilLoadOp = VkAttachmentLoadOp.DontCare,
+            StencilStoreOp = VkAttachmentStoreOp.DontCare,
+            InitialLayout = VkImageLayout.Undefined,
+            FinalLayout = VkImageLayout.PresentSrcKHR
+        };
+
+        attachments[1] = new VkAttachmentDescription
+        {
+            Format = VkFormat.D32SFloat,
+            Samples = VkSampleCountFlags._1Bit,
+            LoadOp = VkAttachmentLoadOp.Clear,
+            StoreOp = VkAttachmentStoreOp.DontCare,
+            StencilLoadOp = VkAttachmentLoadOp.DontCare,
+            StencilStoreOp = VkAttachmentStoreOp.DontCare,
+            InitialLayout = VkImageLayout.Undefined,
+            FinalLayout = VkImageLayout.DepthStencilAttachmentOptimal
+        };
+
+        VkAttachmentReference colorReference = new()
+        {
+            Attachment = 0,
+            Layout = VkImageLayout.ColorAttachmentOptimal
+        };
+
+        VkAttachmentReference depthReference = new()
+        {
+            Attachment = 1,
+            Layout = VkImageLayout.DepthStencilAttachmentOptimal
+        };
+
+        VkSubpassDescription subpass = new()
+        {
+            PipelineBindPoint = VkPipelineBindPoint.Graphics,
+            ColorAttachmentCount = 1,
+            ColorAttachments = &colorReference,
+            DepthStencilAttachment = &depthReference
+        };
+
+        VkSubpassDependency dependency = new()
+        {
+            SrcSubpass = VK.SUBPASS_EXTERNAL,
+            DstSubpass = 0,
+            SrcStageMask =
+                VkPipelineStageFlags.ColorAttachmentOutputBit |
+                VkPipelineStageFlags.EarlyFragmentTestsBit,
+            DstStageMask =
+                VkPipelineStageFlags.ColorAttachmentOutputBit |
+                VkPipelineStageFlags.EarlyFragmentTestsBit,
+            SrcAccessMask = VkAccessFlags.None,
+            DstAccessMask =
+                VkAccessFlags.ColorAttachmentWriteBit |
+                VkAccessFlags.DepthStencilAttachmentWriteBit,
+            DependencyFlags = VkDependencyFlags.None
+        };
+
+        return _device.CreateRenderPass(
+            new VkRenderPassCreateInfo
+            {
+                AttachmentCount = 2,
+                Attachments = attachments,
+                SubpassCount = 1,
+                Subpasses = &subpass,
+                DependencyCount = 1,
+                Dependencies = &dependency
+            },
+            null);
+    }
+
+    private VkFramebuffer[] CreateFramebuffers()
+    {
+        VkFramebuffer[] framebuffers = new VkFramebuffer[_imageViews.Length];
+        VkImageView* attachments = stackalloc VkImageView[2];
+        attachments[1] = _depthView;
+
+        for (int i = 0; i < framebuffers.Length; i++)
+        {
+            attachments[0] = _imageViews[i];
+            framebuffers[i] = _device.CreateFramebuffer(
+                new VkFramebufferCreateInfo
+                {
+                    RenderPass = _renderPass,
+                    AttachmentCount = 2,
+                    Attachments = attachments,
+                    Width = _extent.Width,
+                    Height = _extent.Height,
+                    Layers = 1
+                },
+                null);
+        }
+
+        return framebuffers;
+    }
+
+    private VkPipelineLayout CreateTerrainPipelineLayout()
+    {
+        Span<VkPushConstantRange> ranges =
+        [
+            new VkPushConstantRange
+            {
+                StageFlags = VkShaderStageFlags.VertexBit,
+                Offset = (ByteSize32)0,
+                Size = (ByteSize32)(sizeof(float) * 2)
+            }
+        ];
+
+        return _device.CreatePipelineLayout([], ranges, null);
+    }
+
+    private VkPipeline CreateTerrainPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+
+        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
+        {
+            using var spirv = compiler.Compile(
+                source, kind, "terrain"u8, "main"u8, options);
+
+            return ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+                null);
+        }
+
+        using var shaderStages = new ShaderStages(
+            _device,
+            [
+                Presets.ShaderStage.Vertex(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec3 inPosition;
+                        layout(location = 1) in vec3 inNormal;
+                        layout(location = 2) in vec3 inColor;
+                        layout(location = 0) out vec3 color;
+
+                        layout(push_constant) uniform ScenePush
+                        {
+                            float angle;
+                            float cameraDistance;
+                        } scene;
+
+                        void main()
+                        {
+                            float c = cos(scene.angle);
+                            float s = sin(scene.angle);
+
+                            vec3 p = vec3(
+                                inPosition.x * c + inPosition.z * s,
+                                inPosition.y - 0.85,
+                                -inPosition.x * s + inPosition.z * c
+                            );
+
+                            float pitch = 0.92;
+                            float cp = cos(pitch);
+                            float sp = sin(pitch);
+                            float viewY = p.y * cp + p.z * sp;
+                            float viewZ = -p.y * sp + p.z * cp;
+
+                            float depth = max(scene.cameraDistance - viewZ, 0.1);
+                            float focal = 2.25;
+                            float nearPlane = 0.1;
+                            float farPlane = 60.0;
+
+                            gl_Position = vec4(
+                                p.x * focal,
+                                viewY * focal,
+                                ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
+                                depth
+                            );
+
+                            vec3 rotatedNormal = vec3(
+                                inNormal.x * c + inNormal.z * s,
+                                inNormal.y * cp + (-inNormal.x * s + inNormal.z * c) * sp,
+                                -inNormal.y * sp + (-inNormal.x * s + inNormal.z * c) * cp
+                            );
+
+                            vec3 lightDirection = normalize(vec3(-0.35, 0.82, 0.44));
+                            float diffuse = max(dot(normalize(rotatedNormal), lightDirection), 0.0);
+                            color = inColor * (0.30 + diffuse * 0.70);
+                        }
+                        """u8,
+                        ShaderKind.VertexShader)),
+                Presets.ShaderStage.Fragment(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec3 color;
+                        layout(location = 0) out vec4 outColor;
+
+                        void main()
+                        {
+                            outColor = vec4(color, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.FragmentShader))
+            ],
+            null);
+
+        var vertexInput = new VertexInput(1, 3)
+            .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
+
+        var viewport = new VkViewport
+        {
+            Width = _extent.Width,
+            Height = _extent.Height,
+            MinDepth = 0.0f,
+            MaxDepth = 1.0f
+        };
+
+        var scissor = new VkRect2D(_extent);
+        var viewportState = new VkPipelineViewportStateCreateInfo
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor
+        };
+
+        return _device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = vertexInput,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportState,
+                RasterizationState = Presets.Rasterization.Fill.CullNone,
+                MultisampleState = Presets.Multisample.None,
+                DepthStencilState = Presets.DepthStencil.DepthTestWrite,
+                ColorBlendState = Presets.BlendState.BlendNone,
+                Layout = _terrainPipelineLayout,
+                RenderPass = _renderPass,
+                Subpass = 0
+            },
+            null);
+    }
+
+    public void UploadTerrainChunk(TerrainSurfacePacket packet)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+
+        if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
+            previous.GeometryHash == packet.GeometryHash)
+            return;
+
+        TerrainGpuMeshData mesh = TerrainGpuMeshAdapter.Build(packet);
+        if (mesh.Vertices.Length == 0)
+        {
+            RemoveTerrainChunk(packet.Chunk);
+            return;
+        }
+
+        ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = vertexSize,
+                Usage = VkBufferUsageFlags.VertexBufferBit
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags =
+                    VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                    VmaAllocationCreateFlags.MappedBit
+            },
+            out VkBuffer newBuffer,
+            out VmaAllocation newAllocation,
+            out VmaAllocationInfo allocationInfo);
+
+        if (result != VkResult.Success)
+            throw new InvalidOperationException($"VMA terrain vertex allocation failed: {result}.");
+
+        mesh.Vertices.AsSpan().CopyTo(
+            new Span<TerrainGpuVertex>((void*)allocationInfo.PMappedData, mesh.Vertices.Length));
+
+        _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
+
+        // Build and upload the replacement first. Only then wait for outstanding
+        // draws and release the previous tile buffer.
+        _device.WaitIdle();
+
+        if (previous is not null)
+            _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
+
+        _terrainChunks[packet.Chunk] = new GpuChunk(
+            newBuffer,
+            newAllocation,
+            mesh.DrawRanges,
+            packet.GeometryHash,
+            packet.TriangleCount);
+    }
+
+    public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
+    {
+        if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
+            return;
+
+        _device.WaitIdle();
+        _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+    }
+
+    public void RenderFrame(
+        float rotation,
+        float cameraDistance,
+        VulkanBackend guiBackend,
+        ImDrawDataPtr drawData)
+    {
+        _device.WaitForFence(_frameFence, -1);
+        _device.ResetFences([_frameFence]);
+
+        _device.AcquireNextImageKHR(
+            _swapchain,
+            -1,
+            _imageAvailable,
+            VkFence.NullHandle,
+            out int imageIndex);
+
+        _commandBuffer.Reset();
+        _commandBuffer.Begin(new VkCommandBufferBeginInfo
+        {
+            Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
+        });
+
+        VkClearValue* clearValues = stackalloc VkClearValue[2];
+        clearValues[0] = new VkClearColorValue
+        {
+            Float32 = new float4(0.025f, 0.032f, 0.045f, 1.0f)
+        };
+        clearValues[1] = new VkClearDepthStencilValue
+        {
+            Depth = 1.0f,
+            Stencil = 0
+        };
+
+        _commandBuffer.BeginRenderPass(
+            new VkRenderPassBeginInfo
+            {
+                RenderPass = _renderPass,
+                Framebuffer = _framebuffers[imageIndex],
+                RenderArea = new VkRect2D(_extent),
+                ClearValueCount = 2,
+                ClearValues = clearValues
+            },
+            VkSubpassContents.Inline);
+
+        Span<float> scenePushConstants = stackalloc float[2]
+        {
+            rotation,
+            cameraDistance
+        };
+
+        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _terrainPipeline);
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit,
+            0,
+            MemoryMarshal.AsBytes(scenePushConstants));
+
+        foreach (GpuChunk chunk in _terrainChunks.Values)
+        {
+            _commandBuffer.BindVertexBuffers(
+                0,
+                [chunk.Buffer],
+                [new ByteSize64(0)]);
+
+            foreach (TerrainDrawRange range in chunk.DrawRanges)
+                _commandBuffer.Draw(range.VertexCount, 1, range.FirstVertex, 0);
+        }
+
+        guiBackend.RenderDrawData(drawData, _commandBuffer);
+
+        _commandBuffer.EndRenderPass();
+        _commandBuffer.End();
+
+        VkSemaphore signalSemaphore = _renderFinished[imageIndex];
+        _graphicsQueue.Submit(
+            [_imageAvailable],
+            [VkPipelineStageFlags.ColorAttachmentOutputBit],
+            [_commandBuffer],
+            [signalSemaphore],
+            _frameFence);
+
+        int presentIndex = imageIndex;
+        VkSwapchainKHR swapchain = _swapchain;
+        _graphicsQueue.PresentKHR(
+            new VkPresentInfoKHR
+            {
+                WaitSemaphoreCount = 1,
+                WaitSemaphores = &signalSemaphore,
+                SwapchainCount = 1,
+                Swapchains = &swapchain,
+                ImageIndices = &presentIndex
+            });
+    }
+
+    public void WaitIdle() => _device.WaitIdle();
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _device.WaitIdle();
+
+        foreach (GpuChunk chunk in _terrainChunks.Values)
+            _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+        _terrainChunks.Clear();
+
+        _device.DestroyFence(_frameFence, null);
+        _device.DestroySemaphore(_imageAvailable, null);
+        foreach (VkSemaphore semaphore in _renderFinished)
+            _device.DestroySemaphore(semaphore, null);
+
+        _device.DestroyCommandPool(_commandPool, null);
+
+        _device.DestroyPipeline(_terrainPipeline, null);
+        _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
+
+        foreach (VkFramebuffer framebuffer in _framebuffers)
+            _device.DestroyFramebuffer(framebuffer, null);
+
+        _device.DestroyRenderPass(_renderPass, null);
+
+        foreach (VkImageView imageView in _imageViews)
+            _device.DestroyImageView(imageView, null);
+
+        _device.DestroyImageView(_depthView, null);
+        _allocator.DestroyImage(_depthImage, _depthAllocation);
+
+        _device.DestroySwapchainKHR(_swapchain, null);
+        _instance.DestroySurfaceKHR(_surface, null);
+
+        _device.DestroyVmaAllocator(_allocator);
+        _device.Dispose();
+        _instance.Dispose();
+
+        _disposed = true;
+    }
+
+    private sealed class GpuChunk
+    {
+        public VkBuffer Buffer { get; }
+        public VmaAllocation Allocation { get; }
+        public TerrainDrawRange[] DrawRanges { get; }
+        public ulong GeometryHash { get; }
+        public int TriangleCount { get; }
+
+        public GpuChunk(
+            VkBuffer buffer,
+            VmaAllocation allocation,
+            TerrainDrawRange[] drawRanges,
+            ulong geometryHash,
+            int triangleCount)
+        {
+            Buffer = buffer;
+            Allocation = allocation;
+            DrawRanges = drawRanges;
+            GeometryHash = geometryHash;
+            TriangleCount = triangleCount;
+        }
+    }
+}
