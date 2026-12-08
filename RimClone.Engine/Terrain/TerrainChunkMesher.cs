@@ -27,8 +27,6 @@ internal static class TerrainChunkMesher
         int originZ = chunk.Z * Cells;
 
         float[] density = new float[SampleSide * SampleSide * SampleSide];
-        ushort[] materials = new ushort[density.Length];
-
         for (int z = -SampleHalo; z <= Cells + SampleHalo - 1; z++)
         for (int y = -SampleHalo; y <= Cells + SampleHalo - 1; y++)
         for (int x = -SampleHalo; x <= Cells + SampleHalo - 1; x++)
@@ -39,7 +37,6 @@ internal static class TerrainChunkMesher
             int index = SampleIndex(x, y, z);
 
             density[index] = source.GetDensity(globalX, globalY, globalZ);
-            materials[index] = source.GetMaterialId(globalX, globalY, globalZ);
         }
 
         int[] vertexMap = new int[CellSide * CellSide * CellSide];
@@ -213,9 +210,16 @@ internal static class TerrainChunkMesher
 
         ushort MaterialAtEdge(int x, int y, int z, int axis, bool startSolid)
         {
-            int sampleX = originX + x + (axis == 0 || !startSolid ? (startSolid ? 0 : 1) : 0);
-            int sampleY = originY + y + (axis == 1 && !startSolid ? 1 : 0);
-            int sampleZ = originZ + z + (axis == 2 && !startSolid ? 1 : 0);
+            int sampleX = originX + x;
+            int sampleY = originY + y;
+            int sampleZ = originZ + z;
+
+            if (!startSolid)
+            {
+                if (axis == 0) sampleX++;
+                else if (axis == 1) sampleY++;
+                else sampleZ++;
+            }
 
             ushort material = source.GetMaterialId(sampleX, sampleY, sampleZ);
             return material == 0 ? (ushort)1 : material;
