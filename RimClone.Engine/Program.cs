@@ -22,7 +22,10 @@ internal static class Program
 
         try
         {
-            ImGui.GetIO().IniFilename = null;
+            unsafe
+            {
+                ImGui.GetIO().IniFilename = null;
+            }
 
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
