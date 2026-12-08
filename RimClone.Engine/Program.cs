@@ -78,15 +78,16 @@ internal static class Program
         var rotation = 0.45f;
         var cameraDistance = 3.2f;
         var autoRotate = true;
+        var settingsVisible = true;
         var rightMouseDown = false;
         var cameraDragAllowed = false;
         var hasCursorPosition = false;
         var previousCursorPosition = default(double2);
 
-        window.OnKey += (handle, key, _, action, _) =>
+        window.OnKey += (_, key, _, action, _) =>
         {
             if (key == GlfwKey.Escape && action == GlfwKeyAction.Press)
-                handle.ShouldClose = true;
+                settingsVisible = !settingsVisible;
         };
 
         window.OnMouseButton += (_, button, action, _) =>
@@ -132,14 +133,16 @@ internal static class Program
             ImGui.NewFrame();
             ImString.SharedStorage.Reset();
 
-            settingsPanel.Draw(
-                ref rotation,
-                ref cameraDistance,
-                ref autoRotate,
-                deltaTime > 0.0 ? 1.0 / deltaTime : 0.0);
+            if (settingsVisible)
+            {
+                settingsPanel.Draw(
+                    ref rotation,
+                    ref cameraDistance,
+                    ref autoRotate,
+                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0);
+            }
 
             ImGui.Render();
-
             renderer.RenderFrame(rotation, cameraDistance, guiBackend, ImGui.GetDrawData());
         }
     }
