@@ -101,12 +101,12 @@ On replacement:
 1. compare geometry hash and return immediately for unchanged data;
 2. build the new CPU vertex stream;
 3. allocate and upload a replacement VMA buffer;
-4. wait for outstanding GPU use to complete;
+4. wait for the last submitted frame fence to signal;
 5. replace the tile entry and destroy the previous allocation.
 
 The render loop does not upload terrain meshes. Camera rotation and distance are push constants only. A Vulkan depth image and a depth-tested graphics pipeline are part of the first terrain renderer.
 
-The window is still fixed-size. There is one frame in flight and a shared depth image, so resource replacement waits for device idle in this initial implementation. A multi-frame scheduler and per-frame depth attachments are future work.
+The window is still fixed-size. There is one frame in flight and a shared depth image. A replacement or removal waits for the last submitted frame fence, not a device-wide idle. A multi-frame scheduler and per-frame depth attachments are future work.
 
 ## 7. Current acceptance scope
 
