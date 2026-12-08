@@ -129,6 +129,87 @@ internal sealed class TerrainSourceField
             changedMinX, changedMinY, changedMinZ,
             changedMaxX, changedMaxY, changedMaxZ);
     }
+
+    /// <summary>
+    /// Repaints solid samples inside a spherical brush. Density is untouched;
+    /// the edit brick stores only material overrides for touched samples.
+    /// </summary>
+    public TerrainSampleBounds PaintSphere(Vector3 centerMeters, float radiusMeters, ushort materialId)
+    {
+        if (!float.IsFinite(radiusMeters) || radiusMeters <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(radiusMeters));
+        if (materialId == 0)
+            throw new ArgumentOutOfRangeException(nameof(materialId));
+
+        TerrainSourceSnapshot snapshot = CaptureSnapshot();
+        Dictionary<TerrainBrickCoord, TerrainEditBrick> current =
+            Volatile.Read(ref _bricks);
+        Dictionary<TerrainBrickCoord, TerrainEditBrick> next = new(current);
+        Dictionary<TerrainBrickCoord, TerrainEditBrick.Builder> builders = new();
+
+        Vector3 relative = (centerMeters - OriginMeters) / TerrainGrid.SampleSpacingMeters;
+        int minX = Math.Clamp((int)MathF.Floor(relative.X - radiusMeters / TerrainGrid.SampleSpacingMeters), 0, WidthSamples - 1);
+        int minY = Math.Clamp((int)MathF.Floor(relative.Y - radiusMeters / TerrainGrid.SampleSpacingMeters), 0, HeightSamples - 1);
+        int minZ = Math.Clamp((int)MathF.Floor(relative.Z - radiusMeters / TerrainGrid.SampleSpacingMeters), 0, DepthSamples - 1);
+        int maxX = Math.Clamp((int)MathF.Ceiling(relative.X + radiusMeters / TerrainGrid.SampleSpacingMeters), 0, WidthSamples - 1);
+        int maxY = Math.Clamp((int)MathF.Ceiling(relative.Y + radiusMeters / TerrainGrid.SampleSpacingMeters), 0, HeightSamples - 1);
+        int maxZ = Math.Clamp((int)MathF.Ceiling(relative.Z + radiusMeters / TerrainGrid.SampleSpacingMeters), 0, DepthSamples - 1);
+
+        float radiusSquared = radiusMeters * radiusMeters;
+        int changedMinX = int.MaxValue;
+        int changedMinY = int.MaxValue;
+        int changedMinZ = int.MaxValue;
+        int changedMaxX = int.MinValue;
+        int changedMaxY = int.MinValue;
+        int changedMaxZ = int.MinValue;
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            Vector3 samplePosition = OriginMeters + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
+            if (Vector3.DistanceSquared(samplePosition, centerMeters) > radiusSquared)
+                continue;
+
+            if (snapshot.GetDensity(x, y, z) <= 0f ||
+                snapshot.GetMaterialId(x, y, z) == materialId)
+                continue;
+
+            TerrainBrickCoord key = new(
+                x / TerrainGrid.StorageBrickSize,
+                y / TerrainGrid.StorageBrickSize,
+                z / TerrainGrid.StorageBrickSize);
+
+            if (!builders.TryGetValue(key, out TerrainEditBrick.Builder? builder))
+            {
+                current.TryGetValue(key, out TerrainEditBrick? oldBrick);
+                builder = new TerrainEditBrick.Builder(oldBrick);
+                builders.Add(key, builder);
+            }
+
+            builder.SetMaterial(TerrainEditBrick.GetLocalIndex(x, y, z), materialId);
+
+            changedMinX = Math.Min(changedMinX, x);
+            changedMinY = Math.Min(changedMinY, y);
+            changedMinZ = Math.Min(changedMinZ, z);
+            changedMaxX = Math.Max(changedMaxX, x);
+            changedMaxY = Math.Max(changedMaxY, y);
+            changedMaxZ = Math.Max(changedMaxZ, z);
+        }
+
+        if (builders.Count == 0)
+            return TerrainSampleBounds.Empty;
+
+        foreach ((TerrainBrickCoord key, TerrainEditBrick.Builder builder) in builders)
+            next[key] = builder.Build();
+
+        Volatile.Write(ref _bricks, next);
+        Interlocked.Increment(ref _version);
+
+        return new TerrainSampleBounds(
+            changedMinX, changedMinY, changedMinZ,
+            changedMaxX, changedMaxY, changedMaxZ);
+    }
 }
 
 internal readonly record struct TerrainBrickCoord(int X, int Y, int Z);
@@ -212,15 +293,14 @@ internal sealed class TerrainEditBrick
             _densityMask[index >> 6] |= 1UL << (index & 63);
         }
 
+        public void SetMaterial(int index, ushort value)
+        {
+            _materials[index] = value;
+            _materialMask[index >> 6] |= 1UL << (index & 63);
+        }
+
         public TerrainEditBrick Build() =>
             new(_density, _materials, _densityMask, _materialMask);
-    }
-
-    internal static class TerrainEditBrickFactory
-    {
-        public static TerrainEditBrick Empty() =>
-            new(new short[SampleCount], new ushort[SampleCount],
-                new ulong[MaskWordCount], new ulong[MaskWordCount]);
     }
 }
 
