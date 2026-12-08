@@ -612,9 +612,9 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
         _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
 
-        // Build and upload the replacement first. Only then wait for outstanding
-        // draws and release the previous tile buffer.
-        _device.WaitIdle();
+        // Build and upload the replacement first. Wait only for the previous
+        // submitted frame before releasing the buffer it may still reference.
+        _device.WaitForFence(_frameFence, -1);
 
         if (previous is not null)
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
@@ -632,7 +632,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
             return;
 
-        _device.WaitIdle();
+        _device.WaitForFence(_frameFence, -1);
         _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
     }
 
