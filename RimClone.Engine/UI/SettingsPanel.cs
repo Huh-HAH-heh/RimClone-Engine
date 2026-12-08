@@ -10,6 +10,7 @@ internal sealed class SettingsPanel
         ref float cameraDistance,
         ref bool autoRotate,
         ref bool carveRequested,
+        ref bool paintRequested,
         bool terrainBuilding,
         double framesPerSecond)
     {
@@ -51,8 +52,13 @@ internal sealed class SettingsPanel
 
         if (terrainBuilding)
             ImGui.Text("Rebuilding changed terrain tiles..."u8);
-        else if (ImGui.Button("Carve test sphere"u8))
-            carveRequested = true;
+        else
+        {
+            if (ImGui.Button("Carve test sphere"u8))
+                carveRequested = true;
+            if (ImGui.Button("Paint ore patch"u8))
+                paintRequested = true;
+        }
 
         ImGui.Separator();
         ImGui.Text($"FPS: {framesPerSecond:0.0}");
