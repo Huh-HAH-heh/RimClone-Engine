@@ -100,13 +100,12 @@ internal sealed class TerrainSurfacePacket
     private ulong CalculateGeometryHash()
     {
         const ulong offset = 14695981039346656037UL;
-        const ulong prime = 1099511628211UL;
         ulong hash = offset;
 
         static void Mix(ref ulong hash, uint value)
         {
             hash ^= value;
-            hash *= prime;
+            hash *= 1099511628211UL;
         }
 
         foreach (Vector3 position in Positions)
