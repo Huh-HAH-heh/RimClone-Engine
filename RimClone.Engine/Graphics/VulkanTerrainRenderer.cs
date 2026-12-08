@@ -542,6 +542,15 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             Scissors = &scissor
         };
 
+        VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
+        {
+            DepthTestEnable = true,
+            DepthWriteEnable = true,
+            DepthCompareOp = VkCompareOp.LessOrEqual,
+            DepthBoundsTestEnable = false,
+            StencilTestEnable = false
+        };
+
         return _device.CreateGraphicsPipeline(
             VkPipelineCache.NullHandle,
             new VkGraphicsPipelineCreateInfo
@@ -553,7 +562,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                 ViewportState = &viewportState,
                 RasterizationState = Presets.Rasterization.Fill.CullNone,
                 MultisampleState = Presets.Multisample.None,
-                DepthStencilState = Presets.DepthStencil.DepthTestWrite,
+                DepthStencilState = &depthStencilState,
                 ColorBlendState = Presets.BlendState.BlendNone,
                 Layout = _terrainPipelineLayout,
                 RenderPass = _renderPass,
