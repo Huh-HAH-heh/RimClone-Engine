@@ -49,6 +49,8 @@ internal static class Program
                     DescriptorPoolSize = 64
                 });
 
+            Console.WriteLine("RimClone Engine started: BRUTAL + Vulkan 1.3 + Dear ImGui.");
+
             try
             {
                 Run(window, renderer, platformBackend, guiBackend);
@@ -77,8 +79,9 @@ internal static class Program
         var cameraDistance = 3.2f;
         var autoRotate = true;
         var rightMouseDown = false;
+        var cameraDragAllowed = false;
         var hasCursorPosition = false;
-        var previousCursorPosition = double2.Zero;
+        var previousCursorPosition = default(double2);
 
         window.OnKey += (handle, key, _, action, _) =>
         {
@@ -88,13 +91,17 @@ internal static class Program
 
         window.OnMouseButton += (_, button, action, _) =>
         {
-            if (button == GlfwMouseButton.Right)
-                rightMouseDown = action == GlfwButtonAction.Press;
+            if (button != GlfwMouseButton.Right)
+                return;
+
+            rightMouseDown = action == GlfwButtonAction.Press;
+            cameraDragAllowed = rightMouseDown && !ImGui.GetIO().WantCaptureMouse;
+            hasCursorPosition = false;
         };
 
         window.OnCursorPos += (_, position) =>
         {
-            if (rightMouseDown && hasCursorPosition && !ImGui.GetIO().WantCaptureMouse)
+            if (rightMouseDown && cameraDragAllowed && hasCursorPosition)
                 rotation += (float)(position.X - previousCursorPosition.X) * 0.0125f;
 
             previousCursorPosition = position;
