@@ -94,6 +94,7 @@ internal static class Program
         var previousCursorPosition = default(double2);
 
         bool carveRequested = false;
+        bool paintRequested = false;
         Task<TerrainSurfaceChangeSet>? terrainBuild = null;
 
         window.OnKey += (_, key, _, action, _) =>
@@ -138,12 +139,18 @@ internal static class Program
         {
             Glfw.PollEvents();
 
-            if (carveRequested)
+            if (carveRequested || paintRequested)
             {
+                bool paint = paintRequested;
                 carveRequested = false;
+                paintRequested = false;
 
                 if (!terrainScene.IsBuilding)
-                    terrainBuild = terrainScene.CarveTestSphereAsync();
+                {
+                    terrainBuild = paint
+                        ? terrainScene.PaintTestPatchAsync()
+                        : terrainScene.CarveTestSphereAsync();
+                }
             }
 
             if (terrainBuild is { IsCompleted: true })
@@ -191,6 +198,7 @@ internal static class Program
                     ref cameraDistance,
                     ref autoRotate,
                     ref carveRequested,
+                    ref paintRequested,
                     terrainScene.IsBuilding,
                     deltaTime > 0.0 ? 1.0 / deltaTime : 0.0);
             }
