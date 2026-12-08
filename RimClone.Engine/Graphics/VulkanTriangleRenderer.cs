@@ -356,8 +356,8 @@ internal sealed unsafe class VulkanTriangleRenderer : IDisposable
             new VkPushConstantRange
             {
                 StageFlags = VkShaderStageFlags.VertexBit,
-                Offset = 0,
-                Size = sizeof(float) * 2
+                Offset = (ByteSize32)0,
+                Size = (ByteSize32)(sizeof(float) * 2)
             }
         ];
 
