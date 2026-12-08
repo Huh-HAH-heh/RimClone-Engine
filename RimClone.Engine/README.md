@@ -10,6 +10,7 @@ The first standalone application built on BRUTAL.
 - Dear ImGui settings panel rendered into the same Vulkan render pass
 - Mouse controls: RMB + drag rotates the triangle, wheel changes camera distance
 - Settings controls: rotation, camera distance, auto-rotation
+- ESC toggles the settings panel
 
 ## Requirements
 
