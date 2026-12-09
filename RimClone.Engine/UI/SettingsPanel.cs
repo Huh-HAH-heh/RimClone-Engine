@@ -5,7 +5,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class SettingsPanel
 {
-    public void Draw(
+    public bool Draw(
         ref float rotation,
         ref float cameraDistance,
         ref bool autoRotate,
@@ -14,8 +14,8 @@ internal sealed class SettingsPanel
         bool terrainBuilding,
         double framesPerSecond)
     {
-        ImGui.SetNextWindowPos(new float2(16.0f, 16.0f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(390.0f, 330.0f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new float2(16.0f, 48.0f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(390.0f, 360.0f), ImGuiCond.FirstUseEver);
 
         ImGui.Begin("RimClone Engine | Terrain"u8);
 
@@ -65,8 +65,11 @@ internal sealed class SettingsPanel
         ImGui.Text("RMB + drag: rotate terrain"u8);
         ImGui.Text("Mouse wheel: zoom"u8);
         ImGui.Text("E: carve terrain"u8);
-        ImGui.Text("ESC: show/hide settings"u8);
+        ImGui.Text("Menu button / ESC: open main menu"u8);
+
+        bool closeRequested = ImGui.Button("Close panel"u8);
 
         ImGui.End();
+        return closeRequested;
     }
 }

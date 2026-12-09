@@ -47,10 +47,13 @@ The demo scene contains rolling terrain, a horizontal tunnel and a small rock br
 
 ## Controls
 
+- **Menu button** in the top bar or **ESC** — open/close the main menu.
+- **Resume** — return to the terrain viewport.
+- **Settings** — open the terrain and camera controls panel.
+- **Close panel** — return to the viewport.
 - **RMB + drag** — rotate the terrain.
 - **Mouse wheel** — zoom.
 - **E** — carve the test sphere.
-- **ESC** — show/hide settings.
 - **Carve test sphere** — remove terrain in the demo.
 - **Paint ore patch** — change the material ID of solid samples in a local brush.
 

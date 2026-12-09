@@ -82,12 +82,13 @@ internal static class Program
         VulkanBackend guiBackend,
         TerrainDemoScene terrainScene)
     {
+        var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
 
         var rotation = 0.45f;
         var cameraDistance = 18.0f;
         var autoRotate = true;
-        var settingsVisible = true;
+        var settingsVisible = false;
         var rightMouseDown = false;
         var cameraDragAllowed = false;
         var hasCursorPosition = false;
@@ -103,8 +104,8 @@ internal static class Program
                 return;
 
             if (key == GlfwKey.Escape)
-                settingsVisible = !settingsVisible;
-            else if (key == GlfwKey.E)
+                mainMenu.Toggle();
+            else if (key == GlfwKey.E && !mainMenu.IsOpen)
                 carveRequested = true;
         };
 
@@ -114,7 +115,10 @@ internal static class Program
                 return;
 
             rightMouseDown = action == GlfwButtonAction.Press;
-            cameraDragAllowed = rightMouseDown && !ImGui.GetIO().WantCaptureMouse;
+            cameraDragAllowed =
+                rightMouseDown &&
+                !mainMenu.IsOpen &&
+                !ImGui.GetIO().WantCaptureMouse;
             hasCursorPosition = false;
         };
 
@@ -129,7 +133,7 @@ internal static class Program
 
         window.OnScroll += (_, offset) =>
         {
-            if (!ImGui.GetIO().WantCaptureMouse)
+            if (!mainMenu.IsOpen && !ImGui.GetIO().WantCaptureMouse)
                 cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 0.55f, 10.0f, 30.0f);
         };
 
@@ -183,7 +187,7 @@ internal static class Program
             var deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
-            if (autoRotate)
+            if (autoRotate && !mainMenu.IsOpen)
                 rotation += (float)deltaTime * 0.30f;
 
             platformBackend.NewFrame();
@@ -191,16 +195,32 @@ internal static class Program
             ImGui.NewFrame();
             ImString.SharedStorage.Reset();
 
-            if (settingsVisible)
+            MainMenuAction menuAction = mainMenu.Draw(window.Size);
+            switch (menuAction)
             {
-                settingsPanel.Draw(
+                case MainMenuAction.Resume:
+                    settingsVisible = false;
+                    break;
+
+                case MainMenuAction.OpenSettings:
+                    settingsVisible = true;
+                    break;
+
+                case MainMenuAction.Exit:
+                    window.ShouldClose = true;
+                    break;
+            }
+
+            if (settingsVisible && settingsPanel.Draw(
                     ref rotation,
                     ref cameraDistance,
                     ref autoRotate,
                     ref carveRequested,
                     ref paintRequested,
                     terrainScene.IsBuilding,
-                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0);
+                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0))
+            {
+                settingsVisible = false;
             }
 
             ImGui.Render();
