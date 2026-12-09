@@ -15,6 +15,19 @@ internal static class TerrainGrid
 internal readonly record struct TerrainStorageCoord(int X, int Y, int Z);
 internal readonly record struct TerrainChunkCoord(int X, int Y, int Z);
 
+internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, int MaxZ)
+{
+    public bool IsValid => MinX >= 0 && MinZ >= 0 && MinX <= MaxX && MinZ <= MaxZ;
+    public bool Contains(int x, int z) => x >= MinX && x <= MaxX && z >= MinZ && z <= MaxZ;
+    public bool IsCapSample(int x, int z) =>
+        x == MinX || x == MaxX || z == MinZ || z == MaxZ;
+}
+
+internal static class TerrainSurfaceFlags
+{
+    public const ushort SectionCap = 1 << 0;
+}
+
 internal readonly record struct TerrainSampleBounds(
     int MinX, int MinY, int MinZ,
     int MaxX, int MaxY, int MaxZ)

@@ -5,18 +5,27 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
+    private const int CurrentSchemaVersion = 2;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         PropertyNameCaseInsensitive = true
     };
 
+    public int SchemaVersion { get; set; }
+
     public int WindowWidth { get; set; } = 1600;
     public int WindowHeight { get; set; } = 900;
 
     public float CameraRotation { get; set; } = 0.45f;
-    public float CameraDistance { get; set; } = 3600f;
-    public bool AutoRotate { get; set; } = true;
+    public float CameraPitch { get; set; } = 0.92f;
+    public float CameraDistance { get; set; } = 240f;
+    public float CameraTargetX { get; set; }
+    public float CameraTargetY { get; set; } = 22f;
+    public float CameraTargetZ { get; set; }
+    public bool AutoRotate { get; set; }
+    public bool ShowDensityVolume { get; set; } = true;
     public bool ShowFps { get; set; } = true;
 
     public int BaseRockR { get; set; } = 92;
@@ -50,7 +59,11 @@ internal sealed class EngineSettings
         {
             string path = GetSettingsPath();
             if (!File.Exists(path))
-                return new EngineSettings();
+            {
+                var defaults = new EngineSettings();
+                defaults.Normalize();
+                return defaults;
+            }
 
             EngineSettings? settings =
                 JsonSerializer.Deserialize<EngineSettings>(File.ReadAllText(path), JsonOptions);
@@ -62,7 +75,9 @@ internal sealed class EngineSettings
         catch (Exception error)
         {
             Console.Error.WriteLine($"Settings load failed: {error.Message}");
-            return new EngineSettings();
+            var defaults = new EngineSettings();
+            defaults.Normalize();
+            return defaults;
         }
     }
 
@@ -91,12 +106,39 @@ internal sealed class EngineSettings
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
 
+        if (SchemaVersion < CurrentSchemaVersion)
+        {
+            CameraRotation = 0.45f;
+            CameraPitch = 0.92f;
+            CameraDistance = 240f;
+            CameraTargetX = 0f;
+            CameraTargetY = 22f;
+            CameraTargetZ = 0f;
+            AutoRotate = false;
+            ShowDensityVolume = true;
+            SchemaVersion = CurrentSchemaVersion;
+        }
+
         if (!float.IsFinite(CameraRotation))
             CameraRotation = 0.45f;
+        if (!float.IsFinite(CameraPitch))
+            CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
-            CameraDistance = 3600f;
+            CameraDistance = 240f;
 
-        CameraDistance = Math.Clamp(CameraDistance, 500f, 9000f);
+        CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
+        CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
+
+        if (!float.IsFinite(CameraTargetX))
+            CameraTargetX = 0f;
+        if (!float.IsFinite(CameraTargetY))
+            CameraTargetY = 22f;
+        if (!float.IsFinite(CameraTargetZ))
+            CameraTargetZ = 0f;
+
+        CameraTargetX = Math.Clamp(CameraTargetX, -1152f, 1152f);
+        CameraTargetY = Math.Clamp(CameraTargetY, -50f, 100f);
+        CameraTargetZ = Math.Clamp(CameraTargetZ, -1152f, 1152f);
 
         BaseRockR = Math.Clamp(BaseRockR, 0, 255);
         BaseRockG = Math.Clamp(BaseRockG, 0, 255);

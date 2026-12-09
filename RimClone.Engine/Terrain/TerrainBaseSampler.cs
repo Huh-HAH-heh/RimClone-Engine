@@ -103,6 +103,13 @@ internal static class TerrainBaseSampler
             p.X, p.Z, origin, widthMeters, depthMeters, regions, regionCountX);
         float density = surface - p.Y;
 
+        // The regional height page stores large-scale form at 1 m spacing.
+        // Add deterministic sub-metre relief only near the zero surface, so
+        // the 20 cm density grid carries real geometric detail without a
+        // second dense height atlas.
+        if (MathF.Abs(density) < 0.65f)
+            density += PerlinNoise(p.X * 0.8f, p.Z * 0.8f, 1207) * 0.12f;
+
         Vector3 local = new(p.X - origin.X, p.Y - origin.Y, p.Z - origin.Z);
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;

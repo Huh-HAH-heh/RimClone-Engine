@@ -1,40 +1,43 @@
 # RimClone Engine
 
-C# prototype built on BRUTAL, Dear ImGui and Vulkan.
+C# terrain prototype built on BRUTAL, Dear ImGui and Vulkan.
 
-## Map
+## World and density
 
 - 12 × 12 regions, each 192 × 192 m.
 - Total surface: 2304 × 2304 m.
-- Height: 50 m.
-- Regional surface page: 1 m grid, decimetre values.
-- Volumetric signed density: 0.20 m on X/Y/Z.
-- Storage page: 16³ samples.
-- Surface Nets render tile: 32³ cells.
+- Vertical range: 50 m.
+- Regional macro height pages: 1 m grid, decimetre values.
+- Authoritative signed density: 0.20 m on X/Y/Z.
+- Sparse edit/storage pages: 16³ samples.
+- Surface Nets render tiles: 32³ cells.
 
-The old canyon, mesa, basin, strata and underground passage layout is generated into the regional height pages and sampled as a 20 cm density field. Volume pages are allocated only when imported or edited.
+The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector. Sub-metre relief is added procedurally near the zero surface without storing another dense height atlas.
 
-An 8 m overview mesh currently draws the whole map. Close-up 20 cm render tiles can be loaded explicitly; camera-driven loading and the overview/detail transition are still pending.
+## Views
 
-## Colours
+- **F1 — map overview:** coarse 8 m full-world surface for strategic context.
+- **F2 — 3D density:** a 128 × 50 × 12.8 m section through the real source density around the central tunnel system. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
 
-The initial rock, cut-hatching and background palette is copied from the previous viewer. All exposed terrain faces currently use one neutral rock colour.
+The F2 section is a focused volume inspection, not yet full-world 20 cm camera streaming. Camera-driven residency across the entire 2304 × 2304 m world remains future work.
 
-## UI
+## Camera
 
-- Resolution options are enumerated from the primary monitor's supported video modes.
-- A stored resolution is checked at startup; unsupported settings fall back to the current desktop mode.
-- Window resolution changes take effect after restart because swapchain recreation is not implemented.
-- Cyrillic UI text uses a system TTF font (Segoe UI, Tahoma or Arial on Windows).
-- The blue-grey ImGui theme is configured centrally in the UI theme class and applied globally to menus, windows, buttons and controls.
+- RMB drag — orbit.
+- Shift + RMB drag or MMB drag — pan.
+- WASD — pan.
+- Mouse wheel — zoom.
+- Auto-rotation is off by default.
+- F1/F2 switch between the map overview and the 3D density section.
+
+Camera target, pitch, azimuth and zoom are saved with the other settings.
 
 ## Controls
 
 - ESC — open the menu.
 - Continue — return to the map.
 - Settings — open settings.
-- RMB + drag — rotate.
-- Mouse wheel — zoom.
+- E — carve a test sphere in the active density section.
 
 ## Run
 

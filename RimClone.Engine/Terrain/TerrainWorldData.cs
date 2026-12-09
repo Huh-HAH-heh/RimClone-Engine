@@ -62,7 +62,9 @@ internal sealed class TerrainWorldData
         TerrainBaseSampler.GetSurfaceHeightMeters(
             worldX, worldZ, OriginMeters, WidthMeters, DepthMeters, _regions, RegionCountX);
 
-    public TerrainTileSnapshot CaptureTile(TerrainChunkCoord tile)
+    public TerrainTileSnapshot CaptureTile(
+        TerrainChunkCoord tile,
+        TerrainVolumeClip? clip = null)
     {
         int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
         int tileCountY = (HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
@@ -71,6 +73,8 @@ internal sealed class TerrainWorldData
             (uint)tile.Y >= (uint)tileCountY ||
             (uint)tile.Z >= (uint)tileCountZ)
             throw new ArgumentOutOfRangeException(nameof(tile));
+        if (clip is TerrainVolumeClip bounds && !bounds.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(clip));
 
         int originX = tile.X * TerrainGrid.RenderTileCells;
         int originY = tile.Y * TerrainGrid.RenderTileCells;
@@ -110,7 +114,7 @@ internal sealed class TerrainWorldData
         return new TerrainTileSnapshot(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
-            blocks, _regions, RegionCountX, WidthMeters, DepthMeters);
+            blocks, _regions, RegionCountX, WidthMeters, DepthMeters, clip);
     }
 
     public TerrainSampleBounds LoadBlock(

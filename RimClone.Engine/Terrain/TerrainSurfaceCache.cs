@@ -5,6 +5,7 @@ internal sealed class TerrainSurfaceCache
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _packets = new();
     private readonly HashSet<TerrainChunkCoord> _loadedTiles = new();
     private readonly Dictionary<TerrainChunkCoord, long> _tileGenerations = new();
+    private readonly Dictionary<TerrainChunkCoord, TerrainVolumeClip?> _tileClips = new();
     private long _nextTileGeneration;
 
     public int LoadedTileCount => _loadedTiles.Count;
@@ -18,6 +19,7 @@ internal sealed class TerrainSurfaceCache
         _packets.Clear();
         _loadedTiles.Clear();
         _tileGenerations.Clear();
+        _tileClips.Clear();
 
         LoadTiles(source, initialTiles);
         return _packets.Values.ToArray();
@@ -35,8 +37,77 @@ internal sealed class TerrainSurfaceCache
                 continue;
 
             _tileGenerations[coordinate] = ++_nextTileGeneration;
+            _tileClips[coordinate] = null;
+
             TerrainTileSnapshot snapshot = source.CaptureTile(coordinate);
             TerrainSurfacePacket? packet = TerrainChunkMesher.Build(snapshot, coordinate);
+            if (packet is null)
+                continue;
+
+            _packets[coordinate] = packet;
+            updated.Add(packet);
+        }
+
+        return new TerrainSurfaceChangeSet(updated.ToArray(), []);
+    }
+
+    public async Task<TerrainSurfaceChangeSet> LoadTilesAsync(
+        TerrainWorldData source,
+        TerrainChunkCoord[] coordinates,
+        TerrainVolumeClip clip)
+    {
+        if (coordinates.Length == 0)
+            return TerrainSurfaceChangeSet.Empty;
+        if (!clip.IsValid)
+            throw new ArgumentOutOfRangeException(nameof(clip));
+
+        var pending = new List<TerrainChunkCoord>(coordinates.Length);
+        foreach (TerrainChunkCoord coordinate in coordinates)
+        {
+            if (!_loadedTiles.Contains(coordinate))
+                pending.Add(coordinate);
+        }
+
+        if (pending.Count == 0)
+            return TerrainSurfaceChangeSet.Empty;
+
+        var snapshots = new TerrainTileSnapshot[pending.Count];
+        var packets = new TerrainSurfacePacket?[pending.Count];
+
+        for (int i = 0; i < pending.Count; i++)
+            snapshots[i] = source.CaptureTile(pending[i], clip);
+
+        int nextIndex = -1;
+        int workerCount = Math.Min(pending.Count, Math.Max(1, Environment.ProcessorCount - 1));
+        var workers = new Task[workerCount];
+
+        for (int worker = 0; worker < workers.Length; worker++)
+        {
+            workers[worker] = Task.Run(() =>
+            {
+                while (true)
+                {
+                    int index = Interlocked.Increment(ref nextIndex);
+                    if (index >= pending.Count)
+                        return;
+
+                    packets[index] = TerrainChunkMesher.Build(snapshots[index], pending[index]);
+                }
+            });
+        }
+
+        await Task.WhenAll(workers).ConfigureAwait(false);
+
+        var updated = new List<TerrainSurfacePacket>(pending.Count);
+        for (int i = 0; i < pending.Count; i++)
+        {
+            TerrainChunkCoord coordinate = pending[i];
+            TerrainSurfacePacket? packet = packets[i];
+
+            _loadedTiles.Add(coordinate);
+            _tileGenerations[coordinate] = ++_nextTileGeneration;
+            _tileClips[coordinate] = clip;
+
             if (packet is null)
                 continue;
 
@@ -58,6 +129,7 @@ internal sealed class TerrainSurfaceCache
 
             _packets.Remove(coordinate);
             _tileGenerations.Remove(coordinate);
+            _tileClips.Remove(coordinate);
             removed.Add(coordinate);
         }
 
@@ -103,7 +175,8 @@ internal sealed class TerrainSurfaceCache
         for (int i = 0; i < coordinates.Count; i++)
         {
             TerrainChunkCoord coordinate = coordinates[i];
-            snapshots[i] = source.CaptureTile(coordinate);
+            _tileClips.TryGetValue(coordinate, out TerrainVolumeClip? clip);
+            snapshots[i] = source.CaptureTile(coordinate, clip);
             generations[i] = _tileGenerations[coordinate];
         }
 

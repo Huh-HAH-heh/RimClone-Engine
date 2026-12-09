@@ -2,9 +2,9 @@
 
 ## World layout
 
-The map uses the previous project's 12 × 12 regional layout. Each region covers 192 × 192 metres, giving a 2304 × 2304 metre world with a 50 metre vertical range.
+The world follows the previous project's 12 × 12 regional layout. Each region covers 192 × 192 metres, giving a 2304 × 2304 metre world with a 50 metre vertical range.
 
-Each region owns a 192 × 192 surface-height page stored in decimetres and a directory of local 16³ volumetric pages. Density sampling stays at 0.20 m on X/Y/Z. The complete three-dimensional volume is not allocated up front: empty regions and untouched density are evaluated from the base field.
+Each region owns a 192 × 192 page of macro surface heights stored in decimetres. These pages are compact source data, not the final render mesh. The signed density field is sampled at 0.20 m on X/Y/Z. Its near-surface sampler adds deterministic sub-metre relief directly at density sample coordinates; no full 20 cm height atlas is allocated.
 
 ## Data per sample
 
@@ -14,11 +14,13 @@ Each region owns a 192 × 192 surface-height page stored in decimetres and a dir
 
 Storage pages are dense 16 × 16 × 16 channels backed by BRUTAL.Collections NativeList<T>. The channels are allocated independently. A page is immutable after publication; an edit copies only affected pages and replaces their region directory entries.
 
-## Ported source map
+Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples override that base through sparse copy-on-write blocks.
 
-TerrainBaseSampler.GenerateSmooth recreates the earlier canyon floor, noise relief, mesa, rimmed basin and material bands. The 20 cm density sampler interpolates the regional height page and subtracts the old lower and upper cave passages, chambers and connector as signed-distance volumes. The old tunnel segment dimensions and floor constraints are retained.
+## Tunnels and volumetric geometry
 
-This is a procedural reconstruction of the old generator, not a serialized copy of a previous runtime world. The old terrain used a 10 cm vertical layer unit in some data paths; the new volume remains standardized at 20 cm.
+The old canyon, mesa, basin, strata and tunnel layout is reconstructed in the new signed density field. Lower and upper tunnel passages, chambers and their connector are negative-density air volumes inside positive-density rock.
+
+The F2 showcase meshes a 128 × 50 × 12.8 m slice around the central tunnel system at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
 
 ## Render path
 
@@ -26,17 +28,16 @@ This is a procedural reconstruction of the old generator, not a serialized copy 
 - Storage page: 16³ samples (3.2 m).
 - Render tile: 32³ cells (6.4 m).
 - Mesher halo: two samples.
-- A tile snapshot contains only storage-page references needed by that tile and its halo.
-- Only explicitly resident tiles are sent through Surface Nets.
-- An 8 m overview mesh currently displays the entire map. The camera-driven transition from this overview to 20 cm tiles is still to be connected.
+- F1: 8 m full-world overview mesh.
+- F2: actual 20 cm 3D density section with exposed cap faces.
 
-An unchanged geometry hash keeps its GPU buffer. Base-rock and background colours are shader parameters, so changing them does not upload terrain buffers. Cut-hatching colour is stored for the section renderer, which is not connected yet.
+The section boundary is aligned to tile edges. Neighbour tiles own the crossing edges at the clip boundary, and the clip is retained in the tile cache for later dirty rebuilds. Unchanged geometry hashes keep their GPU buffers.
 
 ## Not implemented yet
 
-- camera-driven tile residency and overview-to-detail transitions;
-- save/load streaming for region pages;
-- active section/cutaway rendering and cut hatching;
-- bounded worker scheduler;
-- live Vulkan swapchain resize;
+- camera-frustum streaming of arbitrary fine tiles over the entire world;
+- moving section plane and patterned cutaway shader;
+- save/load streaming for region and edited density pages;
+- bounded worker scheduler for general edits, cancellation and backpressure;
+- byte-bounded CPU/GPU cache and LRU eviction;
 - automated geometry/seam tests and full Release build.

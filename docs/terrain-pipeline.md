@@ -2,138 +2,102 @@
 
 **Implementation:** RimClone.Engine/Terrain + RimClone.Engine/Graphics  
 **Renderer:** BRUTAL Vulkan 1.3  
-**Current source pitch:** 0.20 m isotropic
+**Authoritative density pitch:** 0.20 m on X/Y/Z
 
-## 1. System boundary
+## 1. Source is authoritative
 
-The terrain source is authoritative. Surface packets and Vulkan buffers are derived caches and can be recreated from the source.
+The world is a 2304 × 2304 m region map with a 50 m vertical range (12 × 12 regions, 192 m each). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
 
-~~~text
-TerrainSourceField
-  procedural base + sparse 3D edit bricks
-          |
-          | CaptureSnapshot()
-          v
-TerrainSourceSnapshot
-  immutable view at one source revision
-          |
-          | Build(chunk)
-          v
-TerrainChunkMesher
-  Surface Nets, fixed native sampling step
-          |
-          v
-TerrainSurfacePacket
-  positions / normals / indices
-  MaterialId[triangle] / Flags[triangle]
-          |
-          | material grouping
-          v
-TerrainGpuMeshAdapter
-          |
-          | changed packet only
-          v
-VulkanTerrainRenderer
-  persistent VMA vertex buffer per tile
-          |
-          v
-Vulkan draw + depth test
-~~~
-
-## 2. Authoritative source field
-
-The signed scalar convention is:
+The scalar convention is:
 
 - density > 0: solid;
 - density < 0: air;
 - density = 0: boundary.
 
-The source grid is 0.20 m on X, Y and Z. Density is quantized in edit bricks; material IDs use ushort and remain independent of density.
+The complete 11,521 × 251 × 11,521 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
 
-The initial source does not allocate a dense 3D world array. The procedural base sampler evaluates the untouched terrain. Editing publishes a copy-on-write dictionary of 16³ bricks. Each touched brick carries density/material arrays with presence masks, so an unset entry falls through to the procedural base and an explicit zero remains distinguishable from no override.
+The regional height page keeps macro relief compact at 1 m spacing. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
 
-The demo base is deliberately small and deterministic: rolling ground, a horizontal tunnel and a 3D bridge made from implicit boxes. The field dimensions are 64 × 32 × 64 cells (12.8 × 6.4 × 12.8 m).
+## 2. Real 3D density and tunnels
 
-## 3. Immutable snapshots and edits
+The central lower and upper tunnel systems, chambers and connecting gallery are carved from the signed density field. They are not decals or a second decorative mesh. The Surface Nets mesher extracts both the outside terrain boundary and the internal solid/air boundaries.
 
-CaptureSnapshot() retains the current published brick dictionary. A writer never mutates a published brick or dictionary: it copies the dictionary and clones each touched brick once, applies all sample changes, then publishes the new dictionary and increments the source version.
+A fully enclosed tunnel cannot be seen from an exterior camera without opening the terrain. The active **F2 density showcase** therefore builds a true section of the source field:
 
-The initial brush operations are:
+- section dimensions: 128 × 50 × 12.8 m;
+- centre: world origin;
+- source pitch: 0.20 m;
+- render tile: 32³ cells (6.4 m);
+- clipping affects only the section snapshot, never the authoritative world density;
+- neighbour tiles own the clip-boundary edges, so the section gets complete side caps;
+- cap triangles carry the SectionCap flag and use the cut-material vertex tint.
 
-- CarveSphere: subtracts an analytic sphere from the positive-solid field;
-- PaintSphere: writes a material override only for solid samples and leaves density unchanged.
+The resulting section shows the terrain surface, the lower and upper tunnel passages, inner cave walls and the cut faces that expose the interior. The F1 view remains the coarse full-world strategic overview.
 
-Both operations return inclusive changed sample bounds. A material-only change still changes the packet attribute hash, but should not change positions or normals.
+## 3. Surface extraction and packets
 
-The current demo permits one edit/build transaction at a time. This is a deliberate correctness boundary while the first worker path is integrated.
-
-## 4. Surface extraction
-
-The render tile size is 32³ source cells (6.4 m per side). The mesher reads a two-sample halo around the tile. Adjacent tiles use the same global source samples, and each grid edge has one owning tile. A tile can read halo cells to build the four incident Surface Nets vertices, but it only emits quads for edges owned by its core.
-
-The Surface Nets step is fixed to one source cell. There is no distance-dependent LOD and no QEM decimation. The extracted triangles are the rendered boundary, not a heightmap proxy. The signed field remains authoritative for volumetric queries and future CSG operations.
+TerrainChunkMesher performs Surface Nets at one source cell per step. A two-sample halo supplies neighbouring cell vertices and normal context. Every grid edge has one owning tile; adjacent tiles read identical global samples.
 
 Each CPU packet contains:
 
-- shared Vector3 positions and normals;
+- shared positions and normals;
 - indexed triangles;
 - one ushort MaterialId per triangle;
 - one ushort Flags bit field per triangle;
 - source revision metadata;
-- a geometry hash over positions, normals, indices, material IDs and flags.
+- a geometry hash over positions, normals, indices, materials and flags.
 
-The source revision is not part of the hash. If a source version changes but the effective surface payload is identical, the cache reuses the previous packet and the GPU keeps its allocation.
+A source revision is not part of the hash. If the effective packet is unchanged, the cache reuses the previous packet and the GPU keeps its allocation.
 
-## 5. Dirty rebuild path
+## 4. Density section build
 
-The edit bounds are expanded by the mesher halo and mapped to intersecting render tiles. Workers capture the same immutable snapshot and build those tiles. Once all affected jobs complete, the CPU cache compares geometry hashes and returns only changed and removed tiles.
+The startup showcase captures immutable tile snapshots from the authoritative source. It uses a fixed number of background workers, claimed through an Interlocked index; it does not create one task per tile. Worker code only creates CPU packets.
 
-The app loop consumes the completed result on the render thread. The current small demo runs one task per affected tile and has a single-edit gate. This must be replaced by a fixed worker pool with a bounded/cancellable queue before scaling to a large map.
+The section clip is retained per resident tile. A later carve/paint rebuild captures the same clip, so rebuilding a dirty tile cannot accidentally replace the section mesh with an unclipped chunk.
 
-No worker creates or destroys Vulkan resources.
+The render thread commits completed packets and performs GPU uploads. Geometry hashes prevent unchanged mesh uploads.
 
-## 6. Vulkan resource path
+## 5. Vulkan resource path
 
-Each tile is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer for that tile. The CPU packet retains the indexed geometry; triangle expansion happens only at the renderer adapter boundary.
+Each tile is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer for that tile. The CPU packet retains indexed geometry; triangle expansion happens only at the renderer adapter boundary.
 
-On replacement:
+Base-rock colour remains a shader parameter. Section caps receive a separate vertex tint from the flags channel. Camera yaw, pitch, target, distance and aspect ratio are push constants; camera motion does not rebuild or re-upload meshes.
 
-1. compare geometry hash and return immediately for unchanged data;
-2. build the new CPU vertex stream;
-3. allocate and upload a replacement VMA buffer;
-4. wait for the last submitted frame fence to signal;
-5. replace the tile entry and destroy the previous allocation.
+## 6. Camera contract
 
-The render loop does not upload terrain meshes. Camera rotation and distance are push constants only. A Vulkan depth image and a depth-tested graphics pipeline are part of the first terrain renderer.
+- RMB drag: orbit yaw and pitch around the current target.
+- Shift + RMB drag or MMB drag: pan the target in the camera ground plane.
+- WASD: smooth frame-time-based pan.
+- Mouse wheel: multiplicative zoom.
+- F1: full-world height overview.
+- F2: 3D density section through the central tunnel system.
+- Auto-rotation is disabled by default.
 
-The window is still fixed-size. There is one frame in flight and a shared depth image. A replacement or removal waits for the last submitted frame fence, not a device-wide idle. A multi-frame scheduler and per-frame depth attachments are future work.
+The target and camera parameters are saved in engine-settings.json. The previous default that continuously rotated around the world origin has been migrated away.
 
-## 7. Current acceptance scope
+## 7. Current limits
 
 Implemented in the demo:
 
-- procedural 3D base field and sparse density/material overrides;
-- 20 cm isotropic source pitch;
-- 16³ edit bricks and immutable source snapshots;
-- 32³ Surface Nets tiles with halo;
-- per-triangle material/flag CPU attributes;
-- revision-aware CPU packet cache;
-- async dirty-tile rebuild for local carve and paint brushes;
-- VMA-backed GPU tile buffers with hash-based reuse;
-- Vulkan depth-tested drawing and Dear ImGui controls.
+- 2304 × 2304 m regional map and 50 m vertical range;
+- 20 cm signed density sampling in all three axes;
+- procedural cave/tunnel volumes and sub-metre surface relief;
+- sparse 16³ edit pages and immutable snapshots;
+- 32³ Surface Nets tiles with shared halo samples;
+- a real 3D density section that exposes internal tunnels;
+- section-cap flags and distinct cap tint;
+- bounded startup mesh workers and persistent VMA buffers;
+- RTS-style orbit, pan and zoom camera;
+- separate F1 height overview and F2 density-section views.
 
-Not yet implemented or validated:
+Still pending:
 
-- original large RimClone world import (2304 × 2304 m);
-- serialization/versioned migration of source edits;
-- general CSG library, mesh-to-volume conversion and detachable terrain fragments;
-- fixed bounded worker pool, cancellation and backpressure;
+- camera-frustum streaming of arbitrary 20 cm tiles across the entire 2304 × 2304 m world (the F2 view is a focused central section, not a full-world fine mesh);
+- a user-adjustable moving section plane and full cutaway/hatch shader;
+- fixed bounded worker scheduler and cancellation/backpressure for general terrain edits;
 - byte-bounded CPU/GPU cache and LRU eviction;
-- camera-frustum tile streaming;
-- cutaway shader + separately cached section caps;
-- fog-of-war mask;
+- save/load streaming for edited region pages;
+- detachable fragments and general CSG;
 - automated seam/geometry/material regression suite;
 - swapchain resize and multi-frame synchronization;
 - target-PC performance and edit-to-visible latency measurements.
-
-The source pitch is a finite geometric contract: details narrower than 0.20 m are not guaranteed to survive sampling. Increasing render tessellation cannot recover information absent from the source field.

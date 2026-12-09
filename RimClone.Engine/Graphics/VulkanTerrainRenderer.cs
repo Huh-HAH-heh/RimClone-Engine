@@ -422,7 +422,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             {
                 StageFlags = VkShaderStageFlags.VertexBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 8)
+                Size = (ByteSize32)(sizeof(float) * 12)
             }
         ];
 
@@ -460,28 +460,30 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
                         layout(push_constant) uniform ScenePush
                         {
-                            float angle;
+                            float yaw;
+                            float pitch;
                             float cameraDistance;
                             float aspectRatio;
-                            layout(offset = 16) vec4 terrainColor;
+                            layout(offset = 16) vec4 cameraTarget;
+                            layout(offset = 32) vec4 terrainColor;
                         } scene;
 
                         void main()
                         {
-                            float c = cos(scene.angle);
-                            float s = sin(scene.angle);
+                            vec3 relativePosition = inPosition - scene.cameraTarget.xyz;
 
-                            vec3 p = vec3(
-                                inPosition.x * c + inPosition.z * s,
-                                inPosition.y - 0.85,
-                                -inPosition.x * s + inPosition.z * c
+                            float cy = cos(scene.yaw);
+                            float sy = sin(scene.yaw);
+                            vec3 yawPosition = vec3(
+                                relativePosition.x * cy + relativePosition.z * sy,
+                                relativePosition.y,
+                                -relativePosition.x * sy + relativePosition.z * cy
                             );
 
-                            float pitch = 0.92;
-                            float cp = cos(pitch);
-                            float sp = sin(pitch);
-                            float viewY = p.y * cp + p.z * sp;
-                            float viewZ = -p.y * sp + p.z * cp;
+                            float cp = cos(scene.pitch);
+                            float sp = sin(scene.pitch);
+                            float viewY = yawPosition.y * cp + yawPosition.z * sp;
+                            float viewZ = -yawPosition.y * sp + yawPosition.z * cp;
 
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
@@ -489,21 +491,26 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                             float farPlane = 12000.0;
 
                             gl_Position = vec4(
-                                p.x * focal / scene.aspectRatio,
+                                yawPosition.x * focal / scene.aspectRatio,
                                 viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
                             );
 
+                            vec3 yawNormal = vec3(
+                                inNormal.x * cy + inNormal.z * sy,
+                                inNormal.y,
+                                -inNormal.x * sy + inNormal.z * cy
+                            );
                             vec3 rotatedNormal = vec3(
-                                inNormal.x * c + inNormal.z * s,
-                                inNormal.y * cp + (-inNormal.x * s + inNormal.z * c) * sp,
-                                -inNormal.y * sp + (-inNormal.x * s + inNormal.z * c) * cp
+                                yawNormal.x,
+                                yawNormal.y * cp + yawNormal.z * sp,
+                                -yawNormal.y * sp + yawNormal.z * cp
                             );
 
                             vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
                             float diffuse = max(dot(normalize(rotatedNormal), lightDirection), 0.0);
-                            color = scene.terrainColor.rgb * (0.70 + diffuse * 0.58);
+                            color = scene.terrainColor.rgb * inColor.rgb * (0.70 + diffuse * 0.58);
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -639,9 +646,12 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
     }
 
     public void RenderFrame(
-        float rotation,
+        float yaw,
+        float pitch,
         float cameraDistance,
         float aspectRatio,
+        float3 cameraTarget,
+        bool showOverview,
         float3 terrainColor,
         float4 backgroundColor,
         VulkanBackend guiBackend,
@@ -685,11 +695,15 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[8]
+        Span<float> scenePushConstants = stackalloc float[12]
         {
-            rotation,
+            yaw,
+            pitch,
             cameraDistance,
             aspectRatio,
+            cameraTarget.X,
+            cameraTarget.Y,
+            cameraTarget.Z,
             0f,
             terrainColor.X,
             terrainColor.Y,
@@ -704,8 +718,12 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        foreach (GpuChunk chunk in _terrainChunks.Values)
+        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
         {
+            bool isOverview = coordinate.X < 0;
+            if (isOverview != showOverview)
+                continue;
+
             _commandBuffer.BindVertexBuffers(
                 0,
                 [chunk.Buffer],

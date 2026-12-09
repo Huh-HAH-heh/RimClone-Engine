@@ -21,6 +21,7 @@ internal sealed class SettingsPanel
     public bool Draw(
         int2 viewportSize,
         ref float rotation,
+        ref float pitch,
         ref float cameraDistance,
         ref bool autoRotate,
         ref bool carveRequested,
@@ -68,7 +69,7 @@ internal sealed class SettingsPanel
                         DrawDisplay(settings, supportedResolutions);
                         break;
                     case Section.Camera:
-                        DrawCamera(ref rotation, ref cameraDistance, ref autoRotate);
+                        DrawCamera(ref rotation, ref pitch, ref cameraDistance, ref autoRotate);
                         break;
                     case Section.Terrain:
                         DrawTerrain(ref carveRequested, ref paintRequested, terrainBuilding);
@@ -146,17 +147,25 @@ internal sealed class SettingsPanel
         ImGui.Text("MSAA: 1x"u8);
     }
 
-    private static void DrawCamera(ref float rotation, ref float distance, ref bool autoRotate)
+    private static void DrawCamera(
+        ref float rotation,
+        ref float pitch,
+        ref float distance,
+        ref bool autoRotate)
     {
-        ImGui.SliderFloat("Поворот"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
-        ImGui.SliderFloat("Дистанция"u8, ref distance, 500f, 9000f, "%.0f м"u8);
+        ImGui.Text("RMB — вращение, Shift + RMB — панорама"u8);
+        ImGui.Text("WASD — перемещение, колесо — зум"u8);
+        ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
+        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
+        ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
         ImGui.Checkbox("Автоповорот"u8, ref autoRotate);
 
         if (ImGui.Button("Сбросить камеру"u8))
         {
             rotation = 0.45f;
-            distance = 3600f;
-            autoRotate = true;
+            pitch = 0.92f;
+            distance = 240f;
+            autoRotate = false;
         }
     }
 
@@ -165,6 +174,11 @@ internal sealed class SettingsPanel
         ref bool paintRequested,
         bool terrainBuilding)
     {
+        ImGui.Text("Демонстрация реального 3D-поля плотности"u8);
+        ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
+        ImGui.Text("Шаг исходных данных: 0.20 м по X/Y/Z"u8);
+        ImGui.Text("Surface Nets: 32³ ячеек на тайл"u8);
+        ImGui.Separator();
         ImGui.Text("Тестовые операции с объёмом"u8);
 
         if (terrainBuilding)
@@ -179,11 +193,6 @@ internal sealed class SettingsPanel
             if (ImGui.Button("Изменить материал"u8))
                 paintRequested = true;
         }
-
-        ImGui.Separator();
-        ImGui.Text("Плотность: signed distance field"u8);
-        ImGui.Text("Шаг исходных данных: 0.20 м"u8);
-        ImGui.Text("Surface Nets: 32³ ячеек"u8);
     }
 
     private static void DrawColors(EngineSettings settings)

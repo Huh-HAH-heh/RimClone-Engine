@@ -35,13 +35,14 @@ internal struct TerrainGpuVertex
     }
 }
 
-/// <summary>
-/// Converts renderer-neutral per-triangle attributes into material draw ranges.
-/// Geometry is expanded only at upload time; CPU packets retain indexed shared
-/// vertices and exact ushort material/flag values.
-/// </summary>
 internal static class TerrainGpuMeshAdapter
 {
+    private static readonly float3 RockColor = new(1f, 1f, 1f);
+    private static readonly float3 SectionCapColor = new(
+        137f / 92f,
+        143f / 96f,
+        152f / 103f);
+
     public static TerrainGpuMeshData Build(TerrainSurfacePacket packet)
     {
         SortedDictionary<int, List<TerrainGpuVertex>> groups = new();
@@ -58,7 +59,9 @@ internal static class TerrainGpuMeshAdapter
                 groups.Add(key, vertices);
             }
 
-            float3 color = new(1f, 1f, 1f);
+            float3 color = (flags & TerrainSurfaceFlags.SectionCap) != 0
+                ? SectionCapColor
+                : RockColor;
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
@@ -89,6 +92,4 @@ internal static class TerrainGpuMeshAdapter
 
         return new TerrainGpuMeshData(output, ranges);
     }
-
-
 }

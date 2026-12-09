@@ -10,6 +10,7 @@ internal sealed class TerrainTileSnapshot
     private readonly TerrainWorldRegion[] _regions;
     private readonly int _regionCountX;
     private readonly float _widthMeters, _depthMeters;
+    private readonly TerrainVolumeClip? _clip;
 
     public int WidthSamples { get; }
     public int HeightSamples { get; }
@@ -26,7 +27,8 @@ internal sealed class TerrainTileSnapshot
         TerrainWorldRegion[] regions,
         int regionCountX,
         float widthMeters,
-        float depthMeters)
+        float depthMeters,
+        TerrainVolumeClip? clip)
     {
         WidthSamples = widthSamples;
         HeightSamples = heightSamples;
@@ -44,6 +46,7 @@ internal sealed class TerrainTileSnapshot
         _regionCountX = regionCountX;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
+        _clip = clip;
     }
 
     public float GetDensity(int x, int y, int z)
@@ -53,6 +56,8 @@ internal sealed class TerrainTileSnapshot
         if (y < 0)
             return 8f;
         if (y >= HeightSamples)
+            return -1f;
+        if (_clip is TerrainVolumeClip clip && !clip.Contains(x, z))
             return -1f;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
@@ -86,9 +91,14 @@ internal sealed class TerrainTileSnapshot
             return 0;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
-        return block?.Flags is not null
+        ushort flags = block?.Flags is not null
             ? block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)]
             : (ushort)0;
+
+        if (_clip is TerrainVolumeClip clip && clip.IsCapSample(x, z))
+            flags |= TerrainSurfaceFlags.SectionCap;
+
+        return flags;
     }
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)

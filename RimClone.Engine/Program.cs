@@ -1,3 +1,5 @@
+using System.Numerics;
+
 using Brutal.GlfwApi;
 using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
@@ -41,6 +43,7 @@ internal static class Program
 
             var terrainScene = new TerrainDemoScene();
             TerrainSurfacePacket[] initialTerrain = terrainScene.BuildInitial();
+            Task<TerrainSurfaceChangeSet> densityBuild = terrainScene.BuildDensityShowcaseAsync();
 
             using var renderer = new VulkanTerrainRenderer(window);
             foreach (TerrainSurfacePacket packet in initialTerrain)
@@ -64,8 +67,8 @@ internal static class Program
 
             int initialTriangles = initialTerrain.Sum(packet => packet.TriangleCount);
             Console.WriteLine(
-                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | terrain=0.20m | " +
-                $"tiles={initialTerrain.Length} triangles={initialTriangles}");
+                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | density=0.20m | " +
+                $"overviewTriangles={initialTriangles} | building 3D tunnel section");
 
             try
             {
@@ -75,6 +78,7 @@ internal static class Program
                     platformBackend,
                     guiBackend,
                     terrainScene,
+                    densityBuild,
                     settings,
                     supportedResolutions);
             }
@@ -97,6 +101,7 @@ internal static class Program
         GlfwBackend platformBackend,
         VulkanBackend guiBackend,
         TerrainDemoScene terrainScene,
+        Task<TerrainSurfaceChangeSet> densityBuild,
         EngineSettings settings,
         ScreenResolution[] supportedResolutions)
     {
@@ -104,12 +109,28 @@ internal static class Program
         var settingsPanel = new SettingsPanel();
 
         float rotation = settings.CameraRotation;
+        float pitch = settings.CameraPitch;
         float cameraDistance = settings.CameraDistance;
+        Vector3 cameraTarget = new(
+            settings.CameraTargetX,
+            settings.CameraTargetY,
+            settings.CameraTargetZ);
+
         bool autoRotate = settings.AutoRotate;
+        bool showDensityVolume = settings.ShowDensityVolume;
+        bool densityReady = false;
+        bool densityBuildHandled = false;
         bool settingsVisible = false;
+
         bool rightMouseDown = false;
+        bool middleMouseDown = false;
         bool cameraDragAllowed = false;
         bool hasCursorPosition = false;
+        bool shiftDown = false;
+        bool moveForward = false;
+        bool moveBackward = false;
+        bool moveLeft = false;
+        bool moveRight = false;
         double2 previousCursorPosition = default;
 
         bool carveRequested = false;
@@ -118,32 +139,91 @@ internal static class Program
 
         window.OnKey += (_, key, _, action, _) =>
         {
+            bool down = action != GlfwKeyAction.Release;
+
+            if (key == GlfwKey.LeftShift || key == GlfwKey.RightShift)
+                shiftDown = down;
+            else if (key == GlfwKey.W)
+                moveForward = down;
+            else if (key == GlfwKey.S)
+                moveBackward = down;
+            else if (key == GlfwKey.A)
+                moveLeft = down;
+            else if (key == GlfwKey.D)
+                moveRight = down;
+
             if (action != GlfwKeyAction.Press)
                 return;
 
             if (key == GlfwKey.Escape)
+            {
                 mainMenu.Toggle();
-            else if (key == GlfwKey.E && !mainMenu.IsOpen)
+                return;
+            }
+
+            if (key == GlfwKey.F1)
+            {
+                showDensityVolume = false;
+                cameraTarget = Vector3.Zero;
+                cameraDistance = 3600f;
+                return;
+            }
+
+            if (key == GlfwKey.F2)
+            {
+                showDensityVolume = true;
+                cameraTarget = new Vector3(0f, 22f, 0f);
+                cameraDistance = 240f;
+                return;
+            }
+
+            if (key == GlfwKey.E && !mainMenu.IsOpen && !settingsVisible)
                 carveRequested = true;
         };
 
         window.OnMouseButton += (_, button, action, _) =>
         {
-            if (button != GlfwMouseButton.Right)
+            if (button != GlfwMouseButton.Right && button != GlfwMouseButton.Middle)
                 return;
 
-            rightMouseDown = action == GlfwButtonAction.Press;
-            cameraDragAllowed =
-                rightMouseDown &&
-                !mainMenu.IsOpen &&
-                !ImGui.GetIO().WantCaptureMouse;
+            bool down = action == GlfwButtonAction.Press;
+            if (button == GlfwMouseButton.Right)
+                rightMouseDown = down;
+            else
+                middleMouseDown = down;
+
+            if (down)
+            {
+                cameraDragAllowed =
+                    !mainMenu.IsOpen &&
+                    !settingsVisible &&
+                    !ImGui.GetIO().WantCaptureMouse;
+            }
+            else if (!rightMouseDown && !middleMouseDown)
+            {
+                cameraDragAllowed = false;
+            }
+
             hasCursorPosition = false;
         };
 
         window.OnCursorPos += (_, position) =>
         {
-            if (rightMouseDown && cameraDragAllowed && hasCursorPosition)
-                rotation += (float)(position.X - previousCursorPosition.X) * 0.0125f;
+            if (cameraDragAllowed && hasCursorPosition)
+            {
+                double deltaX = position.X - previousCursorPosition.X;
+                double deltaY = position.Y - previousCursorPosition.Y;
+
+                if (middleMouseDown || (rightMouseDown && shiftDown))
+                {
+                    PanCamera(deltaX, deltaY);
+                }
+                else if (rightMouseDown)
+                {
+                    rotation += (float)deltaX * 0.008f;
+                    pitch = Math.Clamp(pitch + (float)deltaY * 0.006f, 0.35f, 1.48f);
+                }
+            }
 
             previousCursorPosition = position;
             hasCursorPosition = true;
@@ -151,8 +231,13 @@ internal static class Program
 
         window.OnScroll += (_, offset) =>
         {
-            if (!mainMenu.IsOpen && !ImGui.GetIO().WantCaptureMouse)
-                cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 150f, 500f, 9000f);
+            if (!mainMenu.IsOpen && !settingsVisible && !ImGui.GetIO().WantCaptureMouse)
+            {
+                cameraDistance = Math.Clamp(
+                    cameraDistance * MathF.Pow(0.88f, (float)offset.Y),
+                    18f,
+                    9000f);
+            }
         };
 
         double previousTime = Glfw.Time;
@@ -161,13 +246,34 @@ internal static class Program
         {
             Glfw.PollEvents();
 
+            if (!densityBuildHandled && densityBuild.IsCompleted)
+            {
+                densityBuildHandled = true;
+                try
+                {
+                    TerrainSurfaceChangeSet densityPackets = densityBuild.GetAwaiter().GetResult();
+                    foreach (TerrainSurfacePacket packet in densityPackets.Updated)
+                        renderer.UploadTerrainChunk(packet);
+
+                    densityReady = true;
+                    Console.WriteLine(
+                        $"3D density section ready: tiles={densityPackets.Updated.Length} " +
+                        $"triangles={densityPackets.Updated.Sum(packet => packet.TriangleCount)}");
+                }
+                catch (Exception error)
+                {
+                    showDensityVolume = false;
+                    Console.Error.WriteLine($"3D density section build failed: {error}");
+                }
+            }
+
             if (carveRequested || paintRequested)
             {
                 bool paint = paintRequested;
                 carveRequested = false;
                 paintRequested = false;
 
-                if (terrainBuild is null && !terrainScene.IsBuilding)
+                if (densityReady && terrainBuild is null && !terrainScene.IsBuilding)
                 {
                     terrainBuild = paint
                         ? terrainScene.PaintTestPatchAsync()
@@ -206,8 +312,30 @@ internal static class Program
             double deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
-            if (autoRotate && !mainMenu.IsOpen)
-                rotation += (float)deltaTime * 0.30f;
+            bool cameraBlocked = mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard;
+            if (!cameraBlocked)
+            {
+                float horizontal = (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
+                float vertical = (moveForward ? 1f : 0f) - (moveBackward ? 1f : 0f);
+
+                if (horizontal != 0f || vertical != 0f)
+                {
+                    Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
+                    Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
+                    Vector3 movement = right * horizontal + screenUp * vertical;
+                    movement = Vector3.Normalize(movement);
+
+                    float panSpeed = Math.Max(8f, cameraDistance * 0.8f);
+                    cameraTarget += movement * (panSpeed * (float)deltaTime);
+                }
+
+                if (autoRotate && !rightMouseDown && !middleMouseDown)
+                    rotation += (float)deltaTime * 0.10f;
+            }
+
+            cameraTarget.X = Math.Clamp(cameraTarget.X, -1152f, 1152f);
+            cameraTarget.Y = Math.Clamp(cameraTarget.Y, -50f, 100f);
+            cameraTarget.Z = Math.Clamp(cameraTarget.Z, -1152f, 1152f);
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
@@ -235,6 +363,7 @@ internal static class Program
                 settingsVisible = settingsPanel.Draw(
                     window.Size,
                     ref rotation,
+                    ref pitch,
                     ref cameraDistance,
                     ref autoRotate,
                     ref carveRequested,
@@ -248,11 +377,22 @@ internal static class Program
             }
 
             settings.CameraRotation = rotation;
+            settings.CameraPitch = pitch;
             settings.CameraDistance = cameraDistance;
+            settings.CameraTargetX = cameraTarget.X;
+            settings.CameraTargetY = cameraTarget.Y;
+            settings.CameraTargetZ = cameraTarget.Z;
             settings.AutoRotate = autoRotate;
+            settings.ShowDensityVolume = showDensityVolume;
 
             if (settings.ShowFps)
                 ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
+
+            ImGui.Text("F1 — карта высот    F2 — 3D-плотность    WASD — панорама"u8);
+            if (!densityReady)
+                ImGui.Text("Построение 3D-среза тоннелей..."u8);
+            else if (showDensityVolume)
+                ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}"u8);
 
             UiTheme.Pop();
             ImGui.Render();
@@ -260,14 +400,31 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
+            bool showOverview = !showDensityVolume || !densityReady;
             renderer.RenderFrame(
                 rotation,
+                pitch,
                 cameraDistance,
                 aspectRatio,
+                new float3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                showOverview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
                 ImGui.GetDrawData());
+        }
+
+        void PanCamera(double deltaX, double deltaY)
+        {
+            float viewportHeight = Math.Max(1, window.Size.Y);
+            float worldPerPixel = 2f * cameraDistance / (2.25f * viewportHeight);
+
+            Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
+            Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
+            float pitchFactor = Math.Max(0.35f, MathF.Sin(pitch));
+
+            cameraTarget -= right * ((float)deltaX * worldPerPixel);
+            cameraTarget += screenUp * ((float)deltaY * worldPerPixel / pitchFactor);
         }
     }
 }
