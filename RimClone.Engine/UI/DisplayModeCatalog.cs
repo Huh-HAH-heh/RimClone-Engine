@@ -71,7 +71,7 @@ internal static unsafe class DisplayModeCatalog
 
         ScreenResolution fallback = desktopResolution.IsValid
             ? desktopResolution
-            : supportedResolutions[^1];
+            : FindSafeFallback(supportedResolutions);
 
         settings.WindowWidth = fallback.Width;
         settings.WindowHeight = fallback.Height;
@@ -79,5 +79,31 @@ internal static unsafe class DisplayModeCatalog
         Console.WriteLine(
             $"Saved resolution {requested} is not supported by the primary monitor. " +
             $"Using {fallback} instead.");
+    }
+
+    private static ScreenResolution FindSafeFallback(ScreenResolution[] supportedResolutions)
+    {
+        var preferred = new ScreenResolution(1600, 900);
+        if (Array.IndexOf(supportedResolutions, preferred) >= 0)
+            return preferred;
+
+        int bestIndex = 0;
+        long bestDistance = long.MaxValue;
+
+        for (int i = 0; i < supportedResolutions.Length; i++)
+        {
+            ScreenResolution resolution = supportedResolutions[i];
+            long distance =
+                Math.Abs((long)resolution.Width - preferred.Width) +
+                Math.Abs((long)resolution.Height - preferred.Height);
+
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                bestIndex = i;
+            }
+        }
+
+        return supportedResolutions[bestIndex];
     }
 }

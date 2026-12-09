@@ -38,7 +38,8 @@ internal static class UiTheme
             throw new FileNotFoundException(
                 "A system TTF font with Cyrillic support was not found. Install Segoe UI, Tahoma or Arial.");
 
-        ImGui.GetIO().Fonts.AddFontFromFileTTF(fontPath, 17f);
+        ImGuiIOPtr io = ImGui.GetIO();
+        io.FontDefault = io.Fonts.AddFontFromFileTTF(fontPath, 17f);
         Console.WriteLine($"UI font loaded: {fontPath}");
     }
 
