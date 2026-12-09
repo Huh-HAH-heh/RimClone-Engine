@@ -76,6 +76,43 @@ internal sealed class TerrainWorldData
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ, blocks);
     }
 
+    /// <summary>
+    /// Imports one dense 16³ page. Empty channels keep using the procedural base
+    /// sampler (or zero flags). Arrays use X-fastest, then Y, then Z order.
+    /// </summary>
+    public TerrainSampleBounds LoadBlock(
+        int blockX,
+        int blockY,
+        int blockZ,
+        ReadOnlySpan<short> density,
+        ReadOnlySpan<ushort> materials,
+        ReadOnlySpan<ushort> flags)
+    {
+        int blocksX = (WidthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+        int blocksY = (HeightSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+        int blocksZ = (DepthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+
+        if ((uint)blockX >= (uint)blocksX ||
+            (uint)blockY >= (uint)blocksY ||
+            (uint)blockZ >= (uint)blocksZ)
+            throw new ArgumentOutOfRangeException(nameof(blockX));
+
+        TerrainStorageCoord coordinate = new(blockX, blockY, blockZ);
+        long revision = Interlocked.Increment(ref _version);
+        _blocks[coordinate] = TerrainStorageBlock.FromData(
+            density, materials, flags, revision);
+
+        int minX = blockX * TerrainGrid.StorageBlockSize;
+        int minY = blockY * TerrainGrid.StorageBlockSize;
+        int minZ = blockZ * TerrainGrid.StorageBlockSize;
+
+        return new TerrainSampleBounds(
+            minX, minY, minZ,
+            Math.Min(minX + TerrainGrid.StorageBlockSize - 1, WidthSamples - 1),
+            Math.Min(minY + TerrainGrid.StorageBlockSize - 1, HeightSamples - 1),
+            Math.Min(minZ + TerrainGrid.StorageBlockSize - 1, DepthSamples - 1));
+    }
+
     public TerrainSampleBounds CarveSphere(Vector3 centerMeters, float radiusMeters)
     {
         if (!float.IsFinite(radiusMeters) || radiusMeters <= 0f)

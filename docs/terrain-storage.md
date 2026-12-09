@@ -8,7 +8,7 @@ The terrain is a logical 3D sample matrix. World-space sample spacing is fixed a
 - **MaterialId** (ushort): material at a solid sample.
 - **Flags** (ushort): simulation/gameplay bits independent from the renderer.
 
-The matrix is not allocated as one world-sized array. It is addressed in **16 × 16 × 16 sample storage blocks** (3.2 m per side). A block is created only when an edit changes one of its samples. Its channels are dense contiguous arrays, allocated on first use. Unmodified channels continue to read from the base terrain sampler.
+The matrix is not allocated as one world-sized array. It is addressed in **16 × 16 × 16 sample storage blocks** (3.2 m per side). A block can be imported with `LoadBlock` or created on first edit. Its channels are dense contiguous arrays, allocated on first use. Unmodified channels continue to read from the base terrain sampler. Imported channels use X-fastest, then Y, then Z layout; an empty channel falls back to the base sampler (or zero flags).
 
 Storage pages use BRUTAL.Collections NativeList<T>. A page is immutable after publication. An edit clones only the affected page and replaces its reference in the world index. A worker snapshot retains references to the old pages until it has finished reading them; old native allocations are released when the page becomes unreachable.
 
@@ -37,7 +37,7 @@ The demo currently loads its four render tiles at startup. The explicit load/unl
 
 ## Current limitations
 
-- The base sampler is still the small procedural demo terrain. Importing the original world density data is a separate source implementation.
+- The base sampler is still the small procedural demo terrain. `LoadBlock` is the import boundary for real source data, but the original world file reader and conversion are not implemented yet.
 - World dimensions are finite and configured at construction; a future world loader will provide the actual dimensions and source data.
 - The tile load API is synchronous in this prototype. Large streaming batches need to go through a bounded worker queue.
 - Save/load, persistence of edited blocks, GPU memory budgets and frustum-driven residency are not implemented yet.

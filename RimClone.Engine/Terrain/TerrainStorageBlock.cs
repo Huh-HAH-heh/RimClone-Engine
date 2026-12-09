@@ -31,6 +31,27 @@ internal sealed class TerrainStorageBlock
         Flags?.Dispose();
     }
 
+
+    public static TerrainStorageBlock FromData(
+        ReadOnlySpan<short> density,
+        ReadOnlySpan<ushort> materials,
+        ReadOnlySpan<ushort> flags,
+        long revision)
+    {
+        if (!density.IsEmpty && density.Length != SampleCount)
+            throw new ArgumentException("Density block must contain exactly 16³ samples.", nameof(density));
+        if (!materials.IsEmpty && materials.Length != SampleCount)
+            throw new ArgumentException("Material block must contain exactly 16³ samples.", nameof(materials));
+        if (!flags.IsEmpty && flags.Length != SampleCount)
+            throw new ArgumentException("Flags block must contain exactly 16³ samples.", nameof(flags));
+
+        return new TerrainStorageBlock(
+            density.IsEmpty ? null : new NativeList<short>(density),
+            materials.IsEmpty ? null : new NativeList<ushort>(materials),
+            flags.IsEmpty ? null : new NativeList<ushort>(flags),
+            revision);
+    }
+
     public static int GetLocalIndex(int x, int y, int z) =>
         (x & (TerrainGrid.StorageBlockSize - 1)) +
         (y & (TerrainGrid.StorageBlockSize - 1)) * TerrainGrid.StorageBlockSize +
