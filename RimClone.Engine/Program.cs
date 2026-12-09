@@ -211,7 +211,7 @@ internal static class Program
                     break;
             }
 
-            if (settingsVisible && settingsPanel.Draw(
+            if (settingsVisible && !settingsPanel.Draw(
                     ref rotation,
                     ref cameraDistance,
                     ref autoRotate,

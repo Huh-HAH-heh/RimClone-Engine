@@ -24,16 +24,12 @@ internal sealed class MainMenuPanel
     {
         if (ImGui.BeginMainMenuBar())
         {
-            ImGui.Text("RIMCLONE"u8);
-            ImGui.SameLine();
-
             if (ImGui.Button("Menu"u8))
                 _toggleRequested = true;
 
             ImGui.EndMainMenuBar();
         }
 
-        bool openRequested = false;
         bool closeRequested = false;
 
         if (_toggleRequested)
@@ -43,23 +39,20 @@ internal sealed class MainMenuPanel
             if (_isOpen)
                 closeRequested = true;
             else
-                openRequested = true;
-        }
-
-        if (openRequested)
-        {
-            ImGui.OpenPopup("Main Menu"u8);
-            _isOpen = true;
+            {
+                ImGui.OpenPopup("Menu"u8);
+                _isOpen = true;
+            }
         }
 
         ImGui.SetNextWindowPos(
             new float2(viewportSize.X * 0.5f, viewportSize.Y * 0.5f),
             ImGuiCond.Appearing,
             new float2(0.5f, 0.5f));
-        ImGui.SetNextWindowSize(new float2(360.0f, 285.0f), ImGuiCond.Appearing);
+        ImGui.SetNextWindowSize(new float2(300.0f, 175.0f), ImGuiCond.Appearing);
 
         if (!ImGui.BeginPopupModal(
-                "Main Menu"u8,
+                "Menu"u8,
                 ref _isOpen,
                 ImGuiWindowFlags.NoResize |
                 ImGuiWindowFlags.NoMove |
@@ -80,22 +73,14 @@ internal sealed class MainMenuPanel
         }
         else
         {
-            ImGui.Text("RIMCLONE ENGINE"u8);
-            ImGui.Separator();
-            ImGui.Text("Paused"u8);
-            ImGui.Spacing();
-
-            if (ImGui.Button("Resume"u8, new float2(320.0f, 38.0f)))
+            if (ImGui.Button("Continue"u8))
                 action = MainMenuAction.Resume;
 
-            if (ImGui.Button("Settings"u8, new float2(320.0f, 38.0f)))
+            if (ImGui.Button("Settings"u8))
                 action = MainMenuAction.OpenSettings;
 
-            if (ImGui.Button("Exit"u8, new float2(320.0f, 38.0f)))
+            if (ImGui.Button("Exit"u8))
                 action = MainMenuAction.Exit;
-
-            ImGui.Spacing();
-            ImGui.Text("Press ESC to close this menu."u8);
         }
 
         if (action != MainMenuAction.None)

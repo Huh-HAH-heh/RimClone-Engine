@@ -14,17 +14,15 @@ internal sealed class SettingsPanel
         bool terrainBuilding,
         double framesPerSecond)
     {
+        bool visible = true;
+
         ImGui.SetNextWindowPos(new float2(16.0f, 48.0f), ImGuiCond.FirstUseEver);
-        ImGui.SetNextWindowSize(new float2(390.0f, 360.0f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(350.0f, 260.0f), ImGuiCond.FirstUseEver);
 
-        ImGui.Begin("RimClone Engine | Terrain"u8);
+        ImGui.Begin("Terrain"u8, ref visible, ImGuiWindowFlags.NoCollapse);
 
-        ImGui.Text("BRUTAL Framework / Vulkan 1.3"u8);
-        ImGui.Separator();
-
-        ImGui.Text("3D terrain viewport"u8);
-        ImGui.SliderFloat("Y rotation"u8, ref rotation, 0.0f, MathF.Tau);
-        ImGui.SliderFloat("Camera distance"u8, ref cameraDistance, 10.0f, 30.0f);
+        ImGui.SliderFloat("Rotation"u8, ref rotation, 0.0f, MathF.Tau);
+        ImGui.SliderFloat("Distance"u8, ref cameraDistance, 10.0f, 30.0f);
 
         if (ImGui.Button("Reset view"u8))
         {
@@ -34,42 +32,28 @@ internal sealed class SettingsPanel
 
         ImGui.SameLine();
 
-        if (autoRotate)
-        {
-            if (ImGui.Button("Pause rotation"u8))
-                autoRotate = false;
-        }
-        else
-        {
-            if (ImGui.Button("Auto rotation"u8))
-                autoRotate = true;
-        }
+        if (ImGui.Button(autoRotate ? "Stop rotation"u8 : "Auto rotation"u8))
+            autoRotate = !autoRotate;
 
         ImGui.Separator();
-        ImGui.Text("Authoritative source: 0.20 m isotropic"u8);
-        ImGui.Text("Surface Nets | 32 x 32 x 32 render tiles"u8);
-        ImGui.Text("Sparse 16 x 16 x 16 edit bricks"u8);
 
         if (terrainBuilding)
-            ImGui.Text("Rebuilding changed terrain tiles..."u8);
+            ImGui.Text("Building..."u8);
         else
         {
-            if (ImGui.Button("Carve test sphere"u8))
+            if (ImGui.Button("Carve"u8))
                 carveRequested = true;
-            if (ImGui.Button("Paint ore patch"u8))
+
+            ImGui.SameLine();
+
+            if (ImGui.Button("Paint"u8))
                 paintRequested = true;
         }
 
         ImGui.Separator();
-        ImGui.Text($"FPS: {framesPerSecond:0.0}");
-        ImGui.Text("RMB + drag: rotate terrain"u8);
-        ImGui.Text("Mouse wheel: zoom"u8);
-        ImGui.Text("E: carve terrain"u8);
-        ImGui.Text("Menu button / ESC: open main menu"u8);
-
-        bool closeRequested = ImGui.Button("Close panel"u8);
+        ImGui.Text($"FPS: {framesPerSecond:0}");
 
         ImGui.End();
-        return closeRequested;
+        return visible;
     }
 }
