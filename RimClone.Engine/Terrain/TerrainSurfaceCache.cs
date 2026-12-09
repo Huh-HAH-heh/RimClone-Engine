@@ -1,15 +1,13 @@
 namespace RimClone.Engine.Terrain;
 
-/// <summary>
-/// CPU surface cache. A tile stays valid until its source dependency bounds
-/// change. Dirty rebuilds capture one immutable source revision and mesh only
-/// intersecting tiles; camera movement never enters this path.
-/// </summary>
 internal sealed class TerrainSurfaceCache
 {
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _packets = new();
+    private readonly HashSet<TerrainChunkCoord> _loadedTiles = new();
 
-    public TerrainSurfacePacket[] BuildInitial(TerrainSourceSnapshot source)
+    public int LoadedTileCount => _loadedTiles.Count;
+
+    public TerrainSurfacePacket[] BuildInitial(TerrainWorldData source)
     {
         if (source.WidthCells % TerrainGrid.RenderTileCells != 0 ||
             source.HeightCells % TerrainGrid.RenderTileCells != 0 ||
@@ -17,30 +15,72 @@ internal sealed class TerrainSurfaceCache
             throw new InvalidOperationException("Demo field dimensions must align to 32-cell render tiles.");
 
         _packets.Clear();
+        _loadedTiles.Clear();
+
+        int tileCount =
+            (source.WidthCells / TerrainGrid.RenderTileCells) *
+            (source.HeightCells / TerrainGrid.RenderTileCells) *
+            (source.DepthCells / TerrainGrid.RenderTileCells);
+        var coordinates = new TerrainChunkCoord[tileCount];
+        int index = 0;
 
         for (int z = 0; z < source.DepthCells; z += TerrainGrid.RenderTileCells)
         for (int y = 0; y < source.HeightCells; y += TerrainGrid.RenderTileCells)
         for (int x = 0; x < source.WidthCells; x += TerrainGrid.RenderTileCells)
-        {
-            TerrainChunkCoord coordinate = new(
+            coordinates[index++] = new TerrainChunkCoord(
                 x / TerrainGrid.RenderTileCells,
                 y / TerrainGrid.RenderTileCells,
                 z / TerrainGrid.RenderTileCells);
 
-            TerrainSurfacePacket? packet = TerrainChunkMesher.Build(source, coordinate);
-            if (packet is not null)
-                _packets.Add(coordinate, packet);
-        }
-
+        LoadTiles(source, coordinates);
         return _packets.Values.ToArray();
     }
 
-    public async Task<TerrainSurfaceChangeSet> RebuildDirtyAsync(
-        TerrainSourceSnapshot source,
+    public TerrainSurfaceChangeSet LoadTiles(
+        TerrainWorldData source,
+        ReadOnlySpan<TerrainChunkCoord> coordinates)
+    {
+        var updated = new List<TerrainSurfacePacket>(coordinates.Length);
+
+        foreach (TerrainChunkCoord coordinate in coordinates)
+        {
+            if (!_loadedTiles.Add(coordinate))
+                continue;
+
+            TerrainTileSnapshot snapshot = source.CaptureTile(coordinate);
+            TerrainSurfacePacket? packet = TerrainChunkMesher.Build(snapshot, coordinate);
+            if (packet is null)
+                continue;
+
+            _packets[coordinate] = packet;
+            updated.Add(packet);
+        }
+
+        return new TerrainSurfaceChangeSet(updated.ToArray(), []);
+    }
+
+    public TerrainChunkCoord[] UnloadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates)
+    {
+        var removed = new List<TerrainChunkCoord>(coordinates.Length);
+
+        foreach (TerrainChunkCoord coordinate in coordinates)
+        {
+            if (!_loadedTiles.Remove(coordinate))
+                continue;
+
+            _packets.Remove(coordinate);
+            removed.Add(coordinate);
+        }
+
+        return removed.ToArray();
+    }
+
+    public async Task<TerrainSurfaceBuildResult> BuildDirtyAsync(
+        TerrainWorldData source,
         TerrainSampleBounds dirtyBounds)
     {
-        if (dirtyBounds.IsEmpty)
-            return TerrainSurfaceChangeSet.Empty;
+        if (dirtyBounds.IsEmpty || _loadedTiles.Count == 0)
+            return TerrainSurfaceBuildResult.Empty;
 
         TerrainSampleBounds expanded = dirtyBounds.Expand(TerrainGrid.MesherHalo);
         int maxChunkX = (source.WidthCells - 1) / TerrainGrid.RenderTileCells;
@@ -54,30 +94,48 @@ internal sealed class TerrainSurfaceCache
         int maxY = Math.Clamp(Math.Max(0, expanded.MaxY) / TerrainGrid.RenderTileCells, 0, maxChunkY);
         int maxZ = Math.Clamp(Math.Max(0, expanded.MaxZ) / TerrainGrid.RenderTileCells, 0, maxChunkZ);
 
-        List<TerrainChunkCoord> coordinates = new(
-            (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1));
-
+        var coordinates = new List<TerrainChunkCoord>();
         for (int z = minZ; z <= maxZ; z++)
         for (int y = minY; y <= maxY; y++)
         for (int x = minX; x <= maxX; x++)
-            coordinates.Add(new TerrainChunkCoord(x, y, z));
-
-        Task<TerrainSurfacePacket?>[] jobs = new Task<TerrainSurfacePacket?>[coordinates.Count];
-        for (int i = 0; i < jobs.Length; i++)
         {
-            TerrainChunkCoord coordinate = coordinates[i];
-            jobs[i] = Task.Run(() => TerrainChunkMesher.Build(source, coordinate));
+            TerrainChunkCoord coordinate = new(x, y, z);
+            if (_loadedTiles.Contains(coordinate))
+                coordinates.Add(coordinate);
         }
 
-        TerrainSurfacePacket?[] rebuilt = await Task.WhenAll(jobs).ConfigureAwait(false);
-        List<TerrainSurfacePacket> updated = new(rebuilt.Length);
-        List<TerrainChunkCoord> removed = new();
+        if (coordinates.Count == 0)
+            return TerrainSurfaceBuildResult.Empty;
 
-        for (int i = 0; i < rebuilt.Length; i++)
+        var snapshots = new TerrainTileSnapshot[coordinates.Count];
+        var jobs = new Task<TerrainSurfacePacket?>[coordinates.Count];
+
+        for (int i = 0; i < coordinates.Count; i++)
+            snapshots[i] = source.CaptureTile(coordinates[i]);
+
+        for (int i = 0; i < jobs.Length; i++)
         {
+            TerrainTileSnapshot snapshot = snapshots[i];
             TerrainChunkCoord coordinate = coordinates[i];
-            TerrainSurfacePacket? next = rebuilt[i];
+            jobs[i] = Task.Run(() => TerrainChunkMesher.Build(snapshot, coordinate));
+        }
 
+        TerrainSurfacePacket?[] packets = await Task.WhenAll(jobs).ConfigureAwait(false);
+        return new TerrainSurfaceBuildResult(coordinates.ToArray(), packets);
+    }
+
+    public TerrainSurfaceChangeSet Commit(TerrainSurfaceBuildResult result)
+    {
+        var updated = new List<TerrainSurfacePacket>(result.Packets.Length);
+        var removed = new List<TerrainChunkCoord>();
+
+        for (int i = 0; i < result.Packets.Length; i++)
+        {
+            TerrainChunkCoord coordinate = result.Coordinates[i];
+            if (!_loadedTiles.Contains(coordinate))
+                continue;
+
+            TerrainSurfacePacket? next = result.Packets[i];
             if (next is null)
             {
                 if (_packets.Remove(coordinate))

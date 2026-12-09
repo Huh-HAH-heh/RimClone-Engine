@@ -96,7 +96,7 @@ internal static class Program
 
         bool carveRequested = false;
         bool paintRequested = false;
-        Task<TerrainSurfaceChangeSet>? terrainBuild = null;
+        Task<TerrainSurfaceBuildResult>? terrainBuild = null;
 
         window.OnKey += (_, key, _, action, _) =>
         {
@@ -161,7 +161,8 @@ internal static class Program
             {
                 try
                 {
-                    TerrainSurfaceChangeSet changes = terrainBuild.GetAwaiter().GetResult();
+                    TerrainSurfaceBuildResult buildResult = terrainBuild.GetAwaiter().GetResult();
+                    TerrainSurfaceChangeSet changes = terrainScene.Commit(buildResult);
 
                     foreach (TerrainChunkCoord coordinate in changes.Removed)
                         renderer.RemoveTerrainChunk(coordinate);

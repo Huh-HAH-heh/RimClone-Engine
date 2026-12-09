@@ -17,7 +17,7 @@ internal static class TerrainChunkMesher
     private const int CellPlane = CellSide * CellSide;
 
     public static TerrainSurfacePacket? Build(
-        TerrainSourceSnapshot source,
+        TerrainTileSnapshot source,
         TerrainChunkCoord chunk)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -129,13 +129,13 @@ internal static class TerrainChunkMesher
             if ((a > 0f) == (b > 0f))
                 continue;
 
+            ushort material = MaterialAtEdge(x, y, z, 0, a > 0f, out ushort flags);
             AddOwnedQuad(
                 CellVertex(x, y - 1, z - 1),
                 CellVertex(x, y, z - 1),
                 CellVertex(x, y, z),
                 CellVertex(x, y - 1, z),
-                MaterialAtEdge(x, y, z, 0, a > 0f),
-                a > 0f);
+                material, flags, a > 0f);
         }
 
         // Y edges.
@@ -148,13 +148,13 @@ internal static class TerrainChunkMesher
             if ((a > 0f) == (b > 0f))
                 continue;
 
+            ushort material = MaterialAtEdge(x, y, z, 1, a > 0f, out ushort flags);
             AddOwnedQuad(
                 CellVertex(x - 1, y, z - 1),
                 CellVertex(x - 1, y, z),
                 CellVertex(x, y, z),
                 CellVertex(x, y, z - 1),
-                MaterialAtEdge(x, y, z, 1, a > 0f),
-                a > 0f);
+                material, flags, a > 0f);
         }
 
         // Z edges.
@@ -167,13 +167,13 @@ internal static class TerrainChunkMesher
             if ((a > 0f) == (b > 0f))
                 continue;
 
+            ushort material = MaterialAtEdge(x, y, z, 2, a > 0f, out ushort flags);
             AddOwnedQuad(
                 CellVertex(x - 1, y - 1, z),
                 CellVertex(x, y - 1, z),
                 CellVertex(x, y, z),
                 CellVertex(x - 1, y, z),
-                MaterialAtEdge(x, y, z, 2, a > 0f),
-                a > 0f);
+                material, flags, a > 0f);
         }
 
         if (indices.Count == 0)
@@ -208,7 +208,7 @@ internal static class TerrainChunkMesher
                 originY + y,
                 originZ + z) * spacing;
 
-        ushort MaterialAtEdge(int x, int y, int z, int axis, bool startSolid)
+        ushort MaterialAtEdge(int x, int y, int z, int axis, bool startSolid, out ushort flags)
         {
             int sampleX = originX + x;
             int sampleY = originY + y;
@@ -221,6 +221,7 @@ internal static class TerrainChunkMesher
                 else sampleZ++;
             }
 
+            flags = source.GetFlags(sampleX, sampleY, sampleZ);
             ushort material = source.GetMaterialId(sampleX, sampleY, sampleZ);
             return material == 0 ? (ushort)1 : material;
         }
@@ -231,6 +232,7 @@ internal static class TerrainChunkMesher
             int i2,
             int i3,
             ushort material,
+            ushort flags,
             bool startSolid)
         {
             if (i0 < 0 || i1 < 0 || i2 < 0 || i3 < 0)
@@ -238,23 +240,23 @@ internal static class TerrainChunkMesher
 
             if (startSolid)
             {
-                AddTriangle(i0, i1, i2, material);
-                AddTriangle(i0, i2, i3, material);
+                AddTriangle(i0, i1, i2, material, flags);
+                AddTriangle(i0, i2, i3, material, flags);
             }
             else
             {
-                AddTriangle(i0, i3, i2, material);
-                AddTriangle(i0, i2, i1, material);
+                AddTriangle(i0, i3, i2, material, flags);
+                AddTriangle(i0, i2, i1, material, flags);
             }
         }
 
-        void AddTriangle(int a, int b, int c, ushort material)
+        void AddTriangle(int a, int b, int c, ushort material, ushort flags)
         {
             indices.Add((uint)a);
             indices.Add((uint)b);
             indices.Add((uint)c);
             triangleMaterials.Add(material);
-            triangleFlags.Add(0);
+            triangleFlags.Add(flags);
         }
     }
 

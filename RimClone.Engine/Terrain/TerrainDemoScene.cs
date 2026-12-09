@@ -3,14 +3,9 @@ using System.Threading;
 
 namespace RimClone.Engine.Terrain;
 
-/// <summary>
-/// First integration scene: procedural hills, a horizontal tunnel and a
-/// three-dimensional rock bridge. The source and tile contracts are independent
-/// from these small demonstration dimensions.
-/// </summary>
 internal sealed class TerrainDemoScene
 {
-    private readonly TerrainSourceField _source = new(
+    private readonly TerrainWorldData _source = new(
         widthSamples: 65,
         heightSamples: 33,
         depthSamples: 65,
@@ -22,24 +17,32 @@ internal sealed class TerrainDemoScene
     public bool IsBuilding => Volatile.Read(ref _buildInProgress) != 0;
 
     public TerrainSurfacePacket[] BuildInitial() =>
-        _surfaceCache.BuildInitial(_source.CaptureSnapshot());
+        _surfaceCache.BuildInitial(_source);
 
-    public Task<TerrainSurfaceChangeSet> CarveTestSphereAsync() =>
+    public TerrainSurfaceChangeSet LoadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates) =>
+        _surfaceCache.LoadTiles(_source, coordinates);
+
+    public TerrainChunkCoord[] UnloadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates) =>
+        _surfaceCache.UnloadTiles(coordinates);
+
+    public TerrainSurfaceChangeSet Commit(TerrainSurfaceBuildResult result) =>
+        _surfaceCache.Commit(result);
+
+    public Task<TerrainSurfaceBuildResult> CarveTestSphereAsync() =>
         RebuildAfterEditAsync(() => _source.CarveSphere(
             centerMeters: new Vector3(0f, 0.20f, -1.15f),
             radiusMeters: 0.90f));
 
-    public Task<TerrainSurfaceChangeSet> PaintTestPatchAsync() =>
+    public Task<TerrainSurfaceBuildResult> PaintTestPatchAsync() =>
         RebuildAfterEditAsync(() => _source.PaintSphere(
             centerMeters: new Vector3(-2.6f, 0.20f, 0.5f),
             radiusMeters: 0.75f,
             materialId: 3));
 
-    private Task<TerrainSurfaceChangeSet> RebuildAfterEditAsync(
-        Func<TerrainSampleBounds> edit)
+    private Task<TerrainSurfaceBuildResult> RebuildAfterEditAsync(Func<TerrainSampleBounds> edit)
     {
         if (Interlocked.CompareExchange(ref _buildInProgress, 1, 0) != 0)
-            return Task.FromResult(TerrainSurfaceChangeSet.Empty);
+            return Task.FromResult(TerrainSurfaceBuildResult.Empty);
 
         TerrainSampleBounds dirty;
         try
@@ -55,19 +58,17 @@ internal sealed class TerrainDemoScene
         if (dirty.IsEmpty)
         {
             Volatile.Write(ref _buildInProgress, 0);
-            return Task.FromResult(TerrainSurfaceChangeSet.Empty);
+            return Task.FromResult(TerrainSurfaceBuildResult.Empty);
         }
 
-        return FinishRebuildAsync(_source.CaptureSnapshot(), dirty);
+        return FinishRebuildAsync(dirty);
     }
 
-    private async Task<TerrainSurfaceChangeSet> FinishRebuildAsync(
-        TerrainSourceSnapshot snapshot,
-        TerrainSampleBounds dirty)
+    private async Task<TerrainSurfaceBuildResult> FinishRebuildAsync(TerrainSampleBounds dirty)
     {
         try
         {
-            return await _surfaceCache.RebuildDirtyAsync(snapshot, dirty).ConfigureAwait(false);
+            return await _surfaceCache.BuildDirtyAsync(_source, dirty).ConfigureAwait(false);
         }
         finally
         {
