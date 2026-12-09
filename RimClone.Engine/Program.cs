@@ -120,6 +120,7 @@ internal static class Program
         bool showDensityVolume = settings.ShowDensityVolume;
         bool densityReady = false;
         bool densityBuildHandled = false;
+        bool densityBuildFailed = false;
         bool settingsVisible = false;
 
         bool rightMouseDown = false;
@@ -161,6 +162,9 @@ internal static class Program
                 return;
             }
 
+            if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
+                return;
+
             if (key == GlfwKey.F1)
             {
                 showDensityVolume = false;
@@ -173,11 +177,11 @@ internal static class Program
             {
                 showDensityVolume = true;
                 cameraTarget = new Vector3(0f, 22f, 0f);
-                cameraDistance = 240f;
+                cameraDistance = 280f;
                 return;
             }
 
-            if (key == GlfwKey.E && !mainMenu.IsOpen && !settingsVisible)
+            if (key == GlfwKey.E)
                 carveRequested = true;
         };
 
@@ -209,7 +213,11 @@ internal static class Program
 
         window.OnCursorPos += (_, position) =>
         {
-            if (cameraDragAllowed && hasCursorPosition)
+            if (cameraDragAllowed &&
+                hasCursorPosition &&
+                !mainMenu.IsOpen &&
+                !settingsVisible &&
+                !ImGui.GetIO().WantCaptureMouse)
             {
                 double deltaX = position.X - previousCursorPosition.X;
                 double deltaY = position.Y - previousCursorPosition.Y;
@@ -263,6 +271,7 @@ internal static class Program
                 catch (Exception error)
                 {
                     showDensityVolume = false;
+                    densityBuildFailed = true;
                     Console.Error.WriteLine($"3D density section build failed: {error}");
                 }
             }
@@ -389,7 +398,9 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Text("F1 — карта высот    F2 — 3D-плотность    WASD — панорама"u8);
-            if (!densityReady)
+            if (densityBuildFailed)
+                ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
+            else if (!densityReady)
                 ImGui.Text("Построение 3D-среза тоннелей..."u8);
             else if (showDensityVolume)
                 ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}"u8);

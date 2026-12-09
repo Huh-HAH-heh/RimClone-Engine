@@ -24,7 +24,7 @@ The central lower and upper tunnel systems, chambers and connecting gallery are 
 
 A fully enclosed tunnel cannot be seen from an exterior camera without opening the terrain. The active **F2 density showcase** therefore builds a true section of the source field:
 
-- section dimensions: 128 × 50 × 12.8 m;
+- section dimensions: 128 × 50 × 25.6 m;
 - centre: world origin;
 - source pitch: 0.20 m;
 - render tile: 32³ cells (6.4 m);

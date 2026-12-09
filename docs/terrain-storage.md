@@ -20,7 +20,7 @@ Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples ov
 
 The old canyon, mesa, basin, strata and tunnel layout is reconstructed in the new signed density field. Lower and upper tunnel passages, chambers and their connector are negative-density air volumes inside positive-density rock.
 
-The F2 showcase meshes a 128 × 50 × 12.8 m slice around the central tunnel system at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
+The F2 showcase meshes a 128 × 50 × 25.6 m slice around the central tunnel system at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
 
 ## Render path
 

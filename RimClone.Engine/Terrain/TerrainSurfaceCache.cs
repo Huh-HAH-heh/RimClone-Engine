@@ -7,8 +7,9 @@ internal sealed class TerrainSurfaceCache
     private readonly Dictionary<TerrainChunkCoord, long> _tileGenerations = new();
     private readonly Dictionary<TerrainChunkCoord, TerrainVolumeClip?> _tileClips = new();
     private long _nextTileGeneration;
+    private int _loadedTileCount;
 
-    public int LoadedTileCount => _loadedTiles.Count;
+    public int LoadedTileCount => Volatile.Read(ref _loadedTileCount);
 
     public TerrainSurfacePacket[] GetLoadedPackets() => _packets.Values.ToArray();
 
@@ -20,6 +21,7 @@ internal sealed class TerrainSurfaceCache
         _loadedTiles.Clear();
         _tileGenerations.Clear();
         _tileClips.Clear();
+        Volatile.Write(ref _loadedTileCount, 0);
 
         LoadTiles(source, initialTiles);
         return _packets.Values.ToArray();
@@ -36,6 +38,7 @@ internal sealed class TerrainSurfaceCache
             if (!_loadedTiles.Add(coordinate))
                 continue;
 
+            Interlocked.Increment(ref _loadedTileCount);
             _tileGenerations[coordinate] = ++_nextTileGeneration;
             _tileClips[coordinate] = null;
 
@@ -104,7 +107,8 @@ internal sealed class TerrainSurfaceCache
             TerrainChunkCoord coordinate = pending[i];
             TerrainSurfacePacket? packet = packets[i];
 
-            _loadedTiles.Add(coordinate);
+            if (_loadedTiles.Add(coordinate))
+                Interlocked.Increment(ref _loadedTileCount);
             _tileGenerations[coordinate] = ++_nextTileGeneration;
             _tileClips[coordinate] = clip;
 
@@ -127,6 +131,7 @@ internal sealed class TerrainSurfaceCache
             if (!_loadedTiles.Remove(coordinate))
                 continue;
 
+            Interlocked.Decrement(ref _loadedTileCount);
             _packets.Remove(coordinate);
             _tileGenerations.Remove(coordinate);
             _tileClips.Remove(coordinate);

@@ -17,7 +17,7 @@ The 20 cm density sampler builds the actual solid/air volume, including the cent
 ## Views
 
 - **F1 — map overview:** coarse 8 m full-world surface for strategic context.
-- **F2 — 3D density:** a 128 × 50 × 12.8 m section through the real source density around the central tunnel system. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
+- **F2 — 3D density:** a 128 × 50 × 25.6 m section through the real source density around the central tunnel system. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
 
 The F2 section is a focused volume inspection, not yet full-world 20 cm camera streaming. Camera-driven residency across the entire 2304 × 2304 m world remains future work.
 

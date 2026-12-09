@@ -6,7 +6,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainDemoScene
 {
     private const float ShowcaseHalfLengthMeters = 64f;
-    private const float ShowcaseHalfDepthMeters = 6.4f;
+    private const float ShowcaseHalfDepthMeters = 12.8f;
 
     private readonly TerrainWorldData _source = TerrainWorldData.CreateRimClone();
     private readonly TerrainSurfaceCache _surfaceCache = new();
