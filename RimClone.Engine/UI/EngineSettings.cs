@@ -88,8 +88,8 @@ internal sealed class EngineSettings
 
     public void Normalize()
     {
-        WindowWidth = Math.Clamp(WindowWidth, 960, 7680);
-        WindowHeight = Math.Clamp(WindowHeight, 540, 4320);
+        WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
+        WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
 
         if (!float.IsFinite(CameraRotation))
             CameraRotation = 0.45f;

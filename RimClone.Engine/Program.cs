@@ -19,7 +19,12 @@ internal static class Program
             throw new InvalidOperationException($"GLFW initialization failed: {errorCode}, {errorMessage}");
         }
 
+        ScreenResolution[] supportedResolutions =
+            DisplayModeCatalog.GetPrimaryMonitorModes(out ScreenResolution desktopResolution);
+
         EngineSettings settings = EngineSettings.Load();
+        DisplayModeCatalog.ValidateSettings(settings, supportedResolutions, desktopResolution);
+
         var imguiContext = ImGui.CreateContext();
 
         try
@@ -55,6 +60,8 @@ internal static class Program
                     DescriptorPoolSize = 64
                 });
 
+            UiTheme.Initialize();
+
             int initialTriangles = initialTerrain.Sum(packet => packet.TriangleCount);
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | terrain=0.20m | " +
@@ -62,7 +69,14 @@ internal static class Program
 
             try
             {
-                Run(window, renderer, platformBackend, guiBackend, terrainScene, settings);
+                Run(
+                    window,
+                    renderer,
+                    platformBackend,
+                    guiBackend,
+                    terrainScene,
+                    settings,
+                    supportedResolutions);
             }
             finally
             {
@@ -83,7 +97,8 @@ internal static class Program
         GlfwBackend platformBackend,
         VulkanBackend guiBackend,
         TerrainDemoScene terrainScene,
-        EngineSettings settings)
+        EngineSettings settings,
+        ScreenResolution[] supportedResolutions)
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
@@ -199,6 +214,8 @@ internal static class Program
             ImGui.NewFrame();
             ImString.SharedStorage.Reset();
 
+            UiTheme.Push();
+
             MainMenuAction menuAction = mainMenu.Draw(window.Size);
             switch (menuAction)
             {
@@ -226,6 +243,7 @@ internal static class Program
                     deltaTime > 0.0 ? 1.0 / deltaTime : 0.0,
                     terrainScene.LoadedTileCount,
                     terrainScene.StoredBlockCount,
+                    supportedResolutions,
                     settings);
             }
 
@@ -236,6 +254,7 @@ internal static class Program
             if (settings.ShowFps)
                 ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
 
+            UiTheme.Pop();
             ImGui.Render();
 
             float aspectRatio =

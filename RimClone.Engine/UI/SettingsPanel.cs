@@ -16,24 +16,6 @@ internal sealed class SettingsPanel
         Performance
     }
 
-    private readonly record struct Resolution(int Width, int Height)
-    {
-        public override string ToString() => $"{Width} × {Height}";
-    }
-
-    private static readonly Resolution[] Resolutions =
-    [
-        new(1024, 768),
-        new(1280, 720),
-        new(1280, 800),
-        new(1366, 768),
-        new(1440, 900),
-        new(1600, 900),
-        new(1680, 1050),
-        new(1920, 1080),
-        new(2560, 1440)
-    ];
-
     private Section _section;
 
     public bool Draw(
@@ -47,11 +29,10 @@ internal sealed class SettingsPanel
         double framesPerSecond,
         int loadedTiles,
         int storedBlocks,
+        ScreenResolution[] supportedResolutions,
         EngineSettings settings)
     {
         bool visible = true;
-
-        PushStyle();
 
         float windowWidth = Math.Min(1060f, viewportSize.X - 32f);
         float windowHeight = Math.Min(690f, viewportSize.Y - 48f);
@@ -84,7 +65,7 @@ internal sealed class SettingsPanel
                 switch (_section)
                 {
                     case Section.Display:
-                        DrawDisplay(settings);
+                        DrawDisplay(settings, supportedResolutions);
                         break;
                     case Section.Camera:
                         DrawCamera(ref rotation, ref cameraDistance, ref autoRotate);
@@ -107,7 +88,6 @@ internal sealed class SettingsPanel
         }
 
         ImGui.End();
-        PopStyle();
         return visible;
     }
 
@@ -117,30 +97,49 @@ internal sealed class SettingsPanel
             _section = section;
     }
 
-    private static void DrawDisplay(EngineSettings settings)
+    private static void DrawDisplay(
+        EngineSettings settings,
+        ScreenResolution[] supportedResolutions)
     {
         ImGui.Text("Разрешение окна"u8);
 
-        string current = $"{settings.WindowWidth} × {settings.WindowHeight}";
-        if (ImGui.BeginCombo("Разрешение"u8, current))
+        if (supportedResolutions.Length == 0)
         {
-            foreach (Resolution resolution in Resolutions)
-            {
-                bool selected =
-                    settings.WindowWidth == resolution.Width &&
-                    settings.WindowHeight == resolution.Height;
+            ImGui.Text("Не удалось получить режимы основного монитора."u8);
+        }
+        else
+        {
+            string current = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "{0} × {1}",
+                settings.WindowWidth,
+                settings.WindowHeight);
 
-                if (ImGui.Selectable(resolution.ToString(), selected))
+            if (ImGui.BeginCombo("Разрешение"u8, current))
+            {
+                foreach (ScreenResolution resolution in supportedResolutions)
                 {
-                    settings.WindowWidth = resolution.Width;
-                    settings.WindowHeight = resolution.Height;
+                    bool selected =
+                        settings.WindowWidth == resolution.Width &&
+                        settings.WindowHeight == resolution.Height;
+
+                    if (ImGui.Selectable(resolution.ToString(), selected))
+                    {
+                        settings.WindowWidth = resolution.Width;
+                        settings.WindowHeight = resolution.Height;
+                    }
                 }
+
+                ImGui.EndCombo();
             }
 
-            ImGui.EndCombo();
+            ImGui.Text(string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "Найдено режимов монитора: {0}",
+                supportedResolutions.Length));
         }
 
-        ImGui.Text("Применится после перезапуска."u8);
+        ImGui.Text("Изменения применяются после перезапуска."u8);
         ImGui.Separator();
         ImGui.Text("Режим окна: оконный"u8);
         ImGui.Text("VSync: FIFO"u8);
@@ -187,7 +186,7 @@ internal sealed class SettingsPanel
         ImGui.Text("Surface Nets: 32³ ячеек"u8);
     }
 
-    private void DrawColors(EngineSettings settings)
+    private static void DrawColors(EngineSettings settings)
     {
         float3 rock = settings.BaseRockColor;
         if (ImGui.ColorEdit3("Основной грунт"u8, ref rock))
@@ -220,7 +219,6 @@ internal sealed class SettingsPanel
             settings.BackgroundG = ToByte(background.Y);
             settings.BackgroundB = ToByte(background.Z);
         }
-
     }
 
     private static void DrawInterface(EngineSettings settings)
@@ -239,19 +237,4 @@ internal sealed class SettingsPanel
 
     private static int ToByte(float value) =>
         Math.Clamp((int)MathF.Round(value * 255f), 0, 255);
-
-    private static void PushStyle()
-    {
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new float4(16f / 255f, 21f / 255f, 29f / 255f, 0.99f));
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new float4(16f / 255f, 21f / 255f, 29f / 255f, 0.35f));
-        ImGui.PushStyleColor(ImGuiCol.Border, new float4(83f / 255f, 96f / 255f, 113f / 255f, 0.75f));
-        ImGui.PushStyleColor(ImGuiCol.Button, new float4(28f / 255f, 36f / 255f, 47f / 255f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new float4(48f / 255f, 60f / 255f, 76f / 255f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new float4(57f / 255f, 70f / 255f, 87f / 255f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.Header, new float4(28f / 255f, 36f / 255f, 47f / 255f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new float4(48f / 255f, 60f / 255f, 76f / 255f, 1f));
-        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new float4(57f / 255f, 70f / 255f, 87f / 255f, 1f));
-    }
-
-    private static void PopStyle() => ImGui.PopStyleColor(9);
 }

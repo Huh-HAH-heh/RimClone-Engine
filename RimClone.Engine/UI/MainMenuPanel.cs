@@ -24,7 +24,7 @@ internal sealed class MainMenuPanel
     {
         if (ImGui.BeginMainMenuBar())
         {
-            if (ImGui.Button("Menu"u8))
+            if (ImGui.Button("Меню"u8))
                 _toggleRequested = true;
 
             ImGui.EndMainMenuBar();
@@ -40,7 +40,7 @@ internal sealed class MainMenuPanel
                 closeRequested = true;
             else
             {
-                ImGui.OpenPopup("Menu"u8);
+                ImGui.OpenPopup("Меню"u8);
                 _isOpen = true;
             }
         }
@@ -52,7 +52,7 @@ internal sealed class MainMenuPanel
         ImGui.SetNextWindowSize(new float2(300.0f, 175.0f), ImGuiCond.Appearing);
 
         if (!ImGui.BeginPopupModal(
-                "Menu"u8,
+                "Меню"u8,
                 ref _isOpen,
                 ImGuiWindowFlags.NoResize |
                 ImGuiWindowFlags.NoMove |
@@ -73,13 +73,13 @@ internal sealed class MainMenuPanel
         }
         else
         {
-            if (ImGui.Button("Continue"u8))
+            if (ImGui.Button("Продолжить"u8))
                 action = MainMenuAction.Resume;
 
-            if (ImGui.Button("Settings"u8))
+            if (ImGui.Button("Настройки"u8))
                 action = MainMenuAction.OpenSettings;
 
-            if (ImGui.Button("Exit"u8))
+            if (ImGui.Button("Выход"u8))
                 action = MainMenuAction.Exit;
         }
 
