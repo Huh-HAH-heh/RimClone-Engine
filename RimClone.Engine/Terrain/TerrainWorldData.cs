@@ -31,6 +31,14 @@ internal sealed class TerrainWorldData
 
     public TerrainTileSnapshot CaptureTile(TerrainChunkCoord tile)
     {
+        int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        int tileCountY = (HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        int tileCountZ = (DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        if ((uint)tile.X >= (uint)tileCountX ||
+            (uint)tile.Y >= (uint)tileCountY ||
+            (uint)tile.Z >= (uint)tileCountZ)
+            throw new ArgumentOutOfRangeException(nameof(tile));
+
         int originX = tile.X * TerrainGrid.RenderTileCells;
         int originY = tile.Y * TerrainGrid.RenderTileCells;
         int originZ = tile.Z * TerrainGrid.RenderTileCells;

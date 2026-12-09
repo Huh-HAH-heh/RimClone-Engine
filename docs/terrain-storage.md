@@ -33,7 +33,7 @@ TerrainSurfaceCache tracks the render tiles currently loaded by the caller:
 - Worker tasks return packets without changing the cache. Commit applies results on the owning/render thread and ignores tiles unloaded while a build was running.
 - The renderer's geometry hash continues to prevent redundant GPU uploads.
 
-The demo currently loads its four render tiles at startup. The explicit load/unload API is the hand-off point for a camera-driven streamer; the current orbit camera does not yet move through a large world.
+The demo explicitly supplies its four render tiles at startup. The cache itself never enumerates the world dimensions. A camera-driven streamer will supply the resident coordinate list as the camera moves; the current orbit camera does not yet move through a large world.
 
 ## Current limitations
 

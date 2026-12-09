@@ -9,33 +9,15 @@ internal sealed class TerrainSurfaceCache
 
     public int LoadedTileCount => _loadedTiles.Count;
 
-    public TerrainSurfacePacket[] BuildInitial(TerrainWorldData source)
+    public TerrainSurfacePacket[] BuildInitial(
+        TerrainWorldData source,
+        ReadOnlySpan<TerrainChunkCoord> initialTiles)
     {
-        if (source.WidthCells % TerrainGrid.RenderTileCells != 0 ||
-            source.HeightCells % TerrainGrid.RenderTileCells != 0 ||
-            source.DepthCells % TerrainGrid.RenderTileCells != 0)
-            throw new InvalidOperationException("Demo field dimensions must align to 32-cell render tiles.");
-
         _packets.Clear();
         _loadedTiles.Clear();
         _tileGenerations.Clear();
 
-        int tileCount =
-            (source.WidthCells / TerrainGrid.RenderTileCells) *
-            (source.HeightCells / TerrainGrid.RenderTileCells) *
-            (source.DepthCells / TerrainGrid.RenderTileCells);
-        var coordinates = new TerrainChunkCoord[tileCount];
-        int index = 0;
-
-        for (int z = 0; z < source.DepthCells; z += TerrainGrid.RenderTileCells)
-        for (int y = 0; y < source.HeightCells; y += TerrainGrid.RenderTileCells)
-        for (int x = 0; x < source.WidthCells; x += TerrainGrid.RenderTileCells)
-            coordinates[index++] = new TerrainChunkCoord(
-                x / TerrainGrid.RenderTileCells,
-                y / TerrainGrid.RenderTileCells,
-                z / TerrainGrid.RenderTileCells);
-
-        LoadTiles(source, coordinates);
+        LoadTiles(source, initialTiles);
         return _packets.Values.ToArray();
     }
 

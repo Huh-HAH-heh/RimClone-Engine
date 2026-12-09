@@ -11,13 +11,21 @@ internal sealed class TerrainDemoScene
         depthSamples: 65,
         originMeters: new Vector3(-6.4f, -2.0f, -6.4f));
 
+    private static readonly TerrainChunkCoord[] InitialDemoTiles =
+    [
+        new(0, 0, 0),
+        new(1, 0, 0),
+        new(0, 0, 1),
+        new(1, 0, 1)
+    ];
+
     private readonly TerrainSurfaceCache _surfaceCache = new();
     private int _buildInProgress;
 
     public bool IsBuilding => Volatile.Read(ref _buildInProgress) != 0;
 
     public TerrainSurfacePacket[] BuildInitial() =>
-        _surfaceCache.BuildInitial(_source);
+        _surfaceCache.BuildInitial(_source, InitialDemoTiles);
 
     public TerrainSurfaceChangeSet LoadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates) =>
         _surfaceCache.LoadTiles(_source, coordinates);
