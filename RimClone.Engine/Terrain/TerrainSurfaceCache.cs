@@ -9,6 +9,8 @@ internal sealed class TerrainSurfaceCache
 
     public int LoadedTileCount => _loadedTiles.Count;
 
+    public TerrainSurfacePacket[] GetLoadedPackets() => _packets.Values.ToArray();
+
     public TerrainSurfacePacket[] BuildInitial(
         TerrainWorldData source,
         ReadOnlySpan<TerrainChunkCoord> initialTiles)

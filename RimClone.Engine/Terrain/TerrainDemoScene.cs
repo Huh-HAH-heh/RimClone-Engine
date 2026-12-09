@@ -5,27 +5,30 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainDemoScene
 {
-    private readonly TerrainWorldData _source = new(
-        widthSamples: 65,
-        heightSamples: 33,
-        depthSamples: 65,
-        originMeters: new Vector3(-6.4f, -2.0f, -6.4f));
-
-    private static readonly TerrainChunkCoord[] InitialDemoTiles =
-    [
-        new(0, 0, 0),
-        new(1, 0, 0),
-        new(0, 0, 1),
-        new(1, 0, 1)
-    ];
-
+    private readonly TerrainWorldData _source = TerrainWorldData.CreateRimClone();
     private readonly TerrainSurfaceCache _surfaceCache = new();
+    private TerrainSurfacePacket _overviewPacket;
     private int _buildInProgress;
 
     public bool IsBuilding => Volatile.Read(ref _buildInProgress) != 0;
+    public int StoredBlockCount => _source.StoredBlockCount;
+    public int LoadedTileCount => _surfaceCache.LoadedTileCount;
 
-    public TerrainSurfacePacket[] BuildInitial() =>
-        _surfaceCache.BuildInitial(_source, InitialDemoTiles);
+    public TerrainDemoScene()
+    {
+        _overviewPacket = TerrainOverviewBuilder.Build(_source);
+    }
+
+    public TerrainSurfacePacket[] BuildInitial() => [_overviewPacket];
+
+    public TerrainSurfacePacket[] GetRenderPackets()
+    {
+        TerrainSurfacePacket[] tiles = _surfaceCache.GetLoadedPackets();
+        var packets = new TerrainSurfacePacket[tiles.Length + 1];
+        packets[0] = _overviewPacket;
+        tiles.CopyTo(packets, 1);
+        return packets;
+    }
 
     public TerrainSurfaceChangeSet LoadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates) =>
         _surfaceCache.LoadTiles(_source, coordinates);
@@ -33,18 +36,28 @@ internal sealed class TerrainDemoScene
     public TerrainChunkCoord[] UnloadTiles(ReadOnlySpan<TerrainChunkCoord> coordinates) =>
         _surfaceCache.UnloadTiles(coordinates);
 
-    public TerrainSurfaceChangeSet Commit(TerrainSurfaceBuildResult result) =>
-        _surfaceCache.Commit(result);
+    public TerrainSurfaceChangeSet Commit(TerrainSurfaceBuildResult result)
+    {
+        TerrainSurfaceChangeSet changes = _surfaceCache.Commit(result);
+        if (result.OverviewPacket is null)
+            return changes;
+
+        _overviewPacket = result.OverviewPacket;
+        var updated = new TerrainSurfacePacket[changes.Updated.Length + 1];
+        updated[0] = _overviewPacket;
+        changes.Updated.CopyTo(updated, 1);
+        return new TerrainSurfaceChangeSet(updated, changes.Removed);
+    }
 
     public Task<TerrainSurfaceBuildResult> CarveTestSphereAsync() =>
         RebuildAfterEditAsync(() => _source.CarveSphere(
-            centerMeters: new Vector3(0f, 0.20f, -1.15f),
-            radiusMeters: 0.90f));
+            centerMeters: new Vector3(0f, 18f, 0f),
+            radiusMeters: 3f));
 
     public Task<TerrainSurfaceBuildResult> PaintTestPatchAsync() =>
         RebuildAfterEditAsync(() => _source.PaintSphere(
-            centerMeters: new Vector3(-2.6f, 0.20f, 0.5f),
-            radiusMeters: 0.75f,
+            centerMeters: new Vector3(-2.6f, 18f, 0.5f),
+            radiusMeters: 2.5f,
             materialId: 3));
 
     private Task<TerrainSurfaceBuildResult> RebuildAfterEditAsync(Func<TerrainSampleBounds> edit)
@@ -76,7 +89,11 @@ internal sealed class TerrainDemoScene
     {
         try
         {
-            return await _surfaceCache.BuildDirtyAsync(_source, dirty).ConfigureAwait(false);
+            Task<TerrainSurfaceBuildResult> tilesTask = _surfaceCache.BuildDirtyAsync(_source, dirty);
+            Task<TerrainSurfacePacket> overviewTask = Task.Run(() => TerrainOverviewBuilder.Build(_source));
+
+            await Task.WhenAll(tilesTask, overviewTask).ConfigureAwait(false);
+            return tilesTask.Result with { OverviewPacket = overviewTask.Result };
         }
         finally
         {

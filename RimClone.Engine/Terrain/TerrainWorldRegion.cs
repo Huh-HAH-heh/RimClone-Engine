@@ -1,0 +1,40 @@
+using Brutal.Collections;
+
+namespace RimClone.Engine.Terrain;
+
+internal sealed class TerrainWorldRegion
+{
+    public const int SizeMeters = 192;
+    private const int HeightSampleCount = SizeMeters * SizeMeters;
+
+    private readonly NativeList<ushort> _surfaceHeightDm;
+    private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+
+    public int RegionX { get; }
+    public int RegionZ { get; }
+
+    public TerrainWorldRegion(int regionX, int regionZ)
+    {
+        RegionX = regionX;
+        RegionZ = regionZ;
+        _surfaceHeightDm = new NativeList<ushort>(HeightSampleCount);
+        _surfaceHeightDm.Count = HeightSampleCount;
+    }
+
+    public Span<ushort> SurfaceHeightDm => _surfaceHeightDm.AsSpan();
+
+    public ushort GetSurfaceHeightDm(int localX, int localZ)
+    {
+        localX = Math.Clamp(localX, 0, SizeMeters - 1);
+        localZ = Math.Clamp(localZ, 0, SizeMeters - 1);
+        return _surfaceHeightDm.AsSpan()[localX + localZ * SizeMeters];
+    }
+
+    public bool TryGetBlock(TerrainStorageCoord localCoord, out TerrainStorageBlock? block) =>
+        _blocks.TryGetValue(localCoord, out block);
+
+    public void SetBlock(TerrainStorageCoord localCoord, TerrainStorageBlock block) =>
+        _blocks[localCoord] = block;
+
+    public int StoredBlockCount => _blocks.Count;
+}

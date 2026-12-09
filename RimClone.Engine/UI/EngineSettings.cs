@@ -1,0 +1,122 @@
+using System.Text.Json;
+using Brutal.Numerics;
+
+namespace RimClone.Engine.UI;
+
+internal sealed class EngineSettings
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public int WindowWidth { get; set; } = 1600;
+    public int WindowHeight { get; set; } = 900;
+
+    public float CameraRotation { get; set; } = 0.45f;
+    public float CameraDistance { get; set; } = 3600f;
+    public bool AutoRotate { get; set; } = true;
+    public bool ShowFps { get; set; } = true;
+
+    public int BaseRockR { get; set; } = 92;
+    public int BaseRockG { get; set; } = 96;
+    public int BaseRockB { get; set; } = 103;
+
+    public int CutHatchingR { get; set; } = 137;
+    public int CutHatchingG { get; set; } = 143;
+    public int CutHatchingB { get; set; } = 152;
+
+    public int BackgroundR { get; set; } = 31;
+    public int BackgroundG { get; set; } = 35;
+    public int BackgroundB { get; set; } = 43;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public float3 BaseRockColor => new(
+        BaseRockR / 255f,
+        BaseRockG / 255f,
+        BaseRockB / 255f);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public float4 BackgroundColor => new(
+        BackgroundR / 255f,
+        BackgroundG / 255f,
+        BackgroundB / 255f,
+        1f);
+
+    public static EngineSettings Load()
+    {
+        try
+        {
+            string path = GetSettingsPath();
+            if (!File.Exists(path))
+                return new EngineSettings();
+
+            EngineSettings? settings =
+                JsonSerializer.Deserialize<EngineSettings>(File.ReadAllText(path), JsonOptions);
+
+            settings ??= new EngineSettings();
+            settings.Normalize();
+            return settings;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Settings load failed: {error.Message}");
+            return new EngineSettings();
+        }
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Normalize();
+            string path = GetSettingsPath();
+            string? directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(directory))
+                Directory.CreateDirectory(directory);
+
+            string temporaryPath = path + ".tmp";
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(this, JsonOptions));
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Settings save failed: {error.Message}");
+        }
+    }
+
+    public void Normalize()
+    {
+        WindowWidth = Math.Clamp(WindowWidth, 960, 7680);
+        WindowHeight = Math.Clamp(WindowHeight, 540, 4320);
+
+        if (!float.IsFinite(CameraRotation))
+            CameraRotation = 0.45f;
+        if (!float.IsFinite(CameraDistance))
+            CameraDistance = 3600f;
+
+        CameraDistance = Math.Clamp(CameraDistance, 500f, 9000f);
+
+        BaseRockR = Math.Clamp(BaseRockR, 0, 255);
+        BaseRockG = Math.Clamp(BaseRockG, 0, 255);
+        BaseRockB = Math.Clamp(BaseRockB, 0, 255);
+
+        CutHatchingR = Math.Clamp(CutHatchingR, 0, 255);
+        CutHatchingG = Math.Clamp(CutHatchingG, 0, 255);
+        CutHatchingB = Math.Clamp(CutHatchingB, 0, 255);
+
+        BackgroundR = Math.Clamp(BackgroundR, 0, 255);
+        BackgroundG = Math.Clamp(BackgroundG, 0, 255);
+        BackgroundB = Math.Clamp(BackgroundB, 0, 255);
+    }
+
+    private static string GetSettingsPath()
+    {
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(root))
+            root = AppContext.BaseDirectory;
+
+        return Path.Combine(root, "RimClone", "engine-settings.json");
+    }
+}

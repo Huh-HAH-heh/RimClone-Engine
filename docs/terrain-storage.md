@@ -1,43 +1,42 @@
 # Terrain storage
 
-## Data model
+## World layout
 
-The terrain is a logical 3D sample matrix. World-space sample spacing is fixed at **0.20 m** on all axes. A sample has three independent channels:
+The map uses the previous project's 12 × 12 regional layout. Each region covers 192 × 192 metres, giving a 2304 × 2304 metre world with a 50 metre vertical range.
 
-- **Density** (short, scale 256): positive is solid, negative is air, zero is the extracted boundary.
-- **MaterialId** (ushort): material at a solid sample.
-- **Flags** (ushort): simulation/gameplay bits independent from the renderer.
+Each region owns a 192 × 192 surface-height page stored in decimetres and a directory of local 16³ volumetric pages. Density sampling stays at 0.20 m on X/Y/Z. The complete three-dimensional volume is not allocated up front: empty regions and untouched density are evaluated from the base field.
 
-The matrix is not allocated as one world-sized array. It is addressed in **16 × 16 × 16 sample storage blocks** (3.2 m per side). A block can be imported with `LoadBlock` or created on first edit. Its channels are dense contiguous arrays, allocated on first use. Unmodified channels continue to read from the base terrain sampler. Imported channels use X-fastest, then Y, then Z layout; an empty channel falls back to the base sampler (or zero flags).
+## Data per sample
 
-Storage pages use BRUTAL.Collections NativeList<T>. A page is immutable after publication. An edit clones only the affected page and replaces its reference in the world index. A worker snapshot retains references to the old pages until it has finished reading them; old native allocations are released when the page becomes unreachable.
+- Density: signed short, scaled by 256. Positive is solid; negative is air.
+- MaterialId: ushort.
+- Flags: ushort for simulation/gameplay data.
 
-## Source and render tiles
+Storage pages are dense 16 × 16 × 16 channels backed by BRUTAL.Collections NativeList<T>. The channels are allocated independently. A page is immutable after publication; an edit copies only affected pages and replaces their region directory entries.
 
-Storage blocks and render tiles have separate sizes:
+## Ported source map
 
-- Storage block: **16³ samples**.
-- Render tile: **32³ cells** (6.4 m per side).
-- Mesher halo: **2 samples** on each side.
+TerrainBaseSampler.GenerateSmooth recreates the earlier canyon floor, noise relief, mesa, rimmed basin and material bands. The 20 cm density sampler interpolates the regional height page and subtracts the old lower and upper cave passages, chambers and connector as signed-distance volumes. The old tunnel segment dimensions and floor constraints are retained.
 
-Before meshing a tile, TerrainWorldData.CaptureTile copies references to only the storage pages intersecting that tile and its halo. The worker reads this compact immutable snapshot; it never queries the mutable world dictionary.
+This is a procedural reconstruction of the old generator, not a serialized copy of a previous runtime world. The old terrain used a 10 cm vertical layer unit in some data paths; the new volume remains standardized at 20 cm.
 
-## Residency and updates
+## Render path
 
-TerrainSurfaceCache tracks the render tiles currently loaded by the caller:
+- Region: 192 × 192 m.
+- Storage page: 16³ samples (3.2 m).
+- Render tile: 32³ cells (6.4 m).
+- Mesher halo: two samples.
+- A tile snapshot contains only storage-page references needed by that tile and its halo.
+- Only explicitly resident tiles are sent through Surface Nets.
+- An 8 m overview mesh currently displays the entire map. The camera-driven transition from this overview to 20 cm tiles is still to be connected.
 
-- LoadTiles builds only the requested render tiles.
-- UnloadTiles removes only the requested tiles.
-- An edit expands its changed sample bounds by the mesher halo and checks only the intersecting tile coordinates.
-- Only tiles already in the loaded set are rebuilt. An unloaded tile is left alone and will be built from the latest source data when it is loaded again.
-- Worker tasks return packets without changing the cache. Commit applies results on the owning/render thread and ignores tiles unloaded while a build was running.
-- The renderer's geometry hash continues to prevent redundant GPU uploads.
+An unchanged geometry hash keeps its GPU buffer. Base-rock and background colours are shader parameters, so changing them does not upload terrain buffers. Cut-hatching colour is stored for the section renderer, which is not connected yet.
 
-The demo explicitly supplies its four render tiles at startup. The cache itself never enumerates the world dimensions. A camera-driven streamer will supply the resident coordinate list as the camera moves; the current orbit camera does not yet move through a large world.
+## Not implemented yet
 
-## Current limitations
-
-- The base sampler is still the small procedural demo terrain. `LoadBlock` is the import boundary for real source data, but the original world file reader and conversion are not implemented yet.
-- World dimensions are finite and configured at construction; a future world loader will provide the actual dimensions and source data.
-- The tile load API is synchronous in this prototype. Large streaming batches need to go through a bounded worker queue.
-- Save/load, persistence of edited blocks, GPU memory budgets and frustum-driven residency are not implemented yet.
+- camera-driven tile residency and overview-to-detail transitions;
+- save/load streaming for region pages;
+- active section/cutaway rendering and cut hatching;
+- bounded worker scheduler;
+- live Vulkan swapchain resize;
+- automated geometry/seam tests and full Release build.

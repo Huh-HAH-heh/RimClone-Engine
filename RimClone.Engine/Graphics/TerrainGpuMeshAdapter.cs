@@ -58,7 +58,7 @@ internal static class TerrainGpuMeshAdapter
                 groups.Add(key, vertices);
             }
 
-            float3 color = GetMaterialColor(materialId);
+            float3 color = new(1f, 1f, 1f);
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
@@ -90,11 +90,5 @@ internal static class TerrainGpuMeshAdapter
         return new TerrainGpuMeshData(output, ranges);
     }
 
-    private static float3 GetMaterialColor(ushort materialId) =>
-        materialId switch
-        {
-            2 => new float3(0.44f, 0.30f, 0.19f), // soil / sediment
-            3 => new float3(0.66f, 0.49f, 0.22f), // ore-bearing rock
-            _ => new float3(0.34f, 0.37f, 0.40f)  // base rock
-        };
+
 }

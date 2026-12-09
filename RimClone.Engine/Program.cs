@@ -212,20 +212,32 @@ internal static class Program
                     break;
             }
 
-            if (settingsVisible && !settingsPanel.Draw(
+            if (settingsVisible)
+            {
+                settingsVisible = settingsPanel.Draw(
+                    window.Size,
                     ref rotation,
                     ref cameraDistance,
                     ref autoRotate,
                     ref carveRequested,
                     ref paintRequested,
                     terrainScene.IsBuilding,
-                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0))
-            {
-                settingsVisible = false;
+                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0,
+                    terrainScene.LoadedTileCount,
+                    terrainScene.StoredBlockCount,
+                    settings);
             }
 
+            settings.CameraRotation = rotation;
+            settings.CameraDistance = cameraDistance;
+            settings.AutoRotate = autoRotate;
+
+            if (settings.ShowFps)
+                ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
+
             ImGui.Render();
-            renderer.RenderFrame(rotation, cameraDistance, guiBackend, ImGui.GetDrawData());
+            float aspectRatio = Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
+            renderer.RenderFrame(rotation, cameraDistance, aspectRatio, settings.BaseRockColor, settings.BackgroundColor, guiBackend, ImGui.GetDrawData());
         }
     }
 }

@@ -7,6 +7,7 @@ internal static class TerrainGrid
     public const float SampleSpacingMeters = 0.20f;
     public const float DensityQuantization = 256.0f;
     public const int StorageBlockSize = 16;
+    public const int RegionSizeMeters = 192;
     public const int RenderTileCells = 32;
     public const int MesherHalo = 2;
 }
@@ -110,7 +111,8 @@ internal readonly record struct TerrainSurfaceChangeSet(
 internal readonly record struct TerrainSurfaceBuildResult(
     TerrainChunkCoord[] Coordinates,
     long[] Generations,
-    TerrainSurfacePacket?[] Packets)
+    TerrainSurfacePacket?[] Packets,
+    TerrainSurfacePacket? OverviewPacket = null)
 {
-    public static TerrainSurfaceBuildResult Empty => new([], [], []);
+    public static TerrainSurfaceBuildResult Empty => new([], [], [], null);
 }

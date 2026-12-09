@@ -422,7 +422,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             {
                 StageFlags = VkShaderStageFlags.VertexBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 2)
+                Size = (ByteSize32)(sizeof(float) * 8)
             }
         ];
 
@@ -462,6 +462,8 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                         {
                             float angle;
                             float cameraDistance;
+                            float aspectRatio;
+                            layout(offset = 16) vec4 terrainColor;
                         } scene;
 
                         void main()
@@ -484,10 +486,10 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
                             float nearPlane = 0.1;
-                            float farPlane = 60.0;
+                            float farPlane = 12000.0;
 
                             gl_Position = vec4(
-                                p.x * focal,
+                                p.x * focal / scene.aspectRatio,
                                 viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
@@ -499,9 +501,9 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                                 -inNormal.y * sp + (-inNormal.x * s + inNormal.z * c) * cp
                             );
 
-                            vec3 lightDirection = normalize(vec3(-0.35, 0.82, 0.44));
+                            vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
                             float diffuse = max(dot(normalize(rotatedNormal), lightDirection), 0.0);
-                            color = inColor * (0.30 + diffuse * 0.70);
+                            color = scene.terrainColor.rgb * (0.70 + diffuse * 0.58);
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -639,6 +641,9 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
     public void RenderFrame(
         float rotation,
         float cameraDistance,
+        float aspectRatio,
+        float3 terrainColor,
+        float4 backgroundColor,
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
     {
@@ -661,7 +666,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
         {
-            Float32 = new float4(0.025f, 0.032f, 0.045f, 1.0f)
+            Float32 = backgroundColor
         };
         clearValues[1] = new VkClearDepthStencilValue
         {
@@ -680,10 +685,16 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[2]
+        Span<float> scenePushConstants = stackalloc float[8]
         {
             rotation,
-            cameraDistance
+            cameraDistance,
+            aspectRatio,
+            0f,
+            terrainColor.X,
+            terrainColor.Y,
+            terrainColor.Z,
+            1f
         };
 
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _terrainPipeline);
