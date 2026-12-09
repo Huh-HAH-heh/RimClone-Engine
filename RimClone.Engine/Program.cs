@@ -19,6 +19,7 @@ internal static class Program
             throw new InvalidOperationException($"GLFW initialization failed: {errorCode}, {errorMessage}");
         }
 
+        EngineSettings settings = EngineSettings.Load();
         var imguiContext = ImGui.CreateContext();
 
         try
@@ -30,7 +31,7 @@ internal static class Program
                 new GlfwWindow.CreateInfo
                 {
                     Title = "RimClone Engine | BRUTAL",
-                    Size = new int2(1280, 720)
+                    Size = new int2(settings.WindowWidth, settings.WindowHeight)
                 });
 
             var terrainScene = new TerrainDemoScene();
@@ -61,10 +62,11 @@ internal static class Program
 
             try
             {
-                Run(window, renderer, platformBackend, guiBackend, terrainScene);
+                Run(window, renderer, platformBackend, guiBackend, terrainScene, settings);
             }
             finally
             {
+                settings.Save();
                 renderer.WaitIdle();
             }
         }
@@ -80,19 +82,20 @@ internal static class Program
         VulkanTerrainRenderer renderer,
         GlfwBackend platformBackend,
         VulkanBackend guiBackend,
-        TerrainDemoScene terrainScene)
+        TerrainDemoScene terrainScene,
+        EngineSettings settings)
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
 
-        var rotation = 0.45f;
-        var cameraDistance = 18.0f;
-        var autoRotate = true;
-        var settingsVisible = false;
-        var rightMouseDown = false;
-        var cameraDragAllowed = false;
-        var hasCursorPosition = false;
-        var previousCursorPosition = default(double2);
+        float rotation = settings.CameraRotation;
+        float cameraDistance = settings.CameraDistance;
+        bool autoRotate = settings.AutoRotate;
+        bool settingsVisible = false;
+        bool rightMouseDown = false;
+        bool cameraDragAllowed = false;
+        bool hasCursorPosition = false;
+        double2 previousCursorPosition = default;
 
         bool carveRequested = false;
         bool paintRequested = false;
@@ -134,10 +137,10 @@ internal static class Program
         window.OnScroll += (_, offset) =>
         {
             if (!mainMenu.IsOpen && !ImGui.GetIO().WantCaptureMouse)
-                cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 0.55f, 10.0f, 30.0f);
+                cameraDistance = Math.Clamp(cameraDistance - (float)offset.Y * 150f, 500f, 9000f);
         };
 
-        var previousTime = Glfw.Time;
+        double previousTime = Glfw.Time;
 
         while (!window.ShouldClose)
         {
@@ -184,8 +187,8 @@ internal static class Program
                 }
             }
 
-            var currentTime = Glfw.Time;
-            var deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
+            double currentTime = Glfw.Time;
+            double deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
             if (autoRotate && !mainMenu.IsOpen)
@@ -202,11 +205,9 @@ internal static class Program
                 case MainMenuAction.Resume:
                     settingsVisible = false;
                     break;
-
                 case MainMenuAction.OpenSettings:
                     settingsVisible = true;
                     break;
-
                 case MainMenuAction.Exit:
                     window.ShouldClose = true;
                     break;
@@ -236,8 +237,18 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Render();
-            float aspectRatio = Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
-            renderer.RenderFrame(rotation, cameraDistance, aspectRatio, settings.BaseRockColor, settings.BackgroundColor, guiBackend, ImGui.GetDrawData());
+
+            float aspectRatio =
+                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
+
+            renderer.RenderFrame(
+                rotation,
+                cameraDistance,
+                aspectRatio,
+                settings.BaseRockColor,
+                settings.BackgroundColor,
+                guiBackend,
+                ImGui.GetDrawData());
         }
     }
 }
