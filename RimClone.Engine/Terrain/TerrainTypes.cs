@@ -109,7 +109,8 @@ internal readonly record struct TerrainSurfaceChangeSet(
 
 internal readonly record struct TerrainSurfaceBuildResult(
     TerrainChunkCoord[] Coordinates,
+    long[] Generations,
     TerrainSurfacePacket?[] Packets)
 {
-    public static TerrainSurfaceBuildResult Empty => new([], []);
+    public static TerrainSurfaceBuildResult Empty => new([], [], []);
 }

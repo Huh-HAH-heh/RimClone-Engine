@@ -149,7 +149,7 @@ internal static class Program
                 carveRequested = false;
                 paintRequested = false;
 
-                if (!terrainScene.IsBuilding)
+                if (terrainBuild is null && !terrainScene.IsBuilding)
                 {
                     terrainBuild = paint
                         ? terrainScene.PaintTestPatchAsync()
