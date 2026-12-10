@@ -6,7 +6,8 @@ internal sealed class TerrainWorldRegion
 {
     public const int SizeMeters = 192;
     public const int HeightSampleSpacingMeters = 1;
-    private const int HeightSampleCount = SizeMeters * SizeMeters;
+    public const int HeightSamplesPerAxis = SizeMeters / HeightSampleSpacingMeters;
+    public const int HeightSampleCount = HeightSamplesPerAxis * HeightSamplesPerAxis;
 
     private readonly NativeList<ushort> _surfaceHeightDm;
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
@@ -26,9 +27,9 @@ internal sealed class TerrainWorldRegion
 
     public ushort GetSurfaceHeightDm(int localX, int localZ)
     {
-        localX = Math.Clamp(localX, 0, SizeMeters - 1);
-        localZ = Math.Clamp(localZ, 0, SizeMeters - 1);
-        return _surfaceHeightDm.AsSpan()[localX + localZ * SizeMeters];
+        localX = Math.Clamp(localX, 0, HeightSamplesPerAxis - 1);
+        localZ = Math.Clamp(localZ, 0, HeightSamplesPerAxis - 1);
+        return _surfaceHeightDm.AsSpan()[localX + localZ * HeightSamplesPerAxis];
     }
 
     public bool TryGetBlock(TerrainStorageCoord localCoord, out TerrainStorageBlock? block) =>
