@@ -173,7 +173,7 @@ internal static class Program
             {
                 showDensityVolume = false;
                 cameraTarget = Vector3.Zero;
-                cameraDistance = 3600f;
+                cameraDistance = TerrainWorldData.WorldSizeMeters * 1.55f;
                 return;
             }
 
@@ -354,9 +354,15 @@ internal static class Program
                     rotation += (float)deltaTime * 0.10f;
             }
 
-            cameraTarget.X = Math.Clamp(cameraTarget.X, -1152f, 1152f);
+            cameraTarget.X = Math.Clamp(
+                cameraTarget.X,
+                -TerrainWorldData.WorldHalfSizeMeters,
+                TerrainWorldData.WorldHalfSizeMeters);
             cameraTarget.Y = Math.Clamp(cameraTarget.Y, -50f, 100f);
-            cameraTarget.Z = Math.Clamp(cameraTarget.Z, -1152f, 1152f);
+            cameraTarget.Z = Math.Clamp(
+                cameraTarget.Z,
+                -TerrainWorldData.WorldHalfSizeMeters,
+                TerrainWorldData.WorldHalfSizeMeters);
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
