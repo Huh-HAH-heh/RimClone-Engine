@@ -234,7 +234,7 @@ internal static class Program
                 {
                     PanCamera(deltaX, deltaY);
                 }
-                else if (rightMouseDown)
+                else if (rightMouseDown && shiftDown)
                 {
                     rotation = MathF.IEEERemainder(rotation + (float)deltaX * 0.004f, MathF.Tau);
                     pitch = Math.Clamp(pitch + (float)deltaY * 0.006f, 0.35f, 1.48f);
@@ -357,7 +357,7 @@ internal static class Program
                 }
 
                 if (autoRotate &&
-                    !rightMouseDown &&
+                    !(rightMouseDown && shiftDown) &&
                     !middleMouseDown &&
                     !(leftMouseDown && shiftDown))
                     rotation += (float)deltaTime * 0.10f;
