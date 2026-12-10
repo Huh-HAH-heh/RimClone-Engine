@@ -26,7 +26,7 @@ The F2 section is a focused volume inspection, not yet full-world 20 cm camera s
 
 ## Camera
 
-- RMB drag — orbit.
+- Shift + RMB drag — orbit (yaw and pitch).
 - MMB drag or Shift + LMB drag — pan.
 - WASD — direct camera-relative pan at a fixed world speed (default 60 m/s).
 - Mouse wheel — zoom distance only; the camera target does not move.
