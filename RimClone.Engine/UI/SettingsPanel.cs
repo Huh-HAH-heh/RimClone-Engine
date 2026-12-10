@@ -158,7 +158,9 @@ internal sealed class SettingsPanel
     {
         ImGui.Text("RMB — вращение | MMB или Shift + LMB — панорама"u8);
         ImGui.Text("WASD — перемещение | колесо — зум | Shift + колесо — скорость"u8);
-        ImGui.SliderFloat("Скорость перемещения"u8, ref settings.CameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8);
+        float cameraMoveSpeed = settings.CameraMoveSpeed;
+        if (ImGui.SliderFloat("Скорость перемещения"u8, ref cameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8))
+            settings.CameraMoveSpeed = cameraMoveSpeed;
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
         ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
         ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
