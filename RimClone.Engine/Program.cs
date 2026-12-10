@@ -172,7 +172,10 @@ internal static class Program
 
             if (key == GlfwKey.Escape)
             {
-                mainMenu.Toggle();
+                if (settingsVisible)
+                    settingsVisible = false;
+                else
+                    mainMenu.Toggle();
                 return;
             }
 
@@ -353,11 +356,18 @@ internal static class Program
             previousTime = currentTime;
 
             bool cameraBlocked = mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard;
+            bool keyboardPanning = moveForward || moveBackward || moveLeft || moveRight;
             float horizontal = cameraBlocked ? 0f : (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
             float vertical = cameraBlocked ? 0f : (moveForward ? 1f : 0f) - (moveBackward ? 1f : 0f);
 
-            // Edge scrolling is disabled while dragging or over ImGui windows.
-            if (!cameraBlocked && !ImGui.GetIO().WantCaptureMouse && !rightMouseDown && !middleMouseDown)
+            // Edge scrolling only starts after a real cursor event and never
+            // adds a second direction on top of active keyboard movement.
+            if (!keyboardPanning &&
+                hasCursorPosition &&
+                !cameraBlocked &&
+                !ImGui.GetIO().WantCaptureMouse &&
+                !rightMouseDown &&
+                !middleMouseDown)
             {
                 const double edgeMargin = 28.0;
                 if (cursorPosition.X < edgeMargin) horizontal -= 1f;
@@ -365,13 +375,19 @@ internal static class Program
                 if (cursorPosition.Y < edgeMargin) vertical += 1f;
                 else if (cursorPosition.Y > window.Size.Y - edgeMargin) vertical -= 1f;
             }
+
             Vector3 desiredPanVelocity = Vector3.Zero;
 
             if (horizontal != 0f || vertical != 0f)
             {
-                Vector3 right = new(MathF.Cos(smoothedRotation), 0f, MathF.Sin(smoothedRotation));
-                Vector3 screenUp = new(-MathF.Sin(smoothedRotation), 0f, MathF.Cos(smoothedRotation));
-                Vector3 movement = right * horizontal + screenUp * vertical;
+                // This is the inverse of the renderer's yaw transform:
+                // screen-right = (cos(yaw), 0, sin(yaw))
+                // screen-up    = (-sin(yaw), 0, cos(yaw)).
+                float sinYaw = MathF.Sin(smoothedRotation);
+                float cosYaw = MathF.Cos(smoothedRotation);
+                Vector3 screenRight = new(cosYaw, 0f, sinYaw);
+                Vector3 screenUp = new(-sinYaw, 0f, cosYaw);
+                Vector3 movement = screenRight * horizontal + screenUp * vertical;
                 movement = Vector3.Normalize(movement);
 
                 float panSpeed = Math.Max(10f, smoothedCameraDistance * 0.12f);
@@ -380,17 +396,32 @@ internal static class Program
                 desiredPanVelocity = movement * panSpeed;
             }
 
-            // Accelerate while a key is held, then coast to a stop instead of
-            // snapping the camera to rest as soon as input is released.
+            // Smooth speed, but follow the latest input direction exactly.
+            // This prevents residual velocity on the previous axis from
+            // turning a new W/A/S/D command into an unintended diagonal.
             if (cameraBlocked)
                 panVelocity = Vector3.Zero;
+            else if (desiredPanVelocity.LengthSquared() > 0f)
+            {
+                float desiredSpeed = desiredPanVelocity.Length();
+                Vector3 desiredDirection = desiredPanVelocity / desiredSpeed;
+                float currentSpeed = panVelocity.Length();
+
+                if (Vector3.Dot(panVelocity, desiredDirection) < 0f)
+                    currentSpeed = 0f;
+
+                float velocityDamping = 1f - MathF.Exp(-10f * (float)deltaTime);
+                float speed = currentSpeed + (desiredSpeed - currentSpeed) * velocityDamping;
+                panVelocity = desiredDirection * speed;
+            }
             else
             {
-                float velocityDamping = 1f - MathF.Exp(
-                    -(desiredPanVelocity == Vector3.Zero ? 6f : 10f) * (float)deltaTime);
-                panVelocity = Vector3.Lerp(panVelocity, desiredPanVelocity, velocityDamping);
-                cameraTarget += panVelocity * (float)deltaTime;
+                float velocityDamping = 1f - MathF.Exp(-6f * (float)deltaTime);
+                panVelocity = Vector3.Lerp(panVelocity, Vector3.Zero, velocityDamping);
             }
+
+            if (!cameraBlocked)
+                cameraTarget += panVelocity * (float)deltaTime;
 
             if (!cameraBlocked && autoRotate && !rightMouseDown && !middleMouseDown)
                 rotation = MathF.IEEERemainder(rotation + (float)deltaTime * 0.08f, MathF.Tau);
@@ -460,8 +491,6 @@ internal static class Program
 
             ImGui.Text("F1 — карта высот    F2 — 3D-плотность    WASD — панорама"u8);
             if (densityBuildFailed)
-                ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
-            else if (densityBuildFailed)
                 ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
             else if (!densityReady)
                 ImGui.Text("Построение 3D-среза тоннелей..."u8);
