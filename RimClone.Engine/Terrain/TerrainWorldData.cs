@@ -47,7 +47,7 @@ internal sealed class TerrainWorldData
             flagBytes += block.FlagBytes;
         }
 
-        long macroSamples = (long)_regions.Length * TerrainWorldRegion.SizeMeters * TerrainWorldRegion.SizeMeters;
+        long macroSamples = (long)_regions.Length * TerrainWorldRegion.HeightSampleCount;
         long volumeSamples = (long)WidthSamples * HeightSamples * DepthSamples;
         return new TerrainStorageStatistics(
             WidthSamples, HeightSamples, DepthSamples,
