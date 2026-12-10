@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Brutal.Numerics;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
 
@@ -139,9 +140,15 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraTargetZ))
             CameraTargetZ = 0f;
 
-        CameraTargetX = Math.Clamp(CameraTargetX, -1152f, 1152f);
+        CameraTargetX = Math.Clamp(
+            CameraTargetX,
+            -TerrainWorldData.WorldHalfSizeMeters,
+            TerrainWorldData.WorldHalfSizeMeters);
         CameraTargetY = Math.Clamp(CameraTargetY, -50f, 100f);
-        CameraTargetZ = Math.Clamp(CameraTargetZ, -1152f, 1152f);
+        CameraTargetZ = Math.Clamp(
+            CameraTargetZ,
+            -TerrainWorldData.WorldHalfSizeMeters,
+            TerrainWorldData.WorldHalfSizeMeters);
 
         BaseRockR = Math.Clamp(BaseRockR, 0, 255);
         BaseRockG = Math.Clamp(BaseRockG, 0, 255);
