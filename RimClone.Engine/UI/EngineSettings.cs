@@ -125,7 +125,7 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraRotation))
             CameraRotation = 0.45f;
         if (!float.IsFinite(CameraPitch))
-            CameraPitch = 1.08f;
+            CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
             CameraDistance = 280f;
 
