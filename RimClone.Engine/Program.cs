@@ -134,11 +134,17 @@ internal static class Program
         bool middleMouseDown = false;
         bool cameraDragAllowed = false;
         bool hasCursorPosition = false;
+        bool leftShiftDown = false;
+        bool rightShiftDown = false;
         bool shiftDown = false;
-        bool moveForward = false;
-        bool moveBackward = false;
-        bool moveLeft = false;
-        bool moveRight = false;
+        bool keyWDown = false;
+        bool keySDown = false;
+        bool keyADown = false;
+        bool keyDDown = false;
+        bool arrowUpDown = false;
+        bool arrowDownDown = false;
+        bool arrowLeftDown = false;
+        bool arrowRightDown = false;
         double2 previousCursorPosition = default;
         double2 cursorPosition = default;
 
@@ -150,22 +156,32 @@ internal static class Program
         {
             bool down = action != GlfwKeyAction.Release;
 
-            if (key == GlfwKey.LeftShift || key == GlfwKey.RightShift)
-                shiftDown = down;
+            if (key == GlfwKey.LeftShift)
+            {
+                leftShiftDown = down;
+                shiftDown = leftShiftDown || rightShiftDown;
+            }
+            else if (key == GlfwKey.RightShift)
+            {
+                rightShiftDown = down;
+                shiftDown = leftShiftDown || rightShiftDown;
+            }
             else if (key == GlfwKey.W)
-                moveForward = down;
+                keyWDown = down;
             else if (key == GlfwKey.S)
-                moveBackward = down;
+                keySDown = down;
             else if (key == GlfwKey.A)
-                moveLeft = down;
-            else if (key == GlfwKey.D || key == GlfwKey.Right)
-                moveRight = down;
-            else if (key == GlfwKey.Left)
-                moveLeft = down;
+                keyADown = down;
+            else if (key == GlfwKey.D)
+                keyDDown = down;
             else if (key == GlfwKey.Up)
-                moveForward = down;
+                arrowUpDown = down;
             else if (key == GlfwKey.Down)
-                moveBackward = down;
+                arrowDownDown = down;
+            else if (key == GlfwKey.Left)
+                arrowLeftDown = down;
+            else if (key == GlfwKey.Right)
+                arrowRightDown = down;
 
             if (action != GlfwKeyAction.Press)
                 return;
@@ -356,6 +372,10 @@ internal static class Program
             previousTime = currentTime;
 
             bool cameraBlocked = mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard;
+            bool moveForward = keyWDown || arrowUpDown;
+            bool moveBackward = keySDown || arrowDownDown;
+            bool moveLeft = keyADown || arrowLeftDown;
+            bool moveRight = keyDDown || arrowRightDown;
             bool keyboardPanning = moveForward || moveBackward || moveLeft || moveRight;
             float horizontal = cameraBlocked ? 0f : (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
             float vertical = cameraBlocked ? 0f : (moveForward ? 1f : 0f) - (moveBackward ? 1f : 0f);
