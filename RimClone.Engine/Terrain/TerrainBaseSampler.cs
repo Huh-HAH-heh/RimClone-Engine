@@ -241,59 +241,85 @@ internal static class TerrainBaseSampler
             local, new Vector3(centerX, 28f, centerZ),
             new Vector3(10f, 4f, 10f)));
 
-        // Two connected cave levels cut through the vertical escarpment.
-        // Large chambers break through the front face; narrower galleries and
-        // a shaft connect them into a traversable underground network.
-        if (MathF.Abs(cliffX) < 52f && MathF.Abs(cliffZ) < 11f &&
-            local.Y > 5f && local.Y < 43f)
+        // Two cave levels cut through the vertical escarpment. Each SDF
+        // primitive is evaluated only inside its own bounds to keep the
+        // 20 cm section sampler cheap.
+        if (MathF.Abs(cliffX) < 50f && MathF.Abs(cliffZ) < 4f &&
+            local.Y > 11f && local.Y < 21f)
         {
             tunnel = MathF.Max(tunnel, CapsuleInterior(
                 local,
                 new Vector3(centerX - 47f, 15f, centerZ + 0.2f),
                 new Vector3(centerX + 47f, 17f, centerZ - 0.7f),
                 2.35f));
+        }
 
+        if (MathF.Abs(cliffX + 31f) < 7f && MathF.Abs(cliffZ - 1.2f) < 6.6f &&
+            MathF.Abs(local.Y - 15.5f) < 5.2f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX - 31f, 15.5f, centerZ + 1.2f),
                 new Vector3(7f, 5.2f, 6.6f)));
+
+        if (MathF.Abs(cliffX + 2f) < 9f && MathF.Abs(cliffZ - 0.2f) < 6.8f &&
+            MathF.Abs(local.Y - 17.5f) < 6.2f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX - 2f, 17.5f, centerZ + 0.2f),
                 new Vector3(9f, 6.2f, 6.8f)));
+
+        if (MathF.Abs(cliffX - 30f) < 7.5f && MathF.Abs(cliffZ - 1.1f) < 6.4f &&
+            MathF.Abs(local.Y - 16.5f) < 5.4f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX + 30f, 16.5f, centerZ + 1.1f),
                 new Vector3(7.5f, 5.4f, 6.4f)));
 
+        if (MathF.Abs(cliffX) < 40f && MathF.Abs(cliffZ) < 3f &&
+            local.Y > 27f && local.Y < 37f)
             tunnel = MathF.Max(tunnel, CapsuleInterior(
                 local,
                 new Vector3(centerX - 37f, 31f, centerZ - 0.5f),
                 new Vector3(centerX + 38f, 33f, centerZ + 0.4f),
                 2.1f));
 
+        if (MathF.Abs(cliffX + 25f) < 5.8f && MathF.Abs(cliffZ - 1.2f) < 5.9f &&
+            MathF.Abs(local.Y - 30.5f) < 4.3f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX - 25f, 30.5f, centerZ + 1.2f),
                 new Vector3(5.8f, 4.3f, 5.9f)));
+
+        if (MathF.Abs(cliffX - 8f) < 7.2f && MathF.Abs(cliffZ - 0.6f) < 6.2f &&
+            MathF.Abs(local.Y - 33f) < 5f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX + 8f, 33f, centerZ + 0.6f),
                 new Vector3(7.2f, 5f, 6.2f)));
+
+        if (MathF.Abs(cliffX - 32f) < 5.5f && MathF.Abs(cliffZ - 1f) < 5.8f &&
+            MathF.Abs(local.Y - 31.5f) < 4.4f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX + 32f, 31.5f, centerZ + 1f),
                 new Vector3(5.5f, 4.4f, 5.8f)));
 
-            // A vertical shaft, a lower side branch and a submerged chamber.
+        // A vertical shaft, a lower side branch and a submerged chamber.
+        if (MathF.Abs(cliffX - 6f) < 5f && MathF.Abs(cliffZ + 1.25f) < 4f &&
+            local.Y > 14f && local.Y < 34f)
             tunnel = MathF.Max(tunnel, CapsuleInterior(
                 local,
                 new Vector3(centerX + 4f, 17f, centerZ - 1f),
                 new Vector3(centerX + 8f, 31f, centerZ - 1.5f),
                 2.6f));
+
+        if (MathF.Abs(cliffX + 16.5f) < 20f && MathF.Abs(cliffZ + 1.9f) < 4f &&
+            local.Y > 6f && local.Y < 16f)
             tunnel = MathF.Max(tunnel, CapsuleInterior(
                 local,
                 new Vector3(centerX - 8f, 13f, centerZ - 1f),
                 new Vector3(centerX - 25f, 9f, centerZ - 2.8f),
                 2.1f));
+
+        if (MathF.Abs(cliffX + 28f) < 6.5f && MathF.Abs(cliffZ + 2.5f) < 4.8f &&
+            MathF.Abs(local.Y - 9f) < 3.8f)
             tunnel = MathF.Max(tunnel, EllipsoidInterior(
                 local, new Vector3(centerX - 28f, 9f, centerZ - 2.5f),
                 new Vector3(6.5f, 3.8f, 4.8f)));
-        }
 
         float solidDensity = MathF.Max(density, cliffSolid);
         return MathF.Min(solidDensity, -tunnel);
