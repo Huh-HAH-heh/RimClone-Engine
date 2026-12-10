@@ -155,9 +155,10 @@ internal sealed class SettingsPanel
         ref float distance,
         ref bool autoRotate)
     {
-        ImGui.Text("RMB — поворот | MMB или Shift + RMB — панорама"u8);
-        ImGui.Text("WASD / стрелки — движение | Shift — ускорение"u8);
-        ImGui.Text("Край окна — прокрутка | колесо — зум к курсору"u8);
+        ImGui.Text("WASD / стрелки — движение относительно экрана"u8);
+        ImGui.Text("Shift — ускорение | Esc — закрыть настройки / меню"u8);
+        ImGui.Text("RMB — поворот | MMB / Shift + RMB — панорама"u8);
+        ImGui.Text("Край окна — прокрутка без WASD | колесо — зум"u8);
         ImGui.Text("Камера плавно догоняет цель и инерционно тормозит."u8);
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
         ImGui.SliderFloat("Наклон"u8, ref pitch, 0.52f, 1.48f, "%.2f"u8);
@@ -180,6 +181,7 @@ internal sealed class SettingsPanel
     {
         ImGui.Text("Демонстрация реального 3D-поля плотности"u8);
         ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
+        ImGui.Text("E — вырезать в игровом режиме"u8);
         ImGui.Text("Шаг исходных данных: 0.20 м по X/Y/Z"u8);
         ImGui.Text("Surface Nets: 32³ ячеек на тайл"u8);
         ImGui.Separator();
