@@ -71,7 +71,7 @@ internal sealed class SettingsPanel
                         DrawDisplay(settings, supportedResolutions);
                         break;
                     case Section.Camera:
-                        DrawCamera(ref rotation, ref pitch, ref cameraDistance, ref autoRotate);
+                        DrawCamera(ref rotation, ref pitch, ref cameraDistance, ref autoRotate, settings);
                         break;
                     case Section.Terrain:
                         DrawTerrain(ref carveRequested, ref paintRequested, terrainBuilding);
@@ -153,10 +153,12 @@ internal sealed class SettingsPanel
         ref float rotation,
         ref float pitch,
         ref float distance,
-        ref bool autoRotate)
+        ref bool autoRotate,
+        EngineSettings settings)
     {
         ImGui.Text("RMB — вращение | MMB или Shift + LMB — панорама"u8);
-        ImGui.Text("WASD — перемещение, колесо — зум"u8);
+        ImGui.Text("WASD — перемещение | колесо — зум | Shift + колесо — скорость"u8);
+        ImGui.SliderFloat("Скорость перемещения"u8, ref settings.CameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8);
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
         ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
         ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
