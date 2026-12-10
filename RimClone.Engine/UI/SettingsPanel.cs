@@ -155,7 +155,7 @@ internal sealed class SettingsPanel
         ref float distance,
         ref bool autoRotate)
     {
-        ImGui.Text("RMB — вращение, Shift + RMB — панорама"u8);
+        ImGui.Text("RMB — вращение | MMB или Shift + LMB — панорама"u8);
         ImGui.Text("WASD — перемещение, колесо — зум"u8);
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
         ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
