@@ -172,8 +172,8 @@ internal static class TerrainBaseSampler
             local.Y > 0f && local.Y < 49f)
         {
             float wallCenterZ = PerlinNoise(cliffX * 0.027f, 0.31f, 1501) * 1.8f;
-            float wallHalfLength = 58f + PerlinNoise(cliffX * 0.018f, 2.17f, 1507) * 1.6f;
-            float wallHalfDepth = 5.4f + PerlinNoise(cliffX * 0.035f, 3.71f, 1511) * 0.75f;
+            const float wallHalfLength = 58f;
+            const float wallHalfDepth = 5.4f;
             float wallTop = 43f + PerlinNoise(cliffX * 0.025f, cliffZ * 0.06f, 1517) * 2.8f;
 
             float endDistance = wallHalfLength - MathF.Abs(cliffX);
