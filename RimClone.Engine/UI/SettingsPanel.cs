@@ -156,7 +156,7 @@ internal sealed class SettingsPanel
         ref bool autoRotate,
         EngineSettings settings)
     {
-        ImGui.Text("RMB — вращение | MMB или Shift + LMB — панорама"u8);
+        ImGui.Text("Shift + RMB — вращение | MMB или Shift + LMB — панорама"u8);
         ImGui.Text("WASD — перемещение | колесо — зум | Shift + колесо — скорость"u8);
         float cameraMoveSpeed = settings.CameraMoveSpeed;
         if (ImGui.SliderFloat("Скорость перемещения"u8, ref cameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8))
