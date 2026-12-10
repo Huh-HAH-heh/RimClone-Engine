@@ -425,6 +425,7 @@ internal static class Program
             if (settings.ShowFps)
                 ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
 
+            ImGui.Text($"Скорость камеры: {settings.CameraMoveSpeed:0} м/с | Shift + колесо — изменить");
             ImGui.Text("F1 — карта высот    F2 — 3D-плотность    WASD — панорама"u8);
             if (densityBuildFailed)
                 ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
