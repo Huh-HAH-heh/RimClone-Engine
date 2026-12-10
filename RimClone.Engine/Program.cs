@@ -236,7 +236,7 @@ internal static class Program
                 }
                 else if (rightMouseDown)
                 {
-                    rotation += (float)deltaX * 0.008f;
+                    rotation = MathF.IEEERemainder(rotation + (float)deltaX * 0.004f, MathF.Tau);
                     pitch = Math.Clamp(pitch + (float)deltaY * 0.006f, 0.35f, 1.48f);
                 }
             }
@@ -249,6 +249,15 @@ internal static class Program
         {
             if (!mainMenu.IsOpen && !settingsVisible && !ImGui.GetIO().WantCaptureMouse)
             {
+                if (shiftDown)
+                {
+                    settings.CameraMoveSpeed = Math.Clamp(
+                        settings.CameraMoveSpeed * MathF.Pow(1.20f, (float)offset.Y),
+                        1f,
+                        2000f);
+                    return;
+                }
+
                 cameraDistance = Math.Clamp(
                     cameraDistance * MathF.Pow(0.88f, (float)offset.Y),
                     18f,
@@ -343,7 +352,7 @@ internal static class Program
                     Vector3 movement = right * horizontal + screenUp * vertical;
                     movement = Vector3.Normalize(movement);
 
-                    float panSpeed = Math.Max(8f, cameraDistance * 0.8f);
+                    float panSpeed = settings.CameraMoveSpeed;
                     cameraTarget += movement * (panSpeed * (float)deltaTime);
                 }
 
