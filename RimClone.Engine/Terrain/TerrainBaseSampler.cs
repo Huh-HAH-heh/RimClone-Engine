@@ -162,6 +162,26 @@ internal static class TerrainBaseSampler
         Vector3 local = new(p.X - origin.X, p.Y - origin.Y, p.Z - origin.Z);
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;
+        float cliffX = local.X - centerX;
+        float cliffZ = local.Z - centerZ;
+
+        // A true 3D escarpment is added to the density field, not faked
+        // through the height map. Its face is jagged and slightly meandering.
+        float cliffSolid = float.NegativeInfinity;
+        if (MathF.Abs(cliffX) < 62f && MathF.Abs(cliffZ) < 10f &&
+            local.Y > 0f && local.Y < 49f)
+        {
+            float wallCenterZ = PerlinNoise(cliffX * 0.027f, 0.31f, 1501) * 1.8f;
+            float wallHalfLength = 58f + PerlinNoise(cliffX * 0.018f, 2.17f, 1507) * 1.6f;
+            float wallHalfDepth = 5.4f + PerlinNoise(cliffX * 0.035f, 3.71f, 1511) * 0.75f;
+            float wallTop = 43f + PerlinNoise(cliffX * 0.025f, cliffZ * 0.06f, 1517) * 2.8f;
+
+            float endDistance = wallHalfLength - MathF.Abs(cliffX);
+            float faceDistance = wallHalfDepth - MathF.Abs(cliffZ - wallCenterZ);
+            float verticalDistance = MathF.Min(local.Y - 3f, wallTop - local.Y);
+            cliffSolid = MathF.Min(endDistance, MathF.Min(faceDistance, verticalDistance));
+        }
+
         float tunnel = float.NegativeInfinity;
 
         int lowerIndex = Math.Clamp((int)MathF.Round((local.X - (centerX - 76f)) / 4f), 0, 38);
@@ -221,7 +241,62 @@ internal static class TerrainBaseSampler
             local, new Vector3(centerX, 28f, centerZ),
             new Vector3(10f, 4f, 10f)));
 
-        return MathF.Min(density, -tunnel);
+        // Two connected cave levels cut through the vertical escarpment.
+        // Large chambers break through the front face; narrower galleries and
+        // a shaft connect them into a traversable underground network.
+        if (MathF.Abs(cliffX) < 52f && MathF.Abs(cliffZ) < 11f &&
+            local.Y > 5f && local.Y < 43f)
+        {
+            tunnel = MathF.Max(tunnel, CapsuleInterior(
+                local,
+                new Vector3(centerX - 47f, 15f, centerZ + 0.2f),
+                new Vector3(centerX + 47f, 17f, centerZ - 0.7f),
+                2.35f));
+
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX - 31f, 15.5f, centerZ + 1.2f),
+                new Vector3(7f, 5.2f, 6.6f)));
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX - 2f, 17.5f, centerZ + 0.2f),
+                new Vector3(9f, 6.2f, 6.8f)));
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX + 30f, 16.5f, centerZ + 1.1f),
+                new Vector3(7.5f, 5.4f, 6.4f)));
+
+            tunnel = MathF.Max(tunnel, CapsuleInterior(
+                local,
+                new Vector3(centerX - 37f, 31f, centerZ - 0.5f),
+                new Vector3(centerX + 38f, 33f, centerZ + 0.4f),
+                2.1f));
+
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX - 25f, 30.5f, centerZ + 1.2f),
+                new Vector3(5.8f, 4.3f, 5.9f)));
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX + 8f, 33f, centerZ + 0.6f),
+                new Vector3(7.2f, 5f, 6.2f)));
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX + 32f, 31.5f, centerZ + 1f),
+                new Vector3(5.5f, 4.4f, 5.8f)));
+
+            // A vertical shaft, a lower side branch and a submerged chamber.
+            tunnel = MathF.Max(tunnel, CapsuleInterior(
+                local,
+                new Vector3(centerX + 4f, 17f, centerZ - 1f),
+                new Vector3(centerX + 8f, 31f, centerZ - 1.5f),
+                2.6f));
+            tunnel = MathF.Max(tunnel, CapsuleInterior(
+                local,
+                new Vector3(centerX - 8f, 13f, centerZ - 1f),
+                new Vector3(centerX - 25f, 9f, centerZ - 2.8f),
+                2.1f));
+            tunnel = MathF.Max(tunnel, EllipsoidInterior(
+                local, new Vector3(centerX - 28f, 9f, centerZ - 2.5f),
+                new Vector3(6.5f, 3.8f, 4.8f)));
+        }
+
+        float solidDensity = MathF.Max(density, cliffSolid);
+        return MathF.Min(solidDensity, -tunnel);
     }
 
     public static ushort GetMaterialId(
@@ -347,6 +422,26 @@ internal static class TerrainBaseSampler
     {
         Vector3 q = halfExtents - Vector3.Abs(point - center);
         return MathF.Min(q.X, MathF.Min(q.Y, q.Z));
+    }
+
+    private static float EllipsoidInterior(Vector3 point, Vector3 center, Vector3 radii)
+    {
+        Vector3 scaled = new(
+            (point.X - center.X) / radii.X,
+            (point.Y - center.Y) / radii.Y,
+            (point.Z - center.Z) / radii.Z);
+        return (1f - scaled.Length()) * Math.Min(radii.X, Math.Min(radii.Y, radii.Z));
+    }
+
+    private static float CapsuleInterior(Vector3 point, Vector3 start, Vector3 end, float radius)
+    {
+        Vector3 segment = end - start;
+        float lengthSquared = Vector3.Dot(segment, segment);
+        float t = lengthSquared > 0f
+            ? Math.Clamp(Vector3.Dot(point - start, segment) / lengthSquared, 0f, 1f)
+            : 0f;
+        Vector3 closest = start + segment * t;
+        return radius - Vector3.Distance(point, closest);
     }
 
     private static float SmoothStep(float edge0, float edge1, float value)
