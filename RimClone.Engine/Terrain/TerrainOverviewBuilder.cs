@@ -4,7 +4,9 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainOverviewBuilder
 {
-    public static TerrainSurfacePacket Build(TerrainWorldData world, int stepMeters = 8)
+    public const int SurfaceStepMeters = 6;
+
+    public static TerrainSurfacePacket Build(TerrainWorldData world, int stepMeters = SurfaceStepMeters)
     {
         int cellsX = (int)MathF.Ceiling(world.WidthMeters / stepMeters);
         int cellsZ = (int)MathF.Ceiling(world.DepthMeters / stepMeters);
