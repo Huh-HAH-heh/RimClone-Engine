@@ -6,26 +6,6 @@ internal static class TerrainBaseSampler
 {
     public static void GenerateSmooth(TerrainWorldData world)
     {
-        int width = (int)world.WidthMeters;
-        int depth = (int)world.DepthMeters;
-        int centerX = width / 2;
-        int centerZ = depth / 2;
-        int rampDistance = Math.Max(1, depth / 12);
-        float canyonSpacing = rampDistance * 2f;
-        float[] canyonFloorZ = new float[width];
-
-        for (int x = 0; x < width; x++)
-        {
-            float dx = x - centerX;
-            canyonFloorZ[x] =
-                centerZ +
-                MathF.Sin(dx * 0.010f) * 13f +
-                MathF.Sin(dx * 0.0035f) * 28f +
-                MathF.Sin(dx * 0.032f) * 3f +
-                FractalNoise(x, centerZ, 0.0025f, 17) * 30f +
-                FractalNoise(x, centerZ, 0.009f, 43) * 11f;
-        }
-
         Parallel.For(0, world.RegionCountX * world.RegionCountZ, regionIndex =>
         {
             int regionX = regionIndex % world.RegionCountX;
@@ -37,34 +17,41 @@ internal static class TerrainBaseSampler
             {
                 int x = regionX * TerrainWorldRegion.SizeMeters + localX;
                 int z = regionZ * TerrainWorldRegion.SizeMeters + localZ;
-                if (x >= width || z >= depth)
+                if (x >= world.WidthMeters || z >= world.DepthMeters)
                     continue;
 
-                float broad = FractalNoise(x, z, 0.0028f, 101);
-                float medium = FractalNoise(x, z, 0.0085f, 211);
-                float fine = PerlinNoise(x * 0.032f, z * 0.032f, 307);
-                float warped = z - canyonFloorZ[x] + broad * 15f + medium * 6f;
-                float nearest = MathF.Round(warped / canyonSpacing) * canyonSpacing;
-                float distance = MathF.Abs(warped - nearest);
-                float floorWidth = rampDistance * 0.22f;
-                float cliffEnd = rampDistance * 0.36f;
-                float height;
+                // Large warped fields form the backbone of the landscape.
+                float warpX = PerlinNoise(x * 0.0018f, z * 0.0018f, 71) * 52f;
+                float warpZ = PerlinNoise((x + 311f) * 0.0018f, (z - 173f) * 0.0018f, 73) * 52f;
 
-                if (distance < floorWidth)
-                    height = 2f + distance / floorWidth * 3f;
-                else if (distance < cliffEnd)
-                    height = Lerp(5f, 38f, (distance - floorWidth) / (cliffEnd - floorWidth));
-                else
-                    height = Lerp(38f, 48f, Math.Clamp((distance - cliffEnd) / (rampDistance - cliffEnd), 0f, 1f));
+                float continental = PerlinNoise(x * 0.00135f, z * 0.00135f, 101);
+                float uplift = PerlinNoise((x + warpX * 0.35f) * 0.0032f, (z + warpZ * 0.35f) * 0.0032f, 211);
+                float ridgeNoise = PerlinNoise((x + warpX) * 0.0048f, (z + warpZ) * 0.0048f, 307);
+                float ridge = Math.Max(0f, 1f - MathF.Abs(ridgeNoise) * 2f);
+                float rolling = PerlinNoise((x + warpX * 0.25f) * 0.010f, (z + warpZ * 0.25f) * 0.010f, 401);
+                float hills = PerlinNoise((x - warpZ * 0.12f) * 0.024f, (z + warpX * 0.12f) * 0.024f, 509);
+                float detail = PerlinNoise(x * 0.052f, z * 0.052f, 607);
 
-                height += broad * 2.5f + medium * 2f + fine * 1.2f;
-                height = ApplyMesa(x, z, centerX, centerZ, 74f, 56f, height, medium, fine);
-                height = ApplyRimmedBasin(
-                    x, z, centerX - 160f, centerZ + 100f, 40f, 29f,
-                    height, broad, medium, fine);
+                // A warped zero-contour field creates branching, non-periodic valleys.
+                float drainage = PerlinNoise(
+                    (x + warpX * 1.25f) * 0.0041f,
+                    (z + warpZ * 1.25f) * 0.0041f,
+                    701);
+                float channel = 1f - SmoothStep(0.015f, 0.18f, MathF.Abs(drainage));
+                channel *= channel;
+
+                float height =
+                    25f +
+                    continental * 7.2f +
+                    uplift * 4.3f +
+                    MathF.Pow(ridge, 2.3f) * 9.5f +
+                    rolling * 3.3f +
+                    hills * 1.5f +
+                    detail * 0.45f -
+                    channel * 4.5f;
 
                 heights[localX + localZ * TerrainWorldRegion.SizeMeters] =
-                    (ushort)Math.Clamp((int)MathF.Round(height * 10f), 1, 500);
+                    (ushort)Math.Clamp((int)MathF.Round(height * 10f), 10, 495);
             }
         });
     }
@@ -298,6 +285,12 @@ internal static class TerrainBaseSampler
     {
         Vector3 q = halfExtents - Vector3.Abs(point - center);
         return MathF.Min(q.X, MathF.Min(q.Y, q.Z));
+    }
+
+    private static float SmoothStep(float edge0, float edge1, float value)
+    {
+        float t = Math.Clamp((value - edge0) / (edge1 - edge0), 0f, 1f);
+        return t * t * (3f - 2f * t);
     }
 
     private static float Fade(float t) =>

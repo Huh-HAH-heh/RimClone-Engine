@@ -12,7 +12,7 @@ C# terrain prototype built on BRUTAL, Dear ImGui and Vulkan.
 - Sparse edit/storage pages: 16³ samples.
 - Surface Nets render tiles: 32³ cells.
 
-The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector. Sub-metre relief is added procedurally near the zero surface without storing another dense height atlas.
+The 1 m regional height pages contain multi-scale, domain-warped highlands, ridges, rolling hills and branching erosion valleys. Repeated parallel canyon bands are not used. The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector. Sub-metre relief is added procedurally near the zero surface without storing another dense height atlas.
 
 ## Views
 
@@ -25,12 +25,19 @@ The F2 section is a focused volume inspection, not yet full-world 20 cm camera s
 
 - RMB drag — orbit.
 - Shift + RMB drag or MMB drag — pan.
-- WASD — pan.
-- Mouse wheel — zoom.
+- WASD or arrow keys — pan with acceleration and inertial deceleration.
+- Shift — faster movement.
+- Mouse at the viewport edge — edge scrolling.
+- Mouse wheel — damped zoom anchored approximately under the cursor.
+- Orbit, target following, pan and zoom use frame-rate-independent smoothing.
 - Auto-rotation is off by default.
 - F1/F2 switch between the map overview and the 3D density section.
 
 Camera target, pitch, azimuth and zoom are saved with the other settings.
+
+## Diagnostics
+
+Settings → Performance shows region/page counts, macro-height payload, virtual SDF sample count, theoretical dense-storage equivalents, actual edited blocks by channel, CPU mesh-cache payload and resident Vulkan vertex-buffer payload. Byte figures exclude allocator, dictionary and driver overhead. The SDF dense equivalents are not allocated arrays.
 
 ## Controls
 

@@ -108,13 +108,20 @@ internal static class Program
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
 
+        // Input changes target state; the rendered camera follows it with
+        // frame-rate-independent damping.
         float rotation = settings.CameraRotation;
+        float smoothedRotation = rotation;
         float pitch = settings.CameraPitch;
+        float smoothedPitch = pitch;
         float cameraDistance = settings.CameraDistance;
+        float smoothedCameraDistance = cameraDistance;
         Vector3 cameraTarget = new(
             settings.CameraTargetX,
             settings.CameraTargetY,
             settings.CameraTargetZ);
+        Vector3 smoothedCameraTarget = cameraTarget;
+        Vector3 panVelocity = Vector3.Zero;
 
         bool autoRotate = settings.AutoRotate;
         bool showDensityVolume = settings.ShowDensityVolume;
@@ -133,6 +140,7 @@ internal static class Program
         bool moveLeft = false;
         bool moveRight = false;
         double2 previousCursorPosition = default;
+        double2 cursorPosition = default;
 
         bool carveRequested = false;
         bool paintRequested = false;
@@ -150,8 +158,14 @@ internal static class Program
                 moveBackward = down;
             else if (key == GlfwKey.A)
                 moveLeft = down;
-            else if (key == GlfwKey.D)
+            else if (key == GlfwKey.D || key == GlfwKey.Right)
                 moveRight = down;
+            else if (key == GlfwKey.Left)
+                moveLeft = down;
+            else if (key == GlfwKey.Up)
+                moveForward = down;
+            else if (key == GlfwKey.Down)
+                moveBackward = down;
 
             if (action != GlfwKeyAction.Press)
                 return;
@@ -213,6 +227,7 @@ internal static class Program
 
         window.OnCursorPos += (_, position) =>
         {
+            cursorPosition = position;
             if (cameraDragAllowed &&
                 hasCursorPosition &&
                 !mainMenu.IsOpen &&
@@ -228,8 +243,8 @@ internal static class Program
                 }
                 else if (rightMouseDown)
                 {
-                    rotation += (float)deltaX * 0.008f;
-                    pitch = Math.Clamp(pitch + (float)deltaY * 0.006f, 0.35f, 1.48f);
+                    rotation = MathF.IEEERemainder(rotation + (float)deltaX * 0.0065f, MathF.Tau);
+                    pitch = Math.Clamp(pitch + (float)deltaY * 0.0055f, 0.52f, 1.48f);
                 }
             }
 
@@ -241,10 +256,26 @@ internal static class Program
         {
             if (!mainMenu.IsOpen && !settingsVisible && !ImGui.GetIO().WantCaptureMouse)
             {
+                float previousDistance = cameraDistance;
                 cameraDistance = Math.Clamp(
-                    cameraDistance * MathF.Pow(0.88f, (float)offset.Y),
-                    18f,
+                    cameraDistance * MathF.Pow(0.86f, (float)offset.Y),
+                    24f,
                     9000f);
+
+                // Keep the point under the cursor approximately anchored while zooming.
+                float viewportHeight = Math.Max(1, window.Size.Y);
+                float previousWorldPerPixel = 2f * previousDistance / (2.25f * viewportHeight);
+                float nextWorldPerPixel = 2f * cameraDistance / (2.25f * viewportHeight);
+                float zoomDelta = previousWorldPerPixel - nextWorldPerPixel;
+                float offsetX = (float)(cursorPosition.X - window.Size.X * 0.5);
+                float offsetY = (float)(cursorPosition.Y - window.Size.Y * 0.5);
+
+                Vector3 right = new(MathF.Cos(smoothedRotation), 0f, MathF.Sin(smoothedRotation));
+                Vector3 screenUp = new(-MathF.Sin(smoothedRotation), 0f, MathF.Cos(smoothedRotation));
+                float pitchFactor = Math.Max(0.45f, MathF.Sin(smoothedPitch));
+
+                cameraTarget += right * (offsetX * zoomDelta);
+                cameraTarget -= screenUp * (offsetY * zoomDelta / pitchFactor);
             }
         };
 
@@ -322,29 +353,58 @@ internal static class Program
             previousTime = currentTime;
 
             bool cameraBlocked = mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard;
-            if (!cameraBlocked)
+            float horizontal = cameraBlocked ? 0f : (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
+            float vertical = cameraBlocked ? 0f : (moveForward ? 1f : 0f) - (moveBackward ? 1f : 0f);
+
+            // Edge scrolling is disabled while dragging or over ImGui windows.
+            if (!cameraBlocked && !ImGui.GetIO().WantCaptureMouse && !rightMouseDown && !middleMouseDown)
             {
-                float horizontal = (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
-                float vertical = (moveForward ? 1f : 0f) - (moveBackward ? 1f : 0f);
-
-                if (horizontal != 0f || vertical != 0f)
-                {
-                    Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
-                    Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
-                    Vector3 movement = right * horizontal + screenUp * vertical;
-                    movement = Vector3.Normalize(movement);
-
-                    float panSpeed = Math.Max(8f, cameraDistance * 0.8f);
-                    cameraTarget += movement * (panSpeed * (float)deltaTime);
-                }
-
-                if (autoRotate && !rightMouseDown && !middleMouseDown)
-                    rotation += (float)deltaTime * 0.10f;
+                const double edgeMargin = 28.0;
+                if (cursorPosition.X < edgeMargin) horizontal -= 1f;
+                else if (cursorPosition.X > window.Size.X - edgeMargin) horizontal += 1f;
+                if (cursorPosition.Y < edgeMargin) vertical += 1f;
+                else if (cursorPosition.Y > window.Size.Y - edgeMargin) vertical -= 1f;
             }
+            Vector3 desiredPanVelocity = Vector3.Zero;
+
+            if (horizontal != 0f || vertical != 0f)
+            {
+                Vector3 right = new(MathF.Cos(smoothedRotation), 0f, MathF.Sin(smoothedRotation));
+                Vector3 screenUp = new(-MathF.Sin(smoothedRotation), 0f, MathF.Cos(smoothedRotation));
+                Vector3 movement = right * horizontal + screenUp * vertical;
+                movement = Vector3.Normalize(movement);
+
+                float panSpeed = Math.Max(10f, smoothedCameraDistance * 0.12f);
+                if (shiftDown)
+                    panSpeed *= 2.25f;
+                desiredPanVelocity = movement * panSpeed;
+            }
+
+            // Accelerate while a key is held, then coast to a stop instead of
+            // snapping the camera to rest as soon as input is released.
+            if (cameraBlocked)
+                panVelocity = Vector3.Zero;
+            else
+            {
+                float velocityDamping = 1f - MathF.Exp(
+                    -(desiredPanVelocity == Vector3.Zero ? 6f : 10f) * (float)deltaTime);
+                panVelocity = Vector3.Lerp(panVelocity, desiredPanVelocity, velocityDamping);
+                cameraTarget += panVelocity * (float)deltaTime;
+            }
+
+            if (!cameraBlocked && autoRotate && !rightMouseDown && !middleMouseDown)
+                rotation = MathF.IEEERemainder(rotation + (float)deltaTime * 0.08f, MathF.Tau);
 
             cameraTarget.X = Math.Clamp(cameraTarget.X, -1152f, 1152f);
             cameraTarget.Y = Math.Clamp(cameraTarget.Y, -50f, 100f);
             cameraTarget.Z = Math.Clamp(cameraTarget.Z, -1152f, 1152f);
+
+            float cameraDamping = 1f - MathF.Exp(-9f * (float)deltaTime);
+            float zoomDamping = 1f - MathF.Exp(-11f * (float)deltaTime);
+            smoothedCameraTarget = Vector3.Lerp(smoothedCameraTarget, cameraTarget, cameraDamping);
+            smoothedRotation = SmoothAngle(smoothedRotation, rotation, cameraDamping);
+            smoothedPitch += (pitch - smoothedPitch) * cameraDamping;
+            smoothedCameraDistance += (cameraDistance - smoothedCameraDistance) * zoomDamping;
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
@@ -379,8 +439,9 @@ internal static class Program
                     ref paintRequested,
                     terrainScene.IsBuilding,
                     deltaTime > 0.0 ? 1.0 / deltaTime : 0.0,
-                    terrainScene.LoadedTileCount,
-                    terrainScene.StoredBlockCount,
+                    terrainScene.StorageStatistics,
+                    terrainScene.MeshStatistics,
+                    renderer.GpuStatistics,
                     supportedResolutions,
                     settings);
             }
@@ -403,7 +464,7 @@ internal static class Program
             else if (!densityReady)
                 ImGui.Text("Построение 3D-среза тоннелей..."u8);
             else if (showDensityVolume)
-                ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}"u8);
+                ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}");
 
             UiTheme.Pop();
             ImGui.Render();
@@ -413,11 +474,11 @@ internal static class Program
 
             bool showOverview = !showDensityVolume || !densityReady;
             renderer.RenderFrame(
-                rotation,
-                pitch,
-                cameraDistance,
+                smoothedRotation,
+                smoothedPitch,
+                smoothedCameraDistance,
                 aspectRatio,
-                new float3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                new float3(smoothedCameraTarget.X, smoothedCameraTarget.Y, smoothedCameraTarget.Z),
                 showOverview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
@@ -425,14 +486,20 @@ internal static class Program
                 ImGui.GetDrawData());
         }
 
+        static float SmoothAngle(float current, float target, float amount)
+        {
+            float delta = MathF.IEEERemainder(target - current, MathF.Tau);
+            return current + delta * amount;
+        }
+
         void PanCamera(double deltaX, double deltaY)
         {
             float viewportHeight = Math.Max(1, window.Size.Y);
-            float worldPerPixel = 2f * cameraDistance / (2.25f * viewportHeight);
+            float worldPerPixel = 2f * smoothedCameraDistance / (2.25f * viewportHeight);
 
-            Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
-            Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
-            float pitchFactor = Math.Max(0.35f, MathF.Sin(pitch));
+            Vector3 right = new(MathF.Cos(smoothedRotation), 0f, MathF.Sin(smoothedRotation));
+            Vector3 screenUp = new(-MathF.Sin(smoothedRotation), 0f, MathF.Cos(smoothedRotation));
+            float pitchFactor = Math.Max(0.45f, MathF.Sin(smoothedPitch));
 
             cameraTarget -= right * ((float)deltaX * worldPerPixel);
             cameraTarget += screenUp * ((float)deltaY * worldPerPixel / pitchFactor);

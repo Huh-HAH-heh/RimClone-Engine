@@ -27,6 +27,37 @@ internal sealed class TerrainWorldData
     public int StoredBlockCount => _regions.Sum(region => region.StoredBlockCount);
     internal TerrainWorldRegion[] Regions => _regions;
 
+    public TerrainStorageStatistics GetStorageStatistics()
+    {
+        int storedBlocks = 0, densityBlocks = 0, materialBlocks = 0, flagBlocks = 0;
+        long densityBytes = 0, materialBytes = 0, flagBytes = 0;
+
+        foreach (TerrainWorldRegion region in _regions)
+        foreach (TerrainStorageBlock block in region.StorageBlocks)
+        {
+            storedBlocks++;
+            if (block.HasDensity) densityBlocks++;
+            if (block.HasMaterials) materialBlocks++;
+            if (block.HasFlags) flagBlocks++;
+            densityBytes += block.DensityBytes;
+            materialBytes += block.MaterialBytes;
+            flagBytes += block.FlagBytes;
+        }
+
+        long macroSamples = (long)_regions.Length * TerrainWorldRegion.SizeMeters * TerrainWorldRegion.SizeMeters;
+        long volumeSamples = (long)WidthSamples * HeightSamples * DepthSamples;
+        return new TerrainStorageStatistics(
+            _regions.Length, macroSamples, macroSamples * sizeof(ushort),
+            volumeSamples,
+            ((long)WidthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize *
+            (((long)HeightSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize) *
+            (((long)DepthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize),
+            volumeSamples * sizeof(short),
+            volumeSamples * (sizeof(short) + sizeof(ushort) * 2),
+            storedBlocks, densityBlocks, materialBlocks, flagBlocks,
+            densityBytes, materialBytes, flagBytes);
+    }
+
     public TerrainWorldData(int widthSamples, int heightSamples, int depthSamples, Vector3 originMeters)
     {
         if (widthSamples < 2 || heightSamples < 2 || depthSamples < 2)

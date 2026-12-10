@@ -8,8 +8,42 @@ internal sealed class TerrainSurfaceCache
     private readonly Dictionary<TerrainChunkCoord, TerrainVolumeClip?> _tileClips = new();
     private long _nextTileGeneration;
     private int _loadedTileCount;
+    private int _packetCount;
+    private long _cpuMeshBytes;
+    private long _vertexCount;
+    private long _triangleCount;
 
     public int LoadedTileCount => Volatile.Read(ref _loadedTileCount);
+    public TerrainMeshStatistics Statistics => new(
+        LoadedTileCount, Volatile.Read(ref _packetCount),
+        Interlocked.Read(ref _vertexCount), Interlocked.Read(ref _triangleCount),
+        Interlocked.Read(ref _cpuMeshBytes));
+
+    private void SetPacket(TerrainChunkCoord coordinate, TerrainSurfacePacket packet)
+    {
+        RemovePacket(coordinate);
+        _packets[coordinate] = packet;
+        Interlocked.Increment(ref _packetCount);
+        Interlocked.Add(ref _vertexCount, packet.Positions.Length);
+        Interlocked.Add(ref _triangleCount, packet.TriangleCount);
+        Interlocked.Add(ref _cpuMeshBytes, GetPacketBytes(packet));
+    }
+
+    private void RemovePacket(TerrainChunkCoord coordinate)
+    {
+        if (!_packets.Remove(coordinate, out TerrainSurfacePacket? packet))
+            return;
+        Interlocked.Decrement(ref _packetCount);
+        Interlocked.Add(ref _vertexCount, -packet.Positions.Length);
+        Interlocked.Add(ref _triangleCount, -packet.TriangleCount);
+        Interlocked.Add(ref _cpuMeshBytes, -GetPacketBytes(packet));
+    }
+
+    internal static long GetPacketBytes(TerrainSurfacePacket packet) =>
+        (long)packet.Positions.Length * 24 +
+        (long)packet.Indices.Length * sizeof(uint) +
+        (long)packet.MaterialIds.Length * sizeof(ushort) +
+        (long)packet.Flags.Length * sizeof(ushort);
 
     public TerrainSurfacePacket[] GetLoadedPackets() => _packets.Values.ToArray();
 
@@ -22,6 +56,10 @@ internal sealed class TerrainSurfaceCache
         _tileGenerations.Clear();
         _tileClips.Clear();
         Volatile.Write(ref _loadedTileCount, 0);
+        Volatile.Write(ref _packetCount, 0);
+        Interlocked.Exchange(ref _cpuMeshBytes, 0);
+        Interlocked.Exchange(ref _vertexCount, 0);
+        Interlocked.Exchange(ref _triangleCount, 0);
 
         LoadTiles(source, initialTiles);
         return _packets.Values.ToArray();
@@ -47,7 +85,7 @@ internal sealed class TerrainSurfaceCache
             if (packet is null)
                 continue;
 
-            _packets[coordinate] = packet;
+            SetPacket(coordinate, packet);
             updated.Add(packet);
         }
 
@@ -115,7 +153,7 @@ internal sealed class TerrainSurfaceCache
             if (packet is null)
                 continue;
 
-            _packets[coordinate] = packet;
+            SetPacket(coordinate, packet);
             updated.Add(packet);
         }
 
@@ -132,7 +170,7 @@ internal sealed class TerrainSurfaceCache
                 continue;
 
             Interlocked.Decrement(ref _loadedTileCount);
-            _packets.Remove(coordinate);
+            RemovePacket(coordinate);
             _tileGenerations.Remove(coordinate);
             _tileClips.Remove(coordinate);
             removed.Add(coordinate);
@@ -211,8 +249,11 @@ internal sealed class TerrainSurfaceCache
             TerrainSurfacePacket? next = result.Packets[i];
             if (next is null)
             {
-                if (_packets.Remove(coordinate))
+                if (_packets.ContainsKey(coordinate))
+                {
+                    RemovePacket(coordinate);
                     removed.Add(coordinate);
+                }
                 continue;
             }
 
@@ -220,7 +261,7 @@ internal sealed class TerrainSurfaceCache
                 current.GeometryHash == next.GeometryHash)
                 continue;
 
-            _packets[coordinate] = next;
+            SetPacket(coordinate, next);
             updated.Add(next);
         }
 

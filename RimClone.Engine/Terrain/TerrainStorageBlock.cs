@@ -11,6 +11,12 @@ internal sealed class TerrainStorageBlock
     public NativeList<ushort>? Materials { get; }
     public NativeList<ushort>? Flags { get; }
     public long Revision { get; }
+    public bool HasDensity => Density is not null;
+    public bool HasMaterials => Materials is not null;
+    public bool HasFlags => Flags is not null;
+    public long DensityBytes => (long)(Density?.Count ?? 0) * sizeof(short);
+    public long MaterialBytes => (long)(Materials?.Count ?? 0) * sizeof(ushort);
+    public long FlagBytes => (long)(Flags?.Count ?? 0) * sizeof(ushort);
 
     internal TerrainStorageBlock(
         NativeList<short>? density,

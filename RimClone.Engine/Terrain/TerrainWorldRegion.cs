@@ -37,4 +37,5 @@ internal sealed class TerrainWorldRegion
         _blocks[localCoord] = block;
 
     public int StoredBlockCount => _blocks.Count;
+    internal Dictionary<TerrainStorageCoord, TerrainStorageBlock>.ValueCollection StorageBlocks => _blocks.Values;
 }

@@ -1,6 +1,7 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using Brutal.Strings;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
 
@@ -28,8 +29,9 @@ internal sealed class SettingsPanel
         ref bool paintRequested,
         bool terrainBuilding,
         double framesPerSecond,
-        int loadedTiles,
-        int storedBlocks,
+        TerrainStorageStatistics storageStats,
+        TerrainMeshStatistics meshStats,
+        TerrainGpuStatistics gpuStats,
         ScreenResolution[] supportedResolutions,
         EngineSettings settings)
     {
@@ -81,7 +83,7 @@ internal sealed class SettingsPanel
                         DrawInterface(settings);
                         break;
                     case Section.Performance:
-                        DrawPerformance(framesPerSecond, loadedTiles, storedBlocks);
+                        DrawPerformance(framesPerSecond, storageStats, meshStats, gpuStats);
                         break;
                 }
             }
@@ -153,17 +155,19 @@ internal sealed class SettingsPanel
         ref float distance,
         ref bool autoRotate)
     {
-        ImGui.Text("RMB — вращение, Shift + RMB — панорама"u8);
-        ImGui.Text("WASD — перемещение, колесо — зум"u8);
+        ImGui.Text("RMB — поворот | MMB или Shift + RMB — панорама"u8);
+        ImGui.Text("WASD / стрелки — движение | Shift — ускорение"u8);
+        ImGui.Text("Край окна — прокрутка | колесо — зум к курсору"u8);
+        ImGui.Text("Камера плавно догоняет цель и инерционно тормозит."u8);
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
-        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
-        ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
+        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.52f, 1.48f, "%.2f"u8);
+        ImGui.SliderFloat("Дистанция"u8, ref distance, 24f, 9000f, "%.0f м"u8);
         ImGui.Checkbox("Автоповорот"u8, ref autoRotate);
 
         if (ImGui.Button("Сбросить камеру"u8))
         {
             rotation = 0.45f;
-            pitch = 0.92f;
+            pitch = 1.08f;
             distance = 240f;
             autoRotate = false;
         }
@@ -237,11 +241,58 @@ internal sealed class SettingsPanel
             settings.ShowFps = showFps;
     }
 
-    private static void DrawPerformance(double fps, int loadedTiles, int storedBlocks)
+    private static void DrawPerformance(
+        double fps,
+        TerrainStorageStatistics storage,
+        TerrainMeshStatistics cpuMesh,
+        TerrainGpuStatistics gpuMesh)
     {
         ImGui.Text($"FPS: {fps:0}");
-        ImGui.Text($"Загружено Render Tiles: {loadedTiles}");
-        ImGui.Text($"Изменённых блоков хранения: {storedBlocks}");
+        ImGui.Separator();
+        ImGui.Text("МИР И ИСХОДНЫЕ ДАННЫЕ"u8);
+        ImGui.Text("Размер мира: 2304 × 50 × 2304 м | высотные страницы: 1 м");
+        ImGui.Text($"Регионы: {storage.RegionCount} | Height samples: {storage.MacroHeightSamples:N0}");
+        ImGui.Text($"Payload страниц высот: {FormatBytes(storage.MacroHeightBytes)} (ushort)");
+        ImGui.Text("Сетка SDF: 11 521 × 251 × 11 521 samples"u8);
+        ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг 0.20 м");
+        ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
+        ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
+        ImGui.Text("Плотный SDF-массив НЕ выделяется: базовая плотность вычисляется по запросу."u8);
+
+        ImGui.Separator();
+        ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
+        ImGui.Text($"Блоки 16³: {storage.StoredBlocks:N0} / {storage.StorageBlockCapacity:N0} возможных адресов");
+        ImGui.Text("Один канал блока: 4096 × 2 B = 8 KiB payload."u8);
+        ImGui.Text($"Density: {storage.DensityBlocks} блоков | {FormatBytes(storage.DensityBytes)}");
+        ImGui.Text($"Material: {storage.MaterialBlocks} блоков | {FormatBytes(storage.MaterialBytes)}");
+        ImGui.Text($"Flags: {storage.FlagBlocks} блоков | {FormatBytes(storage.FlagBytes)}");
+        ImGui.Text($"Всего payload изменённых каналов: {FormatBytes(storage.EditedPayloadBytes)}");
+        ImGui.Text("Оценка без накладных расходов NativeList, словарей и объектов GC."u8);
+
+        ImGui.Separator();
+        ImGui.Text("CPU: ГЕОМЕТРИЯ И КЭШ"u8);
+        ImGui.Text($"Render Tiles: {cpuMesh.LoadedTiles} | mesh packets с overview: {cpuMesh.PacketCount}");
+        ImGui.Text($"Вершины: {cpuMesh.Vertices:N0} | треугольники: {cpuMesh.Triangles:N0}");
+        ImGui.Text($"Геометрия в CPU-кэше: {FormatBytes(cpuMesh.CpuBytes)}");
+
+        ImGui.Separator();
+        ImGui.Text("GPU: VRAM / VMA"u8);
+        ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
+        ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
+        ImGui.Text($"Vertex buffers: {FormatBytes(gpuMesh.VertexBytes)}");
+        ImGui.Text("VRAM показывает только resident vertex payload; служебные расходы Vulkan не включены."u8);
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        const double kib = 1024.0;
+        const double mib = kib * 1024.0;
+        const double gib = mib * 1024.0;
+
+        if (bytes >= gib) return $"{bytes / gib:0.00} GiB";
+        if (bytes >= mib) return $"{bytes / mib:0.00} MiB";
+        if (bytes >= kib) return $"{bytes / kib:0.00} KiB";
+        return $"{bytes:N0} B";
     }
 
     private static int ToByte(float value) =>

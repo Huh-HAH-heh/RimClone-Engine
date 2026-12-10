@@ -129,3 +129,20 @@ internal readonly record struct TerrainSurfaceBuildResult(
 {
     public static TerrainSurfaceBuildResult Empty => new([], [], [], null);
 }
+
+
+internal readonly record struct TerrainStorageStatistics(
+    int RegionCount, long MacroHeightSamples, long MacroHeightBytes,
+    long VolumeSamples, long StorageBlockCapacity,
+    long DenseDensityBytes, long DenseChannelBytes,
+    int StoredBlocks, int DensityBlocks, int MaterialBlocks, int FlagBlocks,
+    long DensityBytes, long MaterialBytes, long FlagBytes)
+{
+    public long EditedPayloadBytes => DensityBytes + MaterialBytes + FlagBytes;
+}
+
+internal readonly record struct TerrainMeshStatistics(
+    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
+
+internal readonly record struct TerrainGpuStatistics(
+    int ChunkCount, long Vertices, long Triangles, long VertexBytes);

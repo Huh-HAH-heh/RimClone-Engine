@@ -20,6 +20,21 @@ internal sealed class TerrainDemoScene
 
     public int StoredBlockCount => _source.StoredBlockCount;
     public int LoadedTileCount => _surfaceCache.LoadedTileCount;
+    public TerrainStorageStatistics StorageStatistics => _source.GetStorageStatistics();
+    public TerrainMeshStatistics MeshStatistics
+    {
+        get
+        {
+            TerrainMeshStatistics cached = _surfaceCache.Statistics;
+            return cached with
+            {
+                PacketCount = cached.PacketCount + 1,
+                Vertices = cached.Vertices + _overviewPacket.Positions.Length,
+                Triangles = cached.Triangles + _overviewPacket.TriangleCount,
+                CpuBytes = cached.CpuBytes + TerrainSurfaceCache.GetPacketBytes(_overviewPacket)
+            };
+        }
+    }
 
     public TerrainDemoScene()
     {

@@ -16,7 +16,7 @@ The scalar convention is:
 
 The complete 11,521 × 251 × 11,521 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
 
-The regional height page keeps macro relief compact at 1 m spacing. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
+The regional height page keeps macro relief compact at 1 m spacing. It is generated from several deterministic, domain-warped noise scales: broad highlands, ridges, rolling hills, local relief and branching erosion channels. This replaces the old equally spaced canyon bands with a non-periodic landscape. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
 
 ## 2. Real 3D density and tunnels
 
@@ -67,8 +67,11 @@ Base-rock colour remains a shader parameter. Section caps receive a separate ver
 
 - RMB drag: orbit yaw and pitch around the current target.
 - Shift + RMB drag or MMB drag: pan the target in the camera ground plane.
-- WASD: smooth frame-time-based pan.
-- Mouse wheel: multiplicative zoom.
+- WASD or arrow keys: accelerated pan with inertial deceleration.
+- Shift: temporary movement-speed boost.
+- Viewport edge: edge scrolling when no UI or mouse-drag interaction is active.
+- Mouse wheel: multiplicative zoom with exponential damping, approximately anchored under the cursor.
+- Yaw, pitch, target follow and zoom use frame-rate-independent exponential smoothing.
 - F1: full-world height overview.
 - F2: 3D density section through the central tunnel system.
 - Auto-rotation is disabled by default.
@@ -88,7 +91,8 @@ Implemented in the demo:
 - section-cap flags and distinct cap tint;
 - bounded startup mesh workers and persistent VMA buffers;
 - RTS-style orbit, pan and zoom camera;
-- separate F1 height overview and F2 density-section views.
+- separate F1 height overview and F2 density-section views;
+- live diagnostics for source storage, sparse edit channels, CPU mesh payload and resident GPU vertex buffers.
 
 Still pending:
 

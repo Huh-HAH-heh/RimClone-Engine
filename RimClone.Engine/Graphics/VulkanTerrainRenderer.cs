@@ -53,6 +53,9 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
     private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
+    private long _gpuVertexCount;
+    private long _gpuTriangleCount;
+    private long _gpuVertexBytes;
     private bool _disposed;
 
     public DeviceEx Device => _device;
@@ -61,6 +64,8 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
     public int MinImageCount { get; }
     public int ImageCount => _swapchainImages.Length;
     public int TerrainChunkCount => _terrainChunks.Count;
+    public TerrainGpuStatistics GpuStatistics => new(
+        _terrainChunks.Count, _gpuVertexCount, _gpuTriangleCount, _gpuVertexBytes);
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
@@ -626,14 +631,26 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         _device.WaitForFence(_frameFence, -1);
 
         if (previous is not null)
+        {
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
+            _gpuVertexCount -= previous.VertexCount;
+            _gpuTriangleCount -= previous.TriangleCount;
+            _gpuVertexBytes -= previous.VertexBytes;
+        }
 
+        long newVertexBytes = (long)vertexSize.Bytes;
         _terrainChunks[packet.Chunk] = new GpuChunk(
             newBuffer,
             newAllocation,
             mesh.DrawRanges,
             packet.GeometryHash,
+            mesh.Vertices.Length,
+            newVertexBytes,
             packet.TriangleCount);
+
+        _gpuVertexCount += mesh.Vertices.Length;
+        _gpuTriangleCount += packet.TriangleCount;
+        _gpuVertexBytes += newVertexBytes;
     }
 
     public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
@@ -643,6 +660,9 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
         _device.WaitForFence(_frameFence, -1);
         _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+        _gpuVertexCount -= chunk.VertexCount;
+        _gpuTriangleCount -= chunk.TriangleCount;
+        _gpuVertexBytes -= chunk.VertexBytes;
     }
 
     public void RenderFrame(
@@ -809,6 +829,8 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         public VmaAllocation Allocation { get; }
         public TerrainDrawRange[] DrawRanges { get; }
         public ulong GeometryHash { get; }
+        public int VertexCount { get; }
+        public long VertexBytes { get; }
         public int TriangleCount { get; }
 
         public GpuChunk(
@@ -816,12 +838,16 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             VmaAllocation allocation,
             TerrainDrawRange[] drawRanges,
             ulong geometryHash,
+            int vertexCount,
+            long vertexBytes,
             int triangleCount)
         {
             Buffer = buffer;
             Allocation = allocation;
             DrawRanges = drawRanges;
             GeometryHash = geometryHash;
+            VertexCount = vertexCount;
+            VertexBytes = vertexBytes;
             TriangleCount = triangleCount;
         }
     }
