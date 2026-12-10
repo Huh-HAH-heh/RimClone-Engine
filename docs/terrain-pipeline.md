@@ -20,7 +20,7 @@ The regional height page keeps macro relief compact at 1 m spacing. It is genera
 
 ## 2. Real 3D density and tunnels
 
-The central lower and upper tunnel systems, chambers and connecting gallery are carved from the signed density field. They are not decals or a second decorative mesh. The Surface Nets mesher extracts both the outside terrain boundary and the internal solid/air boundaries.
+The central lower and upper tunnel systems, chambers and connecting gallery are carved from the signed density field. The F2 section also adds a vertical rock escarpment directly to that same field: a rough, meandering 40 m-high wall with two cave levels, broad chambers opening through the cliff face, narrow galleries, a vertical shaft and a lower branch. The cliff is a solid-density union; the chambers and galleries are negative-density air volumes subtracted from it. They are not decals or a second decorative mesh. The Surface Nets mesher extracts both the outside terrain boundary and the internal solid/air boundaries.
 
 A fully enclosed tunnel cannot be seen from an exterior camera without opening the terrain. The active **F2 density showcase** therefore builds a true section of the source field:
 
@@ -67,9 +67,10 @@ Base-rock colour remains a shader parameter. Section caps receive a separate ver
 
 - RMB drag: orbit yaw and pitch around the current target.
 - MMB drag or Shift + LMB drag: pan the target in the camera ground plane.
-- WASD: direct camera-relative pan.
-- Viewport edge scrolling is disabled.
+- WASD: direct camera-relative pan at a fixed absolute speed (default 60 m/s).
+- Shift + mouse wheel: adjust absolute camera movement speed (1–2000 m/s); normal mouse wheel remains zoom.
 - Mouse wheel: multiplicative zoom changes camera distance only; the camera target stays fixed.
+- Orbit azimuth sensitivity is reduced; viewport edge scrolling is disabled.
 - F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
 - F2: 3D density section through the central tunnel system.
 - Auto-rotation is disabled by default.
