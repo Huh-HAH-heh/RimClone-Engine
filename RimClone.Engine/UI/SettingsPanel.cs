@@ -155,20 +155,17 @@ internal sealed class SettingsPanel
         ref float distance,
         ref bool autoRotate)
     {
-        ImGui.Text("WASD / стрелки — движение относительно экрана"u8);
-        ImGui.Text("Shift — ускорение | Esc — закрыть настройки / меню"u8);
-        ImGui.Text("RMB — поворот | MMB / Shift + RMB — панорама"u8);
-        ImGui.Text("Край окна — прокрутка без WASD | колесо — зум"u8);
-        ImGui.Text("Камера плавно догоняет цель и инерционно тормозит."u8);
+        ImGui.Text("RMB — вращение, Shift + RMB — панорама"u8);
+        ImGui.Text("WASD — перемещение, колесо — зум"u8);
         ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
-        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.52f, 1.48f, "%.2f"u8);
-        ImGui.SliderFloat("Дистанция"u8, ref distance, 24f, 9000f, "%.0f м"u8);
+        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
+        ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
         ImGui.Checkbox("Автоповорот"u8, ref autoRotate);
 
         if (ImGui.Button("Сбросить камеру"u8))
         {
             rotation = 0.45f;
-            pitch = 1.08f;
+            pitch = 0.92f;
             distance = 240f;
             autoRotate = false;
         }
