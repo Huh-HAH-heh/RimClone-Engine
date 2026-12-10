@@ -463,7 +463,11 @@ internal static class Program
                 ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
             else if (!densityReady)
                 ImGui.Text("Построение 3D-среза тоннелей..."u8);
+<<<<<<< HEAD
             else if (showDensityVolume)
+=======
+            else if (showDensityVolume) 
+>>>>>>> 25a5bcc (Fix ImGui interpolated string)
                 ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}");
 
             UiTheme.Pop();
