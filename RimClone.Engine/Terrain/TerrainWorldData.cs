@@ -50,6 +50,11 @@ internal sealed class TerrainWorldData
         long macroSamples = (long)_regions.Length * TerrainWorldRegion.SizeMeters * TerrainWorldRegion.SizeMeters;
         long volumeSamples = (long)WidthSamples * HeightSamples * DepthSamples;
         return new TerrainStorageStatistics(
+            WidthSamples, HeightSamples, DepthSamples,
+            WidthMeters,
+            HeightCells * TerrainGrid.SampleSpacingMeters,
+            DepthMeters,
+            TerrainWorldRegion.HeightSampleSpacingMeters,
             _regions.Length, macroSamples, macroSamples * sizeof(ushort),
             volumeSamples,
             ((long)WidthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize *
