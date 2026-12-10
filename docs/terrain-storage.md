@@ -18,7 +18,7 @@ Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples ov
 
 ## Tunnels and volumetric geometry
 
-Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active generator places a stepped mesa and escarpments, a rimmed basin, an alpine ridge belt, rolling hills and branching valley channels; repeated parallel canyon bands are not used. Lower and upper tunnel passages, chambers and their connector remain negative-density air volumes inside positive-density rock.
+Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active generator places a stepped mesa and escarpments, a rimmed basin, an alpine ridge belt, rolling hills and branching valley channels; repeated parallel canyon bands are not used. Lower and upper tunnel passages, chambers and their connector remain negative-density air volumes inside positive-density rock. The F2 showcase adds a roughly 116 m-long vertical escarpment to the density field, with two exposed cave levels, ellipsoidal chambers, capsule galleries, a vertical connecting shaft and a lower branch. Rock is added with a solid SDF union and caves are carved from that volume.
 
 The F2 showcase meshes a 128 × 50 × 25.6 m slice around the central tunnel system at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
 
