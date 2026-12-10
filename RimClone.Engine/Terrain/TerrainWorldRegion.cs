@@ -5,6 +5,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainWorldRegion
 {
     public const int SizeMeters = 192;
+    public const int HeightSampleSpacingMeters = 1;
     private const int HeightSampleCount = SizeMeters * SizeMeters;
 
     private readonly NativeList<ushort> _surfaceHeightDm;
