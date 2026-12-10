@@ -6,7 +6,7 @@
 
 ## 1. Source is authoritative
 
-The world is a 2304 × 2304 m region map with a 50 m vertical range (12 × 12 regions, 192 m each). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
+The world is a 4608 × 4608 m region map with a 50 m vertical range (24 × 24 regions, 192 m each; 21.23 km² total surface). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
 
 The scalar convention is:
 
@@ -14,9 +14,9 @@ The scalar convention is:
 - density < 0: air;
 - density = 0: boundary.
 
-The complete 11,521 × 251 × 11,521 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
+The complete 23,041 × 251 × 23,041 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
 
-The regional height page keeps macro relief compact at 1 m spacing. It is generated from several deterministic, domain-warped noise scales: broad highlands, ridges, rolling hills, local relief and branching erosion channels. This replaces the old equally spaced canyon bands with a non-periodic landscape. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
+The regional height page keeps macro relief compact at 1 m spacing. It is generated from several deterministic, domain-warped noise scales. The generator actively applies a stepped mesa with escarpments, a deep rimmed basin, an alpine ridge belt, rolling highlands, local relief and branching erosion channels. The mesa, basin and ridge helpers are part of the active generation path. This replaces the old equally spaced canyon bands with a non-periodic landscape. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
 
 ## 2. Real 3D density and tunnels
 
@@ -32,7 +32,7 @@ A fully enclosed tunnel cannot be seen from an exterior camera without opening t
 - neighbour tiles own the clip-boundary edges, so the section gets complete side caps;
 - cap triangles carry the SectionCap flag and use the cut-material vertex tint.
 
-The resulting section shows the terrain surface, the lower and upper tunnel passages, inner cave walls and the cut faces that expose the interior. The F1 view remains the coarse full-world strategic overview.
+The resulting section shows the terrain surface, the lower and upper tunnel passages, inner cave walls and the cut faces that expose the interior. The F1 view remains the full-world strategic overview, sampled at 6 m mesh spacing from the 1 m height pages.
 
 ## 3. Surface extraction and packets
 
@@ -66,13 +66,11 @@ Base-rock colour remains a shader parameter. Section caps receive a separate ver
 ## 6. Camera contract
 
 - RMB drag: orbit yaw and pitch around the current target.
-- Shift + RMB drag or MMB drag: pan the target in the camera ground plane.
-- WASD or arrow keys: accelerated pan with inertial deceleration.
-- Shift: temporary movement-speed boost.
-- Viewport edge: edge scrolling when no UI or mouse-drag interaction is active.
-- Mouse wheel: multiplicative zoom with exponential damping, approximately anchored under the cursor.
-- Yaw, pitch, target follow and zoom use frame-rate-independent exponential smoothing.
-- F1: full-world height overview.
+- MMB drag or Shift + LMB drag: pan the target in the camera ground plane.
+- WASD: direct camera-relative pan.
+- Viewport edge scrolling is disabled.
+- Mouse wheel: multiplicative zoom changes camera distance only; the camera target stays fixed.
+- F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
 - F2: 3D density section through the central tunnel system.
 - Auto-rotation is disabled by default.
 
@@ -82,7 +80,7 @@ The target and camera parameters are saved in engine-settings.json. The previous
 
 Implemented in the demo:
 
-- 2304 × 2304 m regional map and 50 m vertical range;
+- 4608 × 4608 m regional map (24 × 24 regions) and 50 m vertical range;
 - 20 cm signed density sampling in all three axes;
 - procedural cave/tunnel volumes and sub-metre surface relief;
 - sparse 16³ edit pages and immutable snapshots;
@@ -90,13 +88,13 @@ Implemented in the demo:
 - a real 3D density section that exposes internal tunnels;
 - section-cap flags and distinct cap tint;
 - bounded startup mesh workers and persistent VMA buffers;
-- RTS-style orbit, pan and zoom camera;
+- direct RTS-style orbit, pan and zoom camera;
 - separate F1 height overview and F2 density-section views;
 - live diagnostics for source storage, sparse edit channels, CPU mesh payload and resident GPU vertex buffers.
 
 Still pending:
 
-- camera-frustum streaming of arbitrary 20 cm tiles across the entire 2304 × 2304 m world (the F2 view is a focused central section, not a full-world fine mesh);
+- camera-frustum streaming of arbitrary 20 cm tiles across the entire 4608 × 4608 m world (the F2 view is a focused central section, not a full-world fine mesh);
 - a user-adjustable moving section plane and full cutaway/hatch shader;
 - fixed bounded worker scheduler and cancellation/backpressure for general terrain edits;
 - byte-bounded CPU/GPU cache and LRU eviction;
