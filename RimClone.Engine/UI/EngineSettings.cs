@@ -22,6 +22,7 @@ internal sealed class EngineSettings
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
     public float CameraDistance { get; set; } = 280f;
+    public float CameraMoveSpeed { get; set; } = 60f;
     public float CameraTargetX { get; set; }
     public float CameraTargetY { get; set; } = 22f;
     public float CameraTargetZ { get; set; }
@@ -129,9 +130,12 @@ internal sealed class EngineSettings
             CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
             CameraDistance = 280f;
+        if (!float.IsFinite(CameraMoveSpeed))
+            CameraMoveSpeed = 60f;
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
+        CameraMoveSpeed = Math.Clamp(CameraMoveSpeed, 1f, 2000f);
 
         if (!float.IsFinite(CameraTargetX))
             CameraTargetX = 0f;
