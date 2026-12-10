@@ -15,7 +15,7 @@ C# terrain prototype built on BRUTAL, Dear ImGui and Vulkan.
 
 The 1 m height pages now drive distinct landforms instead of leaving several prepared terrain functions unused: a stepped mesa and escarpments, a deep rimmed basin, a warped alpine ridge belt, rolling highlands and branching erosion channels. Fine height variation is stored at the macro page spacing; the 20 cm density sampler adds deterministic sub-metre variation near the zero surface without allocating another dense height atlas.
 
-The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector.
+The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector. The F2 showcase also contains a true vertical rock escarpment with two cave levels, exposed cave mouths, branching galleries and a connecting shaft; these are carved from the same signed-density field.
 
 ## Views
 
@@ -28,9 +28,10 @@ The F2 section is a focused volume inspection, not yet full-world 20 cm camera s
 
 - RMB drag — orbit.
 - MMB drag or Shift + LMB drag — pan.
-- WASD — direct camera-relative pan.
+- WASD — direct camera-relative pan at a fixed world speed (default 60 m/s).
 - Mouse wheel — zoom distance only; the camera target does not move.
-- Edge scrolling is disabled.
+- Shift + mouse wheel — adjust the absolute WASD movement speed (1–2000 m/s).
+- Camera azimuth drag sensitivity is reduced; edge scrolling is disabled.
 - F1/F2 switch between the map overview and the 3D density section.
 - Auto-rotation is off by default.
 
