@@ -123,6 +123,7 @@ internal static class Program
         bool densityBuildFailed = false;
         bool settingsVisible = false;
 
+        bool leftMouseDown = false;
         bool rightMouseDown = false;
         bool middleMouseDown = false;
         bool cameraDragAllowed = false;
@@ -190,11 +191,15 @@ internal static class Program
 
         window.OnMouseButton += (_, button, action, _) =>
         {
-            if (button != GlfwMouseButton.Right && button != GlfwMouseButton.Middle)
+            if (button != GlfwMouseButton.Left &&
+                button != GlfwMouseButton.Right &&
+                button != GlfwMouseButton.Middle)
                 return;
 
             bool down = action == GlfwButtonAction.Press;
-            if (button == GlfwMouseButton.Right)
+            if (button == GlfwMouseButton.Left)
+                leftMouseDown = down;
+            else if (button == GlfwMouseButton.Right)
                 rightMouseDown = down;
             else
                 middleMouseDown = down;
@@ -206,7 +211,7 @@ internal static class Program
                     !settingsVisible &&
                     !ImGui.GetIO().WantCaptureMouse;
             }
-            else if (!rightMouseDown && !middleMouseDown)
+            else if (!leftMouseDown && !rightMouseDown && !middleMouseDown)
             {
                 cameraDragAllowed = false;
             }
@@ -225,7 +230,7 @@ internal static class Program
                 double deltaX = position.X - previousCursorPosition.X;
                 double deltaY = position.Y - previousCursorPosition.Y;
 
-                if (middleMouseDown || (rightMouseDown && shiftDown))
+                if (middleMouseDown || (leftMouseDown && shiftDown))
                 {
                     PanCamera(deltaX, deltaY);
                 }
@@ -342,7 +347,10 @@ internal static class Program
                     cameraTarget += movement * (panSpeed * (float)deltaTime);
                 }
 
-                if (autoRotate && !rightMouseDown && !middleMouseDown)
+                if (autoRotate &&
+                    !rightMouseDown &&
+                    !middleMouseDown &&
+                    !(leftMouseDown && shiftDown))
                     rotation += (float)deltaTime * 0.10f;
             }
 
