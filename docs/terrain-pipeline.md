@@ -65,7 +65,7 @@ Base-rock colour remains a shader parameter. Section caps receive a separate ver
 
 ## 6. Camera contract
 
-- RMB drag: orbit yaw and pitch around the current target.
+- Shift + RMB drag: orbit yaw and pitch around the current target.
 - MMB drag or Shift + LMB drag: pan the target in the camera ground plane.
 - WASD: direct camera-relative pan at a fixed absolute speed (default 60 m/s).
 - Shift + mouse wheel: adjust absolute camera movement speed (1–2000 m/s); normal mouse wheel remains zoom.
