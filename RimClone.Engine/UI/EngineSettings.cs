@@ -19,7 +19,7 @@ internal sealed class EngineSettings
     public int WindowHeight { get; set; } = 900;
 
     public float CameraRotation { get; set; } = 0.45f;
-    public float CameraPitch { get; set; } = 1.08f;
+    public float CameraPitch { get; set; } = 0.92f;
     public float CameraDistance { get; set; } = 280f;
     public float CameraTargetX { get; set; }
     public float CameraTargetY { get; set; } = 22f;
@@ -109,7 +109,7 @@ internal sealed class EngineSettings
         if (SchemaVersion < 2)
         {
             CameraRotation = 0.45f;
-            CameraPitch = 1.08f;
+            CameraPitch = 0.92f;
             CameraDistance = 280f;
             CameraTargetX = 0f;
             CameraTargetY = 22f;
@@ -129,8 +129,8 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraDistance))
             CameraDistance = 280f;
 
-        CameraPitch = Math.Clamp(CameraPitch, 0.52f, 1.48f);
-        CameraDistance = Math.Clamp(CameraDistance, 24f, 9000f);
+        CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
+        CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
 
         if (!float.IsFinite(CameraTargetX))
             CameraTargetX = 0f;
