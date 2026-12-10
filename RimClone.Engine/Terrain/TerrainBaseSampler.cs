@@ -6,6 +6,26 @@ internal static class TerrainBaseSampler
 {
     public static void GenerateSmooth(TerrainWorldData world)
     {
+        float width = world.WidthMeters;
+        float depth = world.DepthMeters;
+
+        // Large landforms are placed relative to the map dimensions, so the
+        // same generator keeps its proportions on different world sizes.
+        float mesaX = width * 0.22f;
+        float mesaZ = depth * 0.28f;
+        float mesaRadiusX = width * 0.15f;
+        float mesaRadiusZ = depth * 0.12f;
+
+        float basinX = width * 0.76f;
+        float basinZ = depth * 0.72f;
+        float basinRadiusX = width * 0.16f;
+        float basinRadiusZ = depth * 0.14f;
+
+        float mountainX = width * 0.72f;
+        float mountainZ = depth * 0.28f;
+        float mountainRadiusX = width * 0.24f;
+        float mountainRadiusZ = depth * 0.15f;
+
         Parallel.For(0, world.RegionCountX * world.RegionCountZ, regionIndex =>
         {
             int regionX = regionIndex % world.RegionCountX;
@@ -20,7 +40,7 @@ internal static class TerrainBaseSampler
                 if (x >= world.WidthMeters || z >= world.DepthMeters)
                     continue;
 
-                // Large warped fields form the backbone of the landscape.
+                // Warped continental shapes, rolling hills and fine erosion.
                 float warpX = PerlinNoise(x * 0.0018f, z * 0.0018f, 71) * 52f;
                 float warpZ = PerlinNoise((x + 311f) * 0.0018f, (z - 173f) * 0.0018f, 73) * 52f;
 
@@ -32,7 +52,7 @@ internal static class TerrainBaseSampler
                 float hills = PerlinNoise((x - warpZ * 0.12f) * 0.024f, (z + warpX * 0.12f) * 0.024f, 509);
                 float detail = PerlinNoise(x * 0.052f, z * 0.052f, 607);
 
-                // A warped zero-contour field creates branching, non-periodic valleys.
+                // Drainage cuts branching valleys through the rolling terrain.
                 float drainage = PerlinNoise(
                     (x + warpX * 1.25f) * 0.0041f,
                     (z + warpZ * 1.25f) * 0.0041f,
@@ -48,7 +68,46 @@ internal static class TerrainBaseSampler
                     rolling * 3.3f +
                     hills * 1.5f +
                     detail * 0.45f -
-                    channel * 4.5f;
+                    channel * 6f;
+
+                // Flat-topped mesa with several stepped escarpments.
+                float mesaDx = (x - mesaX) / mesaRadiusX;
+                float mesaDz = (z - mesaZ) / mesaRadiusZ;
+                if (mesaDx * mesaDx + mesaDz * mesaDz < 1f)
+                    height = ApplyMesa(
+                        x, z, mesaX, mesaZ, mesaRadiusX, mesaRadiusZ,
+                        height, rolling, hills + detail * 0.5f);
+
+                // A deep basin with a high broken rim. Fractal broad noise
+                // is evaluated only inside the basin, not for every map cell.
+                float basinDx = (x - basinX) / basinRadiusX;
+                float basinDz = (z - basinZ) / basinRadiusZ;
+                if (basinDx * basinDx + basinDz * basinDz < 1f)
+                {
+                    float broad = FractalNoise(x, z, 0.00065f, 809);
+                    height = ApplyRimmedBasin(
+                        x, z, basinX, basinZ, basinRadiusX, basinRadiusZ,
+                        height, broad, rolling, hills + detail * 0.5f);
+                }
+
+                // Alpine ridge belt: a broad elevated mass intersected by
+                // sharp, warped ridgelines. Its peaks remain below the 50 m
+                // source volume ceiling.
+                float mountainDx = (x - mountainX) / mountainRadiusX;
+                float mountainDz = (z - mountainZ) / mountainRadiusZ;
+                float mountainDistance = MathF.Sqrt(
+                    mountainDx * mountainDx + mountainDz * mountainDz);
+                if (mountainDistance < 1f)
+                {
+                    float mountainMask = 1f - SmoothStep(0.28f, 1f, mountainDistance);
+                    float ridgePeak = Math.Max(0f, 1f - MathF.Abs(ridgeNoise));
+                    float mountainHeight =
+                        31f +
+                        MathF.Pow(ridgePeak, 2.1f) * 14f +
+                        rolling * 1.5f +
+                        hills * 0.8f;
+                    height = Lerp(height, mountainHeight, mountainMask);
+                }
 
                 heights[localX + localZ * TerrainWorldRegion.SizeMeters] =
                     (ushort)Math.Clamp((int)MathF.Round(height * 10f), 10, 495);
