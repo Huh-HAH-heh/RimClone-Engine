@@ -32,11 +32,13 @@ internal static class TerrainBaseSampler
             int regionZ = regionIndex / world.RegionCountX;
             Span<ushort> heights = world.GetRegion(regionX, regionZ).SurfaceHeightDm;
 
-            for (int localZ = 0; localZ < TerrainWorldRegion.SizeMeters; localZ++)
-            for (int localX = 0; localX < TerrainWorldRegion.SizeMeters; localX++)
+            for (int localZ = 0; localZ < TerrainWorldRegion.HeightSamplesPerAxis; localZ++)
+            for (int localX = 0; localX < TerrainWorldRegion.HeightSamplesPerAxis; localX++)
             {
-                int x = regionX * TerrainWorldRegion.SizeMeters + localX;
-                int z = regionZ * TerrainWorldRegion.SizeMeters + localZ;
+                int x = regionX * TerrainWorldRegion.SizeMeters +
+                        localX * TerrainWorldRegion.HeightSampleSpacingMeters;
+                int z = regionZ * TerrainWorldRegion.SizeMeters +
+                        localZ * TerrainWorldRegion.HeightSampleSpacingMeters;
                 if (x >= world.WidthMeters || z >= world.DepthMeters)
                     continue;
 
@@ -109,7 +111,7 @@ internal static class TerrainBaseSampler
                     height = Lerp(height, mountainHeight, mountainMask);
                 }
 
-                heights[localX + localZ * TerrainWorldRegion.SizeMeters] =
+                heights[localX + localZ * TerrainWorldRegion.HeightSamplesPerAxis] =
                     (ushort)Math.Clamp((int)MathF.Round(height * 10f), 10, 495);
             }
         });
@@ -120,11 +122,12 @@ internal static class TerrainBaseSampler
         float widthMeters, float depthMeters,
         TerrainWorldRegion[] regions, int regionCountX)
     {
-        float mapX = Math.Clamp(worldX - origin.X, 0f, widthMeters);
-        float mapZ = Math.Clamp(worldZ - origin.Z, 0f, depthMeters);
+        float sampleSpacing = TerrainWorldRegion.HeightSampleSpacingMeters;
+        float mapX = Math.Clamp(worldX - origin.X, 0f, widthMeters) / sampleSpacing;
+        float mapZ = Math.Clamp(worldZ - origin.Z, 0f, depthMeters) / sampleSpacing;
 
-        int maxX = Math.Max(0, (int)widthMeters - 1);
-        int maxZ = Math.Max(0, (int)depthMeters - 1);
+        int maxX = Math.Max(0, (int)MathF.Ceiling(widthMeters / sampleSpacing) - 1);
+        int maxZ = Math.Max(0, (int)MathF.Ceiling(depthMeters / sampleSpacing) - 1);
         int x0 = Math.Clamp((int)MathF.Floor(mapX), 0, maxX);
         int z0 = Math.Clamp((int)MathF.Floor(mapZ), 0, maxZ);
         int x1 = Math.Min(x0 + 1, maxX);
@@ -248,10 +251,10 @@ internal static class TerrainBaseSampler
 
     private static float GetHeightCell(int x, int z, TerrainWorldRegion[] regions, int regionCountX)
     {
-        int regionX = x / TerrainWorldRegion.SizeMeters;
-        int regionZ = z / TerrainWorldRegion.SizeMeters;
-        int localX = x - regionX * TerrainWorldRegion.SizeMeters;
-        int localZ = z - regionZ * TerrainWorldRegion.SizeMeters;
+        int regionX = x / TerrainWorldRegion.HeightSamplesPerAxis;
+        int regionZ = z / TerrainWorldRegion.HeightSamplesPerAxis;
+        int localX = x - regionX * TerrainWorldRegion.HeightSamplesPerAxis;
+        int localZ = z - regionZ * TerrainWorldRegion.HeightSamplesPerAxis;
         return regions[regionX + regionZ * regionCountX].GetSurfaceHeightDm(localX, localZ) * 0.1f;
     }
 
