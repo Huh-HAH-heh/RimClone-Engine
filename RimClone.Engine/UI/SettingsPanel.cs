@@ -179,8 +179,8 @@ internal sealed class SettingsPanel
         ImGui.Text("Демонстрация реального 3D-поля плотности"u8);
         ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
         ImGui.Text("E — вырезать в игровом режиме"u8);
-        ImGui.Text("Шаг исходных данных: 0.20 м по X/Y/Z"u8);
-        ImGui.Text("Surface Nets: 32³ ячеек на тайл"u8);
+        ImGui.Text("SDF: шаг 0.20 м по X/Y/Z | высотные данные: 1 м"u8);
+        ImGui.Text("Обзорная геометрия: шаг 6 м | Render tile: 32³ SDF-ячеек (6.4 м)"u8);
         ImGui.Separator();
         ImGui.Text("Тестовые операции с объёмом"u8);
 
@@ -249,11 +249,15 @@ internal sealed class SettingsPanel
         ImGui.Text($"FPS: {fps:0}");
         ImGui.Separator();
         ImGui.Text("МИР И ИСХОДНЫЕ ДАННЫЕ"u8);
-        ImGui.Text("Размер мира: 2304 × 50 × 2304 м | высотные страницы: 1 м");
+        ImGui.Text(
+            $"Размер мира: {storage.WidthMeters:0} × {storage.HeightMeters:0} × {storage.DepthMeters:0} м | " +
+            $"высотные страницы: {storage.HeightPageSampleSpacingMeters} м");
         ImGui.Text($"Регионы: {storage.RegionCount} | Height samples: {storage.MacroHeightSamples:N0}");
         ImGui.Text($"Payload страниц высот: {FormatBytes(storage.MacroHeightBytes)} (ushort)");
-        ImGui.Text("Сетка SDF: 11 521 × 251 × 11 521 samples"u8);
-        ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг 0.20 м");
+        ImGui.Text(
+            $"Сетка SDF: {storage.WidthSamples:N0} × {storage.HeightSamples:N0} × {storage.DepthSamples:N0} samples");
+        ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text($"Обзорная сетка: шаг {TerrainOverviewBuilder.SurfaceStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
         ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
         ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
         ImGui.Text("Плотный SDF-массив НЕ выделяется: базовая плотность вычисляется по запросу."u8);
