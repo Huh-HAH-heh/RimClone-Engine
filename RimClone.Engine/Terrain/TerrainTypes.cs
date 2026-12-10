@@ -132,6 +132,9 @@ internal readonly record struct TerrainSurfaceBuildResult(
 
 
 internal readonly record struct TerrainStorageStatistics(
+    int WidthSamples, int HeightSamples, int DepthSamples,
+    float WidthMeters, float HeightMeters, float DepthMeters,
+    int HeightPageSampleSpacingMeters,
     int RegionCount, long MacroHeightSamples, long MacroHeightBytes,
     long VolumeSamples, long StorageBlockCapacity,
     long DenseDensityBytes, long DenseChannelBytes,
