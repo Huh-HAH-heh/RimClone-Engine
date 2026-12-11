@@ -81,10 +81,10 @@ Default controls:
 - Mouse wheel without RMB: smooth zoom changes camera distance only; the camera target stays fixed.
 - Orbit, pitch, pan and zoom use frame-rate-independent critically damped smoothing.
 - F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
-- F2: 3D density section through the central tunnel system.
+- F2: horizontal density section across the full world.
 - Auto-rotation is disabled by default.
 
-Settings → Camera and controls allows press-to-rebind for movement keys (letters, digits and navigation keys), orbit/pan mouse buttons and modifiers, and the two mouse buttons used for speed adjustment. Duplicate movement keys are swapped. Escape cancels capture; E, F1 and F2 are reserved for engine actions. These bindings and the camera state are persisted in engine-settings.json.
+Settings → Camera and controls allows press-to-rebind for movement keys (letters, digits and navigation keys), orbit/pan mouse buttons and modifiers, and the two mouse buttons used for speed adjustment. Duplicate movement keys are swapped. Escape cancels capture; F1 and F2 switch the world views. These bindings and the camera state are persisted in engine-settings.json.
 
 ## 8. Current limits
 
