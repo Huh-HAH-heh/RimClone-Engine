@@ -4,7 +4,7 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    private readonly TerrainWorldData _world = TerrainWorldData.CreateRimClone();
+    private readonly TerrainWorldData _world = TerrainWorldData.CreateDefault();
     private readonly TerrainSurfacePacket _worldSurfacePacket;
     private TerrainSurfacePacket? _horizontalSlicePacket;
 
