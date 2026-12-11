@@ -264,21 +264,19 @@ internal static class Program
                 }
             }
 
-            if (carveRequested || paintRequested)
+            if ((carveRequested || paintRequested) &&
+                densityReady &&
+                terrainBuild is null &&
+                sectionCapBuild is null &&
+                !terrainScene.IsBuilding)
             {
                 bool paint = paintRequested;
                 carveRequested = false;
                 paintRequested = false;
 
-                if (densityReady &&
-                    terrainBuild is null &&
-                    sectionCapBuild is null &&
-                    !terrainScene.IsBuilding)
-                {
-                    terrainBuild = paint
-                        ? terrainScene.PaintTestPatchAsync()
-                        : terrainScene.CarveTestSphereAsync();
-                }
+                terrainBuild = paint
+                    ? terrainScene.PaintTestPatchAsync()
+                    : terrainScene.CarveTestSphereAsync();
             }
 
             if (terrainBuild is { IsCompleted: true })
