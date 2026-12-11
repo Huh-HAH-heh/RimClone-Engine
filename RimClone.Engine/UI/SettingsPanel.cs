@@ -229,9 +229,12 @@ internal sealed class SettingsPanel
         float pitch = target.Pitch;
         float distance = target.Distance;
 
-        ImGui.Text("Shift + СКМ — вращение | СКМ — панорама"u8);
-        ImGui.Text("ПКМ + СКМ + колесо — скорость | колесо — зум"u8);
-        ImGui.Text("WASD — движение с разгоном и инерцией"u8);
+        CameraBindings bindings = settings.CameraBindings;
+        ImGui.Text($"Вращение: {ModifierLabel(bindings.OrbitModifier)} + {MouseLabel(bindings.OrbitButton)}");
+        ImGui.Text($"Панорама: {ModifierLabel(bindings.PanModifier)} + {MouseLabel(bindings.PanButton)}");
+        ImGui.Text($"Скорость: {MouseLabel(bindings.SpeedPrimaryButton)} + {MouseLabel(bindings.SpeedSecondaryButton)} + колесо");
+        ImGui.Text($"Движение: {KeyLabel(bindings.MoveForward)} / {KeyLabel(bindings.MoveBackward)} / {KeyLabel(bindings.MoveLeft)} / {KeyLabel(bindings.MoveRight)}");
+        ImGui.Text("Камера использует плавное ускорение и демпфирование."u8);
 
         float cameraMoveSpeed = camera.MoveSpeed;
         if (ImGui.SliderFloat("Скорость перемещения"u8, ref cameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8))
@@ -256,7 +259,6 @@ internal sealed class SettingsPanel
 
         ImGui.Separator();
         ImGui.Text("ПРИВЯЗКИ УПРАВЛЕНИЯ"u8);
-        CameraBindings bindings = settings.CameraBindings;
 
         DrawKeyBinding("Вперёд"u8, "forward", bindings.MoveForward, CameraKeySlot.Forward);
         DrawKeyBinding("Назад"u8, "backward", bindings.MoveBackward, CameraKeySlot.Backward);
