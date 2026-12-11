@@ -7,7 +7,9 @@ using Brutal.Numerics;
 using Brutal.Strings;
 using Brutal.VulkanApi;
 
+using RimClone.Camera.Core;
 using RimClone.Engine.Graphics;
+using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
 using RimClone.Engine.UI;
 
@@ -107,23 +109,28 @@ internal static class Program
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
+        var cameraInputAdapter = new GlfwCameraInputAdapter();
 
-        float rotation = settings.CameraRotation;
-        float pitch = settings.CameraPitch;
-        float cameraDistance = settings.CameraDistance;
-        Vector3 cameraTarget = new(
-            settings.CameraTargetX,
-            settings.CameraTargetY,
-            settings.CameraTargetZ);
-
-        float rotationTarget = rotation;
-        float pitchTarget = pitch;
-        float cameraDistanceTarget = cameraDistance;
-        float rotationVelocity = 0f;
-        float pitchVelocity = 0f;
-        float cameraDistanceVelocity = 0f;
-        Vector3 cameraTargetTarget = cameraTarget;
-        Vector3 cameraTargetVelocity = Vector3.Zero;
+        var camera = new CameraController(
+            new CameraState(
+                settings.CameraRotation,
+                settings.CameraPitch,
+                settings.CameraDistance,
+                new Vector3(
+                    settings.CameraTargetX,
+                    settings.CameraTargetY,
+                    settings.CameraTargetZ)))
+        {
+            MoveSpeed = settings.CameraMoveSpeed,
+            MinTarget = new Vector3(
+                -TerrainWorldData.WorldHalfSizeMeters,
+                -50f,
+                -TerrainWorldData.WorldHalfSizeMeters),
+            MaxTarget = new Vector3(
+                TerrainWorldData.WorldHalfSizeMeters,
+                100f,
+                TerrainWorldData.WorldHalfSizeMeters)
+        };
 
         bool autoRotate = settings.AutoRotate;
         bool showDensityVolume = settings.ShowDensityVolume;
@@ -132,18 +139,6 @@ internal static class Program
         bool densityBuildFailed = false;
         bool settingsVisible = false;
 
-        bool leftMouseDown = false;
-        bool rightMouseDown = false;
-        bool middleMouseDown = false;
-        bool cameraDragAllowed = false;
-        bool hasCursorPosition = false;
-        bool shiftDown = false;
-        bool moveForward = false;
-        bool moveBackward = false;
-        bool moveLeft = false;
-        bool moveRight = false;
-        double2 previousCursorPosition = default;
-
         bool carveRequested = false;
         bool paintRequested = false;
         Task<TerrainSurfaceBuildResult>? terrainBuild = null;
@@ -151,17 +146,7 @@ internal static class Program
         window.OnKey += (_, key, _, action, _) =>
         {
             bool down = action != GlfwKeyAction.Release;
-
-            if (key == GlfwKey.LeftShift || key == GlfwKey.RightShift)
-                shiftDown = down;
-            else if (key == GlfwKey.W)
-                moveForward = down;
-            else if (key == GlfwKey.S)
-                moveBackward = down;
-            else if (key == GlfwKey.A)
-                moveLeft = down;
-            else if (key == GlfwKey.D)
-                moveRight = down;
+            cameraInputAdapter.OnKey(key, down);
 
             if (action != GlfwKeyAction.Press)
                 return;
@@ -181,16 +166,24 @@ internal static class Program
             if (key == GlfwKey.F1)
             {
                 showDensityVolume = false;
-                cameraTargetTarget = Vector3.Zero;
-                cameraDistanceTarget = TerrainWorldData.WorldSizeMeters * 1.55f;
+                CameraState target = camera.Target;
+                camera.Target = target with
+                {
+                    Target = Vector3.Zero,
+                    Distance = TerrainWorldData.WorldSizeMeters * 1.55f
+                };
                 return;
             }
 
             if (key == GlfwKey.F2)
             {
                 showDensityVolume = true;
-                cameraTargetTarget = new Vector3(0f, 22f, 0f);
-                cameraDistanceTarget = 280f;
+                CameraState target = camera.Target;
+                camera.Target = target with
+                {
+                    Target = new Vector3(0f, 22f, 0f),
+                    Distance = 280f
+                };
                 return;
             }
 
@@ -200,84 +193,37 @@ internal static class Program
 
         window.OnMouseButton += (_, button, action, _) =>
         {
-            if (button != GlfwMouseButton.Left &&
-                button != GlfwMouseButton.Right &&
-                button != GlfwMouseButton.Middle)
-                return;
-
-            bool down = action == GlfwButtonAction.Press;
-            if (button == GlfwMouseButton.Left)
-                leftMouseDown = down;
-            else if (button == GlfwMouseButton.Right)
-                rightMouseDown = down;
-            else
-                middleMouseDown = down;
-
-            if (down)
-            {
-                cameraDragAllowed =
-                    !mainMenu.IsOpen &&
-                    !settingsVisible &&
-                    !ImGui.GetIO().WantCaptureMouse;
-            }
-            else if (!leftMouseDown && !rightMouseDown && !middleMouseDown)
-            {
-                cameraDragAllowed = false;
-            }
-
-            hasCursorPosition = false;
+            cameraInputAdapter.OnMouseButton(
+                button,
+                action == GlfwButtonAction.Press);
         };
 
         window.OnCursorPos += (_, position) =>
         {
-            if (cameraDragAllowed &&
-                hasCursorPosition &&
-                !mainMenu.IsOpen &&
-                !settingsVisible &&
-                !ImGui.GetIO().WantCaptureMouse)
-            {
-                double deltaX = position.X - previousCursorPosition.X;
-                double deltaY = position.Y - previousCursorPosition.Y;
-
-                if (middleMouseDown || (leftMouseDown && shiftDown))
-                {
-                    PanCamera(deltaX, deltaY);
-                }
-                else if (rightMouseDown && shiftDown)
-                {
-                    rotationTarget = MathF.IEEERemainder(rotationTarget + (float)deltaX * 0.003f, MathF.Tau);
-                    pitchTarget = Math.Clamp(pitchTarget + (float)deltaY * 0.0025f, 0.35f, 1.48f);
-                }
-            }
-
-            previousCursorPosition = position;
-            hasCursorPosition = true;
+            cameraInputAdapter.OnCursor(
+                position.X,
+                position.Y,
+                settings.CameraBindings);
         };
 
         window.OnScroll += (_, offset) =>
         {
-            if (!mainMenu.IsOpen && !settingsVisible && !ImGui.GetIO().WantCaptureMouse)
-            {
-                if (shiftDown)
-                {
-                    settings.CameraMoveSpeed = Math.Clamp(
-                        settings.CameraMoveSpeed * MathF.Pow(1.20f, (float)offset.Y),
-                        1f,
-                        2000f);
-                    return;
-                }
-
-                cameraDistanceTarget = Math.Clamp(
-                    cameraDistanceTarget * MathF.Pow(0.88f, (float)offset.Y),
-                    18f,
-                    9000f);
-            }
+            cameraInputAdapter.OnScroll(
+                (float)offset.Y,
+                settings.CameraBindings);
         };
 
         double previousTime = Glfw.Time;
 
         while (!window.ShouldClose)
         {
+            bool cameraBlocked =
+                mainMenu.IsOpen ||
+                settingsVisible ||
+                ImGui.GetIO().WantCaptureKeyboard ||
+                ImGui.GetIO().WantCaptureMouse;
+            cameraInputAdapter.SetEnabled(!cameraBlocked);
+
             Glfw.PollEvents();
 
             if (!densityBuildHandled && densityBuild.IsCompleted)
@@ -344,71 +290,14 @@ internal static class Program
             }
 
             double currentTime = Glfw.Time;
-            double deltaTime = Math.Clamp(currentTime - previousTime, 0.0, 0.1);
+            float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
-            bool cameraBlocked = mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard;
-            if (!cameraBlocked)
-            {
-                float horizontal = (moveRight ? 1f : 0f) - (moveLeft ? 1f : 0f);
-                // W moves the visible world upward; S moves it downward.
-                float vertical = (moveBackward ? 1f : 0f) - (moveForward ? 1f : 0f);
-
-                if (horizontal != 0f || vertical != 0f)
-                {
-                    Vector3 right = new(MathF.Cos(rotationTarget), 0f, MathF.Sin(rotationTarget));
-                    Vector3 screenUp = new(-MathF.Sin(rotationTarget), 0f, MathF.Cos(rotationTarget));
-                    Vector3 movement = right * horizontal + screenUp * vertical;
-                    movement = Vector3.Normalize(movement);
-
-                    float panSpeed = settings.CameraMoveSpeed;
-                    cameraTargetTarget += movement * (panSpeed * (float)deltaTime);
-                }
-
-                if (autoRotate &&
-                    !(rightMouseDown && shiftDown) &&
-                    !middleMouseDown &&
-                    !(leftMouseDown && shiftDown))
-                    rotationTarget = MathF.IEEERemainder(
-                        rotationTarget + (float)deltaTime * 0.10f,
-                        MathF.Tau);
-            }
-
-            cameraTargetTarget.X = Math.Clamp(
-                cameraTargetTarget.X,
-                -TerrainWorldData.WorldHalfSizeMeters,
-                TerrainWorldData.WorldHalfSizeMeters);
-            cameraTargetTarget.Y = Math.Clamp(cameraTargetTarget.Y, -50f, 100f);
-            cameraTargetTarget.Z = Math.Clamp(
-                cameraTargetTarget.Z,
-                -TerrainWorldData.WorldHalfSizeMeters,
-                TerrainWorldData.WorldHalfSizeMeters);
-
-            float frameDelta = (float)deltaTime;
-            rotation = SmoothDampAngle(rotation, rotationTarget, ref rotationVelocity, 0.16f, frameDelta);
-            pitch = SmoothDamp(pitch, pitchTarget, ref pitchVelocity, 0.24f, frameDelta);
-            cameraDistance = SmoothDamp(
-                cameraDistance,
-                cameraDistanceTarget,
-                ref cameraDistanceVelocity,
-                0.20f,
-                frameDelta);
-            cameraTarget = SmoothDamp(
-                cameraTarget,
-                cameraTargetTarget,
-                ref cameraTargetVelocity,
-                0.24f,
-                frameDelta);
-
-            cameraTarget.X = Math.Clamp(
-                cameraTarget.X,
-                -TerrainWorldData.WorldHalfSizeMeters,
-                TerrainWorldData.WorldHalfSizeMeters);
-            cameraTarget.Y = Math.Clamp(cameraTarget.Y, -50f, 100f);
-            cameraTarget.Z = Math.Clamp(
-                cameraTarget.Z,
-                -TerrainWorldData.WorldHalfSizeMeters,
-                TerrainWorldData.WorldHalfSizeMeters);
+            CameraInput cameraInput = cameraInputAdapter.Consume(
+                settings.CameraBindings,
+                Math.Max(1, window.Size.Y),
+                autoRotate);
+            camera.Update(cameraInput, deltaTime);
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
@@ -435,14 +324,12 @@ internal static class Program
             {
                 settingsVisible = settingsPanel.Draw(
                     window.Size,
-                    ref rotationTarget,
-                    ref pitchTarget,
-                    ref cameraDistanceTarget,
+                    camera,
                     ref autoRotate,
                     ref carveRequested,
                     ref paintRequested,
                     terrainScene.IsBuilding,
-                    deltaTime > 0.0 ? 1.0 / deltaTime : 0.0,
+                    deltaTime > 0f ? 1.0 / deltaTime : 0.0,
                     terrainScene.StorageStatistics,
                     terrainScene.MeshStatistics,
                     renderer.GpuStatistics,
@@ -450,20 +337,22 @@ internal static class Program
                     settings);
             }
 
-            settings.CameraRotation = rotation;
-            settings.CameraPitch = pitch;
-            settings.CameraDistance = cameraDistance;
-            settings.CameraTargetX = cameraTarget.X;
-            settings.CameraTargetY = cameraTarget.Y;
-            settings.CameraTargetZ = cameraTarget.Z;
+            CameraState cameraState = camera.State;
+            settings.CameraRotation = cameraState.Yaw;
+            settings.CameraPitch = cameraState.Pitch;
+            settings.CameraDistance = cameraState.Distance;
+            settings.CameraTargetX = cameraState.Target.X;
+            settings.CameraTargetY = cameraState.Target.Y;
+            settings.CameraTargetZ = cameraState.Target.Z;
+            settings.CameraMoveSpeed = camera.MoveSpeed;
             settings.AutoRotate = autoRotate;
             settings.ShowDensityVolume = showDensityVolume;
 
             if (settings.ShowFps)
-                ImGui.Text($"FPS: {(deltaTime > 0.0 ? 1.0 / deltaTime : 0.0):0}");
+                ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
-            ImGui.Text($"Скорость камеры: {settings.CameraMoveSpeed:0} м/с | Shift + колесо — изменить");
-            ImGui.Text("F1 — карта высот    F2 — 3D-плотность    WASD — панорама"u8);
+            ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | ПКМ + СКМ + колесо");
+            ImGui.Text("F1 — карта высот    F2 — 3D-плотность    Управление — настройки"u8);
             if (densityBuildFailed)
                 ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
             else if (!densityReady)
@@ -478,103 +367,19 @@ internal static class Program
 
             bool showOverview = !showDensityVolume || !densityReady;
             renderer.RenderFrame(
-                rotation,
-                pitch,
-                cameraDistance,
+                cameraState.Yaw,
+                cameraState.Pitch,
+                cameraState.Distance,
                 aspectRatio,
-                new float3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                new float3(
+                    cameraState.Target.X,
+                    cameraState.Target.Y,
+                    cameraState.Target.Z),
                 showOverview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
                 ImGui.GetDrawData());
         }
-
-        void PanCamera(double deltaX, double deltaY)
-        {
-            float viewportHeight = Math.Max(1, window.Size.Y);
-            float worldPerPixel = 2f * cameraDistanceTarget / (2.25f * viewportHeight);
-
-            Vector3 right = new(MathF.Cos(rotationTarget), 0f, MathF.Sin(rotationTarget));
-            Vector3 screenUp = new(-MathF.Sin(rotationTarget), 0f, MathF.Cos(rotationTarget));
-            float pitchFactor = Math.Max(0.35f, MathF.Sin(pitchTarget));
-
-            cameraTargetTarget -= right * ((float)deltaX * worldPerPixel);
-            cameraTargetTarget += screenUp * ((float)deltaY * worldPerPixel / pitchFactor);
-        }
-    }
-
-    private static float SmoothDampAngle(
-        float current,
-        float target,
-        ref float velocity,
-        float smoothTime,
-        float deltaTime)
-    {
-        float shortestDelta = MathF.IEEERemainder(target - current, MathF.Tau);
-        float result = SmoothDamp(
-            current,
-            current + shortestDelta,
-            ref velocity,
-            smoothTime,
-            deltaTime);
-        return MathF.IEEERemainder(result, MathF.Tau);
-    }
-
-    private static float SmoothDamp(
-        float current,
-        float target,
-        ref float velocity,
-        float smoothTime,
-        float deltaTime)
-    {
-        if (deltaTime <= 0f)
-            return current;
-
-        float omega = 2f / Math.Max(0.0001f, smoothTime);
-        float x = omega * deltaTime;
-        float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
-        float change = current - target;
-        float temp = (velocity + omega * change) * deltaTime;
-
-        velocity = (velocity - omega * temp) * decay;
-        float result = target + (change + temp) * decay;
-
-        if ((target > current && result > target) ||
-            (target < current && result < target))
-        {
-            result = target;
-            velocity = 0f;
-        }
-
-        return result;
-    }
-
-    private static Vector3 SmoothDamp(
-        Vector3 current,
-        Vector3 target,
-        ref Vector3 velocity,
-        float smoothTime,
-        float deltaTime)
-    {
-        if (deltaTime <= 0f)
-            return current;
-
-        float omega = 2f / Math.Max(0.0001f, smoothTime);
-        float x = omega * deltaTime;
-        float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
-        Vector3 change = current - target;
-        Vector3 temp = (velocity + omega * change) * deltaTime;
-
-        velocity = (velocity - omega * temp) * decay;
-        Vector3 result = target + (change + temp) * decay;
-
-        if (Vector3.Dot(target - current, result - target) > 0f)
-        {
-            result = target;
-            velocity = Vector3.Zero;
-        }
-
-        return result;
     }
 }
