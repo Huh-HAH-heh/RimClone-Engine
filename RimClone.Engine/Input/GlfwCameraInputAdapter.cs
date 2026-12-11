@@ -180,18 +180,69 @@ internal sealed class GlfwCameraInputAdapter
         _speedSteps = 0f;
     }
 
-    private static bool TryMapKey(GlfwKey key, out CameraKey mapped)
+    public static bool TryMapKey(GlfwKey key, out CameraKey mapped)
     {
         switch (key)
         {
-            case GlfwKey.W: mapped = CameraKey.W; return true;
             case GlfwKey.A: mapped = CameraKey.A; return true;
-            case GlfwKey.S: mapped = CameraKey.S; return true;
+            case GlfwKey.B: mapped = CameraKey.B; return true;
+            case GlfwKey.C: mapped = CameraKey.C; return true;
             case GlfwKey.D: mapped = CameraKey.D; return true;
+            case GlfwKey.F: mapped = CameraKey.F; return true;
+            case GlfwKey.G: mapped = CameraKey.G; return true;
+            case GlfwKey.H: mapped = CameraKey.H; return true;
+            case GlfwKey.I: mapped = CameraKey.I; return true;
+            case GlfwKey.J: mapped = CameraKey.J; return true;
+            case GlfwKey.K: mapped = CameraKey.K; return true;
+            case GlfwKey.L: mapped = CameraKey.L; return true;
+            case GlfwKey.M: mapped = CameraKey.M; return true;
+            case GlfwKey.N: mapped = CameraKey.N; return true;
+            case GlfwKey.O: mapped = CameraKey.O; return true;
+            case GlfwKey.P: mapped = CameraKey.P; return true;
+            case GlfwKey.Q: mapped = CameraKey.Q; return true;
+            case GlfwKey.R: mapped = CameraKey.R; return true;
+            case GlfwKey.S: mapped = CameraKey.S; return true;
+            case GlfwKey.T: mapped = CameraKey.T; return true;
+            case GlfwKey.U: mapped = CameraKey.U; return true;
+            case GlfwKey.V: mapped = CameraKey.V; return true;
+            case GlfwKey.W: mapped = CameraKey.W; return true;
+            case GlfwKey.X: mapped = CameraKey.X; return true;
+            case GlfwKey.Y: mapped = CameraKey.Y; return true;
+            case GlfwKey.Z: mapped = CameraKey.Z; return true;
+            case GlfwKey.Number0: mapped = CameraKey.Number0; return true;
+            case GlfwKey.Number1: mapped = CameraKey.Number1; return true;
+            case GlfwKey.Number2: mapped = CameraKey.Number2; return true;
+            case GlfwKey.Number3: mapped = CameraKey.Number3; return true;
+            case GlfwKey.Number4: mapped = CameraKey.Number4; return true;
+            case GlfwKey.Number5: mapped = CameraKey.Number5; return true;
+            case GlfwKey.Number6: mapped = CameraKey.Number6; return true;
+            case GlfwKey.Number7: mapped = CameraKey.Number7; return true;
+            case GlfwKey.Number8: mapped = CameraKey.Number8; return true;
+            case GlfwKey.Number9: mapped = CameraKey.Number9; return true;
             case GlfwKey.Up: mapped = CameraKey.Up; return true;
             case GlfwKey.Down: mapped = CameraKey.Down; return true;
             case GlfwKey.Left: mapped = CameraKey.Left; return true;
             case GlfwKey.Right: mapped = CameraKey.Right; return true;
+            case GlfwKey.Space: mapped = CameraKey.Space; return true;
+            case GlfwKey.Enter: mapped = CameraKey.Enter; return true;
+            case GlfwKey.Tab: mapped = CameraKey.Tab; return true;
+            case GlfwKey.Backspace: mapped = CameraKey.Backspace; return true;
+            case GlfwKey.Insert: mapped = CameraKey.Insert; return true;
+            case GlfwKey.Delete: mapped = CameraKey.Delete; return true;
+            case GlfwKey.Home: mapped = CameraKey.Home; return true;
+            case GlfwKey.End: mapped = CameraKey.End; return true;
+            case GlfwKey.PageUp: mapped = CameraKey.PageUp; return true;
+            case GlfwKey.PageDown: mapped = CameraKey.PageDown; return true;
+            case GlfwKey.F3: mapped = CameraKey.F3; return true;
+            case GlfwKey.F4: mapped = CameraKey.F4; return true;
+            case GlfwKey.F5: mapped = CameraKey.F5; return true;
+            case GlfwKey.F6: mapped = CameraKey.F6; return true;
+            case GlfwKey.F7: mapped = CameraKey.F7; return true;
+            case GlfwKey.F8: mapped = CameraKey.F8; return true;
+            case GlfwKey.F9: mapped = CameraKey.F9; return true;
+            case GlfwKey.F10: mapped = CameraKey.F10; return true;
+            case GlfwKey.F11: mapped = CameraKey.F11; return true;
+            case GlfwKey.F12: mapped = CameraKey.F12; return true;
             default:
                 mapped = default;
                 return false;
