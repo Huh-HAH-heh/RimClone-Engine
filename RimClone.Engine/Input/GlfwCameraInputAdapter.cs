@@ -2,7 +2,6 @@ using System.Numerics;
 
 using Brutal.GlfwApi;
 using RimClone.Camera.Core;
-using CameraMouseButton = RimClone.Camera.Core.CameraMouseButton;
 
 namespace RimClone.Engine.Input;
 
