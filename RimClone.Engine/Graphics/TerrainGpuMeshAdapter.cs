@@ -12,11 +12,19 @@ internal sealed class TerrainGpuMeshData
 {
     public TerrainGpuVertex[] Vertices { get; }
     public TerrainDrawRange[] DrawRanges { get; }
+    public ulong GeometryHash { get; }
+    public ulong SectionPlaneHash { get; }
 
-    public TerrainGpuMeshData(TerrainGpuVertex[] vertices, TerrainDrawRange[] drawRanges)
+    public TerrainGpuMeshData(
+        TerrainGpuVertex[] vertices,
+        TerrainDrawRange[] drawRanges,
+        ulong geometryHash = 0,
+        ulong sectionPlaneHash = 0)
     {
         Vertices = vertices;
         DrawRanges = drawRanges;
+        GeometryHash = geometryHash;
+        SectionPlaneHash = sectionPlaneHash;
     }
 }
 
@@ -26,23 +34,24 @@ internal struct TerrainGpuVertex
     public float3 Position;
     public float3 Normal;
     public float3 Color;
+    public float SurfaceKind;
 
-    public TerrainGpuVertex(float3 position, float3 normal, float3 color)
+    public TerrainGpuVertex(
+        float3 position,
+        float3 normal,
+        float3 color,
+        float surfaceKind)
     {
         Position = position;
         Normal = normal;
         Color = color;
+        SurfaceKind = surfaceKind;
     }
 }
 
 internal static class TerrainGpuMeshAdapter
 {
     private static readonly float3 RockColor = new(1f, 1f, 1f);
-    private static readonly float3 SectionCapColor = new(
-        137f / 92f,
-        143f / 96f,
-        152f / 103f);
-
     public static TerrainGpuMeshData Build(TerrainSurfacePacket packet)
     {
         SortedDictionary<int, List<TerrainGpuVertex>> groups = new();
@@ -59,9 +68,9 @@ internal static class TerrainGpuMeshAdapter
                 groups.Add(key, vertices);
             }
 
-            float3 color = (flags & TerrainSurfaceFlags.SectionCap) != 0
-                ? SectionCapColor
-                : RockColor;
+            float surfaceKind = (flags & TerrainSurfaceFlags.SectionCap) != 0
+                ? 1f
+                : 0f;
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
@@ -73,7 +82,8 @@ internal static class TerrainGpuMeshAdapter
                 vertices.Add(new TerrainGpuVertex(
                     new float3(position.X, position.Y, position.Z),
                     new float3(normal.X, normal.Y, normal.Z),
-                    color));
+                    RockColor,
+                    surfaceKind));
             }
         }
 
@@ -90,6 +100,6 @@ internal static class TerrainGpuMeshAdapter
             firstVertex += group.Count;
         }
 
-        return new TerrainGpuMeshData(output, ranges);
+        return new TerrainGpuMeshData(output, ranges, packet.GeometryHash);
     }
 }
