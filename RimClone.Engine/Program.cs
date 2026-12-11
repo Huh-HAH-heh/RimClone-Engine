@@ -106,6 +106,7 @@ internal static class Program
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
+        var sectionPanel = new TerrainSectionPanel();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
 
         var camera = new CameraController(
@@ -136,6 +137,7 @@ internal static class Program
         bool horizontalSliceFailed = false;
         bool horizontalSliceRequested = false;
         bool settingsVisible = false;
+        bool sectionPanelVisible = settings.ShowHorizontalSlice;
 
         Task<TerrainHorizontalSliceResult>? horizontalSliceBuild = null;
         float pendingSliceHeight = settings.HorizontalSliceHeightMeters;
@@ -157,6 +159,7 @@ internal static class Program
         {
             showHorizontalSlice = false;
             settings.ShowHorizontalSlice = false;
+            sectionPanelVisible = false;
 
             CameraState target = camera.Target;
             camera.Target = target with
@@ -171,11 +174,12 @@ internal static class Program
         {
             showHorizontalSlice = true;
             settings.ShowHorizontalSlice = true;
+            sectionPanelVisible = true;
 
             CameraState target = camera.Target;
             camera.Target = target with
             {
-                Pitch = 1.48f,
+                Pitch = 1.18f,
                 Target = new Vector3(0f, settings.HorizontalSliceHeightMeters, 0f),
                 Distance = TerrainWorldData.WorldSizeMeters * 1.65f
             };
@@ -221,6 +225,8 @@ internal static class Program
                 SetWorldSurfaceView();
             else if (key == GlfwKey.F2)
                 SetHorizontalSliceView();
+            else if (key == GlfwKey.F3)
+                sectionPanelVisible = !sectionPanelVisible;
         };
 
         window.OnMouseButton += (_, button, action, _) =>
@@ -269,6 +275,7 @@ internal static class Program
                     {
                         worldScene.SetHorizontalSlice(result);
                         renderer.UploadTerrainChunk(result.Packet);
+                        renderer.UploadTerrainChunk(result.AbovePacket);
                         horizontalSliceReady = true;
                         appliedSliceHeight = result.HeightMeters;
 
@@ -396,7 +403,10 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
-            ImGui.Text("F1 — поверхность мира    F2 — горизонтальный срез    Управление — настройки");
+            ImGui.Text("F1 — поверхность мира    F2 — сечение    F3 — панель сечения    Управление — настройки");
+            ImGui.SameLine();
+            if (ImGui.Button("Сечение"u8))
+                sectionPanelVisible = !sectionPanelVisible;
 
             if (showHorizontalSlice)
             {
@@ -410,6 +420,29 @@ internal static class Program
                         $"треугольников: {worldScene.HorizontalSliceTriangleCount:N0}");
                 else
                     ImGui.Text("Горизонтальный срез ещё не построен.");
+            }
+
+            bool previousSectionView = showHorizontalSlice;
+            float sectionHeight = settings.HorizontalSliceHeightMeters;
+            sectionPanel.Draw(
+                window.Size,
+                ref sectionPanelVisible,
+                ref showHorizontalSlice,
+                ref sectionHeight,
+                ref horizontalSliceRequested,
+                horizontalSliceBuild is not null,
+                horizontalSliceReady,
+                appliedSliceHeight,
+                worldScene.HorizontalSliceTriangleCount,
+                worldScene.AboveSectionTriangleCount);
+            settings.HorizontalSliceHeightMeters = sectionHeight;
+
+            if (previousSectionView != showHorizontalSlice)
+            {
+                if (showHorizontalSlice)
+                    SetHorizontalSliceView();
+                else
+                    SetWorldSurfaceView();
             }
 
             UiTheme.Pop();
