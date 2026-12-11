@@ -97,7 +97,10 @@ internal sealed class SettingsPanel
         ref bool autoRotate,
         ref bool carveRequested,
         ref bool paintRequested,
+        ref bool sectionCapRequested,
+        ref bool sectionCapClearRequested,
         bool terrainBuilding,
+        bool sectionCapBuilding,
         double framesPerSecond,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
@@ -144,7 +147,14 @@ internal sealed class SettingsPanel
                         DrawCamera(camera, ref autoRotate, settings);
                         break;
                     case Section.Terrain:
-                        DrawTerrain(ref carveRequested, ref paintRequested, terrainBuilding);
+                        DrawTerrain(
+                            ref carveRequested,
+                            ref paintRequested,
+                            ref sectionCapRequested,
+                            ref sectionCapClearRequested,
+                            terrainBuilding,
+                            sectionCapBuilding,
+                            settings);
                         break;
                     case Section.Colors:
                         DrawColors(settings);
@@ -394,7 +404,11 @@ internal sealed class SettingsPanel
     private static void DrawTerrain(
         ref bool carveRequested,
         ref bool paintRequested,
-        bool terrainBuilding)
+        ref bool sectionCapRequested,
+        ref bool sectionCapClearRequested,
+        bool terrainBuilding,
+        bool sectionCapBuilding,
+        EngineSettings settings)
     {
         ImGui.Text("Демонстрация реального 3D-поля плотности"u8);
         ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
@@ -402,6 +416,44 @@ internal sealed class SettingsPanel
         ImGui.Text("SDF: шаг 0.20 м по X/Y/Z | высотные данные: 1 м"u8);
         ImGui.Text($"Вертикальный диапазон: {TerrainWorldData.WorldHeightMeters:0} м | обзорная геометрия: шаг 6 м");
         ImGui.Text("F2: горный массив, три уровня галерей, камеры и выходная шахта"u8);
+
+        ImGui.Separator();
+        ImGui.Text("GPU-СРЕЗ ПЛОСКОСТЬЮ"u8);
+        ImGui.Text("Отсекается полупространство ниже плоскости; источник SDF не меняется."u8);
+        ImGui.Text("Перемещение плоскости меняет только push constants — без пересборки мешей."u8);
+
+        bool sectionEnabled = settings.SectionPlaneEnabled;
+        if (ImGui.Checkbox("Включить GPU-отсечение в F2"u8, ref sectionEnabled))
+            settings.SectionPlaneEnabled = sectionEnabled;
+
+        float sectionHeight = settings.SectionPlaneHeightMeters;
+        if (ImGui.SliderFloat("Высота плоскости"u8, ref sectionHeight, -50f, 100f, "%.1f м"u8))
+            settings.SectionPlaneHeightMeters = sectionHeight;
+
+        float sectionTilt = settings.SectionPlaneTiltDegrees;
+        if (ImGui.SliderFloat("Наклон"u8, ref sectionTilt, 0f, 89f, "%.1f°"u8))
+            settings.SectionPlaneTiltDegrees = sectionTilt;
+
+        float sectionAzimuth = settings.SectionPlaneAzimuthDegrees;
+        if (ImGui.SliderFloat("Азимут наклона"u8, ref sectionAzimuth, -180f, 180f, "%.1f°"u8))
+            settings.SectionPlaneAzimuthDegrees = sectionAzimuth;
+
+        ImGui.Text("Заглушка строится по пересечениям уже существующих треугольников."u8);
+        ImGui.Text("Она не сканирует SDF и не заменяет основные GPU-буферы."u8);
+
+        if (sectionCapBuilding)
+            ImGui.Text("Построение заглушки по CPU-мешам..."u8);
+        else
+        {
+            if (ImGui.Button("Построить / обновить заглушку"u8))
+                sectionCapRequested = true;
+
+            ImGui.SameLine();
+
+            if (ImGui.Button("Удалить заглушку"u8))
+                sectionCapClearRequested = true;
+        }
+
         ImGui.Separator();
         ImGui.Text("Тестовые операции с объёмом"u8);
 
@@ -504,7 +556,8 @@ internal sealed class SettingsPanel
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
         ImGui.Text($"Vertex buffers: {FormatBytes(gpuMesh.VertexBytes)}");
-        ImGui.Text("VRAM показывает только resident vertex payload; служебные расходы Vulkan не включены."u8);
+        ImGui.Text($"Заглушка среза: {gpuMesh.SectionCapVertices:N0} вершин | {FormatBytes(gpuMesh.SectionCapBytes)}");
+        ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
     }
 
     private static string FormatBytes(long bytes)
