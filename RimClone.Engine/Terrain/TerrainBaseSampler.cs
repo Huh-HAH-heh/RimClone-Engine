@@ -21,10 +21,12 @@ internal static class TerrainBaseSampler
         float basinRadiusX = width * 0.16f;
         float basinRadiusZ = depth * 0.14f;
 
-        float mountainX = width * 0.72f;
-        float mountainZ = depth * 0.28f;
-        float mountainRadiusX = width * 0.24f;
-        float mountainRadiusZ = depth * 0.15f;
+        // A deliberately placed central alpine massif is the main landmark.
+        // Its crest follows a fixed, gently folded spine rather than scattered peaks.
+        float mountainX = width * 0.5f;
+        float mountainZ = depth * 0.5f;
+        float mountainRadiusX = width * 0.16f;
+        float mountainRadiusZ = depth * 0.13f;
 
         Parallel.For(0, world.RegionCountX * world.RegionCountZ, regionIndex =>
         {
@@ -63,14 +65,14 @@ internal static class TerrainBaseSampler
                 channel *= channel;
 
                 float height =
-                    25f +
-                    continental * 7.2f +
-                    uplift * 4.3f +
-                    MathF.Pow(ridge, 2.3f) * 9.5f +
-                    rolling * 3.3f +
-                    hills * 1.5f +
+                    37f +
+                    continental * 8.5f +
+                    uplift * 5.5f +
+                    MathF.Pow(ridge, 2.3f) * 11f +
+                    rolling * 3.5f +
+                    hills * 1.6f +
                     detail * 0.45f -
-                    channel * 6f;
+                    channel * 8.5f;
 
                 // Flat-topped mesa with several stepped escarpments.
                 float mesaDx = (x - mesaX) / mesaRadiusX;
@@ -101,18 +103,51 @@ internal static class TerrainBaseSampler
                     mountainDx * mountainDx + mountainDz * mountainDz);
                 if (mountainDistance < 1f)
                 {
-                    float mountainMask = 1f - SmoothStep(0.28f, 1f, mountainDistance);
+                    float mountainMask = 1f - SmoothStep(0.18f, 1f, mountainDistance);
                     float ridgePeak = Math.Max(0f, 1f - MathF.Abs(ridgeNoise));
+
+                    float spineX = x - mountainX;
+                    float spineZ = z - mountainZ;
+                    float spineCenter =
+                        spineX * 0.27f +
+                        MathF.Sin(spineX * 0.009f) * 18f;
+                    float spineDistance = MathF.Abs(spineZ - spineCenter);
+                    float spine = 1f - SmoothStep(8f, 86f, spineDistance);
+
+                    float summitWest = 1f - SmoothStep(
+                        0f, 160f,
+                        MathF.Sqrt(
+                            (x - (mountainX - 45f)) * (x - (mountainX - 45f)) +
+                            (z - (mountainZ - 30f)) * (z - (mountainZ - 30f))));
+                    float summitEast = 1f - SmoothStep(
+                        0f, 125f,
+                        MathF.Sqrt(
+                            (x - (mountainX + 150f)) * (x - (mountainX + 150f)) +
+                            (z - (mountainZ + 65f)) * (z - (mountainZ + 65f))));
+                    float summitNorth = 1f - SmoothStep(
+                        0f, 110f,
+                        MathF.Sqrt(
+                            (x - (mountainX - 170f)) * (x - (mountainX - 170f)) +
+                            (z - (mountainZ + 130f)) * (z - (mountainZ + 130f))));
+
                     float mountainHeight =
-                        31f +
-                        MathF.Pow(ridgePeak, 2.1f) * 14f +
-                        rolling * 1.5f +
-                        hills * 0.8f;
+                        53f +
+                        mountainMask * 17f +
+                        MathF.Pow(ridgePeak, 2.1f) * 3f +
+                        spine * 10f +
+                        summitWest * 12f +
+                        summitEast * 9f +
+                        summitNorth * 7f +
+                        rolling * 1.1f +
+                        hills * 0.6f;
                     height = Lerp(height, mountainHeight, mountainMask);
                 }
 
                 heights[localX + localZ * TerrainWorldRegion.HeightSamplesPerAxis] =
-                    (ushort)Math.Clamp((int)MathF.Round(height * 10f), 10, 495);
+                    (ushort)Math.Clamp(
+                        (int)MathF.Round(height * 10f),
+                        10,
+                        (int)((TerrainWorldData.WorldHeightMeters - 1f) * 10f));
             }
         });
     }
@@ -174,7 +209,7 @@ internal static class TerrainBaseSampler
             float wallCenterZ = PerlinNoise(cliffX * 0.027f, 0.31f, 1501) * 1.8f;
             const float wallHalfLength = 58f;
             const float wallHalfDepth = 5.4f;
-            float wallTop = 43f + PerlinNoise(cliffX * 0.025f, cliffZ * 0.06f, 1517) * 2.8f;
+            float wallTop = 91f + PerlinNoise(cliffX * 0.025f, cliffZ * 0.06f, 1517) * 5f;
 
             float endDistance = wallHalfLength - MathF.Abs(cliffX);
             float faceDistance = wallHalfDepth - MathF.Abs(cliffZ - wallCenterZ);
@@ -182,147 +217,131 @@ internal static class TerrainBaseSampler
             cliffSolid = MathF.Min(endDistance, MathF.Min(faceDistance, verticalDistance));
         }
 
-        float tunnel = float.NegativeInfinity;
-
-        int lowerIndex = Math.Clamp((int)MathF.Round((local.X - (centerX - 76f)) / 4f), 0, 38);
-        float lowerT = lowerIndex / 38f;
-        int lowerCenterX = (int)centerX - 76 + lowerIndex * 4;
-        int lowerCenterZ = (int)centerZ + TunnelLateralOffset(lowerT, 5f);
-        int lowerFloorOffset = (int)MathF.Round(
-            MathF.Sin(lowerT * MathF.Tau * 1.5f + 19f * 0.001f) * 0.6f);
-        float lowerSurface = GetSurfaceHeightMeters(
-            origin.X + Math.Clamp(lowerCenterX, 0, (int)widthMeters - 1),
-            origin.Z + Math.Clamp(lowerCenterZ, 0, (int)depthMeters - 1),
-            origin, widthMeters, depthMeters, regions, regionCountX);
-        int lowerTerrainFloor = Math.Max(1, (int)MathF.Floor(lowerSurface) - 1);
-        float lowerFloor = Math.Max(1, Math.Min(14 + lowerFloorOffset, lowerTerrainFloor));
-        int lowerWidth = lowerIndex % 9 == 4 ? 12 : 8;
-        int lowerDepth = lowerIndex % 13 == 7 ? 12 : 8;
-        int lowerHeight = lowerIndex % 11 == 5 ? 6 : 5;
-
-        tunnel = MathF.Max(tunnel, BoxInterior(
-            local,
-            new Vector3(lowerCenterX, lowerFloor + lowerHeight * 0.5f, lowerCenterZ),
-            new Vector3(lowerWidth * 0.5f, lowerHeight * 0.5f, lowerDepth * 0.5f)));
-
-        tunnel = MathF.Max(tunnel, BoxInterior(
-            local, new Vector3(centerX, 16f, centerZ),
-            new Vector3(10f, 4f, 10f)));
-
-        for (int i = 0; i < 4; i++)
-        {
-            tunnel = MathF.Max(tunnel, BoxInterior(
-                local,
-                new Vector3(centerX - 8f + i * 4f, 19f + i * 2f, centerZ - 4f + i * 4f),
-                new Vector3(4f, 3f, 4f)));
-        }
-
-        int upperIndex = Math.Clamp((int)MathF.Round((local.Z - (centerZ - 16f)) / 4f), 0, 8);
-        float upperT = upperIndex / 8f;
-        int upperCenterX = (int)centerX + TunnelLateralOffset(upperT, 3f);
-        int upperCenterZ = (int)centerZ - 16 + upperIndex * 4;
-        int upperFloorOffset = (int)MathF.Round(
-            MathF.Sin(upperT * MathF.Tau * 1.5f + 37f * 0.001f) * 0.6f);
-        float upperSurface = GetSurfaceHeightMeters(
-            origin.X + Math.Clamp(upperCenterX, 0, (int)widthMeters - 1),
-            origin.Z + Math.Clamp(upperCenterZ, 0, (int)depthMeters - 1),
-            origin, widthMeters, depthMeters, regions, regionCountX);
-        int upperTerrainFloor = Math.Max(1, (int)MathF.Floor(upperSurface) - 1);
-        float upperFloor = Math.Max(1, Math.Min(26 + upperFloorOffset, upperTerrainFloor));
-        int upperWidth = upperIndex % 9 == 4 ? 12 : 8;
-        int upperDepth = upperIndex % 13 == 7 ? 12 : 8;
-        int upperHeight = upperIndex % 11 == 5 ? 6 : 5;
-
-        tunnel = MathF.Max(tunnel, BoxInterior(
-            local,
-            new Vector3(upperCenterX, upperFloor + upperHeight * 0.5f, upperCenterZ),
-            new Vector3(upperWidth * 0.5f, upperHeight * 0.5f, upperDepth * 0.5f)));
-        tunnel = MathF.Max(tunnel, BoxInterior(
-            local, new Vector3(centerX, 28f, centerZ),
-            new Vector3(10f, 4f, 10f)));
-
-        // Two cave levels cut through the vertical escarpment. Each SDF
-        // primitive is evaluated only inside its own bounds to keep the
-        // 20 cm section sampler cheap.
-        if (MathF.Abs(cliffX) < 50f && MathF.Abs(cliffZ) < 4f &&
-            local.Y > 11f && local.Y < 21f)
-        {
-            tunnel = MathF.Max(tunnel, CapsuleInterior(
-                local,
-                new Vector3(centerX - 47f, 15f, centerZ + 0.2f),
-                new Vector3(centerX + 47f, 17f, centerZ - 0.7f),
-                2.35f));
-        }
-
-        if (MathF.Abs(cliffX + 31f) < 7f && MathF.Abs(cliffZ - 1.2f) < 6.6f &&
-            MathF.Abs(local.Y - 15.5f) < 5.2f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX - 31f, 15.5f, centerZ + 1.2f),
-                new Vector3(7f, 5.2f, 6.6f)));
-
-        if (MathF.Abs(cliffX + 2f) < 9f && MathF.Abs(cliffZ - 0.2f) < 6.8f &&
-            MathF.Abs(local.Y - 17.5f) < 6.2f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX - 2f, 17.5f, centerZ + 0.2f),
-                new Vector3(9f, 6.2f, 6.8f)));
-
-        if (MathF.Abs(cliffX - 30f) < 7.5f && MathF.Abs(cliffZ - 1.1f) < 6.4f &&
-            MathF.Abs(local.Y - 16.5f) < 5.4f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX + 30f, 16.5f, centerZ + 1.1f),
-                new Vector3(7.5f, 5.4f, 6.4f)));
-
-        if (MathF.Abs(cliffX) < 40f && MathF.Abs(cliffZ) < 3f &&
-            local.Y > 27f && local.Y < 37f)
-            tunnel = MathF.Max(tunnel, CapsuleInterior(
-                local,
-                new Vector3(centerX - 37f, 31f, centerZ - 0.5f),
-                new Vector3(centerX + 38f, 33f, centerZ + 0.4f),
-                2.1f));
-
-        if (MathF.Abs(cliffX + 25f) < 5.8f && MathF.Abs(cliffZ - 1.2f) < 5.9f &&
-            MathF.Abs(local.Y - 30.5f) < 4.3f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX - 25f, 30.5f, centerZ + 1.2f),
-                new Vector3(5.8f, 4.3f, 5.9f)));
-
-        if (MathF.Abs(cliffX - 8f) < 7.2f && MathF.Abs(cliffZ - 0.6f) < 6.2f &&
-            MathF.Abs(local.Y - 33f) < 5f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX + 8f, 33f, centerZ + 0.6f),
-                new Vector3(7.2f, 5f, 6.2f)));
-
-        if (MathF.Abs(cliffX - 32f) < 5.5f && MathF.Abs(cliffZ - 1f) < 5.8f &&
-            MathF.Abs(local.Y - 31.5f) < 4.4f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX + 32f, 31.5f, centerZ + 1f),
-                new Vector3(5.5f, 4.4f, 5.8f)));
-
-        // A vertical shaft, a lower side branch and a submerged chamber.
-        if (MathF.Abs(cliffX - 6f) < 5f && MathF.Abs(cliffZ + 1.25f) < 4f &&
-            local.Y > 14f && local.Y < 34f)
-            tunnel = MathF.Max(tunnel, CapsuleInterior(
-                local,
-                new Vector3(centerX + 4f, 17f, centerZ - 1f),
-                new Vector3(centerX + 8f, 31f, centerZ - 1.5f),
-                2.6f));
-
-        if (MathF.Abs(cliffX + 16.5f) < 20f && MathF.Abs(cliffZ + 1.9f) < 4f &&
-            local.Y > 6f && local.Y < 16f)
-            tunnel = MathF.Max(tunnel, CapsuleInterior(
-                local,
-                new Vector3(centerX - 8f, 13f, centerZ - 1f),
-                new Vector3(centerX - 25f, 9f, centerZ - 2.8f),
-                2.1f));
-
-        if (MathF.Abs(cliffX + 28f) < 6.5f && MathF.Abs(cliffZ + 2.5f) < 4.8f &&
-            MathF.Abs(local.Y - 9f) < 3.8f)
-            tunnel = MathF.Max(tunnel, EllipsoidInterior(
-                local, new Vector3(centerX - 28f, 9f, centerZ - 2.5f),
-                new Vector3(6.5f, 3.8f, 4.8f)));
+        // Fixed cave topology: a through-gallery, three connected levels,
+        // side chambers and a chimney to the summit. It is intentionally not random.
+        float tunnel = GetHighlandCaveInterior(local, centerX, centerZ);
 
         float solidDensity = MathF.Max(density, cliffSolid);
         return MathF.Min(solidDensity, -tunnel);
+    }
+
+    private static float GetHighlandCaveInterior(Vector3 point, float centerX, float centerZ)
+    {
+        float dx = point.X - centerX;
+        float dz = point.Z - centerZ;
+        float cave = float.NegativeInfinity;
+
+        // Lower through-gallery follows a fixed S-shaped route from one flank
+        // of the massif to the other, passing through the central lower hall.
+        if (MathF.Abs(dz) < 26f && point.Y > 22f && point.Y < 52f &&
+            MathF.Abs(dx) < 745f)
+        {
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 735f, 31f, centerZ + 12f),
+                new Vector3(centerX - 500f, 36f, centerZ - 8f), 6.8f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 500f, 36f, centerZ - 8f),
+                new Vector3(centerX - 245f, 43f, centerZ + 7f), 5.2f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 245f, 43f, centerZ + 7f),
+                new Vector3(centerX - 78f, 40f, centerZ - 4f), 5.2f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 78f, 40f, centerZ - 4f),
+                new Vector3(centerX + 74f, 37f, centerZ + 6f), 5.4f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 74f, 37f, centerZ + 6f),
+                new Vector3(centerX + 285f, 43f, centerZ - 10f), 5.2f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 285f, 43f, centerZ - 10f),
+                new Vector3(centerX + 510f, 36f, centerZ + 9f), 5.1f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 510f, 36f, centerZ + 9f),
+                new Vector3(centerX + 735f, 31f, centerZ - 12f), 6.8f));
+
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX, 40f, centerZ),
+                new Vector3(23f, 12f, 18f)));
+
+            // Two lower side branches terminate in independent chambers.
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 54f, 38f, centerZ + 2f),
+                new Vector3(centerX - 67f, 33f, centerZ + 36f), 3.8f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX - 68f, 32f, centerZ + 39f),
+                new Vector3(11f, 7f, 13f)));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 49f, 38f, centerZ + 1f),
+                new Vector3(centerX + 60f, 34f, centerZ - 34f), 3.6f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX + 63f, 33f, centerZ - 39f),
+                new Vector3(12f, 7f, 12f)));
+        }
+
+        // Middle level: one continuous branching gallery and a large cavern.
+        if (MathF.Abs(dx) < 155f && MathF.Abs(dz) < 52f &&
+            point.Y > 48f && point.Y < 77f)
+        {
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 132f, 58f, centerZ - 8f),
+                new Vector3(centerX - 43f, 65f, centerZ + 8f), 4.5f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 43f, 65f, centerZ + 8f),
+                new Vector3(centerX + 42f, 62f, centerZ - 6f), 4.5f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 42f, 62f, centerZ - 6f),
+                new Vector3(centerX + 132f, 68f, centerZ + 5f), 4.5f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX, 63f, centerZ),
+                new Vector3(25f, 14f, 19f)));
+
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 68f, 62f, centerZ + 3f),
+                new Vector3(centerX - 78f, 57f, centerZ + 31f), 3.5f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX - 82f, 56f, centerZ + 35f),
+                new Vector3(10f, 7f, 12f)));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 67f, 64f, centerZ - 2f),
+                new Vector3(centerX + 78f, 60f, centerZ - 30f), 3.4f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX + 82f, 59f, centerZ - 34f),
+                new Vector3(10f, 7f, 12f)));
+        }
+
+        // Upper galleries sit below the summits and connect through shafts.
+        if (MathF.Abs(dx) < 120f && MathF.Abs(dz) < 42f &&
+            point.Y > 70f && point.Y < 99f)
+        {
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 92f, 80f, centerZ),
+                new Vector3(centerX - 35f, 85f, centerZ + 5f), 3.8f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 35f, 85f, centerZ + 5f),
+                new Vector3(centerX + 34f, 82f, centerZ - 4f), 3.8f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 34f, 82f, centerZ - 4f),
+                new Vector3(centerX + 92f, 78f, centerZ + 1f), 3.8f));
+            cave = MathF.Max(cave, EllipsoidInterior(
+                point, new Vector3(centerX, 84f, centerZ),
+                new Vector3(18f, 9f, 15f)));
+        }
+
+        if (MathF.Abs(dx) < 48f && MathF.Abs(dz) < 30f &&
+            point.Y > 34f && point.Y < 100f)
+        {
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX - 26f, 40f, centerZ - 2f),
+                new Vector3(centerX - 18f, 63f, centerZ - 1f), 4.6f));
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 38f, 43f, centerZ + 5f),
+                new Vector3(centerX + 30f, 82f, centerZ + 1f), 3.8f));
+            // The chimney runs above the summit, leaving a natural skylight.
+            cave = MathF.Max(cave, CapsuleInterior(
+                point, new Vector3(centerX + 1f, 82f, centerZ),
+                new Vector3(centerX + 8f, 106f, centerZ + 4f), 3.8f));
+        }
+
+        return cave;
     }
 
     public static ushort GetMaterialId(
@@ -369,11 +388,11 @@ internal static class TerrainBaseSampler
         if (distance >= 1f)
             return current;
 
-        float top = 43f + medium * 1.5f + fine;
+        float top = 73f + medium * 2f + fine;
         if (distance <= 0.62f) return top;
-        if (distance <= 0.76f) return Lerp(top, 12f, (distance - 0.62f) / 0.14f);
-        if (distance <= 0.88f) return Lerp(12f, 7f, (distance - 0.76f) / 0.12f);
-        return Lerp(7f, current, (distance - 0.88f) / 0.12f);
+        if (distance <= 0.76f) return Lerp(top, 24f, (distance - 0.62f) / 0.14f);
+        if (distance <= 0.88f) return Lerp(24f, 13f, (distance - 0.76f) / 0.12f);
+        return Lerp(13f, current, (distance - 0.88f) / 0.12f);
     }
 
     private static float ApplyRimmedBasin(
@@ -384,11 +403,11 @@ internal static class TerrainBaseSampler
         float dz = (z - centerZ) / radiusZ;
         float distance = MathF.Sqrt(dx * dx + dz * dz);
         if (distance >= 1f) return current;
-        if (distance <= 0.52f) return 4f + broad * 1.5f + medium + fine;
-        if (distance <= 0.70f) return Lerp(5f, 40f, (distance - 0.52f) / 0.18f);
-        if (distance <= 0.80f) return Lerp(40f, 34f, (distance - 0.70f) / 0.10f);
-        if (distance <= 0.92f) return Lerp(34f, 11f, (distance - 0.80f) / 0.12f);
-        return Lerp(11f, current, (distance - 0.92f) / 0.08f);
+        if (distance <= 0.52f) return 6f + broad * 2.5f + medium * 1.5f + fine;
+        if (distance <= 0.70f) return Lerp(7f, 70f, (distance - 0.52f) / 0.18f);
+        if (distance <= 0.80f) return Lerp(70f, 58f, (distance - 0.70f) / 0.10f);
+        if (distance <= 0.92f) return Lerp(58f, 18f, (distance - 0.80f) / 0.12f);
+        return Lerp(18f, current, (distance - 0.92f) / 0.08f);
     }
 
     private static float FractalNoise(float x, float y, float baseFrequency, int seed)
