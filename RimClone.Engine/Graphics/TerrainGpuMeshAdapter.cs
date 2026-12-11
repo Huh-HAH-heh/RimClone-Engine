@@ -13,18 +13,15 @@ internal sealed class TerrainGpuMeshData
     public TerrainGpuVertex[] Vertices { get; }
     public TerrainDrawRange[] DrawRanges { get; }
     public ulong GeometryHash { get; }
-    public ulong SectionPlaneHash { get; }
 
     public TerrainGpuMeshData(
         TerrainGpuVertex[] vertices,
         TerrainDrawRange[] drawRanges,
-        ulong geometryHash = 0,
-        ulong sectionPlaneHash = 0)
+        ulong geometryHash = 0)
     {
         Vertices = vertices;
         DrawRanges = drawRanges;
         GeometryHash = geometryHash;
-        SectionPlaneHash = sectionPlaneHash;
     }
 }
 
