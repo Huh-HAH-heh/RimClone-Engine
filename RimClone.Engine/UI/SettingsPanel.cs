@@ -457,9 +457,9 @@ internal sealed class SettingsPanel
         ImGui.Separator();
         ImGui.Text("Тестовые операции с объёмом"u8);
 
-        if (terrainBuilding)
+        if (terrainBuilding && !sectionCapBuilding)
             ImGui.Text("Пересчёт затронутых тайлов..."u8);
-        else
+        else if (!terrainBuilding)
         {
             if (ImGui.Button("Вырезать"u8))
                 carveRequested = true;
