@@ -540,7 +540,8 @@ internal static class Program
         velocity = (velocity - omega * temp) * decay;
         float result = target + (change + temp) * decay;
 
-        if ((target - current > 0f) == (result > target))
+        if ((target > current && result > target) ||
+            (target < current && result < target))
         {
             result = target;
             velocity = 0f;
