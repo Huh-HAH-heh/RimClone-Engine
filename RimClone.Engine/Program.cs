@@ -132,6 +132,7 @@ internal static class Program
         bool autoRotate = settings.AutoRotate;
         bool showHorizontalSlice = settings.ShowHorizontalSlice;
         bool horizontalSliceReady = false;
+        float appliedSliceHeight = settings.HorizontalSliceHeightMeters;
         bool horizontalSliceFailed = false;
         bool horizontalSliceRequested = false;
         bool settingsVisible = false;
@@ -269,6 +270,7 @@ internal static class Program
                         worldScene.SetHorizontalSlice(result);
                         renderer.UploadTerrainChunk(result.Packet);
                         horizontalSliceReady = true;
+                        appliedSliceHeight = result.HeightMeters;
 
                         Console.WriteLine(
                             $"World horizontal slice ready: Y={result.HeightMeters:0.00}m | " +
@@ -368,7 +370,7 @@ internal static class Program
             {
                 CameraState target = camera.Target;
                 float activeHeight = horizontalSliceReady
-                    ? worldScene.HorizontalSliceHeightMeters
+                    ? appliedSliceHeight
                     : settings.HorizontalSliceHeightMeters;
                 camera.Target = target with
                 {
@@ -394,20 +396,20 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
-            ImGui.Text("F1 — поверхность мира    F2 — горизонтальный срез    Управление — настройки"u8);
+            ImGui.Text("F1 — поверхность мира    F2 — горизонтальный срез    Управление — настройки");
 
             if (showHorizontalSlice)
             {
                 if (horizontalSliceFailed)
-                    ImGui.Text("Не удалось построить срез мира. Подробности — в консоли."u8);
+                    ImGui.Text("Не удалось построить срез мира. Подробности — в консоли.");
                 else if (horizontalSliceBuild is not null)
-                    ImGui.Text($"Построение горизонтального среза всего мира | Y={pendingSliceHeight:0.0} м..."u8);
+                    ImGui.Text($"Построение горизонтального среза всего мира | Y={pendingSliceHeight:0.0} м...");
                 else if (horizontalSliceReady)
                     ImGui.Text(
                         $"Горизонтальный срез всего мира | Y={worldScene.HorizontalSliceHeightMeters:0.00} м | " +
                         $"треугольников: {worldScene.HorizontalSliceTriangleCount:N0}");
                 else
-                    ImGui.Text("Горизонтальный срез ещё не построен."u8);
+                    ImGui.Text("Горизонтальный срез ещё не построен.");
             }
 
             UiTheme.Pop();
