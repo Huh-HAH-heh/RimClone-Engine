@@ -34,14 +34,17 @@ public sealed class CameraBindings
     public CameraKey MoveLeft { get; set; } = CameraKey.A;
     public CameraKey MoveRight { get; set; } = CameraKey.D;
 
-    public CameraMouseButton OrbitButton { get; set; } = CameraMouseButton.Middle;
+    public CameraMouseButton OrbitButton { get; set; } = CameraMouseButton.Right;
     public CameraModifier OrbitModifier { get; set; } = CameraModifier.Shift;
+
+    public CameraMouseButton OrbitSecondaryButton { get; set; } = CameraMouseButton.Middle;
+    public CameraModifier OrbitSecondaryModifier { get; set; } = CameraModifier.Shift;
 
     public CameraMouseButton PanButton { get; set; } = CameraMouseButton.Middle;
     public CameraModifier PanModifier { get; set; } = CameraModifier.None;
 
+    // The wheel changes speed while this button is held; otherwise it zooms.
     public CameraMouseButton SpeedPrimaryButton { get; set; } = CameraMouseButton.Right;
-    public CameraMouseButton SpeedSecondaryButton { get; set; } = CameraMouseButton.Middle;
 
     public void Normalize()
     {
@@ -64,27 +67,37 @@ public sealed class CameraBindings
 
         if (!Enum.IsDefined(OrbitButton))
             OrbitButton = CameraMouseButton.Middle;
+        if (!Enum.IsDefined(OrbitSecondaryButton))
+            OrbitSecondaryButton = CameraMouseButton.Middle;
         if (!Enum.IsDefined(PanButton))
             PanButton = CameraMouseButton.Middle;
         if (!Enum.IsDefined(SpeedPrimaryButton))
             SpeedPrimaryButton = CameraMouseButton.Right;
-        if (!Enum.IsDefined(SpeedSecondaryButton))
-            SpeedSecondaryButton = CameraMouseButton.Middle;
         if (!Enum.IsDefined(OrbitModifier))
             OrbitModifier = CameraModifier.Shift;
+        if (!Enum.IsDefined(OrbitSecondaryModifier))
+            OrbitSecondaryModifier = CameraModifier.Shift;
         if (!Enum.IsDefined(PanModifier))
             PanModifier = CameraModifier.None;
 
-        if (SpeedPrimaryButton == SpeedSecondaryButton)
+        if (OrbitButton == OrbitSecondaryButton &&
+            OrbitModifier == OrbitSecondaryModifier)
         {
-            SpeedPrimaryButton = CameraMouseButton.Right;
-            SpeedSecondaryButton = CameraMouseButton.Middle;
+            OrbitSecondaryButton = OrbitButton == CameraMouseButton.Middle
+                ? CameraMouseButton.Right
+                : CameraMouseButton.Middle;
         }
 
-        if (OrbitButton == PanButton && OrbitModifier == PanModifier)
-            PanModifier = OrbitModifier == CameraModifier.None
-                ? CameraModifier.Shift
-                : CameraModifier.None;
+        if ((OrbitButton == PanButton && OrbitModifier == PanModifier) ||
+            (OrbitSecondaryButton == PanButton && OrbitSecondaryModifier == PanModifier))
+        {
+            PanModifier = CameraModifier.None;
+            if ((OrbitButton == PanButton && OrbitModifier == PanModifier) ||
+                (OrbitSecondaryButton == PanButton && OrbitSecondaryModifier == PanModifier))
+            {
+                PanModifier = CameraModifier.Shift;
+            }
+        }
     }
 
     public static CameraBindings CreateDefault() => new();
