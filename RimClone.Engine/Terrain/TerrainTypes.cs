@@ -23,6 +23,47 @@ internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, 
         x == MinX || x == MaxX || z == MinZ || z == MaxZ;
 }
 
+internal readonly record struct TerrainSectionPlane(Vector3 Normal, float Distance)
+{
+    public static TerrainSectionPlane Create(
+        float heightMeters,
+        float tiltDegrees,
+        float azimuthDegrees)
+    {
+        float tilt = Math.Clamp(tiltDegrees, 0f, 89f) * (MathF.PI / 180f);
+        float azimuth = azimuthDegrees * (MathF.PI / 180f);
+        float sinTilt = MathF.Sin(tilt);
+
+        Vector3 normal = Vector3.Normalize(new Vector3(
+            sinTilt * MathF.Cos(azimuth),
+            MathF.Cos(tilt),
+            sinTilt * MathF.Sin(azimuth)));
+
+        return new TerrainSectionPlane(
+            normal,
+            normal.Y * heightMeters);
+    }
+
+    public ulong Hash
+    {
+        get
+        {
+            ulong hash = 14695981039346656037UL;
+            Mix(ref hash, (uint)BitConverter.SingleToInt32Bits(Normal.X));
+            Mix(ref hash, (uint)BitConverter.SingleToInt32Bits(Normal.Y));
+            Mix(ref hash, (uint)BitConverter.SingleToInt32Bits(Normal.Z));
+            Mix(ref hash, (uint)BitConverter.SingleToInt32Bits(Distance));
+            return hash;
+        }
+    }
+
+    private static void Mix(ref ulong hash, uint value)
+    {
+        hash ^= value;
+        hash *= 1099511628211UL;
+    }
+}
+
 internal static class TerrainSurfaceFlags
 {
     public const ushort SectionCap = 1 << 0;
@@ -148,4 +189,5 @@ internal readonly record struct TerrainMeshStatistics(
     int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
 
 internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles, long VertexBytes);
+    int ChunkCount, long Vertices, long Triangles, long VertexBytes,
+    int SectionCapVertices, long SectionCapBytes);
