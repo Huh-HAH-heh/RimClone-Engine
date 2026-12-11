@@ -66,7 +66,7 @@ public sealed class CameraBindings
         }
 
         if (!Enum.IsDefined(OrbitButton))
-            OrbitButton = CameraMouseButton.Middle;
+            OrbitButton = CameraMouseButton.Right;
         if (!Enum.IsDefined(OrbitSecondaryButton))
             OrbitSecondaryButton = CameraMouseButton.Middle;
         if (!Enum.IsDefined(PanButton))
