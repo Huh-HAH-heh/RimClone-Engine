@@ -141,7 +141,10 @@ internal static class Program
 
         bool carveRequested = false;
         bool paintRequested = false;
+        bool sectionCapRequested = false;
+        bool sectionCapClearRequested = false;
         Task<TerrainSurfaceBuildResult>? terrainBuild = null;
+        Task<TerrainGpuMeshData>? sectionCapBuild = null;
 
         window.OnKey += (_, key, _, action, _) =>
         {
@@ -267,7 +270,10 @@ internal static class Program
                 carveRequested = false;
                 paintRequested = false;
 
-                if (densityReady && terrainBuild is null && !terrainScene.IsBuilding)
+                if (densityReady &&
+                    terrainBuild is null &&
+                    sectionCapBuild is null &&
+                    !terrainScene.IsBuilding)
                 {
                     terrainBuild = paint
                         ? terrainScene.PaintTestPatchAsync()
@@ -281,6 +287,8 @@ internal static class Program
                 {
                     TerrainSurfaceBuildResult buildResult = terrainBuild.GetAwaiter().GetResult();
                     TerrainSurfaceChangeSet changes = terrainScene.Commit(buildResult);
+                    if (changes.Updated.Length > 0 || changes.Removed.Length > 0)
+                        renderer.ClearSectionCap();
 
                     foreach (TerrainChunkCoord coordinate in changes.Removed)
                         renderer.RemoveTerrainChunk(coordinate);
@@ -360,6 +368,49 @@ internal static class Program
                     settingsPanel.CancelCameraKeyCapture();
             }
 
+            if (sectionCapBuild is { IsCompleted: true })
+            {
+                try
+                {
+                    TerrainGpuMeshData capMesh = sectionCapBuild.GetAwaiter().GetResult();
+                    renderer.SetSectionCap(capMesh);
+                    Console.WriteLine(
+                        $"Section cap ready: vertices={capMesh.Vertices.Length:N0} " +
+                        $"triangles={capMesh.Vertices.Length / 3:N0}");
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"Section cap build failed: {error}");
+                }
+                finally
+                {
+                    sectionCapBuild = null;
+                }
+            }
+
+            if (sectionCapClearRequested)
+            {
+                renderer.ClearSectionCap();
+                sectionCapClearRequested = false;
+            }
+
+            if (sectionCapRequested &&
+                densityReady &&
+                sectionCapBuild is null &&
+                terrainBuild is null &&
+                !terrainScene.IsBuilding)
+            {
+                sectionCapRequested = false;
+                TerrainSurfacePacket[] sectionPackets = terrainScene.GetDensityPackets();
+                TerrainSectionPlane buildPlane = TerrainSectionPlane.Create(
+                    settings.SectionPlaneHeightMeters,
+                    settings.SectionPlaneTiltDegrees,
+                    settings.SectionPlaneAzimuthDegrees);
+
+                sectionCapBuild = Task.Run(() =>
+                    TerrainSectionCapBuilder.Build(sectionPackets, buildPlane));
+            }
+
             CameraState cameraState = camera.State;
             settings.CameraRotation = cameraState.Yaw;
             settings.CameraPitch = cameraState.Pitch;
@@ -389,6 +440,10 @@ internal static class Program
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
             bool showOverview = !showDensityVolume || !densityReady;
+            TerrainSectionPlane sectionPlane = TerrainSectionPlane.Create(
+                settings.SectionPlaneHeightMeters,
+                settings.SectionPlaneTiltDegrees,
+                settings.SectionPlaneAzimuthDegrees);
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -401,6 +456,9 @@ internal static class Program
                 showOverview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
+                sectionPlane,
+                settings.SectionPlaneEnabled && !showOverview,
+                settings.CutHatchingColor,
                 guiBackend,
                 ImGui.GetDrawData());
         }
