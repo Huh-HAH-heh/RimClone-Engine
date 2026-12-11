@@ -67,7 +67,9 @@ internal static class TerrainGpuMeshAdapter
 
             float surfaceKind = (flags & TerrainSurfaceFlags.HorizontalSection) != 0
                 ? 1f
-                : 0f;
+                : (flags & TerrainSurfaceFlags.AboveSection) != 0
+                    ? 2f
+                    : 0f;
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
