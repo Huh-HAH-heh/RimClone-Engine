@@ -345,8 +345,6 @@ internal static class Program
                     window.Size,
                     camera,
                     ref autoRotate,
-                    ref horizontalSliceRequested,
-                    horizontalSliceBuild is not null,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
