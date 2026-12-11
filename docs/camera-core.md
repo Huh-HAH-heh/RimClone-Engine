@@ -33,13 +33,13 @@ The adapters depend on the core contract. The core never references adapters.
 
 ## Default RimClone bindings
 
-- Shift + MMB drag: orbit.
-- MMB drag: pan.
+- Shift + RMB drag or Shift + MMB drag: orbit (two equivalent bindings).
+- MMB drag without Shift: pan.
 - WASD: move relative to camera yaw.
-- RMB + MMB + wheel: adjust absolute movement speed.
-- Mouse wheel: zoom.
+- RMB + wheel: adjust absolute movement speed.
+- Mouse wheel without RMB: zoom.
 
-The Settings → Camera and controls panel supports press-to-rebind for the four movement keys, plus selectable orbit/pan button and modifier and the two-button speed modifier. Duplicate movement keys are swapped. Escape cancels capture; the engine reserves E, F1 and F2 for its own shortcuts. Values are saved as enum names in the regular engine settings JSON.
+The Settings → Camera and controls panel supports press-to-rebind for the four movement keys, separately configurable primary and alternate orbit chords, pan button/modifier, and the speed modifier button. Duplicate movement keys are swapped. Escape cancels capture; the engine reserves E, F1 and F2 for its own shortcuts. Values are saved as enum names in the regular engine settings JSON.
 
 ## Reuse in another project
 
