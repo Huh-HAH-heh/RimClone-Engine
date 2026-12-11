@@ -6,7 +6,7 @@
 
 ## 1. Source is authoritative
 
-The world is a 4608 × 4608 m region map with a 50 m vertical range (24 × 24 regions, 192 m each; 21.23 km² total surface). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
+The world is a 4608 × 4608 m region map with a 100 m vertical range (24 × 24 regions, 192 m each; 21.23 km² total surface). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
 
 The scalar convention is:
 
@@ -14,17 +14,17 @@ The scalar convention is:
 - density < 0: air;
 - density = 0: boundary.
 
-The complete 23,041 × 251 × 23,041 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
+The complete 23,041 × 501 × 23,041 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
 
-The regional height page keeps macro relief compact at 1 m spacing. It is generated from several deterministic, domain-warped noise scales. The generator actively applies a stepped mesa with escarpments, a deep rimmed basin, an alpine ridge belt, rolling highlands, local relief and branching erosion channels. The mesa, basin and ridge helpers are part of the active generation path. This replaces the old equally spaced canyon bands with a non-periodic landscape. Near the zero surface, the density sampler adds deterministic sub-metre relief, evaluated directly at the 20 cm sample coordinates. This adds visible surface variation without allocating a second 20 cm height atlas.
+The regional height page keeps macro relief compact at 1 m spacing. Its deterministic generator creates a high central alpine massif with a folded crest and three deliberately placed summits, plus a stepped mesa, a deep rimmed basin, rolling uplands and branching erosion valleys. Domain-warped noise contributes texture and local erosion, but the main mountain layout is fixed and reproducible. The highland rises to roughly 85–95 m inside the 100 m source range. Near the zero surface, the density sampler adds deterministic sub-metre relief at the 20 cm sample coordinates without allocating another height atlas.
 
 ## 2. Real 3D density and tunnels
 
-The central lower and upper tunnel systems, chambers and connecting gallery are carved from the signed density field. The F2 section also adds a vertical rock escarpment directly to that same field: a rough, meandering 40 m-high wall with two cave levels, broad chambers opening through the cliff face, narrow galleries, a vertical shaft and a lower branch. The cliff is a solid-density union; the chambers and galleries are negative-density air volumes subtracted from it. They are not decals or a second decorative mesh. The Surface Nets mesher extracts both the outside terrain boundary and the internal solid/air boundaries.
+The central massif is a solid volume with an authored internal cave layout. A lower S-shaped through-gallery runs between the mountain flanks and passes through a large lower hall; side branches end in separate chambers. Above it, a middle branching gallery crosses a broad cavern, while a third upper level forms a smaller gallery beneath the summit. Two vertical shafts connect the levels and a narrow chimney exits through the main peak. The cave network uses fixed capsule and ellipsoid SDF primitives: its topology and placement are deterministic, not random. The ridge spine is also part of the signed-density field. The Surface Nets mesher extracts the outer mountain boundary, cave walls, chamber surfaces and skylight boundary from one source field.
 
 A fully enclosed tunnel cannot be seen from an exterior camera without opening the terrain. The active **F2 density showcase** therefore builds a true section of the source field:
 
-- section dimensions: 128 × 50 × 25.6 m;
+- section dimensions: 128 × 100 × 25.6 m;
 - centre: world origin;
 - source pitch: 0.20 m;
 - render tile: 32³ cells (6.4 m);
@@ -32,7 +32,7 @@ A fully enclosed tunnel cannot be seen from an exterior camera without opening t
 - neighbour tiles own the clip-boundary edges, so the section gets complete side caps;
 - cap triangles carry the SectionCap flag and use the cut-material vertex tint.
 
-The resulting section shows the terrain surface, the lower and upper tunnel passages, inner cave walls and the cut faces that expose the interior. The F1 view remains the full-world strategic overview, sampled at 6 m mesh spacing from the 1 m height pages.
+The resulting section shows the highland summit and ridge, all three cave levels where they intersect the slice, the connecting shafts and inner cut faces that expose the interior. The F1 view remains the full-world strategic overview, sampled at 6 m mesh spacing from the 1 m height pages.
 
 ## 3. Surface extraction and packets
 
@@ -76,11 +76,11 @@ The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraIn
 
 Default controls:
 
-- Shift + MMB drag: orbit yaw and pitch around the current target.
-- MMB drag: pan the target in the camera ground plane.
+- Shift + RMB drag or Shift + MMB drag: orbit yaw and pitch around the current target.
+- MMB drag without Shift: pan the target in the camera ground plane.
 - WASD: camera-relative movement with a fixed maximum world speed (default 60 m/s), smooth acceleration, braking and damped follow.
-- RMB + MMB + mouse wheel: adjust absolute camera movement speed (1–2000 m/s).
-- Mouse wheel: smooth zoom changes camera distance only; the camera target stays fixed.
+- RMB + mouse wheel: adjust absolute camera movement speed (1–2000 m/s).
+- Mouse wheel without RMB: smooth zoom changes camera distance only; the camera target stays fixed.
 - Orbit, pitch, pan and zoom use frame-rate-independent critically damped smoothing.
 - F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
 - F2: 3D density section through the central tunnel system.
@@ -92,9 +92,9 @@ Settings → Camera and controls allows press-to-rebind for movement keys (lette
 
 Implemented in the demo:
 
-- 4608 × 4608 m regional map (24 × 24 regions) and 50 m vertical range;
+- 4608 × 4608 m regional map (24 × 24 regions) and 100 m vertical range;
 - 20 cm signed density sampling in all three axes;
-- procedural cave/tunnel volumes and sub-metre surface relief;
+- deterministic three-level mountain cave network, summit chimney and sub-metre surface relief;
 - sparse 16³ edit pages and immutable snapshots;
 - 32³ Surface Nets tiles with shared halo samples;
 - a real 3D density section that exposes internal tunnels;
