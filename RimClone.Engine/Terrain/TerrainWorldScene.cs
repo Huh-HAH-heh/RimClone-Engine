@@ -5,6 +5,7 @@ internal sealed class TerrainWorldScene
     private readonly TerrainWorldData _world = TerrainWorldData.CreateDefault();
     private readonly TerrainSurfacePacket _worldSurfacePacket;
     private TerrainSurfacePacket? _horizontalSlicePacket;
+    private TerrainSurfacePacket? _aboveSectionPacket;
 
     public float HorizontalSliceHeightMeters { get; private set; }
 
@@ -27,6 +28,14 @@ internal sealed class TerrainWorldScene
                 packetCount++;
             }
 
+            if (_aboveSectionPacket is TerrainSurfacePacket above)
+            {
+                vertices += above.Positions.Length;
+                triangles += above.TriangleCount;
+                bytes += TerrainSurfaceCache.GetPacketBytes(above);
+                packetCount++;
+            }
+
             return new TerrainMeshStatistics(
                 0,
                 packetCount,
@@ -39,6 +48,9 @@ internal sealed class TerrainWorldScene
     public int HorizontalSliceTriangleCount =>
         _horizontalSlicePacket?.TriangleCount ?? 0;
 
+    public int AboveSectionTriangleCount =>
+        _aboveSectionPacket?.TriangleCount ?? 0;
+
     public TerrainWorldScene()
     {
         _worldSurfacePacket = TerrainOverviewBuilder.Build(_world);
@@ -49,12 +61,20 @@ internal sealed class TerrainWorldScene
     public Task<TerrainHorizontalSliceResult> BuildHorizontalSliceAsync(float heightMeters) =>
         Task.Run(() =>
         {
-            TerrainSurfacePacket packet = TerrainHorizontalSliceBuilder.Build(_world, heightMeters);
+            TerrainSurfacePacket abovePacket =
+                TerrainAboveSectionBuilder.Build(_world, heightMeters);
+            TerrainSurfacePacket slicePacket =
+                TerrainHorizontalSliceBuilder.Build(_world, heightMeters);
+
             float snappedHeight = MathF.Round(
                 Math.Clamp(heightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
                 TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
 
-            return new TerrainHorizontalSliceResult(packet, snappedHeight, packet.SourceVersion);
+            return new TerrainHorizontalSliceResult(
+                slicePacket,
+                abovePacket,
+                snappedHeight,
+                slicePacket.SourceVersion);
         });
 
     public bool IsHorizontalSliceCurrent(
@@ -66,6 +86,8 @@ internal sealed class TerrainWorldScene
             TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
 
         return result.SourceVersion == _world.Version &&
+               result.Packet.SourceVersion == result.SourceVersion &&
+               result.AbovePacket.SourceVersion == result.SourceVersion &&
                MathF.Abs(result.HeightMeters - expectedHeight) < 0.001f;
     }
 
@@ -75,7 +97,11 @@ internal sealed class TerrainWorldScene
         if (packet.Chunk != new TerrainChunkCoord(-2, -2, -2))
             throw new ArgumentException("Packet is not a world horizontal slice.", nameof(result));
 
+        if (result.AbovePacket.Chunk != new TerrainChunkCoord(-3, -3, -3))
+            throw new ArgumentException("Packet is not the upper section surface.", nameof(result));
+
         _horizontalSlicePacket = packet;
+        _aboveSectionPacket = result.AbovePacket;
         HorizontalSliceHeightMeters = result.HeightMeters;
     }
 
