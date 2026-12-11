@@ -194,8 +194,8 @@ internal static class Program
                 CameraState target = camera.Target;
                 camera.Target = target with
                 {
-                    Target = new Vector3(0f, 22f, 0f),
-                    Distance = 280f
+                    Target = new Vector3(0f, 50f, 0f),
+                    Distance = 340f
                 };
                 return;
             }
