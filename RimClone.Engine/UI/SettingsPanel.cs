@@ -514,7 +514,7 @@ internal sealed class SettingsPanel
 
         ImGui.Separator();
         ImGui.Text("CPU: ГЕОМЕТРИЯ И КЭШ"u8);
-        ImGui.Text($"Render Tiles: {cpuMesh.LoadedTiles} | mesh packets с overview: {cpuMesh.PacketCount}");
+        ImGui.Text($"Пакеты геометрии мира: {cpuMesh.PacketCount}");
         ImGui.Text($"Вершины: {cpuMesh.Vertices:N0} | треугольники: {cpuMesh.Triangles:N0}");
         ImGui.Text($"Геометрия в CPU-кэше: {FormatBytes(cpuMesh.CpuBytes)}");
 
