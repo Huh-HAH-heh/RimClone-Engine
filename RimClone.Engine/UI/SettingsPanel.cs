@@ -95,8 +95,6 @@ internal sealed class SettingsPanel
         int2 viewportSize,
         CameraController camera,
         ref bool autoRotate,
-        ref bool horizontalSliceRequested,
-        bool horizontalSliceBuilding,
         double framesPerSecond,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
@@ -143,10 +141,7 @@ internal sealed class SettingsPanel
                         DrawCamera(camera, ref autoRotate, settings);
                         break;
                     case Section.Terrain:
-                        DrawTerrain(
-                            ref horizontalSliceRequested,
-                            horizontalSliceBuilding,
-                            settings);
+                        DrawTerrain(settings);
                         break;
                     case Section.Colors:
                         DrawColors(settings);
@@ -393,14 +388,11 @@ internal sealed class SettingsPanel
         _ => modifier.ToString()
     };
 
-    private static void DrawTerrain(
-        ref bool horizontalSliceRequested,
-        bool horizontalSliceBuilding,
-        EngineSettings settings)
+    private static void DrawTerrain(EngineSettings settings)
     {
         ImGui.Text("ЕДИНАЯ КАРТА МИРА"u8);
-        ImGui.Text("Поверхность и горизонтальное сечение используют один источник данных."u8);
-        ImGui.Text("Срез показывает твёрдую породу и пустоты на выбранной высоте по всей карте."u8);
+        ImGui.Text("Поверхность и сечение используют один источник данных."u8);
+        ImGui.Text("В режиме сечения отображаются верхняя 3D-геометрия и плоскость среза."u8);
 
         ImGui.Separator();
         ImGui.Text("РЕЖИМ ОТОБРАЖЕНИЯ"u8);
@@ -410,32 +402,19 @@ internal sealed class SettingsPanel
 
         ImGui.SameLine();
 
-        if (ImGui.Button("Горизонтальный срез"u8))
+        if (ImGui.Button("Горизонтальное сечение"u8))
             settings.ShowHorizontalSlice = true;
 
-        if (settings.ShowHorizontalSlice)
-            ImGui.Text("Активен горизонтальный срез всей карты."u8);
-        else
-            ImGui.Text("Активна поверхность всей карты."u8);
+        ImGui.Text(settings.ShowHorizontalSlice
+            ? "Активен режим горизонтального сечения."u8
+            : "Активна поверхность всей карты."u8);
 
         ImGui.Separator();
-        ImGui.Text("ПАРАМЕТРЫ ГОРИЗОНТАЛЬНОГО СРЕЗА"u8);
-
-        float sliceHeight = settings.HorizontalSliceHeightMeters;
-        if (ImGui.SliderFloat("Высота Y"u8, ref sliceHeight, 0f, TerrainWorldData.WorldHeightMeters, "%.1f м"u8))
-            settings.HorizontalSliceHeightMeters = sliceHeight;
-
-        float snappedHeight = MathF.Round(
-            settings.HorizontalSliceHeightMeters / TerrainGrid.SampleSpacingMeters) *
-            TerrainGrid.SampleSpacingMeters;
-        ImGui.Text($"Шаг исходной плотности: {TerrainGrid.SampleSpacingMeters:0.00} м | высота сэмпла: {snappedHeight:0.00} м");
-        ImGui.Text($"Шаг отображения мировой карты среза: {TerrainHorizontalSliceBuilder.WorldStepMeters} м");
-        ImGui.Text("Геометрия строится по плотности всего мира, включая пещеры и изменения."u8);
-
-        if (horizontalSliceBuilding)
-            ImGui.Text("Построение горизонтального среза всей карты..."u8);
-        else if (ImGui.Button("Применить высоту среза"u8))
-            horizontalSliceRequested = true;
+        ImGui.Text("Высота сечения настраивается в отдельной панели."u8);
+        ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
+        ImGui.Text($"Шаг плоскости: {TerrainHorizontalSliceBuilder.WorldStepMeters} м");
+        ImGui.Text($"Шаг верхней 3D-геометрии: {TerrainAboveSectionBuilder.WorldStepMeters} м");
+        ImGui.Text("Плотность источника остаётся 20 см; обзорная геометрия строится грубее."u8);
     }
 
     private static void DrawColors(EngineSettings settings)
