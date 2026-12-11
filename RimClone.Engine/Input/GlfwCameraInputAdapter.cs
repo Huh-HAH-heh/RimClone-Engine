@@ -91,7 +91,7 @@ internal sealed class GlfwCameraInputAdapter
                 _orbitDelta.X += deltaX;
                 _orbitDelta.Y += deltaY;
             }
-            else if (!IsSpeedChordDown(bindings) &&
+            else if (!IsMouseDown(bindings.SpeedPrimaryButton) &&
                      MatchesMouseChord(bindings.PanButton, bindings.PanModifier))
             {
                 _panDelta.X += deltaX;
