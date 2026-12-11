@@ -52,7 +52,7 @@ internal sealed class TerrainWorldScene
                 Math.Clamp(heightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
                 TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
 
-            return new TerrainHorizontalSliceResult(packet, snappedHeight, _world.Version);
+            return new TerrainHorizontalSliceResult(packet, snappedHeight, packet.SourceVersion);
         });
 
     public bool IsHorizontalSliceCurrent(
