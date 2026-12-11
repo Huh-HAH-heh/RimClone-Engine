@@ -88,6 +88,9 @@ internal sealed class TerrainDemoScene
         }
     }
 
+    public TerrainSurfacePacket[] GetDensityPackets() =>
+        _surfaceCache.GetLoadedPackets();
+
     public TerrainSurfacePacket[] GetRenderPackets()
     {
         TerrainSurfacePacket[] tiles = _surfaceCache.GetLoadedPackets();
