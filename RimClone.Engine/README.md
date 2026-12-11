@@ -28,8 +28,9 @@ The F2 section is a focused volume inspection, not yet full-world 20 cm camera s
 
 - Shift + RMB drag — orbit (yaw and pitch).
 - MMB drag or Shift + LMB drag — pan.
-- WASD — direct camera-relative pan at a fixed world speed (default 60 m/s).
-- Mouse wheel — zoom distance only; the camera target does not move.
+- WASD — camera-relative movement with smooth acceleration, braking and inertia (default speed 60 m/s).
+- Orbit and pitch use damped motion; pitch input is less sensitive to prevent abrupt camera-height changes.
+- Pan and wheel zoom ease into their target values; camera motion does not rebuild terrain meshes.
 - Shift + mouse wheel — adjust the absolute WASD movement speed (1–2000 m/s).
 - Camera azimuth drag sensitivity is reduced; edge scrolling is disabled.
 - F1/F2 switch between the map overview and the 3D density section.
