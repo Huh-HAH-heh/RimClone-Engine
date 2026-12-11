@@ -1,5 +1,3 @@
-using RimClone.Engine.Terrain;
-
 namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
@@ -35,9 +33,6 @@ internal sealed class TerrainWorldScene
                 bytes);
         }
     }
-
-    public int HorizontalSliceVertexCount =>
-        _horizontalSlicePacket?.Positions.Length ?? 0;
 
     public int HorizontalSliceTriangleCount =>
         _horizontalSlicePacket?.TriangleCount ?? 0;
@@ -81,5 +76,4 @@ internal sealed class TerrainWorldScene
         _horizontalSlicePacket = packet;
     }
 
-    public void ClearHorizontalSlice() => _horizontalSlicePacket = null;
 }
