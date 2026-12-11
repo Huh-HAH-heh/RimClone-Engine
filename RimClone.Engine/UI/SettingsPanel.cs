@@ -278,7 +278,7 @@ internal sealed class SettingsPanel
         bindings.SpeedPrimaryButton = DrawMouseBinding("Первая кнопка скорости"u8, bindings.SpeedPrimaryButton);
         bindings.SpeedSecondaryButton = DrawMouseBinding("Вторая кнопка скорости"u8, bindings.SpeedSecondaryButton);
 
-        ImGui.Text("Esc отменяет ввод; E, F1, F2 и Esc зарезервированы."u8);
+        ImGui.Text("Esc отменяет переназначение; E, F1 и F2 зарезервированы."u8);
         if (ImGui.Button("Сбросить привязки"u8))
             settings.CameraBindings = CameraBindings.CreateDefault();
         else
