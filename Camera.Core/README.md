@@ -15,6 +15,9 @@ The core has no GLFW, Raylib, Vulkan, ImGui, terrain or game-loop dependency. Pl
 ## Minimal use
 
 ```csharp
+using System.Numerics;
+using RimClone.Camera.Core;
+
 var camera = new CameraController(
     new CameraState(0.45f, 0.92f, 280f, Vector3.Zero));
 
