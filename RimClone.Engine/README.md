@@ -6,21 +6,21 @@ C# terrain prototype built on BRUTAL, Dear ImGui and Vulkan.
 
 - 24 × 24 regions, each 192 × 192 m.
 - Total surface: 4608 × 4608 m (21.23 km²).
-- Vertical range: 50 m.
+- Vertical range: 100 m.
 - Regional macro height pages: 1 m grid, decimetre values.
 - Authoritative signed density: 0.20 m on X/Y/Z.
 - Sparse edit/storage pages: 16³ samples.
 - Surface Nets render tiles: 32³ cells (6.4 m).
 - Full-world overview surface: 6 m vertex spacing.
 
-The 1 m height pages now drive distinct landforms instead of leaving several prepared terrain functions unused: a stepped mesa and escarpments, a deep rimmed basin, a warped alpine ridge belt, rolling highlands and branching erosion channels. Fine height variation is stored at the macro page spacing; the 20 cm density sampler adds deterministic sub-metre variation near the zero surface without allocating another dense height atlas.
+The 1 m height pages build a coherent highland region: a central alpine massif with a folded main crest and three placed summits, a stepped mesa, a deep rimmed basin, rolling uplands and branching erosion valleys. The large shapes have authored positions and proportions; deterministic domain-warped noise only adds surface variation. The main massif rises to roughly 85–95 m within the 100 m source range.
 
-The 20 cm density sampler builds the actual solid/air volume, including the central lower and upper tunnels, chambers and connector. The F2 showcase also contains a true vertical rock escarpment with two cave levels, exposed cave mouths, branching galleries and a connecting shaft; these are carved from the same signed-density field.
+The 20 cm density field contains a deliberately laid out cave system rather than randomly scattered holes: a lower through-gallery connecting both flanks, a middle branching gallery, an upper chamber level, side halls and two inter-level shafts. A narrow chimney reaches the summit. Smooth capsule and ellipsoid SDFs carve these voids directly from the same solid field used by the terrain surface.
 
 ## Views
 
 - **F1 — map overview:** full 4608 × 4608 m strategic surface at 6 m mesh spacing.
-- **F2 — 3D density:** a 128 × 50 × 25.6 m section through the real source density around the central tunnel system. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
+- **F2 — 3D density:** a 128 × 100 × 25.6 m section through the central highland massif and its three-level cave network. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
 
 The F2 section is a focused volume inspection, not yet full-world 20 cm camera streaming. Camera-driven residency across the entire 4608 × 4608 m world remains future work.
 
