@@ -54,8 +54,14 @@ The overview mesh is indexed on the CPU but expanded into a GPU triangle-list ve
 - Settings — open settings.
 - E — carve a test sphere in the active density section.
 
-## Run
+## Open and build
+
+Open \`RimClone-Engine.sln\` from the repository root in Visual Studio. The solution contains both \`RimClone.Engine\` and the referenced \`Camera.Core\` project; do not open only the engine project when working in Visual Studio.
+
+From PowerShell at the repository root:
 
 ~~~powershell
+dotnet restore .\RimClone-Engine.sln
+dotnet build .\RimClone-Engine.sln -c Release
 dotnet run --project .\RimClone.Engine\RimClone.Engine.csproj -c Release
 ~~~
