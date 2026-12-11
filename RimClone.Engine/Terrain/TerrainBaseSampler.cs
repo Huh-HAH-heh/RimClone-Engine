@@ -130,7 +130,7 @@ internal static class TerrainBaseSampler
                             (z - (mountainZ + 130f)) * (z - (mountainZ + 130f))));
 
                     float mountainHeight =
-                        50f +
+                        52f +
                         mountainMask * 15f +
                         MathF.Pow(ridgePeak, 2.1f) * 2.5f +
                         spine * 9f +
@@ -456,16 +456,6 @@ internal static class TerrainBaseSampler
         int hash = unchecked(x * 374761393 ^ y * 668265263 ^ seed * 1442695041);
         hash = unchecked((hash ^ (hash >> 13)) * 1274126177);
         return hash ^ (hash >> 16);
-    }
-
-    private static int TunnelLateralOffset(float t, float sway) =>
-        (int)MathF.Round(MathF.Sin(t * MathF.Tau * 2f) * sway +
-                         MathF.Sin(t * MathF.Tau * 5f) * sway * 0.2f);
-
-    private static float BoxInterior(Vector3 point, Vector3 center, Vector3 halfExtents)
-    {
-        Vector3 q = halfExtents - Vector3.Abs(point - center);
-        return MathF.Min(q.X, MathF.Min(q.Y, q.Z));
     }
 
     private static float EllipsoidInterior(Vector3 point, Vector3 center, Vector3 radii)
