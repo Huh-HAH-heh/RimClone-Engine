@@ -8,6 +8,15 @@ namespace RimClone.Engine.UI;
 
 internal sealed class SettingsPanel
 {
+    private enum CameraKeySlot : byte
+    {
+        None,
+        Forward,
+        Backward,
+        Left,
+        Right
+    }
+
     private enum Section : byte
     {
         Display,
@@ -17,12 +26,6 @@ internal sealed class SettingsPanel
         Interface,
         Performance
     }
-
-    private static readonly CameraKey[] CameraKeys =
-    [
-        CameraKey.W, CameraKey.A, CameraKey.S, CameraKey.D,
-        CameraKey.Up, CameraKey.Down, CameraKey.Left, CameraKey.Right
-    ];
 
     private static readonly CameraMouseButton[] MouseButtons =
     [
@@ -36,6 +39,57 @@ internal sealed class SettingsPanel
     ];
 
     private Section _section;
+    private CameraKeySlot _capturingKey;
+
+    public bool IsCapturingCameraKey => _capturingKey != CameraKeySlot.None;
+
+    public void CancelCameraKeyCapture() => _capturingKey = CameraKeySlot.None;
+
+    public void AssignCapturedCameraKey(CameraKey key, CameraBindings bindings)
+    {
+        switch (_capturingKey)
+        {
+            case CameraKeySlot.Forward:
+            {
+                CameraKey previous = bindings.MoveForward;
+                if (bindings.MoveBackward == key) bindings.MoveBackward = previous;
+                else if (bindings.MoveLeft == key) bindings.MoveLeft = previous;
+                else if (bindings.MoveRight == key) bindings.MoveRight = previous;
+                bindings.MoveForward = key;
+                break;
+            }
+            case CameraKeySlot.Backward:
+            {
+                CameraKey previous = bindings.MoveBackward;
+                if (bindings.MoveForward == key) bindings.MoveForward = previous;
+                else if (bindings.MoveLeft == key) bindings.MoveLeft = previous;
+                else if (bindings.MoveRight == key) bindings.MoveRight = previous;
+                bindings.MoveBackward = key;
+                break;
+            }
+            case CameraKeySlot.Left:
+            {
+                CameraKey previous = bindings.MoveLeft;
+                if (bindings.MoveForward == key) bindings.MoveForward = previous;
+                else if (bindings.MoveBackward == key) bindings.MoveBackward = previous;
+                else if (bindings.MoveRight == key) bindings.MoveRight = previous;
+                bindings.MoveLeft = key;
+                break;
+            }
+            case CameraKeySlot.Right:
+            {
+                CameraKey previous = bindings.MoveRight;
+                if (bindings.MoveForward == key) bindings.MoveForward = previous;
+                else if (bindings.MoveBackward == key) bindings.MoveBackward = previous;
+                else if (bindings.MoveLeft == key) bindings.MoveLeft = previous;
+                bindings.MoveRight = key;
+                break;
+            }
+        }
+
+        bindings.Normalize();
+        _capturingKey = CameraKeySlot.None;
+    }
 
     public bool Draw(
         int2 viewportSize,
@@ -204,10 +258,10 @@ internal sealed class SettingsPanel
         ImGui.Text("ПРИВЯЗКИ УПРАВЛЕНИЯ"u8);
         CameraBindings bindings = settings.CameraBindings;
 
-        bindings.MoveForward = DrawKeyBinding("Вперёд"u8, bindings.MoveForward);
-        bindings.MoveBackward = DrawKeyBinding("Назад"u8, bindings.MoveBackward);
-        bindings.MoveLeft = DrawKeyBinding("Влево"u8, bindings.MoveLeft);
-        bindings.MoveRight = DrawKeyBinding("Вправо"u8, bindings.MoveRight);
+        DrawKeyBinding("Вперёд"u8, "forward", bindings.MoveForward, CameraKeySlot.Forward);
+        DrawKeyBinding("Назад"u8, "backward", bindings.MoveBackward, CameraKeySlot.Backward);
+        DrawKeyBinding("Влево"u8, "left", bindings.MoveLeft, CameraKeySlot.Left);
+        DrawKeyBinding("Вправо"u8, "right", bindings.MoveRight, CameraKeySlot.Right);
 
         ImGui.Separator();
         ImGui.Text("Вращение камеры"u8);
@@ -225,22 +279,57 @@ internal sealed class SettingsPanel
         bindings.Normalize();
     }
 
-    private static CameraKey DrawKeyBinding(ImString label, CameraKey current)
+    private void DrawKeyBinding(
+        ImString label,
+        string id,
+        CameraKey current,
+        CameraKeySlot slot)
     {
-        string preview = KeyLabel(current);
-        CameraKey selected = current;
-        if (ImGui.BeginCombo(label, preview))
+        ImGui.Text(label);
+        ImGui.SameLine();
+
+        string buttonText = _capturingKey == slot
+            ? "Нажмите клавишу...##camera-" + id
+            : KeyLabel(current) + "##camera-" + id;
+
+        if (ImGui.Button(buttonText))
+            _capturingKey = slot;
+
+        if (_capturingKey == slot)
         {
-            foreach (CameraKey key in CameraKeys)
-            {
-                bool isSelected = key == selected;
-                if (ImGui.Selectable(KeyLabel(key), isSelected))
-                    selected = key;
-            }
-            ImGui.EndCombo();
+            ImGui.SameLine();
+            ImGui.Text("Esc — отмена"u8);
         }
-        return selected;
     }
+
+    private static string KeyLabel(CameraKey key) => key switch
+    {
+        CameraKey.Number0 => "0",
+        CameraKey.Number1 => "1",
+        CameraKey.Number2 => "2",
+        CameraKey.Number3 => "3",
+        CameraKey.Number4 => "4",
+        CameraKey.Number5 => "5",
+        CameraKey.Number6 => "6",
+        CameraKey.Number7 => "7",
+        CameraKey.Number8 => "8",
+        CameraKey.Number9 => "9",
+        CameraKey.Up => "Стрелка вверх",
+        CameraKey.Down => "Стрелка вниз",
+        CameraKey.Left => "Стрелка влево",
+        CameraKey.Right => "Стрелка вправо",
+        CameraKey.Space => "Пробел",
+        CameraKey.Enter => "Enter",
+        CameraKey.Tab => "Tab",
+        CameraKey.Backspace => "Backspace",
+        CameraKey.Insert => "Insert",
+        CameraKey.Delete => "Delete",
+        CameraKey.Home => "Home",
+        CameraKey.End => "End",
+        CameraKey.PageUp => "Page Up",
+        CameraKey.PageDown => "Page Down",
+        _ => key.ToString()
+    };
 
     private static CameraMouseButton DrawMouseBinding(ImString label, CameraMouseButton current)
     {
