@@ -1,0 +1,46 @@
+# Camera.Core
+
+## Purpose
+
+`Camera.Core` is the reusable, engine-independent camera subsystem shared by RimClone Engine and future .NET projects. It owns camera mathematics and motion. It must not depend on windowing, input libraries, rendering APIs, terrain data or application lifecycle.
+
+## Dependency direction
+
+```text
+GLFW / Raylib / Stride input
+          │
+          ▼
+    Input Adapter
+          │ CameraInput
+          ▼
+      Camera.Core
+          │ CameraState
+          ▼
+   Renderer Adapter
+          │
+          ▼
+ Vulkan / Raylib / Stride
+```
+
+The adapters depend on the core contract. The core never references adapters.
+
+## Public contracts
+
+- `CameraInput` carries normalized movement axes, accumulated pointer deltas, wheel steps, viewport height and auto-rotation intent.
+- `CameraState` carries yaw, pitch, orbit distance and target point.
+- `CameraController` owns target/current state, movement speed, limits, orbit/pan/zoom math and frame-time smoothing.
+- `CameraBindings` stores semantic movement keys and mouse-button chords; it contains no GLFW key codes.
+
+## Default RimClone bindings
+
+- Shift + MMB drag: orbit.
+- MMB drag: pan.
+- WASD: move relative to camera yaw.
+- RMB + MMB + wheel: adjust absolute movement speed.
+- Mouse wheel: zoom.
+
+The Settings → Camera and controls panel can change the four movement keys, orbit/pan button and modifier, and the two-button speed modifier. Values are saved as enum names in the regular engine settings JSON.
+
+## Reuse in another project
+
+Reference `Camera.Core/Camera.Core.csproj`, translate platform events to `CameraInput`, call `CameraController.Update(input, deltaTime)`, then convert `CameraState` into that renderer's view/projection representation. No terrain or GPU package is required by the core.
