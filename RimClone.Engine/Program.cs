@@ -358,7 +358,7 @@ internal static class Program
                     ref paintRequested,
                     ref sectionCapRequested,
                     ref sectionCapClearRequested,
-                    terrainScene.IsBuilding,
+                    terrainScene.IsBuilding || sectionCapBuild is not null,
                     sectionCapBuild is not null,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
                     terrainScene.StorageStatistics,
@@ -371,15 +371,27 @@ internal static class Program
                     settingsPanel.CancelCameraKeyCapture();
             }
 
+            TerrainSectionPlane sectionPlane = TerrainSectionPlane.Create(
+                settings.SectionPlaneHeightMeters,
+                settings.SectionPlaneTiltDegrees,
+                settings.SectionPlaneAzimuthDegrees);
+
             if (sectionCapBuild is { IsCompleted: true })
             {
                 try
                 {
                     TerrainGpuMeshData capMesh = sectionCapBuild.GetAwaiter().GetResult();
-                    renderer.SetSectionCap(capMesh);
-                    Console.WriteLine(
-                        $"Section cap ready: vertices={capMesh.Vertices.Length:N0} " +
-                        $"triangles={capMesh.Vertices.Length / 3:N0}");
+                    if (capMesh.SectionPlaneHash == sectionPlane.Hash)
+                    {
+                        renderer.SetSectionCap(capMesh);
+                        Console.WriteLine(
+                            $"Section cap ready: vertices={capMesh.Vertices.Length:N0} " +
+                            $"triangles={capMesh.Vertices.Length / 3:N0}");
+                    }
+                    else
+                    {
+                        Console.WriteLine("Section cap discarded: the section plane moved during the build.");
+                    }
                 }
                 catch (Exception error)
                 {
@@ -405,13 +417,8 @@ internal static class Program
             {
                 sectionCapRequested = false;
                 TerrainSurfacePacket[] sectionPackets = terrainScene.GetDensityPackets();
-                TerrainSectionPlane buildPlane = TerrainSectionPlane.Create(
-                    settings.SectionPlaneHeightMeters,
-                    settings.SectionPlaneTiltDegrees,
-                    settings.SectionPlaneAzimuthDegrees);
-
                 sectionCapBuild = Task.Run(() =>
-                    TerrainSectionCapBuilder.Build(sectionPackets, buildPlane));
+                    TerrainSectionCapBuilder.Build(sectionPackets, sectionPlane));
             }
 
             CameraState cameraState = camera.State;
@@ -443,10 +450,6 @@ internal static class Program
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
             bool showOverview = !showDensityVolume || !densityReady;
-            TerrainSectionPlane sectionPlane = TerrainSectionPlane.Create(
-                settings.SectionPlaneHeightMeters,
-                settings.SectionPlaneTiltDegrees,
-                settings.SectionPlaneAzimuthDegrees);
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
