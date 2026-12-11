@@ -6,6 +6,8 @@ internal sealed class TerrainWorldScene
     private readonly TerrainSurfacePacket _worldSurfacePacket;
     private TerrainSurfacePacket? _horizontalSlicePacket;
 
+    public float HorizontalSliceHeightMeters { get; private set; }
+
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
 
     public TerrainMeshStatistics MeshStatistics
@@ -74,6 +76,7 @@ internal sealed class TerrainWorldScene
             throw new ArgumentException("Packet is not a world horizontal slice.", nameof(result));
 
         _horizontalSlicePacket = packet;
+        HorizontalSliceHeightMeters = result.HeightMeters;
     }
 
 }
