@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\\Camera.Core\\Camera.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Ahwoo.Brutal.Core" Version="2026.10.4" />
     <PackageReference Include="Ahwoo.Brutal.Memory" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.Brutal.Collections" Version="2026.10.2" />
