@@ -367,11 +367,14 @@ internal static class Program
             if (showHorizontalSlice)
             {
                 CameraState target = camera.Target;
+                float activeHeight = horizontalSliceReady
+                    ? worldScene.HorizontalSliceHeightMeters
+                    : settings.HorizontalSliceHeightMeters;
                 camera.Target = target with
                 {
                     Target = new Vector3(
                         target.Target.X,
-                        settings.HorizontalSliceHeightMeters,
+                        activeHeight,
                         target.Target.Z)
                 };
                 cameraState = camera.State;
