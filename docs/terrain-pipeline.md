@@ -65,18 +65,28 @@ Base-rock colour remains a shader parameter. Section caps receive a separate ver
 
 ## 6. Camera contract
 
-- Shift + RMB drag: orbit yaw and pitch around the current target.
-- MMB drag or Shift + LMB drag: pan the target in the camera ground plane.
+The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. Its public boundary is:
+
+- `CameraInput`: movement axis, accumulated orbit/pan deltas, zoom/speed wheel steps, viewport height and auto-rotation flag;
+- `CameraController`: target state, camera state, movement speed, constraints and damped update;
+- `CameraState`: yaw, pitch, distance and target position;
+- `CameraBindings`: serializable semantic key and mouse bindings.
+
+The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraInputAdapter` is an engine-side adapter: it reads GLFW events, applies the saved bindings and emits `CameraInput`. The renderer receives `CameraState` only. A different project can reuse the same core with a Raylib, Stride or custom adapter and its own render-state conversion.
+
+Default controls:
+
+- Shift + MMB drag: orbit yaw and pitch around the current target.
+- MMB drag: pan the target in the camera ground plane.
 - WASD: camera-relative movement with a fixed maximum world speed (default 60 m/s), smooth acceleration, braking and damped follow.
-- Shift + mouse wheel: adjust absolute camera movement speed (1–2000 m/s); normal mouse wheel remains smooth zoom.
-- Orbit, pitch, pan and zoom use frame-rate-independent critically damped smoothing; pitch sensitivity is reduced to avoid abrupt changes in camera elevation.
-- Mouse wheel: multiplicative zoom changes camera distance only; the camera target stays fixed.
-- Orbit azimuth sensitivity is reduced; viewport edge scrolling is disabled.
+- RMB + MMB + mouse wheel: adjust absolute camera movement speed (1–2000 m/s).
+- Mouse wheel: smooth zoom changes camera distance only; the camera target stays fixed.
+- Orbit, pitch, pan and zoom use frame-rate-independent critically damped smoothing.
 - F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
 - F2: 3D density section through the central tunnel system.
 - Auto-rotation is disabled by default.
 
-The target and camera parameters are saved in engine-settings.json. The previous default that continuously rotated around the world origin has been migrated away.
+Settings → Camera and controls allows rebinding WASD/arrows, orbit and pan mouse buttons/modifiers, and the two mouse buttons used for speed adjustment. These bindings and the camera state are persisted in engine-settings.json.
 
 ## 7. Current limits
 
