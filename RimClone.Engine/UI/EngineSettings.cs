@@ -24,7 +24,7 @@ internal sealed class EngineSettings
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
-    public float CameraDistance { get; set; } = 280f;
+    public float CameraDistance { get; set; } = TerrainWorldData.WorldSizeMeters * 1.65f;
     public float CameraMoveSpeed { get; set; } = 60f;
     public CameraBindings CameraBindings { get; set; } = new();
     public float CameraTargetX { get; set; }
@@ -133,6 +133,19 @@ internal sealed class EngineSettings
             AutoRotate = false;
             ShowHorizontalSlice = false;
             SchemaVersion = 2;
+        }
+
+        if (SchemaVersion < 7)
+        {
+            CameraRotation = 0.45f;
+            CameraPitch = 0.92f;
+            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraTargetX = 0f;
+            CameraTargetY = 22f;
+            CameraTargetZ = 0f;
+            ShowHorizontalSlice = false;
+            HorizontalSliceHeightMeters = 35f;
+            SchemaVersion = 7;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
