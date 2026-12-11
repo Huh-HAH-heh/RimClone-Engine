@@ -85,17 +85,34 @@ internal static class TerrainSectionCapBuilder
 
                 if (onCount == 2)
                 {
-                    Vector3 a = on0 ? p0 : p1;
-                    Vector3 b = on2 ? p2 : p1;
-                    if (on0 && on1) b = p1;
-                    else if (on0 && on2) b = p2;
+                    Vector3 a;
+                    Vector3 b;
+                    float thirdDistance;
+
+                    if (on0 && on1)
+                    {
+                        a = p0;
+                        b = p1;
+                        thirdDistance = d2;
+                    }
+                    else if (on0 && on2)
+                    {
+                        a = p0;
+                        b = p2;
+                        thirdDistance = d1;
+                    }
                     else
                     {
                         a = p1;
                         b = p2;
+                        thirdDistance = d0;
                     }
 
-                    AddSegment(a, b, axisU, axisV, points, pointLookup, segments, segmentLookup);
+                    // An on-plane edge belongs to the retained surface only
+                    // when the triangle's third vertex is in the kept half-space.
+                    if (thirdDistance > PlaneEpsilon)
+                        AddSegment(a, b, axisU, axisV, points, pointLookup, segments, segmentLookup);
+
                     continue;
                 }
 
