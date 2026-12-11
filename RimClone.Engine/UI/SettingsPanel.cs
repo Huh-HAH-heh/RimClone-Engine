@@ -1,6 +1,7 @@
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using Brutal.Strings;
+using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
@@ -21,9 +22,7 @@ internal sealed class SettingsPanel
 
     public bool Draw(
         int2 viewportSize,
-        ref float rotation,
-        ref float pitch,
-        ref float cameraDistance,
+        CameraController camera,
         ref bool autoRotate,
         ref bool carveRequested,
         ref bool paintRequested,
@@ -71,7 +70,7 @@ internal sealed class SettingsPanel
                         DrawDisplay(settings, supportedResolutions);
                         break;
                     case Section.Camera:
-                        DrawCamera(ref rotation, ref pitch, ref cameraDistance, ref autoRotate, settings);
+                        DrawCamera(camera, ref autoRotate, settings);
                         break;
                     case Section.Terrain:
                         DrawTerrain(ref carveRequested, ref paintRequested, terrainBuilding);
@@ -150,31 +149,147 @@ internal sealed class SettingsPanel
     }
 
     private static void DrawCamera(
-        ref float rotation,
-        ref float pitch,
-        ref float distance,
+        CameraController camera,
         ref bool autoRotate,
         EngineSettings settings)
     {
-        ImGui.Text("Shift + RMB — вращение | MMB или Shift + LMB — панорама"u8);
-        ImGui.Text("WASD — движение с разгоном и инерцией | колесо — плавный зум"u8);
-        ImGui.Text("Поворот, наклон и панорама сглаживаются автоматически."u8);
-        float cameraMoveSpeed = settings.CameraMoveSpeed;
+        CameraState target = camera.Target;
+        float yaw = target.Yaw;
+        float pitch = target.Pitch;
+        float distance = target.Distance;
+
+        ImGui.Text("Shift + СКМ — вращение | СКМ — панорама"u8);
+        ImGui.Text("ПКМ + СКМ + колесо — скорость | колесо — зум"u8);
+        ImGui.Text("WASD — движение с разгоном и инерцией"u8);
+
+        float cameraMoveSpeed = camera.MoveSpeed;
         if (ImGui.SliderFloat("Скорость перемещения"u8, ref cameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8))
+        {
+            camera.MoveSpeed = cameraMoveSpeed;
             settings.CameraMoveSpeed = cameraMoveSpeed;
-        ImGui.SliderFloat("Азимут"u8, ref rotation, -MathF.PI, MathF.PI, "%.2f"u8);
-        ImGui.SliderFloat("Наклон"u8, ref pitch, 0.35f, 1.48f, "%.2f"u8);
-        ImGui.SliderFloat("Дистанция"u8, ref distance, 18f, 9000f, "%.0f м"u8);
+        }
+
+        ImGui.SliderFloat("Азимут"u8, ref yaw, -MathF.PI, MathF.PI, "%.2f"u8);
+        ImGui.SliderFloat("Наклон"u8, ref pitch, camera.MinPitch, camera.MaxPitch, "%.2f"u8);
+        ImGui.SliderFloat("Дистанция"u8, ref distance, camera.MinDistance, camera.MaxDistance, "%.0f м"u8);
+        camera.Target = target with { Yaw = yaw, Pitch = pitch, Distance = distance };
+
         ImGui.Checkbox("Автоповорот"u8, ref autoRotate);
 
         if (ImGui.Button("Сбросить камеру"u8))
         {
-            rotation = 0.45f;
-            pitch = 0.92f;
-            distance = 240f;
+            CameraState current = camera.Target;
+            camera.Target = new CameraState(0.45f, 0.92f, 240f, current.Target);
             autoRotate = false;
         }
+
+        ImGui.Separator();
+        ImGui.Text("ПРИВЯЗКИ УПРАВЛЕНИЯ"u8);
+        CameraBindings bindings = settings.CameraBindings;
+
+        bindings.MoveForward = DrawKeyBinding("Вперёд"u8, bindings.MoveForward);
+        bindings.MoveBackward = DrawKeyBinding("Назад"u8, bindings.MoveBackward);
+        bindings.MoveLeft = DrawKeyBinding("Влево"u8, bindings.MoveLeft);
+        bindings.MoveRight = DrawKeyBinding("Вправо"u8, bindings.MoveRight);
+
+        ImGui.Separator();
+        ImGui.Text("Вращение камеры"u8);
+        bindings.OrbitButton = DrawMouseBinding("Кнопка вращения"u8, bindings.OrbitButton);
+        bindings.OrbitModifier = DrawModifierBinding("Модификатор вращения"u8, bindings.OrbitModifier);
+
+        ImGui.Text("Панорамирование"u8);
+        bindings.PanButton = DrawMouseBinding("Кнопка панорамы"u8, bindings.PanButton);
+        bindings.PanModifier = DrawModifierBinding("Модификатор панорамы"u8, bindings.PanModifier);
+
+        ImGui.Text("Изменение скорости колесом"u8);
+        bindings.SpeedPrimaryButton = DrawMouseBinding("Первая кнопка скорости"u8, bindings.SpeedPrimaryButton);
+        bindings.SpeedSecondaryButton = DrawMouseBinding("Вторая кнопка скорости"u8, bindings.SpeedSecondaryButton);
+
+        bindings.Normalize();
     }
+
+    private static CameraKey DrawKeyBinding(ImString label, CameraKey current)
+    {
+        string preview = KeyLabel(current);
+        CameraKey selected = current;
+        if (ImGui.BeginCombo(label, preview))
+        {
+            foreach (CameraKey key in Enum.GetValues<CameraKey>())
+            {
+                bool isSelected = key == selected;
+                if (ImGui.Selectable(KeyLabel(key), isSelected))
+                    selected = key;
+            }
+            ImGui.EndCombo();
+        }
+        return selected;
+    }
+
+    private static CameraMouseButton DrawMouseBinding(ImString label, CameraMouseButton current)
+    {
+        string preview = MouseLabel(current);
+        CameraMouseButton selected = current;
+        foreach (CameraMouseButton button in Enum.GetValues<CameraMouseButton>())
+        {
+            // The compact combo is opened by the label and current value below.
+            _ = button;
+        }
+
+        if (ImGui.BeginCombo(label, preview))
+        {
+            foreach (CameraMouseButton button in Enum.GetValues<CameraMouseButton>())
+            {
+                bool isSelected = button == selected;
+                if (ImGui.Selectable(MouseLabel(button), isSelected))
+                    selected = button;
+            }
+            ImGui.EndCombo();
+        }
+        return selected;
+    }
+
+    private static CameraModifier DrawModifierBinding(ImString label, CameraModifier current)
+    {
+        string preview = ModifierLabel(current);
+        CameraModifier selected = current;
+        if (ImGui.BeginCombo(label, preview))
+        {
+            foreach (CameraModifier modifier in Enum.GetValues<CameraModifier>())
+            {
+                bool isSelected = modifier == selected;
+                if (ImGui.Selectable(ModifierLabel(modifier), isSelected))
+                    selected = modifier;
+            }
+            ImGui.EndCombo();
+        }
+        return selected;
+    }
+
+    private static string KeyLabel(CameraKey key) => key switch
+    {
+        CameraKey.Up => "Стрелка вверх",
+        CameraKey.Down => "Стрелка вниз",
+        CameraKey.Left => "Стрелка влево",
+        CameraKey.Right => "Стрелка вправо",
+        _ => key.ToString()
+    };
+
+    private static string MouseLabel(CameraMouseButton button) => button switch
+    {
+        CameraMouseButton.Left => "ЛКМ",
+        CameraMouseButton.Right => "ПКМ",
+        CameraMouseButton.Middle => "СКМ",
+        _ => button.ToString()
+    };
+
+    private static string ModifierLabel(CameraModifier modifier) => modifier switch
+    {
+        CameraModifier.None => "Без модификатора",
+        CameraModifier.Shift => "Shift",
+        CameraModifier.Control => "Ctrl",
+        CameraModifier.Alt => "Alt",
+        _ => modifier.ToString()
+    };
 
     private static void DrawTerrain(
         ref bool carveRequested,
