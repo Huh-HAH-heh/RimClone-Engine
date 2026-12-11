@@ -2,14 +2,14 @@ namespace RimClone.Camera.Core;
 
 public enum CameraKey : byte
 {
-    W,
-    A,
-    S,
-    D,
-    Up,
-    Down,
-    Left,
-    Right
+    A, B, C, D, F, G, H, I, J, K, L, M,
+    N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Number0, Number1, Number2, Number3, Number4,
+    Number5, Number6, Number7, Number8, Number9,
+    Up, Down, Left, Right,
+    Space, Enter, Tab, Backspace, Insert, Delete,
+    Home, End, PageUp, PageDown,
+    F3, F4, F5, F6, F7, F8, F9, F10, F11, F12
 }
 
 public enum CameraMouseButton : byte
