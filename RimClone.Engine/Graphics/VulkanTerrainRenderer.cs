@@ -53,12 +53,6 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
     private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
-    private VkBuffer _sectionCapBuffer;
-    private VmaAllocation _sectionCapAllocation;
-    private int _sectionCapVertexCount;
-    private long _sectionCapBytes;
-    private ulong _sectionCapGeometryHash;
-    private ulong _sectionCapPlaneHash;
     private long _gpuVertexCount;
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
@@ -74,9 +68,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         _terrainChunks.Count,
         _gpuVertexCount,
         _gpuTriangleCount,
-        _gpuVertexBytes,
-        _sectionCapVertexCount,
-        _sectionCapBytes);
+        _gpuVertexBytes);
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
@@ -438,7 +430,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 24)
+                Size = (ByteSize32)(sizeof(float) * 16)
             }
         ];
 
@@ -485,9 +477,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
-                            layout(offset = 48) vec4 clipPlane;
-                            layout(offset = 64) vec4 clipControl;
-                            layout(offset = 80) vec4 cutColor;
+                            layout(offset = 48) vec4 cutColor;
                         } scene;
 
                         void main()
@@ -556,17 +546,11 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
-                            layout(offset = 48) vec4 clipPlane;
-                            layout(offset = 64) vec4 clipControl;
-                            layout(offset = 80) vec4 cutColor;
+                            layout(offset = 48) vec4 cutColor;
                         } scene;
 
                         void main()
                         {
-                            if (scene.clipControl.x > 0.5 &&
-                                dot(scene.clipPlane.xyz, worldPosition) - scene.clipPlane.w < -0.001)
-                                discard;
-
                             vec3 finalColor = color;
                             if (surfaceKind > 0.5)
                             {
@@ -712,83 +696,15 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         _gpuVertexBytes -= chunk.VertexBytes;
     }
     
-    public void SetSectionCap(TerrainGpuMeshData mesh)
-    {
-        ArgumentNullException.ThrowIfNull(mesh);
-
-        if (mesh.Vertices.Length == 0)
-        {
-            ClearSectionCap();
-            return;
-        }
-
-        if (_sectionCapVertexCount > 0 &&
-            _sectionCapGeometryHash == mesh.GeometryHash)
-            return;
-
-        ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
-        VkResult result = _allocator.CreateBuffer(
-            new VkBufferCreateInfo
-            {
-                Size = vertexSize,
-                Usage = VkBufferUsageFlags.VertexBufferBit
-            },
-            new VmaAllocationCreateInfo
-            {
-                Usage = VmaMemoryUsage.Auto,
-                Flags =
-                    VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
-                    VmaAllocationCreateFlags.MappedBit
-            },
-            out VkBuffer newBuffer,
-            out VmaAllocation newAllocation,
-            out VmaAllocationInfo allocationInfo);
-
-        if (result != VkResult.Success)
-            throw new InvalidOperationException($"VMA section-cap allocation failed: {result}.");
-
-        mesh.Vertices.AsSpan().CopyTo(
-            new Span<TerrainGpuVertex>((void*)allocationInfo.PMappedData, mesh.Vertices.Length));
-        _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
-
-        _device.WaitForFence(_frameFence, -1);
-        if (_sectionCapVertexCount > 0)
-            _allocator.DestroyBuffer(_sectionCapBuffer, _sectionCapAllocation);
-
-        _sectionCapBuffer = newBuffer;
-        _sectionCapAllocation = newAllocation;
-        _sectionCapVertexCount = mesh.Vertices.Length;
-        _sectionCapBytes = (long)vertexSize.Bytes;
-        _sectionCapGeometryHash = mesh.GeometryHash;
-        _sectionCapPlaneHash = mesh.SectionPlaneHash;
-    }
-
-    public void ClearSectionCap()
-    {
-        if (_sectionCapVertexCount == 0)
-            return;
-
-        _device.WaitForFence(_frameFence, -1);
-        _allocator.DestroyBuffer(_sectionCapBuffer, _sectionCapAllocation);
-        _sectionCapBuffer = default;
-        _sectionCapAllocation = default;
-        _sectionCapVertexCount = 0;
-        _sectionCapBytes = 0;
-        _sectionCapGeometryHash = 0;
-        _sectionCapPlaneHash = 0;
-    }
-
     public void RenderFrame(
         float yaw,
         float pitch,
         float cameraDistance,
         float aspectRatio,
         float3 cameraTarget,
-        bool showOverview,
+        bool showHorizontalSlice,
         float3 terrainColor,
         float4 backgroundColor,
-        TerrainSectionPlane sectionPlane,
-        bool sectionPlaneEnabled,
         float3 cutColor,
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
@@ -831,7 +747,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[24]
+        Span<float> scenePushConstants = stackalloc float[16]
         {
             yaw,
             pitch,
@@ -845,14 +761,6 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             terrainColor.Y,
             terrainColor.Z,
             1f,
-            sectionPlane.Normal.X,
-            sectionPlane.Normal.Y,
-            sectionPlane.Normal.Z,
-            sectionPlane.Distance,
-            sectionPlaneEnabled ? 1f : 0f,
-            0f,
-            0f,
-            0f,
             cutColor.X,
             cutColor.Y,
             cutColor.Z,
@@ -868,8 +776,11 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
         foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
         {
-            bool isOverview = coordinate.X < 0;
-            if (isOverview != showOverview)
+            bool isWorldSurface = coordinate == new TerrainChunkCoord(-1, -1, -1);
+            bool isHorizontalSlice = coordinate == new TerrainChunkCoord(-2, -2, -2);
+
+            if ((!showHorizontalSlice && !isWorldSurface) ||
+                (showHorizontalSlice && !isHorizontalSlice))
                 continue;
 
             _commandBuffer.BindVertexBuffers(
@@ -879,18 +790,6 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
             foreach (TerrainDrawRange range in chunk.DrawRanges)
                 _commandBuffer.Draw(range.VertexCount, 1, range.FirstVertex, 0);
-        }
-
-        if (!showOverview &&
-            sectionPlaneEnabled &&
-            _sectionCapVertexCount > 0 &&
-            _sectionCapPlaneHash == sectionPlane.Hash)
-        {
-            _commandBuffer.BindVertexBuffers(
-                0,
-                [_sectionCapBuffer],
-                [new ByteSize64(0)]);
-            _commandBuffer.Draw(_sectionCapVertexCount, 1, 0, 0);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
@@ -931,9 +830,6 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         foreach (GpuChunk chunk in _terrainChunks.Values)
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
         _terrainChunks.Clear();
-
-        if (_sectionCapVertexCount > 0)
-            _allocator.DestroyBuffer(_sectionCapBuffer, _sectionCapAllocation);
 
         _device.DestroyFence(_frameFence, null);
         _device.DestroySemaphore(_imageAvailable, null);
