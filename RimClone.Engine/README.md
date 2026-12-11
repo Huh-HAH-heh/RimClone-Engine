@@ -26,17 +26,20 @@ The F2 section is a focused volume inspection, not yet full-world 20 cm camera s
 
 ## Camera
 
-- Shift + RMB drag — orbit (yaw and pitch).
-- MMB drag or Shift + LMB drag — pan.
+The camera controller is a separate project reference: `Camera.Core`. It contains no GLFW, Vulkan, ImGui or terrain dependency. It consumes semantic `CameraInput` and exposes `CameraState`; the engine-specific GLFW adapter only translates device events and configured bindings.
+
+Default controls:
+
+- Shift + MMB drag — orbit (yaw and pitch).
+- MMB drag — pan.
 - WASD — camera-relative movement with smooth acceleration, braking and inertia (default speed 60 m/s).
-- Orbit and pitch use damped motion; pitch input is less sensitive to prevent abrupt camera-height changes.
-- Pan and wheel zoom ease into their target values; camera motion does not rebuild terrain meshes.
-- Shift + mouse wheel — adjust the absolute WASD movement speed (1–2000 m/s).
-- Camera azimuth drag sensitivity is reduced; edge scrolling is disabled.
+- RMB + MMB + mouse wheel — adjust absolute WASD movement speed (1–2000 m/s).
+- Mouse wheel — smooth zoom.
+- Orbit, pitch, pan and zoom use damped motion; camera movement does not rebuild terrain meshes.
 - F1/F2 switch between the map overview and the 3D density section.
 - Auto-rotation is off by default.
 
-Camera target, pitch, azimuth and zoom are saved with the other settings.
+Settings → Camera and controls lets the player rebind the four movement keys, orbit/pan mouse buttons and modifiers, and the two-button speed modifier. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
 
 ## Diagnostics
 
