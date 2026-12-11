@@ -64,15 +64,60 @@ internal static class TerrainBaseSampler
                 float channel = 1f - SmoothStep(0.015f, 0.18f, MathF.Abs(drainage));
                 channel *= channel;
 
+                float floodplain = 1f - SmoothStep(
+                    0.045f, 0.23f, MathF.Abs(drainage));
+
                 float height =
                     37f +
-                    continental * 8.5f +
-                    uplift * 5.5f +
-                    MathF.Pow(ridge, 2.3f) * 11f +
-                    rolling * 3.5f +
-                    hills * 1.6f +
-                    detail * 0.45f -
-                    channel * 8.5f;
+                    continental * 10.5f +
+                    uplift * 7f +
+                    MathF.Pow(ridge, 2.3f) * 13f +
+                    rolling * 4.2f +
+                    hills * 2.3f +
+                    detail * 0.8f -
+                    channel * 9.5f -
+                    floodplain * 1.8f;
+
+                // A second broken mountain belt crosses the northern uplands.
+                // Its warped crest creates several connected ridges rather than
+                // a single circular hill or a uniform noise field.
+                float rangeT = (x - width * 0.67f) / (width * 0.24f);
+                if (MathF.Abs(rangeT) < 1.15f)
+                {
+                    float crestZ =
+                        depth * (0.205f + rangeT * 0.12f) +
+                        MathF.Sin(rangeT * 5.5f) * 38f +
+                        warpZ * 0.28f;
+                    float ridgeDistance = MathF.Abs(z - crestZ);
+                    float rangeEnvelope =
+                        1f - SmoothStep(0.82f, 1.15f, MathF.Abs(rangeT));
+                    float rangeMask = 1f - SmoothStep(18f, 205f, ridgeDistance);
+                    float fractured = MathF.Abs(PerlinNoise(
+                        (x + warpX) * 0.008f,
+                        (z + warpZ) * 0.008f,
+                        907));
+
+                    height += rangeMask * rangeEnvelope *
+                              (9f + fractured * 13f + ridge * 3.5f);
+                }
+
+                // A volcanic caldera adds a ring-shaped massif and a lower
+                // crater floor to the south-western lowlands.
+                float volcanoDx = (x - width * 0.16f) / 220f;
+                float volcanoDz = (z - depth * 0.74f) / 185f;
+                float volcanoDistance = MathF.Sqrt(
+                    volcanoDx * volcanoDx + volcanoDz * volcanoDz);
+                if (volcanoDistance < 1.3f)
+                {
+                    float coneMask = 1f - SmoothStep(0.12f, 1.3f, volcanoDistance);
+                    float rimMask = 1f - SmoothStep(0.78f, 1.08f, volcanoDistance);
+                    float craterMask = 1f - SmoothStep(0.08f, 0.38f, volcanoDistance);
+                    float volcanicNoise = FractalNoise(x, z, 0.0032f, 1301);
+
+                    height += coneMask * (10f + volcanicNoise * 5f) +
+                              rimMask * 8f -
+                              craterMask * 10f;
+                }
 
                 // Flat-topped mesa with several stepped escarpments.
                 float mesaDx = (x - mesaX) / mesaRadiusX;
