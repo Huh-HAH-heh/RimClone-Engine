@@ -39,7 +39,7 @@ Default controls:
 - F1/F2 switch between the map overview and the 3D density section.
 - Auto-rotation is off by default.
 
-Settings → Camera and controls lets the player rebind the four movement keys, orbit/pan mouse buttons and modifiers, and the two-button speed modifier. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
+Settings → Camera and controls lets the player click a movement-key field and press a replacement key. Duplicate movement keys are swapped rather than silently colliding. Orbit/pan buttons and modifiers, plus the two-button speed modifier, are selectable. Escape cancels a key capture; E, F1 and F2 remain reserved for engine actions. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
 
 ## Diagnostics
 
