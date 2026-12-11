@@ -20,7 +20,9 @@ Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples ov
 
 Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active height generator places a stepped mesa, a deep rimmed basin, a high central alpine massif with a folded crest and three fixed summits, rolling uplands and branching valley channels. The cave structure is also fixed: a lower through-gallery, side chambers, a middle branching gallery and cavern, an upper chamber level, two connecting shafts and a summit chimney. Smooth capsule and ellipsoid SDFs carve those passages from the solid mountain; the layout is not randomly scattered.
 
-The F2 showcase meshes a 128 × 100 × 25.6 m slice through the highland massif and its cave network at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
+F1 and F2 are two views of the same world source. F1 displays the complete 4608 × 4608 m surface. F2 samples the signed density field at one selected Y height across the complete 4608 × 4608 m map. Positive density becomes the filled section surface; negative density, including cave voids intersecting that height, remains open. The requested height snaps to the 20 cm vertical lattice. The world density is not modified.
+
+The full-world horizontal view currently samples X/Z at 6 m spacing. This keeps a 21.23 km² section practical, but narrow passages can be under-resolved. The 20 cm source pitch is retained; 20 cm horizontal section tiles around a zoomed camera are a separate streaming/refinement task.
 
 ## Runtime memory diagnostics
 
@@ -32,15 +34,16 @@ Settings → Performance reports the actual number of allocated edit blocks and 
 - Storage page: 16³ samples (3.2 m).
 - Render tile: 32³ cells (6.4 m).
 - Mesher halo: two samples.
-- F1: 6 m full-world overview mesh sampled from 1 m macro height pages.
-- F2: actual 20 cm 3D density section with exposed cap faces.
+- F1: complete world surface mesh sampled at 6 m spacing from 1 m macro height pages.
+- F2: full-world horizontal density section sampled at 6 m in X/Z and snapped to 20 cm in Y.
 
-The section boundary is aligned to tile edges. Neighbour tiles own the crossing edges at the clip boundary, and the clip is retained in the tile cache for later dirty rebuilds. Unchanged geometry hashes keep their GPU buffers.
+The surface and section are built from one authoritative TerrainWorldData. They have separate persistent GPU buffers, selected by the current view. The horizontal slice is built on a background task and uploaded only when its source revision and requested height still match. Unchanged world-surface geometry retains its GPU buffer.
 
 ## Not implemented yet
 
-- camera-frustum streaming of arbitrary fine tiles over the entire 4608 × 4608 m world;
-- moving section plane and patterned cutaway shader;
+- camera-driven 20 cm horizontal slice tiles and local refinement at close zoom;
+- camera-frustum streaming of arbitrary fine 3D tiles over the entire 4608 × 4608 m world;
+- indexed GPU draws for lower-memory full-world slice geometry;
 - save/load streaming for region and edited density pages;
 - bounded worker scheduler for general edits, cancellation and backpressure;
 - byte-bounded CPU/GPU cache and LRU eviction;
