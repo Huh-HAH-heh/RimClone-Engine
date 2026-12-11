@@ -49,21 +49,29 @@ internal sealed class TerrainWorldScene
 
     public TerrainSurfacePacket[] BuildInitial() => [_worldSurfacePacket];
 
-    public Task<TerrainSurfacePacket> BuildHorizontalSliceAsync(float heightMeters) =>
-        Task.Run(() => TerrainHorizontalSliceBuilder.Build(_world, heightMeters));
+    public Task<TerrainHorizontalSliceResult> BuildHorizontalSliceAsync(float heightMeters) =>
+        Task.Run(() =>
+        {
+            TerrainSurfacePacket packet = TerrainHorizontalSliceBuilder.Build(_world, heightMeters);
+            float snappedHeight = MathF.Round(
+                Math.Clamp(heightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
+                TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
 
-    public bool IsHorizontalSliceCurrent(float heightMeters, TerrainSurfacePacket packet) =>
-        packet.SourceVersion == _world.Version &&
-        MathF.Abs(
-            packet.Positions.Length == 0
-                ? heightMeters
-                : packet.Positions[0].Y - heightMeters) <= 0.11f;
+            return new TerrainHorizontalSliceResult(packet, snappedHeight, _world.Version);
+        });
 
-    public void SetHorizontalSlice(TerrainSurfacePacket packet)
+    public bool IsHorizontalSliceCurrent(
+        TerrainHorizontalSliceResult result,
+        float requestedHeightMeters) =>
+        result.SourceVersion == _world.Version &&
+        MathF.Abs(result.HeightMeters - requestedHeightMeters) <=
+        TerrainGrid.SampleSpacingMeters * 0.5f;
+
+    public void SetHorizontalSlice(TerrainHorizontalSliceResult result)
     {
-        ArgumentNullException.ThrowIfNull(packet);
+        TerrainSurfacePacket packet = result.Packet;
         if (packet.Chunk != new TerrainChunkCoord(-2, -2, -2))
-            throw new ArgumentException("Packet is not a world horizontal slice.", nameof(packet));
+            throw new ArgumentException("Packet is not a world horizontal slice.", nameof(result));
 
         _horizontalSlicePacket = packet;
     }
