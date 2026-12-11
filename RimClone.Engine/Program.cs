@@ -153,10 +153,23 @@ internal static class Program
 
             if (key == GlfwKey.Escape)
             {
+                if (settingsVisible && settingsPanel.IsCapturingCameraKey)
+                {
+                    settingsPanel.CancelCameraKeyCapture();
+                    return;
+                }
+
                 if (settingsVisible)
                     settingsVisible = false;
                 else
                     mainMenu.Toggle();
+                return;
+            }
+
+            if (settingsVisible && settingsPanel.IsCapturingCameraKey)
+            {
+                if (GlfwCameraInputAdapter.TryMapKey(key, out CameraKey capturedKey))
+                    settingsPanel.AssignCapturedCameraKey(capturedKey, settings.CameraBindings);
                 return;
             }
 
