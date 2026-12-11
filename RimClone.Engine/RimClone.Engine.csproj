@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\\Camera.Core\\Camera.Core.csproj" />
+    <ProjectReference Include="../Camera.Core/Camera.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
