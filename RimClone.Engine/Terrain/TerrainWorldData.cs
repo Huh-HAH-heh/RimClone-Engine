@@ -88,7 +88,7 @@ internal sealed class TerrainWorldData
         TerrainBaseSampler.GenerateSmooth(this);
     }
 
-    public static TerrainWorldData CreateRimClone() =>
+    public static TerrainWorldData CreateDefault() =>
         new(
             widthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
             heightSamples: (int)(WorldHeightMeters / TerrainGrid.SampleSpacingMeters) + 1,
