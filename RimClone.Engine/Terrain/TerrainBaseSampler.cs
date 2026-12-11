@@ -332,8 +332,8 @@ internal static class TerrainBaseSampler
                 point, new Vector3(centerX - 26f, 40f, centerZ - 2f),
                 new Vector3(centerX - 18f, 63f, centerZ - 1f), 4.6f));
             cave = MathF.Max(cave, CapsuleInterior(
-                point, new Vector3(centerX + 38f, 43f, centerZ + 5f),
-                new Vector3(centerX + 30f, 74f, centerZ + 1f), 3.8f));
+                point, new Vector3(centerX + 18f, 63f, centerZ),
+                new Vector3(centerX + 18f, 76f, centerZ), 4.5f));
             // The chimney runs above the summit, leaving a natural skylight.
             cave = MathF.Max(cave, CapsuleInterior(
                 point, new Vector3(centerX + 1f, 76f, centerZ),
