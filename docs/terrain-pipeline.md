@@ -90,7 +90,7 @@ Implemented in the demo:
 - a real 3D density section that exposes internal tunnels;
 - section-cap flags and distinct cap tint;
 - bounded startup mesh workers and persistent VMA buffers;
-- direct RTS-style orbit, pan and zoom camera;
+- damped RTS-style orbit, pan and zoom camera with inertial keyboard movement;
 - separate F1 height overview and F2 density-section views;
 - live diagnostics for source storage, sparse edit channels, CPU mesh payload and resident GPU vertex buffers.
 
