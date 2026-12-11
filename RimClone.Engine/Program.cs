@@ -355,6 +355,9 @@ internal static class Program
                     renderer.GpuStatistics,
                     supportedResolutions,
                     settings);
+
+                if (!settingsVisible)
+                    settingsPanel.CancelCameraKeyCapture();
             }
 
             CameraState cameraState = camera.State;
