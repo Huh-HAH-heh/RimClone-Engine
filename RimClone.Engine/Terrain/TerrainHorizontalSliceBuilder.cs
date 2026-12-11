@@ -27,6 +27,7 @@ internal static class TerrainHorizontalSliceBuilder
             MathF.Abs(sampleStride * TerrainGrid.SampleSpacingMeters - stepMeters) > DensityEpsilon)
             throw new ArgumentOutOfRangeException(nameof(stepMeters));
 
+        long sourceVersion = world.Version;
         float height = Math.Clamp(requestedHeightMeters, 0f, TerrainWorldData.WorldHeightMeters);
         int sampleY = Math.Clamp(
             (int)MathF.Round(height / TerrainGrid.SampleSpacingMeters),
@@ -79,7 +80,7 @@ internal static class TerrainHorizontalSliceBuilder
             indices.ToArray(),
             materials.ToArray(),
             flags.ToArray(),
-            world.Version);
+            sourceVersion);
     }
 
     private static SliceSample Sample(
