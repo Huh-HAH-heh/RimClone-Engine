@@ -219,7 +219,7 @@ internal sealed class SettingsPanel
         ImGui.Text("MSAA: 1x"u8);
     }
 
-    private static void DrawCamera(
+    private void DrawCamera(
         CameraController camera,
         ref bool autoRotate,
         EngineSettings settings)
@@ -370,15 +370,6 @@ internal sealed class SettingsPanel
         }
         return selected;
     }
-
-    private static string KeyLabel(CameraKey key) => key switch
-    {
-        CameraKey.Up => "Стрелка вверх",
-        CameraKey.Down => "Стрелка вниз",
-        CameraKey.Left => "Стрелка влево",
-        CameraKey.Right => "Стрелка вправо",
-        _ => key.ToString()
-    };
 
     private static string MouseLabel(CameraMouseButton button) => button switch
     {
