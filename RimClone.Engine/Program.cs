@@ -36,16 +36,15 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
+            var worldScene = new TerrainWorldScene();
+            TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
+
             using var window = Glfw.CreateWindow(
                 new GlfwWindow.CreateInfo
                 {
                     Title = "RimClone Engine | BRUTAL",
                     Size = new int2(settings.WindowWidth, settings.WindowHeight)
                 });
-
-            var terrainScene = new TerrainDemoScene();
-            TerrainSurfacePacket[] initialTerrain = terrainScene.BuildInitial();
-            Task<TerrainSurfaceChangeSet> densityBuild = terrainScene.BuildDensityShowcaseAsync();
 
             using var renderer = new VulkanTerrainRenderer(window);
             foreach (TerrainSurfacePacket packet in initialTerrain)
@@ -67,10 +66,10 @@ internal static class Program
 
             UiTheme.Initialize();
 
-            int initialTriangles = initialTerrain.Sum(packet => packet.TriangleCount);
             Console.WriteLine(
-                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | density=0.20m | " +
-                $"overviewTriangles={initialTriangles} | building 3D tunnel section");
+                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | density=0.20m | " +
+                $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
 
             try
             {
@@ -79,8 +78,7 @@ internal static class Program
                     renderer,
                     platformBackend,
                     guiBackend,
-                    terrainScene,
-                    densityBuild,
+                    worldScene,
                     settings,
                     supportedResolutions);
             }
@@ -102,8 +100,7 @@ internal static class Program
         VulkanTerrainRenderer renderer,
         GlfwBackend platformBackend,
         VulkanBackend guiBackend,
-        TerrainDemoScene terrainScene,
-        Task<TerrainSurfaceChangeSet> densityBuild,
+        TerrainWorldScene worldScene,
         EngineSettings settings,
         ScreenResolution[] supportedResolutions)
     {
@@ -128,23 +125,63 @@ internal static class Program
                 -TerrainWorldData.WorldHalfSizeMeters),
             MaxTarget = new Vector3(
                 TerrainWorldData.WorldHalfSizeMeters,
-                100f,
+                TerrainWorldData.WorldHeightMeters,
                 TerrainWorldData.WorldHalfSizeMeters)
         };
 
         bool autoRotate = settings.AutoRotate;
-        bool showDensityVolume = settings.ShowDensityVolume;
-        bool densityReady = false;
-        bool densityBuildHandled = false;
-        bool densityBuildFailed = false;
+        bool showHorizontalSlice = settings.ShowHorizontalSlice;
+        bool horizontalSliceReady = false;
+        bool horizontalSliceFailed = false;
+        bool horizontalSliceRequested = false;
         bool settingsVisible = false;
 
-        bool carveRequested = false;
-        bool paintRequested = false;
-        bool sectionCapRequested = false;
-        bool sectionCapClearRequested = false;
-        Task<TerrainSurfaceBuildResult>? terrainBuild = null;
-        Task<TerrainGpuMeshData>? sectionCapBuild = null;
+        Task<TerrainHorizontalSliceResult>? horizontalSliceBuild = null;
+        float pendingSliceHeight = settings.HorizontalSliceHeightMeters;
+
+        if (showHorizontalSlice)
+            StartHorizontalSliceBuild();
+
+        void StartHorizontalSliceBuild()
+        {
+            if (horizontalSliceBuild is not null)
+                return;
+
+            pendingSliceHeight = settings.HorizontalSliceHeightMeters;
+            horizontalSliceBuild = worldScene.BuildHorizontalSliceAsync(pendingSliceHeight);
+            horizontalSliceFailed = false;
+        }
+
+        void SetWorldSurfaceView()
+        {
+            showHorizontalSlice = false;
+            settings.ShowHorizontalSlice = false;
+
+            CameraState target = camera.Target;
+            camera.Target = target with
+            {
+                Pitch = 0.92f,
+                Target = Vector3.Zero,
+                Distance = TerrainWorldData.WorldSizeMeters * 1.65f
+            };
+        }
+
+        void SetHorizontalSliceView()
+        {
+            showHorizontalSlice = true;
+            settings.ShowHorizontalSlice = true;
+
+            CameraState target = camera.Target;
+            camera.Target = target with
+            {
+                Pitch = 1.48f,
+                Target = new Vector3(0f, settings.HorizontalSliceHeightMeters, 0f),
+                Distance = TerrainWorldData.WorldSizeMeters * 1.65f
+            };
+
+            if (!horizontalSliceReady && horizontalSliceBuild is null)
+                horizontalSliceRequested = true;
+        }
 
         window.OnKey += (_, key, _, action, _) =>
         {
@@ -180,31 +217,9 @@ internal static class Program
                 return;
 
             if (key == GlfwKey.F1)
-            {
-                showDensityVolume = false;
-                CameraState target = camera.Target;
-                camera.Target = target with
-                {
-                    Target = Vector3.Zero,
-                    Distance = TerrainWorldData.WorldSizeMeters * 1.55f
-                };
-                return;
-            }
-
-            if (key == GlfwKey.F2)
-            {
-                showDensityVolume = true;
-                CameraState target = camera.Target;
-                camera.Target = target with
-                {
-                    Target = new Vector3(0f, 50f, 0f),
-                    Distance = 340f
-                };
-                return;
-            }
-
-            if (key == GlfwKey.E)
-                carveRequested = true;
+                SetWorldSurfaceView();
+            else if (key == GlfwKey.F2)
+                SetHorizontalSliceView();
         };
 
         window.OnMouseButton += (_, button, action, _) =>
@@ -242,69 +257,37 @@ internal static class Program
 
             Glfw.PollEvents();
 
-            if (!densityBuildHandled && densityBuild.IsCompleted)
-            {
-                densityBuildHandled = true;
-                try
-                {
-                    TerrainSurfaceChangeSet densityPackets = densityBuild.GetAwaiter().GetResult();
-                    foreach (TerrainSurfacePacket packet in densityPackets.Updated)
-                        renderer.UploadTerrainChunk(packet);
-
-                    densityReady = true;
-                    Console.WriteLine(
-                        $"3D density section ready: tiles={densityPackets.Updated.Length} " +
-                        $"triangles={densityPackets.Updated.Sum(packet => packet.TriangleCount)}");
-                }
-                catch (Exception error)
-                {
-                    showDensityVolume = false;
-                    densityBuildFailed = true;
-                    Console.Error.WriteLine($"3D density section build failed: {error}");
-                }
-            }
-
-            if ((carveRequested || paintRequested) &&
-                densityReady &&
-                terrainBuild is null &&
-                sectionCapBuild is null &&
-                !terrainScene.IsBuilding)
-            {
-                bool paint = paintRequested;
-                carveRequested = false;
-                paintRequested = false;
-
-                terrainBuild = paint
-                    ? terrainScene.PaintTestPatchAsync()
-                    : terrainScene.CarveTestSphereAsync();
-            }
-
-            if (terrainBuild is { IsCompleted: true })
+            if (horizontalSliceBuild is { IsCompleted: true })
             {
                 try
                 {
-                    TerrainSurfaceBuildResult buildResult = terrainBuild.GetAwaiter().GetResult();
-                    TerrainSurfaceChangeSet changes = terrainScene.Commit(buildResult);
-                    if (changes.Updated.Length > 0 || changes.Removed.Length > 0)
-                        renderer.ClearSectionCap();
+                    TerrainHorizontalSliceResult result =
+                        horizontalSliceBuild.GetAwaiter().GetResult();
 
-                    foreach (TerrainChunkCoord coordinate in changes.Removed)
-                        renderer.RemoveTerrainChunk(coordinate);
+                    if (worldScene.IsHorizontalSliceCurrent(result, pendingSliceHeight))
+                    {
+                        worldScene.SetHorizontalSlice(result);
+                        renderer.UploadTerrainChunk(result.Packet);
+                        horizontalSliceReady = true;
 
-                    foreach (TerrainSurfacePacket packet in changes.Updated)
-                        renderer.UploadTerrainChunk(packet);
-
-                    Console.WriteLine(
-                        $"Terrain edit committed: updated={changes.Updated.Length} " +
-                        $"removed={changes.Removed.Length}");
+                        Console.WriteLine(
+                            $"World horizontal slice ready: Y={result.HeightMeters:0.00}m | " +
+                            $"triangles={result.Packet.TriangleCount:N0}");
+                    }
+                    else
+                    {
+                        Console.WriteLine("Horizontal slice discarded: source or requested height changed.");
+                        horizontalSliceRequested = showHorizontalSlice;
+                    }
                 }
                 catch (Exception error)
                 {
-                    Console.Error.WriteLine($"Terrain build failed: {error}");
+                    horizontalSliceFailed = true;
+                    Console.Error.WriteLine($"World horizontal slice build failed: {error}");
                 }
                 finally
                 {
-                    terrainBuild = null;
+                    horizontalSliceBuild = null;
                 }
             }
 
@@ -348,78 +331,52 @@ internal static class Program
 
             if (settingsVisible)
             {
+                bool previousView = settings.ShowHorizontalSlice;
                 settingsVisible = settingsPanel.Draw(
                     window.Size,
                     camera,
                     ref autoRotate,
-                    ref carveRequested,
-                    ref paintRequested,
-                    ref sectionCapRequested,
-                    ref sectionCapClearRequested,
-                    terrainScene.IsBuilding || sectionCapBuild is not null,
-                    sectionCapBuild is not null,
+                    ref horizontalSliceRequested,
+                    horizontalSliceBuild is not null,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
-                    terrainScene.StorageStatistics,
-                    terrainScene.MeshStatistics,
+                    worldScene.StorageStatistics,
+                    worldScene.MeshStatistics,
                     renderer.GpuStatistics,
                     supportedResolutions,
                     settings);
+
+                if (previousView != settings.ShowHorizontalSlice)
+                {
+                    if (settings.ShowHorizontalSlice)
+                        SetHorizontalSliceView();
+                    else
+                        SetWorldSurfaceView();
+                }
 
                 if (!settingsVisible)
                     settingsPanel.CancelCameraKeyCapture();
             }
 
-            TerrainSectionPlane sectionPlane = TerrainSectionPlane.Create(
-                settings.SectionPlaneHeightMeters,
-                settings.SectionPlaneTiltDegrees,
-                settings.SectionPlaneAzimuthDegrees);
-
-            if (sectionCapBuild is { IsCompleted: true })
+            if (horizontalSliceRequested && horizontalSliceBuild is null)
             {
-                try
-                {
-                    TerrainGpuMeshData capMesh = sectionCapBuild.GetAwaiter().GetResult();
-                    if (capMesh.SectionPlaneHash == sectionPlane.Hash)
-                    {
-                        renderer.SetSectionCap(capMesh);
-                        Console.WriteLine(
-                            $"Section cap ready: vertices={capMesh.Vertices.Length:N0} " +
-                            $"triangles={capMesh.Vertices.Length / 3:N0}");
-                    }
-                    else
-                    {
-                        Console.WriteLine("Section cap discarded: the section plane moved during the build.");
-                    }
-                }
-                catch (Exception error)
-                {
-                    Console.Error.WriteLine($"Section cap build failed: {error}");
-                }
-                finally
-                {
-                    sectionCapBuild = null;
-                }
-            }
-
-            if (sectionCapClearRequested)
-            {
-                renderer.ClearSectionCap();
-                sectionCapClearRequested = false;
-            }
-
-            if (sectionCapRequested &&
-                densityReady &&
-                sectionCapBuild is null &&
-                terrainBuild is null &&
-                !terrainScene.IsBuilding)
-            {
-                sectionCapRequested = false;
-                TerrainSurfacePacket[] sectionPackets = terrainScene.GetDensityPackets();
-                sectionCapBuild = Task.Run(() =>
-                    TerrainSectionCapBuilder.Build(sectionPackets, sectionPlane));
+                horizontalSliceRequested = false;
+                StartHorizontalSliceBuild();
             }
 
             CameraState cameraState = camera.State;
+            if (showHorizontalSlice)
+            {
+                CameraState target = camera.Target;
+                camera.Target = target with
+                {
+                    Target = new Vector3(
+                        target.Target.X,
+                        settings.HorizontalSliceHeightMeters,
+                        target.Target.Z)
+                };
+                cameraState = camera.State;
+            }
+
             settings.CameraRotation = cameraState.Yaw;
             settings.CameraPitch = cameraState.Pitch;
             settings.CameraDistance = cameraState.Distance;
@@ -428,26 +385,35 @@ internal static class Program
             settings.CameraTargetZ = cameraState.Target.Z;
             settings.CameraMoveSpeed = camera.MoveSpeed;
             settings.AutoRotate = autoRotate;
-            settings.ShowDensityVolume = showDensityVolume;
+            settings.ShowHorizontalSlice = showHorizontalSlice;
 
             if (settings.ShowFps)
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
-            ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | изменение привязки — в настройках");
-            ImGui.Text("F1 — карта высот    F2 — 3D-плотность    Управление — настройки"u8);
-            if (densityBuildFailed)
-                ImGui.Text("Не удалось построить 3D-сечение. Подробности — в консоли."u8);
-            else if (!densityReady)
-                ImGui.Text("Построение 3D-среза тоннелей..."u8);
-            else if (showDensityVolume)
-                ImGui.Text($"3D-сечение: 0.20 м | Render Tiles: {terrainScene.LoadedTileCount}");
+            ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
+            ImGui.Text("F1 — поверхность мира    F2 — горизонтальный срез    Управление — настройки"u8);
+
+            if (showHorizontalSlice)
+            {
+                if (horizontalSliceFailed)
+                    ImGui.Text("Не удалось построить срез мира. Подробности — в консоли."u8);
+                else if (horizontalSliceBuild is not null)
+                    ImGui.Text($"Построение горизонтального среза всего мира | Y={pendingSliceHeight:0.0} м..."u8);
+                else if (horizontalSliceReady)
+                    ImGui.Text(
+                        $"Горизонтальный срез всего мира | Y={worldScene.HorizontalSliceHeightMeters:0.00} м | " +
+                        $"треугольников: {worldScene.HorizontalSliceTriangleCount:N0}");
+                else
+                    ImGui.Text("Горизонтальный срез ещё не построен."u8);
+            }
+
             UiTheme.Pop();
             ImGui.Render();
 
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            bool showOverview = !showDensityVolume || !densityReady;
+            bool renderHorizontalSlice = showHorizontalSlice && horizontalSliceReady;
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -457,11 +423,9 @@ internal static class Program
                     cameraState.Target.X,
                     cameraState.Target.Y,
                     cameraState.Target.Z),
-                showOverview,
+                renderHorizontalSlice,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
-                sectionPlane,
-                settings.SectionPlaneEnabled && !showOverview,
                 settings.CutHatchingColor,
                 guiBackend,
                 ImGui.GetDrawData());
