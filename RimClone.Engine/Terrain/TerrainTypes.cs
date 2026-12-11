@@ -25,12 +25,14 @@ internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, 
 
 internal readonly record struct TerrainHorizontalSliceResult(
     TerrainSurfacePacket Packet,
+    TerrainSurfacePacket AbovePacket,
     float HeightMeters,
     long SourceVersion);
 
 internal static class TerrainSurfaceFlags
 {
     public const ushort HorizontalSection = 1 << 0;
+    public const ushort AboveSection = 1 << 1;
 }
 
 internal readonly record struct TerrainSampleBounds(
