@@ -552,7 +552,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                         void main()
                         {
                             vec3 finalColor = color;
-                            if (surfaceKind > 0.5)
+                            if (surfaceKind > 0.5 && surfaceKind < 1.5)
                             {
                                 float stripe = step(
                                     0.5,
@@ -778,9 +778,10 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         {
             bool isWorldSurface = coordinate == new TerrainChunkCoord(-1, -1, -1);
             bool isHorizontalSlice = coordinate == new TerrainChunkCoord(-2, -2, -2);
+            bool isAboveSection = coordinate == new TerrainChunkCoord(-3, -3, -3);
 
             if ((!showHorizontalSlice && !isWorldSurface) ||
-                (showHorizontalSlice && !isHorizontalSlice))
+                (showHorizontalSlice && !isHorizontalSlice && !isAboveSection))
                 continue;
 
             _commandBuffer.BindVertexBuffers(
