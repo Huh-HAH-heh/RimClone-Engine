@@ -28,7 +28,7 @@ internal sealed class TerrainWorldScene
             }
 
             return new TerrainMeshStatistics(
-                packetCount,
+                0,
                 packetCount,
                 vertices,
                 triangles,
