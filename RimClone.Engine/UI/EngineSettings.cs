@@ -1,17 +1,20 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Brutal.Numerics;
+using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 4;
+    private const int CurrentSchemaVersion = 5;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
     };
 
     public int SchemaVersion { get; set; }
@@ -23,6 +26,7 @@ internal sealed class EngineSettings
     public float CameraPitch { get; set; } = 0.92f;
     public float CameraDistance { get; set; } = 280f;
     public float CameraMoveSpeed { get; set; } = 60f;
+    public CameraBindings CameraBindings { get; set; } = new();
     public float CameraTargetX { get; set; }
     public float CameraTargetY { get; set; } = 22f;
     public float CameraTargetZ { get; set; }
@@ -105,6 +109,9 @@ internal sealed class EngineSettings
 
     public void Normalize()
     {
+        CameraBindings ??= new CameraBindings();
+        CameraBindings.Normalize();
+
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
 
