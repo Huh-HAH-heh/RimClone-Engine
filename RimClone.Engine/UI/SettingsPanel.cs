@@ -95,12 +95,8 @@ internal sealed class SettingsPanel
         int2 viewportSize,
         CameraController camera,
         ref bool autoRotate,
-        ref bool carveRequested,
-        ref bool paintRequested,
-        ref bool sectionCapRequested,
-        ref bool sectionCapClearRequested,
-        bool terrainBuilding,
-        bool sectionCapBuilding,
+        ref bool horizontalSliceRequested,
+        bool horizontalSliceBuilding,
         double framesPerSecond,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
@@ -148,12 +144,8 @@ internal sealed class SettingsPanel
                         break;
                     case Section.Terrain:
                         DrawTerrain(
-                            ref carveRequested,
-                            ref paintRequested,
-                            ref sectionCapRequested,
-                            ref sectionCapClearRequested,
-                            terrainBuilding,
-                            sectionCapBuilding,
+                            ref horizontalSliceRequested,
+                            horizontalSliceBuilding,
                             settings);
                         break;
                     case Section.Colors:
@@ -402,73 +394,48 @@ internal sealed class SettingsPanel
     };
 
     private static void DrawTerrain(
-        ref bool carveRequested,
-        ref bool paintRequested,
-        ref bool sectionCapRequested,
-        ref bool sectionCapClearRequested,
-        bool terrainBuilding,
-        bool sectionCapBuilding,
+        ref bool horizontalSliceRequested,
+        bool horizontalSliceBuilding,
         EngineSettings settings)
     {
-        ImGui.Text("Демонстрация реального 3D-поля плотности"u8);
-        ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
-        ImGui.Text("E — вырезать в игровом режиме"u8);
-        ImGui.Text("SDF: шаг 0.20 м по X/Y/Z | высотные данные: 1 м"u8);
-        ImGui.Text($"Вертикальный диапазон: {TerrainWorldData.WorldHeightMeters:0} м | обзорная геометрия: шаг 6 м");
-        ImGui.Text("F2: горный массив, три уровня галерей, камеры и выходная шахта"u8);
+        ImGui.Text("ЕДИНАЯ КАРТА МИРА"u8);
+        ImGui.Text("Поверхность и горизонтальное сечение используют один источник данных."u8);
+        ImGui.Text("Срез показывает твёрдую породу и пустоты на выбранной высоте по всей карте."u8);
 
         ImGui.Separator();
-        ImGui.Text("GPU-СРЕЗ ПЛОСКОСТЬЮ"u8);
-        ImGui.Text("Отсекается полупространство ниже плоскости; источник SDF не меняется."u8);
-        ImGui.Text("Перемещение плоскости меняет только push constants — без пересборки мешей."u8);
+        ImGui.Text("РЕЖИМ ОТОБРАЖЕНИЯ"u8);
 
-        bool sectionEnabled = settings.SectionPlaneEnabled;
-        if (ImGui.Checkbox("Включить GPU-отсечение в F2"u8, ref sectionEnabled))
-            settings.SectionPlaneEnabled = sectionEnabled;
+        if (ImGui.Button("Поверхность мира"u8))
+            settings.ShowHorizontalSlice = false;
 
-        float sectionHeight = settings.SectionPlaneHeightMeters;
-        if (ImGui.SliderFloat("Высота плоскости"u8, ref sectionHeight, -50f, 100f, "%.1f м"u8))
-            settings.SectionPlaneHeightMeters = sectionHeight;
+        ImGui.SameLine();
 
-        float sectionTilt = settings.SectionPlaneTiltDegrees;
-        if (ImGui.SliderFloat("Наклон"u8, ref sectionTilt, 0f, 89f, "%.1f°"u8))
-            settings.SectionPlaneTiltDegrees = sectionTilt;
+        if (ImGui.Button("Горизонтальный срез"u8))
+            settings.ShowHorizontalSlice = true;
 
-        float sectionAzimuth = settings.SectionPlaneAzimuthDegrees;
-        if (ImGui.SliderFloat("Азимут наклона"u8, ref sectionAzimuth, -180f, 180f, "%.1f°"u8))
-            settings.SectionPlaneAzimuthDegrees = sectionAzimuth;
-
-        ImGui.Text("Заглушка строится по пересечениям уже существующих треугольников."u8);
-        ImGui.Text("Она не сканирует SDF и не заменяет основные GPU-буферы."u8);
-
-        if (sectionCapBuilding)
-            ImGui.Text("Построение заглушки по CPU-мешам..."u8);
+        if (settings.ShowHorizontalSlice)
+            ImGui.Text("Активен горизонтальный срез всей карты."u8);
         else
-        {
-            if (ImGui.Button("Построить / обновить заглушку"u8))
-                sectionCapRequested = true;
-
-            ImGui.SameLine();
-
-            if (ImGui.Button("Удалить заглушку"u8))
-                sectionCapClearRequested = true;
-        }
+            ImGui.Text("Активна поверхность всей карты."u8);
 
         ImGui.Separator();
-        ImGui.Text("Тестовые операции с объёмом"u8);
+        ImGui.Text("ПАРАМЕТРЫ ГОРИЗОНТАЛЬНОГО СРЕЗА"u8);
 
-        if (terrainBuilding && !sectionCapBuilding)
-            ImGui.Text("Пересчёт затронутых тайлов..."u8);
-        else if (!terrainBuilding)
-        {
-            if (ImGui.Button("Вырезать"u8))
-                carveRequested = true;
+        float sliceHeight = settings.HorizontalSliceHeightMeters;
+        if (ImGui.SliderFloat("Высота Y"u8, ref sliceHeight, 0f, TerrainWorldData.WorldHeightMeters, "%.1f м"u8))
+            settings.HorizontalSliceHeightMeters = sliceHeight;
 
-            ImGui.SameLine();
+        float snappedHeight = MathF.Round(
+            settings.HorizontalSliceHeightMeters / TerrainGrid.SampleSpacingMeters) *
+            TerrainGrid.SampleSpacingMeters;
+        ImGui.Text($"Шаг исходной плотности: {TerrainGrid.SampleSpacingMeters:0.00} м | высота сэмпла: {snappedHeight:0.00} м");
+        ImGui.Text($"Шаг отображения мировой карты среза: {TerrainHorizontalSliceBuilder.WorldStepMeters} м");
+        ImGui.Text("Геометрия строится по плотности всего мира, включая пещеры и изменения."u8);
 
-            if (ImGui.Button("Изменить материал"u8))
-                paintRequested = true;
-        }
+        if (horizontalSliceBuilding)
+            ImGui.Text("Построение горизонтального среза всей карты..."u8);
+        else if (ImGui.Button("Применить высоту среза"u8))
+            horizontalSliceRequested = true;
     }
 
     private static void DrawColors(EngineSettings settings)
@@ -555,8 +522,8 @@ internal sealed class SettingsPanel
         ImGui.Text("GPU: VRAM / VMA"u8);
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
-        ImGui.Text($"Vertex buffers: {FormatBytes(gpuMesh.VertexBytes)}");
-        ImGui.Text($"Заглушка среза: {gpuMesh.SectionCapVertices:N0} вершин | {FormatBytes(gpuMesh.SectionCapBytes)}");
+        ImGui.Text($"Общий объём GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes)}");
+        ImGui.Text("Включены буферы поверхности мира и горизонтального среза."u8);
         ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
     }
 
