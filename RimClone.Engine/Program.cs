@@ -306,6 +306,13 @@ internal static class Program
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
+            cameraBlocked =
+                mainMenu.IsOpen ||
+                settingsVisible ||
+                ImGui.GetIO().WantCaptureKeyboard ||
+                ImGui.GetIO().WantCaptureMouse;
+            cameraInputAdapter.SetEnabled(!cameraBlocked);
+
             CameraInput cameraInput = cameraInputAdapter.Consume(
                 settings.CameraBindings,
                 Math.Max(1, window.Size.Y),
