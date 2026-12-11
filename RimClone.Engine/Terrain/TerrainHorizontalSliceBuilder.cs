@@ -172,7 +172,7 @@ internal static class TerrainHorizontalSliceBuilder
             indices.Add(first + 1);
             indices.Add(first + 2);
             materials.Add(materialId);
-            flags.Add(TerrainSurfaceFlags.SectionCap);
+            flags.Add(TerrainSurfaceFlags.HorizontalSection);
         }
     }
 
