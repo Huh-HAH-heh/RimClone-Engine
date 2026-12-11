@@ -39,7 +39,7 @@ The adapters depend on the core contract. The core never references adapters.
 - RMB + MMB + wheel: adjust absolute movement speed.
 - Mouse wheel: zoom.
 
-The Settings → Camera and controls panel can change the four movement keys, orbit/pan button and modifier, and the two-button speed modifier. Values are saved as enum names in the regular engine settings JSON.
+The Settings → Camera and controls panel supports press-to-rebind for the four movement keys, plus selectable orbit/pan button and modifier and the two-button speed modifier. Duplicate movement keys are swapped. Escape cancels capture; the engine reserves E, F1 and F2 for its own shortcuts. Values are saved as enum names in the regular engine settings JSON.
 
 ## Reuse in another project
 
