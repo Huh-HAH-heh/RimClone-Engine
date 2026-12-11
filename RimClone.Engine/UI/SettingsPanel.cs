@@ -283,7 +283,7 @@ internal sealed class SettingsPanel
         ImGui.Text("Изменение скорости колесом"u8);
         bindings.SpeedPrimaryButton = DrawMouseBinding("Кнопка изменения скорости"u8, bindings.SpeedPrimaryButton);
 
-        ImGui.Text("Esc отменяет переназначение; E, F1 и F2 зарезервированы."u8);
+        ImGui.Text("Esc отменяет переназначение; F1 и F2 переключают виды карты."u8);
         if (ImGui.Button("Сбросить привязки"u8))
             settings.CameraBindings = CameraBindings.CreateDefault();
         else
