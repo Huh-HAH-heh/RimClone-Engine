@@ -30,16 +30,16 @@ The camera controller is a separate project reference: `Camera.Core`. It contain
 
 Default controls:
 
-- Shift + MMB drag — orbit (yaw and pitch).
-- MMB drag — pan.
+- Shift + RMB drag or Shift + MMB drag — orbit (two equivalent bindings).
+- MMB drag without Shift — pan.
 - WASD — camera-relative movement with smooth acceleration, braking and inertia (default speed 60 m/s).
-- RMB + MMB + mouse wheel — adjust absolute WASD movement speed (1–2000 m/s).
-- Mouse wheel — smooth zoom.
+- RMB + mouse wheel — adjust absolute WASD movement speed (1–2000 m/s).
+- Mouse wheel without RMB — smooth zoom.
 - Orbit, pitch, pan and zoom use damped motion; camera movement does not rebuild terrain meshes.
 - F1/F2 switch between the map overview and the 3D density section.
 - Auto-rotation is off by default.
 
-Settings → Camera and controls lets the player click a movement-key field and press a replacement key. Duplicate movement keys are swapped rather than silently colliding. Orbit/pan buttons and modifiers, plus the two-button speed modifier, are selectable. Escape cancels a key capture; E, F1 and F2 remain reserved for engine actions. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
+Settings → Camera and controls lets the player click a movement-key field and press a replacement key. Duplicate movement keys are swapped rather than silently colliding. Primary and alternate orbit buttons/modifiers, pan button/modifier, and the speed modifier button are selectable. Escape cancels a key capture; E, F1 and F2 remain reserved for engine actions. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
 
 ## Diagnostics
 
