@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 5;
+    private const int CurrentSchemaVersion = 6;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -34,6 +34,11 @@ internal sealed class EngineSettings
     public bool ShowDensityVolume { get; set; } = true;
     public bool ShowFps { get; set; } = true;
 
+    public bool SectionPlaneEnabled { get; set; }
+    public float SectionPlaneHeightMeters { get; set; } = 35f;
+    public float SectionPlaneTiltDegrees { get; set; }
+    public float SectionPlaneAzimuthDegrees { get; set; }
+
     public int BaseRockR { get; set; } = 92;
     public int BaseRockG { get; set; } = 96;
     public int BaseRockB { get; set; } = 103;
@@ -51,6 +56,12 @@ internal sealed class EngineSettings
         BaseRockR / 255f,
         BaseRockG / 255f,
         BaseRockB / 255f);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public float3 CutHatchingColor => new(
+        CutHatchingR / 255f,
+        CutHatchingG / 255f,
+        CutHatchingB / 255f);
 
     [System.Text.Json.Serialization.JsonIgnore]
     public float4 BackgroundColor => new(
@@ -150,6 +161,16 @@ internal sealed class EngineSettings
             CameraTargetY = 22f;
         if (!float.IsFinite(CameraTargetZ))
             CameraTargetZ = 0f;
+        if (!float.IsFinite(SectionPlaneHeightMeters))
+            SectionPlaneHeightMeters = 35f;
+        if (!float.IsFinite(SectionPlaneTiltDegrees))
+            SectionPlaneTiltDegrees = 0f;
+        if (!float.IsFinite(SectionPlaneAzimuthDegrees))
+            SectionPlaneAzimuthDegrees = 0f;
+
+        SectionPlaneHeightMeters = Math.Clamp(SectionPlaneHeightMeters, -50f, 100f);
+        SectionPlaneTiltDegrees = Math.Clamp(SectionPlaneTiltDegrees, 0f, 89f);
+        SectionPlaneAzimuthDegrees = Math.Clamp(SectionPlaneAzimuthDegrees, -180f, 180f);
 
         CameraTargetX = Math.Clamp(
             CameraTargetX,
