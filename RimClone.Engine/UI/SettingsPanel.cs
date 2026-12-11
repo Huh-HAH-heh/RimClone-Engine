@@ -400,8 +400,8 @@ internal sealed class SettingsPanel
         ImGui.Text("F1 — обзор карты, F2 — 3D-срез тоннелей"u8);
         ImGui.Text("E — вырезать в игровом режиме"u8);
         ImGui.Text("SDF: шаг 0.20 м по X/Y/Z | высотные данные: 1 м"u8);
-        ImGui.Text("Обзорная геометрия: шаг 6 м | Render tile: 32³ SDF-ячеек (6.4 м)"u8);
-        ImGui.Text("F2: вертикальная скала, два уровня пещер и соединяющая шахта"u8);
+        ImGui.Text($"Вертикальный диапазон: {TerrainWorldData.WorldHeightMeters:0} м | обзорная геометрия: шаг 6 м");
+        ImGui.Text("F2: горный массив, три уровня галерей, камеры и выходная шахта"u8);
         ImGui.Separator();
         ImGui.Text("Тестовые операции с объёмом"u8);
 
