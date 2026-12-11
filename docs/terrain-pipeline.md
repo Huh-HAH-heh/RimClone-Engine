@@ -61,7 +61,7 @@ The render thread commits completed packets and performs GPU uploads. Geometry h
 
 Each tile is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer for that tile. The CPU packet retains indexed geometry; triangle expansion happens only at the renderer adapter boundary.
 
-Base-rock colour remains a shader parameter. Section caps receive a separate vertex tint from the flags channel. Camera yaw, pitch, target, distance and aspect ratio are push constants; camera motion does not rebuild or re-upload meshes. The moving section plane and cut tint are push constants shared by the vertex and fragment stages.
+Base-rock colour remains a shader parameter. The adapter converts the SectionCap triangle flag into a SurfaceKind vertex attribute; the fragment shader applies the configurable cut tint and world-space hatch. Camera yaw, pitch, target, distance and aspect ratio are push constants; camera motion does not rebuild or re-upload meshes. The moving section plane and cut tint are push constants shared by the vertex and fragment stages.
 
 ## 6. GPU section plane and cap mesh
 
