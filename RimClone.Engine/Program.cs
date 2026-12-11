@@ -406,7 +406,7 @@ internal static class Program
                     ImGui.Text($"Построение горизонтального среза всего мира | Y={pendingSliceHeight:0.0} м...");
                 else if (horizontalSliceReady)
                     ImGui.Text(
-                        $"Горизонтальный срез всего мира | Y={worldScene.HorizontalSliceHeightMeters:0.00} м | " +
+                        $"Горизонтальный срез всего мира | Y={appliedSliceHeight:0.00} м | " +
                         $"треугольников: {worldScene.HorizontalSliceTriangleCount:N0}");
                 else
                     ImGui.Text("Горизонтальный срез ещё не построен.");
