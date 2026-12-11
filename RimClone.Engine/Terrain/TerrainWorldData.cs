@@ -6,6 +6,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainWorldData
 {
     public const int WorldSizeMeters = 4_608;
+    public const float WorldHeightMeters = 100f;
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     public const int RegionSizeMeters = TerrainWorldRegion.SizeMeters;
@@ -90,7 +91,7 @@ internal sealed class TerrainWorldData
     public static TerrainWorldData CreateRimClone() =>
         new(
             widthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
-            heightSamples: 251,
+            heightSamples: (int)(WorldHeightMeters / TerrainGrid.SampleSpacingMeters) + 1,
             depthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
             originMeters: new Vector3(-WorldHalfSizeMeters, 0f, -WorldHalfSizeMeters));
 
