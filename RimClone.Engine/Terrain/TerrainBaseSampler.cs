@@ -130,13 +130,13 @@ internal static class TerrainBaseSampler
                             (z - (mountainZ + 130f)) * (z - (mountainZ + 130f))));
 
                     float mountainHeight =
-                        53f +
-                        mountainMask * 17f +
-                        MathF.Pow(ridgePeak, 2.1f) * 3f +
-                        spine * 10f +
-                        summitWest * 12f +
-                        summitEast * 9f +
-                        summitNorth * 7f +
+                        50f +
+                        mountainMask * 15f +
+                        MathF.Pow(ridgePeak, 2.1f) * 2.5f +
+                        spine * 9f +
+                        summitWest * 10f +
+                        summitEast * 7f +
+                        summitNorth * 5f +
                         rolling * 1.1f +
                         hills * 0.6f;
                     height = Lerp(height, mountainHeight, mountainMask);
@@ -309,20 +309,20 @@ internal static class TerrainBaseSampler
 
         // Upper galleries sit below the summits and connect through shafts.
         if (MathF.Abs(dx) < 120f && MathF.Abs(dz) < 42f &&
-            point.Y > 70f && point.Y < 99f)
+            point.Y > 64f && point.Y < 92f)
         {
             cave = MathF.Max(cave, CapsuleInterior(
-                point, new Vector3(centerX - 92f, 80f, centerZ),
-                new Vector3(centerX - 35f, 85f, centerZ + 5f), 3.8f));
+                point, new Vector3(centerX - 92f, 72f, centerZ),
+                new Vector3(centerX - 35f, 77f, centerZ + 5f), 3.8f));
             cave = MathF.Max(cave, CapsuleInterior(
-                point, new Vector3(centerX - 35f, 85f, centerZ + 5f),
-                new Vector3(centerX + 34f, 82f, centerZ - 4f), 3.8f));
+                point, new Vector3(centerX - 35f, 77f, centerZ + 5f),
+                new Vector3(centerX + 34f, 74f, centerZ - 4f), 3.8f));
             cave = MathF.Max(cave, CapsuleInterior(
-                point, new Vector3(centerX + 34f, 82f, centerZ - 4f),
-                new Vector3(centerX + 92f, 78f, centerZ + 1f), 3.8f));
+                point, new Vector3(centerX + 34f, 74f, centerZ - 4f),
+                new Vector3(centerX + 92f, 70f, centerZ + 1f), 3.8f));
             cave = MathF.Max(cave, EllipsoidInterior(
-                point, new Vector3(centerX, 84f, centerZ),
-                new Vector3(18f, 9f, 15f)));
+                point, new Vector3(centerX, 76f, centerZ),
+                new Vector3(18f, 8f, 15f)));
         }
 
         if (MathF.Abs(dx) < 48f && MathF.Abs(dz) < 30f &&
@@ -333,10 +333,10 @@ internal static class TerrainBaseSampler
                 new Vector3(centerX - 18f, 63f, centerZ - 1f), 4.6f));
             cave = MathF.Max(cave, CapsuleInterior(
                 point, new Vector3(centerX + 38f, 43f, centerZ + 5f),
-                new Vector3(centerX + 30f, 82f, centerZ + 1f), 3.8f));
+                new Vector3(centerX + 30f, 74f, centerZ + 1f), 3.8f));
             // The chimney runs above the summit, leaving a natural skylight.
             cave = MathF.Max(cave, CapsuleInterior(
-                point, new Vector3(centerX + 1f, 82f, centerZ),
+                point, new Vector3(centerX + 1f, 76f, centerZ),
                 new Vector3(centerX + 8f, 106f, centerZ + 4f), 3.8f));
         }
 
