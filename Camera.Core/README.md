@@ -16,7 +16,7 @@ The core has no GLFW, Raylib, Vulkan, ImGui, terrain or game-loop dependency. Pl
 
 ```csharp
 var camera = new CameraController(
-    new CameraState(yaw: 0.45f, pitch: 0.92f, distance: 280f, target: Vector3.Zero));
+    new CameraState(0.45f, 0.92f, 280f, Vector3.Zero));
 
 CameraInput input = new(
     Movement: new Vector2(0f, 1f),
