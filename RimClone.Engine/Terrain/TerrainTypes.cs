@@ -30,7 +30,7 @@ internal readonly record struct TerrainHorizontalSliceResult(
 
 internal static class TerrainSurfaceFlags
 {
-    public const ushort SectionCap = 1 << 0;
+    public const ushort HorizontalSection = 1 << 0;
 }
 
 internal readonly record struct TerrainSampleBounds(
