@@ -116,6 +116,15 @@ internal static class Program
             settings.CameraTargetY,
             settings.CameraTargetZ);
 
+        float rotationTarget = rotation;
+        float pitchTarget = pitch;
+        float cameraDistanceTarget = cameraDistance;
+        float rotationVelocity = 0f;
+        float pitchVelocity = 0f;
+        float cameraDistanceVelocity = 0f;
+        Vector3 cameraTargetTarget = cameraTarget;
+        Vector3 cameraTargetVelocity = Vector3.Zero;
+
         bool autoRotate = settings.AutoRotate;
         bool showDensityVolume = settings.ShowDensityVolume;
         bool densityReady = false;
@@ -172,16 +181,16 @@ internal static class Program
             if (key == GlfwKey.F1)
             {
                 showDensityVolume = false;
-                cameraTarget = Vector3.Zero;
-                cameraDistance = TerrainWorldData.WorldSizeMeters * 1.55f;
+                cameraTargetTarget = Vector3.Zero;
+                cameraDistanceTarget = TerrainWorldData.WorldSizeMeters * 1.55f;
                 return;
             }
 
             if (key == GlfwKey.F2)
             {
                 showDensityVolume = true;
-                cameraTarget = new Vector3(0f, 22f, 0f);
-                cameraDistance = 280f;
+                cameraTargetTarget = new Vector3(0f, 22f, 0f);
+                cameraDistanceTarget = 280f;
                 return;
             }
 
@@ -236,8 +245,8 @@ internal static class Program
                 }
                 else if (rightMouseDown && shiftDown)
                 {
-                    rotation = MathF.IEEERemainder(rotation + (float)deltaX * 0.004f, MathF.Tau);
-                    pitch = Math.Clamp(pitch + (float)deltaY * 0.006f, 0.35f, 1.48f);
+                    rotationTarget = MathF.IEEERemainder(rotationTarget + (float)deltaX * 0.003f, MathF.Tau);
+                    pitchTarget = Math.Clamp(pitchTarget + (float)deltaY * 0.0025f, 0.35f, 1.48f);
                 }
             }
 
@@ -258,8 +267,8 @@ internal static class Program
                     return;
                 }
 
-                cameraDistance = Math.Clamp(
-                    cameraDistance * MathF.Pow(0.88f, (float)offset.Y),
+                cameraDistanceTarget = Math.Clamp(
+                    cameraDistanceTarget * MathF.Pow(0.88f, (float)offset.Y),
                     18f,
                     9000f);
             }
@@ -347,21 +356,49 @@ internal static class Program
 
                 if (horizontal != 0f || vertical != 0f)
                 {
-                    Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
-                    Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
+                    Vector3 right = new(MathF.Cos(rotationTarget), 0f, MathF.Sin(rotationTarget));
+                    Vector3 screenUp = new(-MathF.Sin(rotationTarget), 0f, MathF.Cos(rotationTarget));
                     Vector3 movement = right * horizontal + screenUp * vertical;
                     movement = Vector3.Normalize(movement);
 
                     float panSpeed = settings.CameraMoveSpeed;
-                    cameraTarget += movement * (panSpeed * (float)deltaTime);
+                    cameraTargetTarget += movement * (panSpeed * (float)deltaTime);
                 }
 
                 if (autoRotate &&
                     !(rightMouseDown && shiftDown) &&
                     !middleMouseDown &&
                     !(leftMouseDown && shiftDown))
-                    rotation += (float)deltaTime * 0.10f;
+                    rotationTarget = MathF.IEEERemainder(
+                        rotationTarget + (float)deltaTime * 0.10f,
+                        MathF.Tau);
             }
+
+            cameraTargetTarget.X = Math.Clamp(
+                cameraTargetTarget.X,
+                -TerrainWorldData.WorldHalfSizeMeters,
+                TerrainWorldData.WorldHalfSizeMeters);
+            cameraTargetTarget.Y = Math.Clamp(cameraTargetTarget.Y, -50f, 100f);
+            cameraTargetTarget.Z = Math.Clamp(
+                cameraTargetTarget.Z,
+                -TerrainWorldData.WorldHalfSizeMeters,
+                TerrainWorldData.WorldHalfSizeMeters);
+
+            float frameDelta = (float)deltaTime;
+            rotation = SmoothDampAngle(rotation, rotationTarget, ref rotationVelocity, 0.16f, frameDelta);
+            pitch = SmoothDamp(pitch, pitchTarget, ref pitchVelocity, 0.24f, frameDelta);
+            cameraDistance = SmoothDamp(
+                cameraDistance,
+                cameraDistanceTarget,
+                ref cameraDistanceVelocity,
+                0.20f,
+                frameDelta);
+            cameraTarget = SmoothDamp(
+                cameraTarget,
+                cameraTargetTarget,
+                ref cameraTargetVelocity,
+                0.24f,
+                frameDelta);
 
             cameraTarget.X = Math.Clamp(
                 cameraTarget.X,
@@ -398,9 +435,9 @@ internal static class Program
             {
                 settingsVisible = settingsPanel.Draw(
                     window.Size,
-                    ref rotation,
-                    ref pitch,
-                    ref cameraDistance,
+                    ref rotationTarget,
+                    ref pitchTarget,
+                    ref cameraDistanceTarget,
                     ref autoRotate,
                     ref carveRequested,
                     ref paintRequested,
@@ -456,14 +493,87 @@ internal static class Program
         void PanCamera(double deltaX, double deltaY)
         {
             float viewportHeight = Math.Max(1, window.Size.Y);
-            float worldPerPixel = 2f * cameraDistance / (2.25f * viewportHeight);
+            float worldPerPixel = 2f * cameraDistanceTarget / (2.25f * viewportHeight);
 
-            Vector3 right = new(MathF.Cos(rotation), 0f, MathF.Sin(rotation));
-            Vector3 screenUp = new(-MathF.Sin(rotation), 0f, MathF.Cos(rotation));
-            float pitchFactor = Math.Max(0.35f, MathF.Sin(pitch));
+            Vector3 right = new(MathF.Cos(rotationTarget), 0f, MathF.Sin(rotationTarget));
+            Vector3 screenUp = new(-MathF.Sin(rotationTarget), 0f, MathF.Cos(rotationTarget));
+            float pitchFactor = Math.Max(0.35f, MathF.Sin(pitchTarget));
 
-            cameraTarget -= right * ((float)deltaX * worldPerPixel);
-            cameraTarget += screenUp * ((float)deltaY * worldPerPixel / pitchFactor);
+            cameraTargetTarget -= right * ((float)deltaX * worldPerPixel);
+            cameraTargetTarget += screenUp * ((float)deltaY * worldPerPixel / pitchFactor);
         }
+    }
+
+    private static float SmoothDampAngle(
+        float current,
+        float target,
+        ref float velocity,
+        float smoothTime,
+        float deltaTime)
+    {
+        float shortestDelta = MathF.IEEERemainder(target - current, MathF.Tau);
+        float result = SmoothDamp(
+            current,
+            current + shortestDelta,
+            ref velocity,
+            smoothTime,
+            deltaTime);
+        return MathF.IEEERemainder(result, MathF.Tau);
+    }
+
+    private static float SmoothDamp(
+        float current,
+        float target,
+        ref float velocity,
+        float smoothTime,
+        float deltaTime)
+    {
+        if (deltaTime <= 0f)
+            return current;
+
+        float omega = 2f / Math.Max(0.0001f, smoothTime);
+        float x = omega * deltaTime;
+        float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+        float change = current - target;
+        float temp = (velocity + omega * change) * deltaTime;
+
+        velocity = (velocity - omega * temp) * decay;
+        float result = target + (change + temp) * decay;
+
+        if ((target - current > 0f) == (result > target))
+        {
+            result = target;
+            velocity = 0f;
+        }
+
+        return result;
+    }
+
+    private static Vector3 SmoothDamp(
+        Vector3 current,
+        Vector3 target,
+        ref Vector3 velocity,
+        float smoothTime,
+        float deltaTime)
+    {
+        if (deltaTime <= 0f)
+            return current;
+
+        float omega = 2f / Math.Max(0.0001f, smoothTime);
+        float x = omega * deltaTime;
+        float decay = 1f / (1f + x + 0.48f * x * x + 0.235f * x * x * x);
+        Vector3 change = current - target;
+        Vector3 temp = (velocity + omega * change) * deltaTime;
+
+        velocity = (velocity - omega * temp) * decay;
+        Vector3 result = target + (change + temp) * decay;
+
+        if (Vector3.Dot(target - current, result - target) > 0f)
+        {
+            result = target;
+            velocity = Vector3.Zero;
+        }
+
+        return result;
     }
 }
