@@ -86,7 +86,7 @@ Default controls:
 - F2: 3D density section through the central tunnel system.
 - Auto-rotation is disabled by default.
 
-Settings → Camera and controls allows rebinding WASD/arrows, orbit and pan mouse buttons/modifiers, and the two mouse buttons used for speed adjustment. These bindings and the camera state are persisted in engine-settings.json.
+Settings → Camera and controls allows press-to-rebind for movement keys (letters, digits and navigation keys), orbit/pan mouse buttons and modifiers, and the two mouse buttons used for speed adjustment. Duplicate movement keys are swapped. Escape cancels capture; E, F1 and F2 are reserved for engine actions. These bindings and the camera state are persisted in engine-settings.json.
 
 ## 7. Current limits
 
