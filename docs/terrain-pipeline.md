@@ -30,7 +30,7 @@ A fully enclosed tunnel cannot be seen from an exterior camera without opening t
 - render tile: 32³ cells (6.4 m);
 - clipping affects only the section snapshot, never the authoritative world density;
 - neighbour tiles own the clip-boundary edges, so the section gets complete side caps;
-- cap triangles carry the SectionCap flag and use the cut-material vertex tint.
+- the four fixed clip walls retain the SectionCap flag; the Vulkan fragment shader gives flagged surfaces the configurable cut tint and hatch pattern.
 
 The resulting section shows the highland summit and ridge, all three cave levels where they intersect the slice, the connecting shafts and inner cut faces that expose the interior. The F1 view remains the full-world strategic overview, sampled at 6 m mesh spacing from the 1 m height pages.
 
@@ -61,9 +61,21 @@ The render thread commits completed packets and performs GPU uploads. Geometry h
 
 Each tile is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer for that tile. The CPU packet retains indexed geometry; triangle expansion happens only at the renderer adapter boundary.
 
-Base-rock colour remains a shader parameter. Section caps receive a separate vertex tint from the flags channel. Camera yaw, pitch, target, distance and aspect ratio are push constants; camera motion does not rebuild or re-upload meshes.
+Base-rock colour remains a shader parameter. Section caps receive a separate vertex tint from the flags channel. Camera yaw, pitch, target, distance and aspect ratio are push constants; camera motion does not rebuild or re-upload meshes. The moving section plane and cut tint are push constants shared by the vertex and fragment stages.
 
-## 6. Camera contract
+## 6. GPU section plane and cap mesh
+
+The optional F2 section plane is independent of the source density clip. It keeps the positive half-space of the normalized plane equation:
+
+`dot(normal, worldPosition) - distance >= 0`.
+
+The UI exposes plane height, tilt and azimuth. The fragment shader discards pixels on the removed side, so dragging the plane only changes push constants. It does not resample the SDF, rebuild Surface Nets, modify CPU packets, or replace any resident tile VMA buffer. F1 overview rendering is not clipped.
+
+A solid cap is generated only when the player requests it. The cap builder reads the immutable CPU packets already resident for F2 and intersects their existing triangles with the plane. It does not read the source SDF. Endpoints are welded in plane space, closed contours are traced, and a scanline/even-odd fill tessellates the cross-section. The even-odd rule preserves nested cave contours as holes. Incomplete or non-manifold contours are skipped rather than being filled with guessed polygons.
+
+The cap is built on a background task and uploaded into one independent VMA vertex buffer. Its hash includes the plane and source packet geometry. Moving the plane instantly hides a cap produced for an older plane; pressing **Build / refresh cap** creates the matching cap. A source-mesh edit invalidates and releases the old cap. The main tile buffers remain resident and unchanged during all plane movement and cap generation.
+
+## 7. Camera contract
 
 The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. Its public boundary is:
 
@@ -88,7 +100,7 @@ Default controls:
 
 Settings → Camera and controls allows press-to-rebind for movement keys (letters, digits and navigation keys), orbit/pan mouse buttons and modifiers, and the two mouse buttons used for speed adjustment. Duplicate movement keys are swapped. Escape cancels capture; E, F1 and F2 are reserved for engine actions. These bindings and the camera state are persisted in engine-settings.json.
 
-## 7. Current limits
+## 8. Current limits
 
 Implemented in the demo:
 
@@ -98,6 +110,9 @@ Implemented in the demo:
 - sparse 16³ edit pages and immutable snapshots;
 - 32³ Surface Nets tiles with shared halo samples;
 - a real 3D density section that exposes internal tunnels;
+- GPU half-space clipping for F2 with height, tilt and azimuth controls;
+- separate cap generation from resident triangle meshes, with closed contour tracing and even-odd hole preservation;
+- configurable cut-surface tint and world-space hatching;
 - section-cap flags and distinct cap tint;
 - bounded startup mesh workers and persistent VMA buffers;
 - damped RTS-style orbit, pan and zoom camera with inertial keyboard movement;
@@ -107,11 +122,12 @@ Implemented in the demo:
 Still pending:
 
 - camera-frustum streaming of arbitrary 20 cm tiles across the entire 4608 × 4608 m world (the F2 view is a focused central section, not a full-world fine mesh);
-- a user-adjustable moving section plane and full cutaway/hatch shader;
+- robust cap recovery for open/non-manifold intersection contours and planes coincident with existing mesh faces;
+- a true arbitrary clipping volume (slab/box) and an inverse-side toggle;
 - fixed bounded worker scheduler and cancellation/backpressure for general terrain edits;
 - byte-bounded CPU/GPU cache and LRU eviction;
 - save/load streaming for edited region pages;
 - detachable fragments and general CSG;
-- automated seam/geometry/material regression suite;
+- automated seam/geometry/material and section-cap topology regression suite;
 - swapchain resize and multi-frame synchronization;
 - target-PC performance and edit-to-visible latency measurements.
