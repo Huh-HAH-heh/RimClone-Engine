@@ -50,6 +50,21 @@ internal static class TerrainSectionCapBuilder
 
         foreach (TerrainSurfacePacket packet in packets)
         {
+            float minimumDistance = float.PositiveInfinity;
+            float maximumDistance = float.NegativeInfinity;
+
+            foreach (Vector3 position in packet.Positions)
+            {
+                float distance = Vector3.Dot(normal, position) - plane.Distance;
+                minimumDistance = MathF.Min(minimumDistance, distance);
+                maximumDistance = MathF.Max(maximumDistance, distance);
+            }
+
+            // Most render tiles are fully on one side of a section plane.
+            // Skip their triangle lists before doing any edge intersections.
+            if (minimumDistance > PlaneEpsilon || maximumDistance < -PlaneEpsilon)
+                continue;
+
             Mix(ref geometryHash, packet.GeometryHash);
 
             for (int triangle = 0; triangle < packet.TriangleCount; triangle++)
