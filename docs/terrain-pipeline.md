@@ -59,7 +59,7 @@ The view switch itself does not rebuild the source world. Camera movement and vi
 
 Each world representation is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer per representation. The world surface and horizontal section have separate persistent GPU buffers and are selected by the active view. Geometry hashes prevent uploading identical geometry again.
 
-The adapter converts the SectionCap triangle flag into a SurfaceKind vertex attribute. The fragment shader applies the configurable cut tint and world-space hatch to the horizontal section. Camera yaw, pitch, target, distance, aspect ratio, terrain tint and cut tint are push constants; camera motion and view switching do not rebuild the world source or either mesh.
+The adapter converts the HorizontalSection triangle flag into a SurfaceKind vertex attribute. The fragment shader applies the configurable cut tint and world-space hatch to the horizontal section. Camera yaw, pitch, target, distance, aspect ratio, terrain tint and cut tint are push constants; camera motion and view switching do not rebuild the world source or either mesh.
 
 ## 7. Camera contract
 
