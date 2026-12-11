@@ -94,9 +94,8 @@ internal static class TerrainBaseSampler
                         height, broad, rolling, hills + detail * 0.5f);
                 }
 
-                // Alpine ridge belt: a broad elevated mass intersected by
-                // sharp, warped ridgelines. Its peaks remain below the 50 m
-                // source volume ceiling.
+                // Central alpine massif: a high shoulder, a folded main crest
+                // and three deliberately placed summits shape the skyline.
                 float mountainDx = (x - mountainX) / mountainRadiusX;
                 float mountainDz = (z - mountainZ) / mountainRadiusZ;
                 float mountainDistance = MathF.Sqrt(
@@ -204,7 +203,7 @@ internal static class TerrainBaseSampler
         // through the height map. Its face is jagged and slightly meandering.
         float cliffSolid = float.NegativeInfinity;
         if (MathF.Abs(cliffX) < 62f && MathF.Abs(cliffZ) < 10f &&
-            local.Y > 0f && local.Y < 49f)
+            local.Y > 0f && local.Y < 99f)
         {
             float wallCenterZ = PerlinNoise(cliffX * 0.027f, 0.31f, 1501) * 1.8f;
             const float wallHalfLength = 58f;
@@ -233,7 +232,7 @@ internal static class TerrainBaseSampler
 
         // Lower through-gallery follows a fixed S-shaped route from one flank
         // of the massif to the other, passing through the central lower hall.
-        if (MathF.Abs(dz) < 26f && point.Y > 22f && point.Y < 52f &&
+        if (MathF.Abs(dz) < 56f && point.Y > 22f && point.Y < 52f &&
             MathF.Abs(dx) < 745f)
         {
             cave = MathF.Max(cave, CapsuleInterior(
@@ -358,13 +357,13 @@ internal static class TerrainBaseSampler
         float surface = GetSurfaceHeightMeters(
             p.X, p.Z, origin, widthMeters, depthMeters, regions, regionCountX);
 
-        bool insideBand =
-            MathF.Abs(localX - centerX) <= 40f &&
-            MathF.Abs(localZ - centerZ) <= 32f;
+        bool insideMassif =
+            MathF.Abs(localX - centerX) <= 175f &&
+            MathF.Abs(localZ - centerZ) <= 60f;
 
-        if (insideBand && localY >= 8f && localY < 10f && surface >= 10f)
+        if (insideMassif && localY >= 29f && localY < 48f && surface >= 50f)
             return 2;
-        if (insideBand && localY >= 26f && localY < 29f && surface >= 29f)
+        if (insideMassif && localY >= 54f && localY < 92f && surface >= 82f)
             return 3;
         return 1;
     }
