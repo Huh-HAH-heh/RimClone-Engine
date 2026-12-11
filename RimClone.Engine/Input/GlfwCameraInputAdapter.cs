@@ -86,7 +86,7 @@ internal sealed class GlfwCameraInputAdapter
             float deltaX = (float)(x - _cursorX);
             float deltaY = (float)(y - _cursorY);
 
-            if (MatchesMouseChord(bindings.OrbitButton, bindings.OrbitModifier))
+            if (IsOrbitChordDown(bindings))
             {
                 _orbitDelta.X += deltaX;
                 _orbitDelta.Y += deltaY;
@@ -109,7 +109,7 @@ internal sealed class GlfwCameraInputAdapter
         if (!_enabled || !float.IsFinite(steps))
             return;
 
-        if (IsSpeedChordDown(bindings))
+        if (IsMouseDown(bindings.SpeedPrimaryButton))
             _speedSteps += steps;
         else
             _zoomSteps += steps;
@@ -117,7 +117,7 @@ internal sealed class GlfwCameraInputAdapter
 
     public bool IsCameraDragging(CameraBindings bindings) =>
         _enabled &&
-        (MatchesMouseChord(bindings.OrbitButton, bindings.OrbitModifier) ||
+        (IsOrbitChordDown(bindings) ||
          MatchesMouseChord(bindings.PanButton, bindings.PanModifier));
 
     public CameraInput Consume(CameraBindings bindings, float viewportHeight, bool autoRotate)
@@ -151,9 +151,9 @@ internal sealed class GlfwCameraInputAdapter
     private bool MatchesMouseChord(CameraMouseButton button, CameraModifier modifier) =>
         IsMouseDown(button) && IsModifierDown(modifier);
 
-    private bool IsSpeedChordDown(CameraBindings bindings) =>
-        IsMouseDown(bindings.SpeedPrimaryButton) &&
-        IsMouseDown(bindings.SpeedSecondaryButton);
+    private bool IsOrbitChordDown(CameraBindings bindings) =>
+        MatchesMouseChord(bindings.OrbitButton, bindings.OrbitModifier) ||
+        MatchesMouseChord(bindings.OrbitSecondaryButton, bindings.OrbitSecondaryModifier);
 
     private bool IsMouseDown(CameraMouseButton button) => button switch
     {
