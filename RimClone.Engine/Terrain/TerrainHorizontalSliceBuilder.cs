@@ -19,7 +19,7 @@ internal static class TerrainHorizontalSliceBuilder
         int stepMeters = WorldStepMeters)
     {
         ArgumentNullException.ThrowIfNull(world);
-        if (stepMeters <= 0 || stepMeters % 1 != 0)
+        if (stepMeters <= 0)
             throw new ArgumentOutOfRangeException(nameof(stepMeters));
 
         int sampleStride = (int)MathF.Round(stepMeters / TerrainGrid.SampleSpacingMeters);
