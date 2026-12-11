@@ -2,9 +2,9 @@
 
 ## World layout
 
-The world uses a 24 × 24 regional layout. Each region covers 192 × 192 metres, giving a 4608 × 4608 metre world (21.23 km²) with a 50 metre vertical range.
+The world uses a 24 × 24 regional layout. Each region covers 192 × 192 metres, giving a 4608 × 4608 metre world (21.23 km²) with a 100 metre vertical range.
 
-Each region owns a 192 × 192 page of macro surface heights stored in decimetres. Across 576 regions this is 21,233,664 height samples, or 42,467,328 bytes (40.50 MiB) of ushort payload. These pages are compact source data, not the final render mesh. The signed density lattice contains 133,252,807,931 virtual nodes at 0.20 m on X/Y/Z. A dense short density array would require about 248.20 GiB; storing density, material and flags densely would require about 744.61 GiB. None of those dense arrays is allocated: untouched density is evaluated from the compact height pages and procedural cave volumes.
+Each region owns a 192 × 192 page of macro surface heights stored in decimetres. Across 576 regions this is 21,233,664 height samples, or 42,467,328 bytes (40.50 MiB) of ushort payload. These pages are compact source data, not the final render mesh. The signed density lattice contains 265,974,728,181 virtual nodes at 0.20 m on X/Y/Z. A dense short density array would require about 495.42 GiB; storing density, material and flags densely would require about 1,486.25 GiB. None of those dense arrays is allocated: untouched density is evaluated from the compact height pages and procedural cave volumes.
 
 ## Data per sample
 
@@ -12,15 +12,15 @@ Each region owns a 192 × 192 page of macro surface heights stored in decimetres
 - MaterialId: ushort.
 - Flags: ushort for simulation/gameplay data.
 
-Storage pages are sparse 16 × 16 × 16 channels backed by BRUTAL.Collections NativeList<T>. The channels are allocated independently. A block contains 4,096 samples per allocated channel (8 KiB payload per channel). The world has 33,223,696 possible 16³ block addresses; only edited/imported blocks are allocated. A page is immutable after publication; an edit copies only affected pages and replaces their region directory entries.
+Storage pages are sparse 16 × 16 × 16 channels backed by BRUTAL.Collections NativeList<T>. The channels are allocated independently. A block contains 4,096 samples per allocated channel (8 KiB payload per channel). The world has 66,447,392 possible 16³ block addresses; only edited/imported blocks are allocated. A page is immutable after publication; an edit copies only affected pages and replaces their region directory entries.
 
 Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples override that base through sparse copy-on-write blocks.
 
 ## Tunnels and volumetric geometry
 
-Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active generator places a stepped mesa and escarpments, a rimmed basin, an alpine ridge belt, rolling hills and branching valley channels; repeated parallel canyon bands are not used. Lower and upper tunnel passages, chambers and their connector remain negative-density air volumes inside positive-density rock. The F2 showcase adds a roughly 116 m-long vertical escarpment to the density field, with two exposed cave levels, ellipsoidal chambers, capsule galleries, a vertical connecting shaft and a lower branch. Rock is added with a solid SDF union and caves are carved from that volume.
+Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active height generator places a stepped mesa, a deep rimmed basin, a high central alpine massif with a folded crest and three fixed summits, rolling uplands and branching valley channels. The cave structure is also fixed: a lower through-gallery, side chambers, a middle branching gallery and cavern, an upper chamber level, two connecting shafts and a summit chimney. Smooth capsule and ellipsoid SDFs carve those passages from the solid mountain; the layout is not randomly scattered.
 
-The F2 showcase meshes a 128 × 50 × 25.6 m slice around the central tunnel system at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
+The F2 showcase meshes a 128 × 100 × 25.6 m slice through the highland massif and its cave network at the full 20 cm source pitch. The slice is clipped only in the immutable render snapshot, exposing the internal tunnels on its section faces. The authoritative world density remains unchanged.
 
 ## Runtime memory diagnostics
 
