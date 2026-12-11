@@ -18,6 +18,23 @@ internal sealed class SettingsPanel
         Performance
     }
 
+    private static readonly CameraKey[] CameraKeys =
+    [
+        CameraKey.W, CameraKey.A, CameraKey.S, CameraKey.D,
+        CameraKey.Up, CameraKey.Down, CameraKey.Left, CameraKey.Right
+    ];
+
+    private static readonly CameraMouseButton[] MouseButtons =
+    [
+        CameraMouseButton.Left, CameraMouseButton.Right, CameraMouseButton.Middle
+    ];
+
+    private static readonly CameraModifier[] Modifiers =
+    [
+        CameraModifier.None, CameraModifier.Shift,
+        CameraModifier.Control, CameraModifier.Alt
+    ];
+
     private Section _section;
 
     public bool Draw(
@@ -214,7 +231,7 @@ internal sealed class SettingsPanel
         CameraKey selected = current;
         if (ImGui.BeginCombo(label, preview))
         {
-            foreach (CameraKey key in Enum.GetValues<CameraKey>())
+            foreach (CameraKey key in CameraKeys)
             {
                 bool isSelected = key == selected;
                 if (ImGui.Selectable(KeyLabel(key), isSelected))
@@ -229,15 +246,9 @@ internal sealed class SettingsPanel
     {
         string preview = MouseLabel(current);
         CameraMouseButton selected = current;
-        foreach (CameraMouseButton button in Enum.GetValues<CameraMouseButton>())
-        {
-            // The compact combo is opened by the label and current value below.
-            _ = button;
-        }
-
         if (ImGui.BeginCombo(label, preview))
         {
-            foreach (CameraMouseButton button in Enum.GetValues<CameraMouseButton>())
+            foreach (CameraMouseButton button in MouseButtons)
             {
                 bool isSelected = button == selected;
                 if (ImGui.Selectable(MouseLabel(button), isSelected))
@@ -254,7 +265,7 @@ internal sealed class SettingsPanel
         CameraModifier selected = current;
         if (ImGui.BeginCombo(label, preview))
         {
-            foreach (CameraModifier modifier in Enum.GetValues<CameraModifier>())
+            foreach (CameraModifier modifier in Modifiers)
             {
                 bool isSelected = modifier == selected;
                 if (ImGui.Selectable(ModifierLabel(modifier), isSelected))
