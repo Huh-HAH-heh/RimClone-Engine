@@ -62,10 +62,15 @@ internal sealed class TerrainWorldScene
 
     public bool IsHorizontalSliceCurrent(
         TerrainHorizontalSliceResult result,
-        float requestedHeightMeters) =>
-        result.SourceVersion == _world.Version &&
-        MathF.Abs(result.HeightMeters - requestedHeightMeters) <=
-        TerrainGrid.SampleSpacingMeters * 0.5f;
+        float requestedHeightMeters)
+    {
+        float expectedHeight = MathF.Round(
+            Math.Clamp(requestedHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
+            TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
+
+        return result.SourceVersion == _world.Version &&
+               MathF.Abs(result.HeightMeters - expectedHeight) < 0.001f;
+    }
 
     public void SetHorizontalSlice(TerrainHorizontalSliceResult result)
     {
