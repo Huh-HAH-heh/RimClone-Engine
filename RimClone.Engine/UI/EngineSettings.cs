@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 6;
+    private const int CurrentSchemaVersion = 7;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -31,13 +31,9 @@ internal sealed class EngineSettings
     public float CameraTargetY { get; set; } = 22f;
     public float CameraTargetZ { get; set; }
     public bool AutoRotate { get; set; }
-    public bool ShowDensityVolume { get; set; } = true;
+    public bool ShowHorizontalSlice { get; set; }
     public bool ShowFps { get; set; } = true;
-
-    public bool SectionPlaneEnabled { get; set; }
-    public float SectionPlaneHeightMeters { get; set; } = 35f;
-    public float SectionPlaneTiltDegrees { get; set; }
-    public float SectionPlaneAzimuthDegrees { get; set; }
+    public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
     public int BaseRockR { get; set; } = 92;
     public int BaseRockG { get; set; } = 96;
@@ -135,7 +131,7 @@ internal sealed class EngineSettings
             CameraTargetY = 22f;
             CameraTargetZ = 0f;
             AutoRotate = false;
-            ShowDensityVolume = true;
+            ShowHorizontalSlice = false;
             SchemaVersion = 2;
         }
 
@@ -161,16 +157,13 @@ internal sealed class EngineSettings
             CameraTargetY = 22f;
         if (!float.IsFinite(CameraTargetZ))
             CameraTargetZ = 0f;
-        if (!float.IsFinite(SectionPlaneHeightMeters))
-            SectionPlaneHeightMeters = 35f;
-        if (!float.IsFinite(SectionPlaneTiltDegrees))
-            SectionPlaneTiltDegrees = 0f;
-        if (!float.IsFinite(SectionPlaneAzimuthDegrees))
-            SectionPlaneAzimuthDegrees = 0f;
+        if (!float.IsFinite(HorizontalSliceHeightMeters))
+            HorizontalSliceHeightMeters = 35f;
 
-        SectionPlaneHeightMeters = Math.Clamp(SectionPlaneHeightMeters, -50f, 100f);
-        SectionPlaneTiltDegrees = Math.Clamp(SectionPlaneTiltDegrees, 0f, 89f);
-        SectionPlaneAzimuthDegrees = Math.Clamp(SectionPlaneAzimuthDegrees, -180f, 180f);
+        HorizontalSliceHeightMeters = Math.Clamp(
+            HorizontalSliceHeightMeters,
+            0f,
+            TerrainWorldData.WorldHeightMeters);
 
         CameraTargetX = Math.Clamp(
             CameraTargetX,
