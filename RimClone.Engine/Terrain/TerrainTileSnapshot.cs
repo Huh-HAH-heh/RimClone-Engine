@@ -96,7 +96,7 @@ internal sealed class TerrainTileSnapshot
             : (ushort)0;
 
         if (_clip is TerrainVolumeClip clip && clip.IsCapSample(x, z))
-            flags |= TerrainSurfaceFlags.SectionCap;
+            flags |= TerrainSurfaceFlags.HorizontalSection;
 
         return flags;
     }
