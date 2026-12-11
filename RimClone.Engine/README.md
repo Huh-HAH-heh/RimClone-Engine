@@ -20,7 +20,9 @@ The 20 cm density field contains a deliberately laid out cave system rather than
 ## Views
 
 - **F1 — map overview:** full 4608 × 4608 m strategic surface at 6 m mesh spacing.
-- **F2 — 3D density:** a 128 × 100 × 25.6 m section through the central highland massif and its three-level cave network. Its cut faces expose internal passages and are tinted separately. The clip exists only in render snapshots and does not modify source data.
+- **F2 — 3D density:** a 128 × 100 × 25.6 m section through the central highland massif and its three-level cave network. Its cut faces expose internal passages and are tinted separately. The fixed F2 volume clip exists only in render snapshots and does not modify source data.
+- **GPU section plane:** Settings → Terrain exposes a movable plane with height, tilt and azimuth. During movement, the fragment shader discards the removed half-space using push constants; the SDF and resident tile meshes are untouched.
+- **Section cap:** the separate Build / refresh cap action intersects the already loaded F2 CPU triangles, welds closed contours and tessellates them with an even-odd scanline fill so cave holes remain open. It runs on a background task and uses one separate GPU buffer. It does not perform another SDF/Surface Nets pass. A terrain edit invalidates the cap; a moved plane hides a cap built for another plane.
 
 The F2 section is a focused volume inspection, not yet full-world 20 cm camera streaming. Camera-driven residency across the entire 4608 × 4608 m world remains future work.
 
@@ -43,7 +45,7 @@ Settings → Camera and controls lets the player click a movement-key field and 
 
 ## Diagnostics
 
-Settings → Performance shows actual world and SDF sample dimensions, region/page counts, macro-height payload, virtual SDF sample count, theoretical dense-storage equivalents, actual edited blocks by channel, CPU mesh-cache payload and resident Vulkan vertex-buffer payload. Byte figures exclude allocator, dictionary and driver overhead. The SDF dense equivalents are not allocated arrays.
+Settings → Performance shows actual world and SDF sample dimensions, region/page counts, macro-height payload, virtual SDF sample count, theoretical dense-storage equivalents, actual edited blocks by channel, CPU mesh-cache payload, resident Vulkan vertex-buffer payload and the separate section-cap buffer payload. Byte figures exclude allocator, dictionary and driver overhead. The SDF dense equivalents are not allocated arrays.
 
 The overview mesh is indexed on the CPU but expanded into a GPU triangle-list vertex stream by the current Vulkan adapter. The 6 m overview spacing is a detail/memory compromise for the larger full-world mesh; check the live VRAM diagnostic on the target PC.
 
