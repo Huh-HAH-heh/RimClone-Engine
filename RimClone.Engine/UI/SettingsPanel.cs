@@ -230,9 +230,11 @@ internal sealed class SettingsPanel
         float distance = target.Distance;
 
         CameraBindings bindings = settings.CameraBindings;
-        ImGui.Text($"Вращение: {ModifierLabel(bindings.OrbitModifier)} + {MouseLabel(bindings.OrbitButton)}");
+        ImGui.Text(
+            $"Вращение: {ModifierLabel(bindings.OrbitModifier)} + {MouseLabel(bindings.OrbitButton)} / " +
+            $"{ModifierLabel(bindings.OrbitSecondaryModifier)} + {MouseLabel(bindings.OrbitSecondaryButton)}");
         ImGui.Text($"Панорама: {ModifierLabel(bindings.PanModifier)} + {MouseLabel(bindings.PanButton)}");
-        ImGui.Text($"Скорость: {MouseLabel(bindings.SpeedPrimaryButton)} + {MouseLabel(bindings.SpeedSecondaryButton)} + колесо");
+        ImGui.Text($"Скорость: {MouseLabel(bindings.SpeedPrimaryButton)} + колесо");
         ImGui.Text($"Движение: {KeyLabel(bindings.MoveForward)} / {KeyLabel(bindings.MoveBackward)} / {KeyLabel(bindings.MoveLeft)} / {KeyLabel(bindings.MoveRight)}");
         ImGui.Text("Камера использует плавное ускорение и демпфирование."u8);
 
@@ -267,16 +269,17 @@ internal sealed class SettingsPanel
 
         ImGui.Separator();
         ImGui.Text("Вращение камеры"u8);
-        bindings.OrbitButton = DrawMouseBinding("Кнопка вращения"u8, bindings.OrbitButton);
-        bindings.OrbitModifier = DrawModifierBinding("Модификатор вращения"u8, bindings.OrbitModifier);
+        bindings.OrbitButton = DrawMouseBinding("Кнопка основного вращения"u8, bindings.OrbitButton);
+        bindings.OrbitModifier = DrawModifierBinding("Модификатор основного вращения"u8, bindings.OrbitModifier);
+        bindings.OrbitSecondaryButton = DrawMouseBinding("Кнопка альтернативного вращения"u8, bindings.OrbitSecondaryButton);
+        bindings.OrbitSecondaryModifier = DrawModifierBinding("Модификатор альтернативного вращения"u8, bindings.OrbitSecondaryModifier);
 
         ImGui.Text("Панорамирование"u8);
         bindings.PanButton = DrawMouseBinding("Кнопка панорамы"u8, bindings.PanButton);
         bindings.PanModifier = DrawModifierBinding("Модификатор панорамы"u8, bindings.PanModifier);
 
         ImGui.Text("Изменение скорости колесом"u8);
-        bindings.SpeedPrimaryButton = DrawMouseBinding("Первая кнопка скорости"u8, bindings.SpeedPrimaryButton);
-        bindings.SpeedSecondaryButton = DrawMouseBinding("Вторая кнопка скорости"u8, bindings.SpeedSecondaryButton);
+        bindings.SpeedPrimaryButton = DrawMouseBinding("Кнопка изменения скорости"u8, bindings.SpeedPrimaryButton);
 
         ImGui.Text("Esc отменяет переназначение; E, F1 и F2 зарезервированы."u8);
         if (ImGui.Button("Сбросить привязки"u8))
