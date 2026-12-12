@@ -11,7 +11,7 @@ internal sealed class TerrainEditorController
 {
     private const float StrokeIntervalSeconds = 1f / 30f;
     private const float RaycastIntervalSeconds = 1f / 30f;
-    private const float PendingClickTimeoutSeconds = 3f;
+    private const float PendingClickTimeoutSeconds = 15f;
 
     private float _strokeAccumulator;
     private float _raycastAccumulator;
@@ -195,8 +195,7 @@ internal sealed class TerrainEditorController
                 _pendingClickAge = 0f;
                 _strokeAccumulator = 0f;
                 _lastBlockReason = null;
-                if (IsPainting)
-                    return;
+                return;
             }
         }
 
