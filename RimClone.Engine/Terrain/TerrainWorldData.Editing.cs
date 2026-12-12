@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Numerics;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 internal sealed partial class TerrainWorldData
