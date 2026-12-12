@@ -25,7 +25,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _device.DestroyCommandPool(_commandPool, null);
 
-        _device.DestroyPipeline(_upperSectionPipeline, null);
         _device.DestroyPipeline(_terrainPipeline, null);
         _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
 
