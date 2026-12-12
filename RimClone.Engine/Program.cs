@@ -122,6 +122,8 @@ internal static class Program
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
+        long uploadedEditMarkerRevision = -1;
+        bool editMarkersVisible = false;
 
         TerrainDiagnostics.Camera(
             $"BINDINGS pan={settings.CameraBindings.PanButton}+{settings.CameraBindings.PanModifier} " +
@@ -443,6 +445,9 @@ internal static class Program
                 terrainEditor.HitPosition,
                 terrainEditor.HasHit && worldScene.ContainsDetailPosition(terrainEditor.HitPosition),
                 terrainEditor.IsPainting,
+                terrainEditor.HasPendingClick,
+                terrainEditor.Status,
+                worldScene.RecentEditMarkerCount,
                 worldScene.CanEdit,
                 worldScene.IsBuildingDetail,
                 worldScene.IsBuildingOverview);
@@ -478,6 +483,29 @@ internal static class Program
             renderer.RemoveTerrainChunks(detailChanges.Removed);
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
+
+            if (settings.ShowTerrainEditMarkers)
+            {
+                TerrainSurfacePacket? markerPacket = worldScene.EditMarkerPacket;
+                if (markerPacket is not null &&
+                    (!editMarkersVisible ||
+                     uploadedEditMarkerRevision != markerPacket.SourceVersion))
+                {
+                    renderer.UploadTerrainChunk(markerPacket);
+                    uploadedEditMarkerRevision = markerPacket.SourceVersion;
+                    editMarkersVisible = true;
+
+                    TerrainDiagnostics.Editor(
+                        $"MARKERS_UPLOADED revision={markerPacket.SourceVersion} " +
+                        $"markers={worldScene.RecentEditMarkerCount} triangles={markerPacket.TriangleCount}");
+                }
+            }
+            else if (editMarkersVisible)
+            {
+                renderer.RemoveTerrainChunk(TerrainEditMarkerBuilder.ChunkCoordinate);
+                editMarkersVisible = false;
+                TerrainDiagnostics.Editor("MARKERS_HIDDEN");
+            }
 
             UiTheme.Pop();
             ImGui.Render();
