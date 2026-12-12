@@ -111,28 +111,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // The overview remains visible outside the locally refined 3D volume.
-        DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
+        // Only canonical 0.20 m source tiles are rendered. There is no
+        // overview surface and no shader clip that substitutes a coarse mesh.
+        scenePushConstants[11] =
+            (showHorizontalSlice ? 1f : 0f) +
+            (brushPreview.W > 0f ? 16f : 0f);
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            MemoryMarshal.AsBytes(scenePushConstants));
 
-        if (useDetailedSurface)
+        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
         {
-            // Bit 1 clips the coarse overview only. Clear it before drawing
-            // the fine tiles; otherwise the fragment shader rejects both
-            // meshes and leaves a rectangular hole after the detail build.
-            scenePushConstants[11] =
-                (showHorizontalSlice ? 1f : 0f) +
-                (brushPreview.W > 0f ? 16f : 0f);
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-
-            foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
-            {
-                if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
-                    DrawTerrainChunk(coordinate);
-            }
+            if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
+                DrawTerrainChunk(coordinate);
         }
 
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
@@ -160,17 +153,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (showTriangleWireframe)
         {
             float baseFlags = scenePushConstants[11];
-            float overviewClip = useDetailedSurface ? 2f : 0f;
-
-            // Overview wireframe keeps the detail-window clip; fine wireframe
-            // must not inherit it.
-            scenePushConstants[11] = baseFlags + overviewClip + 4f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeOverview(_terrainWireHiddenPipeline);
 
             scenePushConstants[11] = baseFlags + 4f;
             _commandBuffer.PushConstants(
@@ -180,7 +162,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
 
-            scenePushConstants[11] = baseFlags + overviewClip + 12f;
+            scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
                 _terrainPipelineLayout,
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
