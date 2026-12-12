@@ -138,7 +138,8 @@ internal sealed class TerrainWorldScene
     public TerrainSurfaceChangeSet UpdateDetail(
         Vector3 target,
         float cameraDistance,
-        bool forceDetail = false)
+        bool forceDetail = false,
+        bool editingActive = false)
     {
         var updated = new List<TerrainSurfacePacket>();
         var removed = new List<TerrainChunkCoord>();
@@ -222,10 +223,25 @@ internal sealed class TerrainWorldScene
             return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
         }
 
-        int centerTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
-        int centerTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
+        // While a brush is held, keep the active detail footprint fixed.
+        // Once released, refresh the coarse overview before following a new
+        // hit position, so completed edits never fall back to stale geometry.
+        if (_overviewDirty && !editingActive)
+        {
+            if (_pendingOverviewBuild is null)
+                _pendingOverviewBuild = BuildOverviewAsync(_world);
 
-        if (centerTileX != _detailCenterTileX || centerTileZ != _detailCenterTileZ)
+            UseDetailedSurface = _detailCoordinates.Length > 0 &&
+                _detailCoordinates.All(_knownDetailTiles.Contains);
+            return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+        }
+
+        if (!_overviewDirty || !editingActive)
+        {
+            int centerTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
+            int centerTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
+
+            if (centerTileX != _detailCenterTileX || centerTileZ != _detailCenterTileZ)
         {
             TerrainChunkCoord[] nextCoordinates = BuildDetailCoordinates(centerTileX, centerTileZ);
             var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
@@ -244,8 +260,9 @@ internal sealed class TerrainWorldScene
 
             _detailCoordinates = nextCoordinates;
             _desiredDetailTiles = nextSet;
-            _detailCenterTileX = centerTileX;
-            _detailCenterTileZ = centerTileZ;
+                _detailCenterTileX = centerTileX;
+                _detailCenterTileZ = centerTileZ;
+            }
         }
 
         ScheduleMissingDetailTiles();
