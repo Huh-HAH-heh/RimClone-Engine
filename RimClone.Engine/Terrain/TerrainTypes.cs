@@ -129,9 +129,7 @@ internal readonly record struct TerrainStorageStatistics(
     long VolumeSamples, long StorageBlockCapacity,
     long DenseDensityBytes, long DenseChannelBytes,
     int StoredBlocks, int DensityBlocks, int MaterialBlocks, int FlagBlocks,
-    long DensityBytes, long MaterialBytes, long FlagBytes,
-    int SourceCachePages, int SourceCacheCapacity, long SourceCacheBytes,
-    long SourceCacheHits, long SourceCacheMisses, long SourceCacheEvictions)
+    long DensityBytes, long MaterialBytes, long FlagBytes)
 {
     public long EditedPayloadBytes => DensityBytes + MaterialBytes + FlagBytes;
 }
