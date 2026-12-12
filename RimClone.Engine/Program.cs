@@ -243,6 +243,15 @@ internal static class Program
             bool down = action == GlfwButtonAction.Press;
             cameraInputAdapter.OnMouseButton(button, down);
             terrainEditorInput.OnMouseButton(button, down);
+
+            if (button == GlfwMouseButton.Left && down)
+            {
+                TerrainDiagnostics.Editor(
+                    $"RAW_LMB_DOWN editorVisible={settings.ShowTerrainEditor} " +
+                    $"brushEnabled={settings.TerrainEditingEnabled} " +
+                    $"guiCapture={ImGui.GetIO().WantCaptureMouse} " +
+                    $"cursor={terrainEditorInput.CursorPosition}");
+            }
         };
 
         window.OnCursorPos += (_, position) =>
