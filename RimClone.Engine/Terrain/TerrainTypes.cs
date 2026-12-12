@@ -7,7 +7,6 @@ internal static class TerrainGrid
     public const float SampleSpacingMeters = 0.20f;
     public const float DensityQuantization = 256.0f;
     public const int StorageBlockSize = 16;
-    public const int RegionSizeMeters = 192;
     public const int RenderTileCells = 32;
     public const int MesherHalo = 2;
 }
@@ -21,12 +20,6 @@ internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, 
     public bool Contains(int x, int z) => x >= MinX && x <= MaxX && z >= MinZ && z <= MaxZ;
     public bool IsCapSample(int x, int z) =>
         x == MinX || x == MaxX || z == MinZ || z == MaxZ;
-}
-
-internal static class TerrainSurfaceFlags
-{
-    public const ushort HorizontalSection = 1 << 0;
-    public const ushort AboveSection = 1 << 1;
 }
 
 internal readonly record struct TerrainSampleBounds(
@@ -135,8 +128,6 @@ internal readonly record struct TerrainSurfaceBuildResult(
 internal readonly record struct TerrainStorageStatistics(
     int WidthSamples, int HeightSamples, int DepthSamples,
     float WidthMeters, float HeightMeters, float DepthMeters,
-    int HeightPageSampleSpacingMeters,
-    int RegionCount, long MacroHeightSamples, long MacroHeightBytes,
     long VolumeSamples, long StorageBlockCapacity,
     long DenseDensityBytes, long DenseChannelBytes,
     int StoredBlocks, int DensityBlocks, int MaterialBlocks, int FlagBlocks,
@@ -144,9 +135,3 @@ internal readonly record struct TerrainStorageStatistics(
 {
     public long EditedPayloadBytes => DensityBytes + MaterialBytes + FlagBytes;
 }
-
-internal readonly record struct TerrainMeshStatistics(
-    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
-
-internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles, long VertexBytes);
