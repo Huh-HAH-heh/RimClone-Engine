@@ -49,7 +49,7 @@ internal static class TerrainEditMarkerBuilder
             flags.ToArray(),
             revision);
 
-        void AddBrushRing(in TerrainEditMarker marker)
+        void AddBrushRing(TerrainEditMarker marker)
         {
             float outerRadius = Math.Max(0.15f, marker.RadiusMeters);
             float innerRadius = Math.Max(0.05f, outerRadius - 0.075f);
@@ -73,7 +73,7 @@ internal static class TerrainEditMarkerBuilder
             }
         }
 
-        void AddPin(in TerrainEditMarker marker)
+        void AddPin(TerrainEditMarker marker)
         {
             const int segments = 8;
             const float baseRadius = 0.16f;
