@@ -13,7 +13,7 @@ C# terrain prototype built on BRUTAL, Dear ImGui and Vulkan.
 - Surface Nets render tiles: 32³ cells (6.4 m).
 - Full-world overview surface: 6 m vertex spacing.
 
-The 1 m height pages build a coherent highland region: a central alpine massif with a folded main crest and three placed summits, a stepped mesa, a deep rimmed basin, rolling uplands and branching erosion valleys. The large shapes have authored positions and proportions; deterministic domain-warped noise only adds surface variation. The main massif rises to roughly 85–95 m within the 100 m source range.
+The 1 m height pages build a varied highland region: a central alpine massif with a folded main crest and three summits, a broken northern ridge belt, a volcanic caldera with a lower crater floor, a stepped mesa, a deep rimmed basin, rolling uplands and branching erosion valleys. The large landforms have authored positions and proportions; deterministic domain-warped and multi-scale noise adds ridges, fractured slopes and erosion detail. The main massif rises to roughly 85–95 m within the 100 m source range.
 
 The 20 cm density field contains a deliberately laid out cave system rather than randomly scattered holes: a lower through-gallery connecting both flanks, a middle branching gallery, an upper chamber level, side halls and two inter-level shafts. A narrow chimney reaches the summit. Smooth capsule and ellipsoid SDFs carve these voids directly from the same solid field used by the terrain surface.
 
@@ -22,10 +22,10 @@ The 20 cm density field contains a deliberately laid out cave system rather than
 There is one authoritative `TerrainWorldData` for the whole map. Surface view and horizontal section are render representations of that same world; neither view creates a separate test map or changes the source data.
 
 - **F1 — world surface:** the complete 4608 × 4608 m map, generated from the regional height pages.
-- **F2 — horizontal section:** the complete same 4608 × 4608 m world sampled at the selected altitude. Solid density is rendered as a filled surface; air, including cave passages crossing that altitude, remains empty.
-- **Settings → Terrain:** switch between world surface and horizontal section, choose the section height, then apply it. The build runs in a background task and replaces the slice buffer only after the new mesh is ready.
-
-The source density remains 20 cm on X/Y/Z. The current full-world section mesh uses a 6 m horizontal sampling pitch to keep the 21.23 km² view bounded in memory and build cost. This is a world-scale overview of the section, not yet a 20 cm close-up view. Fine-resolution camera streaming, local zoom refinement and incremental slice-tile caching remain future work.
+- **F2 — horizontal section:** displays both the horizontal cut plane from the signed density field and the SDF boundary of the terrain volume above that plane. Cave passages and internal surfaces above the selected altitude are part of the upper mesh; negative density remains empty.
+- **F3 — section panel:** opens a floating panel with a height slider, Apply button and live triangle counts. The same panel is also available from the on-screen “Сечение” control. It does not create another map.
+ 
+The source density remains 20 cm on X/Y/Z. The horizontal cut plane uses a 6 m X/Z sampling pitch; the upper 3D volume uses coarse 12 m Surface Nets sampling to bound memory and build cost across the 21.23 km² map. Narrow caves can be under-resolved in the upper mesh; local 20 cm close-up tiles, camera-driven refinement and incremental slice caching remain future work. The new upper mesh is built asynchronously and uploaded only after both representations pass the source-revision check.
 
 ## Camera
 
@@ -39,10 +39,11 @@ Default controls:
 - RMB + mouse wheel — adjust absolute WASD movement speed (1–2000 m/s).
 - Mouse wheel without RMB — smooth zoom.
 - Orbit, pitch, pan and zoom use damped motion; camera movement does not rebuild terrain meshes.
-- F1/F2 switch between the world surface and the horizontal section of the same map.
+- F1/F2 switch between the world surface and the 3D horizontal section of the same map.
+- F3 opens or hides the floating section-height panel.
 - Auto-rotation is off by default.
 
-Settings → Camera and controls lets the player click a movement-key field and press a replacement key. Duplicate movement keys are swapped rather than silently colliding. Primary and alternate orbit buttons/modifiers, pan button/modifier, and the speed modifier button are selectable. Escape cancels a key capture; F1 and F2 switch the world views. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
+Settings → Camera and controls lets the player click a movement-key field and press a replacement key. Duplicate movement keys are swapped rather than silently colliding. Primary and alternate orbit buttons/modifiers, pan button/modifier, and the speed modifier button are selectable. Escape cancels a key capture; F1 and F2 switch the world views; F3 opens or hides the section panel. Bindings and camera state are persisted in the user settings file. The same `Camera.Core` project can be referenced by a Raylib, Stride or another .NET application with a different input adapter.
 
 ## Diagnostics
 
