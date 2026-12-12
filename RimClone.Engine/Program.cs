@@ -277,13 +277,14 @@ internal static class Program
                     TerrainHorizontalSliceResult result =
                         horizontalSliceBuild.GetAwaiter().GetResult();
 
-                    if (worldScene.IsHorizontalSliceCurrent(result, pendingSliceHeight))
+                    if (worldScene.IsHorizontalSliceCurrent(result, settings.HorizontalSliceHeightMeters))
                     {
                         worldScene.SetHorizontalSlice(result);
                         renderer.UploadTerrainChunk(result.Packet);
                         renderer.UploadTerrainChunk(result.AbovePacket);
                         horizontalSliceReady = true;
                         appliedSliceHeight = result.HeightMeters;
+                        horizontalSliceRequested = false;
 
                         float requestedHeight = MathF.Round(
                             Math.Clamp(settings.HorizontalSliceHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
@@ -298,7 +299,7 @@ internal static class Program
                     }
                     else
                     {
-                        Console.WriteLine("Horizontal slice discarded: source or requested height changed.");
+                        Console.WriteLine("Horizontal slice discarded: newer height requested; keeping the active GPU mesh.");
                         horizontalSliceRequested = showHorizontalSlice;
                     }
                 }
