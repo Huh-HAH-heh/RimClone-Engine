@@ -49,18 +49,15 @@ internal static class TerrainRaycaster
         float maxDistance = Math.Min(camera.Distance + 512f, 10_000f);
         float previousT = 0f;
         float previousDensity = Sample(world, origin);
-
-        // The camera should normally start in air. A ray beginning in solid
-        // is not a valid surface-pick origin, so do not paint through the mass.
-        if (previousDensity > 0f)
-            return false;
+        bool previousSolid = previousDensity > 0f;
 
         for (float t = MinimumStep; t <= maxDistance;)
         {
             Vector3 point = origin + direction * t;
             float density = Sample(world, point);
+            bool solid = density > 0f;
 
-            if (previousDensity <= 0f && density > 0f)
+            if (solid != previousSolid)
             {
                 float low = previousT;
                 float high = t;
@@ -68,10 +65,11 @@ internal static class TerrainRaycaster
                 for (int i = 0; i < RefinementIterations; i++)
                 {
                     float middle = (low + high) * 0.5f;
-                    if (Sample(world, origin + direction * middle) > 0f)
-                        high = middle;
-                    else
+                    bool middleSolid = Sample(world, origin + direction * middle) > 0f;
+                    if (middleSolid == previousSolid)
                         low = middle;
+                    else
+                        high = middle;
                 }
 
                 hit = origin + direction * ((low + high) * 0.5f);
@@ -80,6 +78,7 @@ internal static class TerrainRaycaster
 
             previousT = t;
             previousDensity = density;
+            previousSolid = solid;
             t += Math.Clamp(MathF.Abs(density) * 0.65f, MinimumStep, MaximumStep);
         }
 
