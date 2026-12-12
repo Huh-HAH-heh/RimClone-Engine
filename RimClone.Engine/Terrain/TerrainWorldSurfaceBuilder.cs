@@ -144,8 +144,7 @@ internal static class TerrainWorldSurfaceBuilder
             normals.Add(normal);
         }
 
-        // X edges. The lowest Y row is omitted so the horizontal cut cap
-        // remains owned exclusively by TerrainHorizontalSliceBuilder.
+        // X edges. Emit every sign-changing edge in the complete world volume.
         for (int z = 1; z < cellsZ; z++)
         for (int y = 1; y < cellsY; y++)
         for (int x = 0; x < cellsX; x++)
