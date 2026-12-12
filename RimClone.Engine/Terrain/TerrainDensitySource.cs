@@ -380,7 +380,7 @@ internal static class TerrainDensitySource
     }
 
     private static float ApplyRimmedBasin(
-        int x, int z, float centerX, float centerZ, float radiusX, float radiusZ,
+        float x, float z, float centerX, float centerZ, float radiusX, float radiusZ,
         float current, float broad, float medium, float fine)
     {
         float dx = (x - centerX) / radiusX;
