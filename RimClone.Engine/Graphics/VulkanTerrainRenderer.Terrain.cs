@@ -50,12 +50,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
 
-        // Build and upload the replacement first. Wait only for the previous
-        // submitted frame before releasing the buffer it may still reference.
-        _device.WaitForFence(_frameFence, -1);
-
+        // A new buffer is not referenced by an in-flight frame. Wait only
+        // when replacing a buffer that the previous frame may still use.
         if (previous is not null)
         {
+            _device.WaitForFence(_frameFence, -1);
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
             _gpuVertexCount -= previous.VertexCount;
             _gpuTriangleCount -= previous.TriangleCount;
