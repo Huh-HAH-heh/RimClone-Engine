@@ -155,11 +155,12 @@ internal static class Program
             horizontalSliceFailed = false;
         }
 
-        void SetWorldSurfaceView()
+        void SetWorldSurfaceView(bool hideSectionPanel = true)
         {
             showHorizontalSlice = false;
             settings.ShowHorizontalSlice = false;
-            sectionPanelVisible = false;
+            if (hideSectionPanel)
+                sectionPanelVisible = false;
 
             CameraState target = camera.Target;
             camera.Target = target with
@@ -278,6 +279,13 @@ internal static class Program
                         renderer.UploadTerrainChunk(result.AbovePacket);
                         horizontalSliceReady = true;
                         appliedSliceHeight = result.HeightMeters;
+
+                        float requestedHeight = MathF.Round(
+                            Math.Clamp(settings.HorizontalSliceHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
+                            TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
+                        if (showHorizontalSlice &&
+                            MathF.Abs(requestedHeight - result.HeightMeters) > 0.001f)
+                            horizontalSliceRequested = true;
 
                         Console.WriteLine(
                             $"World horizontal slice ready: Y={result.HeightMeters:0.00}m | " +
@@ -440,7 +448,7 @@ internal static class Program
                 if (showHorizontalSlice)
                     SetHorizontalSliceView();
                 else
-                    SetWorldSurfaceView();
+                    SetWorldSurfaceView(hideSectionPanel: false);
             }
 
             UiTheme.Pop();
