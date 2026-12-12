@@ -11,6 +11,13 @@ internal static class TerrainLandform
         float y,
         float z,
         float width,
+        float depth) =>
+        EvaluateBaseHeight(x, z, width, depth) - y;
+
+    internal static float EvaluateBaseHeight(
+        float x,
+        float z,
+        float width,
         float depth)
     {
         float mesaX = width * 0.22f;
@@ -166,7 +173,7 @@ internal static class TerrainLandform
             height = TerrainNoise.Lerp(height, mountainHeight, mountainMask);
         }
 
-        return Math.Clamp(height, 1f, TerrainWorldData.WorldHeightMeters - 1f) - y;
+        return Math.Clamp(height, 1f, TerrainWorldData.WorldHeightMeters - 1f);
     }
 
     private static float ApplyMesa(
