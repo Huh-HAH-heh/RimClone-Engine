@@ -9,6 +9,7 @@ internal sealed class TerrainWorldScene
 {
     private const float DetailActivationDistanceMeters = 120f;
     private const int DetailRadiusTiles = 1;
+    private const int DetailVerticalRadiusTiles = 1;
 
     private readonly TerrainWorldData _world;
     private TerrainSurfacePacket _overviewSurfacePacket;
@@ -22,6 +23,7 @@ internal sealed class TerrainWorldScene
     private Task<TerrainDetailBatch>? _pendingDetailBuild;
     private Task<TerrainSurfacePacket>? _pendingOverviewBuild;
     private int _detailCenterTileX = int.MinValue;
+    private int _detailCenterTileY = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private long _nextTileGeneration;
     private bool _overviewDirty;
@@ -67,13 +69,36 @@ internal sealed class TerrainWorldScene
         }
     }
 
+    public Vector2 DetailYBounds
+    {
+        get
+        {
+            if (_detailCoordinates.Length == 0)
+                return Vector2.Zero;
+
+            int minTileY = int.MaxValue;
+            int maxTileY = int.MinValue;
+            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+            {
+                minTileY = Math.Min(minTileY, coordinate.Y);
+                maxTileY = Math.Max(maxTileY, coordinate.Y);
+            }
+
+            float spacing = TerrainGrid.SampleSpacingMeters;
+            return new Vector2(
+                minTileY * TerrainGrid.RenderTileCells * spacing,
+                Math.Min((maxTileY + 1) * TerrainGrid.RenderTileCells, _world.HeightCells) * spacing);
+        }
+    }
+
     public bool ContainsDetailPosition(Vector3 position)
     {
         Vector4 bounds = DetailBounds;
+        Vector2 verticalBounds = DetailYBounds;
         return _detailCoordinates.Length > 0 &&
             position.X >= bounds.X && position.X <= bounds.Z &&
             position.Z >= bounds.Y && position.Z <= bounds.W &&
-            position.Y >= 0f && position.Y <= TerrainWorldData.WorldHeightMeters;
+            position.Y >= verticalBounds.X && position.Y <= verticalBounds.Y;
     }
 
     public TerrainMeshStatistics MeshStatistics
@@ -271,11 +296,15 @@ internal sealed class TerrainWorldScene
         if (!_overviewDirty || !editingActive)
         {
             int centerTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
+            int centerTileY = GetTargetTile(target.Y, _world.OriginMeters.Y, _world.HeightCells);
             int centerTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
 
-            if (centerTileX != _detailCenterTileX || centerTileZ != _detailCenterTileZ)
+            if (centerTileX != _detailCenterTileX ||
+                centerTileY != _detailCenterTileY ||
+                centerTileZ != _detailCenterTileZ)
             {
-                TerrainChunkCoord[] nextCoordinates = BuildDetailCoordinates(centerTileX, centerTileZ);
+                TerrainChunkCoord[] nextCoordinates =
+                    BuildDetailCoordinates(centerTileX, centerTileY, centerTileZ);
                 var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
 
                 foreach (TerrainChunkCoord coordinate in _detailCoordinates)
@@ -293,6 +322,7 @@ internal sealed class TerrainWorldScene
                 _detailCoordinates = nextCoordinates;
                 _desiredDetailTiles = nextSet;
                 _detailCenterTileX = centerTileX;
+                _detailCenterTileY = centerTileY;
                 _detailCenterTileZ = centerTileZ;
             }
         }
@@ -387,10 +417,14 @@ internal sealed class TerrainWorldScene
         _detailCoordinates = [];
         _desiredDetailTiles.Clear();
         _detailCenterTileX = int.MinValue;
+        _detailCenterTileY = int.MinValue;
         _detailCenterTileZ = int.MinValue;
     }
 
-    private TerrainChunkCoord[] BuildDetailCoordinates(int centerTileX, int centerTileZ)
+    private TerrainChunkCoord[] BuildDetailCoordinates(
+        int centerTileX,
+        int centerTileY,
+        int centerTileZ)
     {
         int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
@@ -399,8 +433,11 @@ internal sealed class TerrainWorldScene
         int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
 
+        int minY = Math.Max(0, centerTileY - DetailVerticalRadiusTiles);
+        int maxY = Math.Min(tileCountY - 1, centerTileY + DetailVerticalRadiusTiles);
         var coordinates = new List<TerrainChunkCoord>(
-            (DetailRadiusTiles * 2 + 1) * (DetailRadiusTiles * 2 + 1) * tileCountY);
+            (DetailRadiusTiles * 2 + 1) * (DetailRadiusTiles * 2 + 1) *
+            (maxY - minY + 1));
 
         for (int z = Math.Max(0, centerTileZ - DetailRadiusTiles);
              z <= Math.Min(tileCountZ - 1, centerTileZ + DetailRadiusTiles);
@@ -408,7 +445,7 @@ internal sealed class TerrainWorldScene
         for (int x = Math.Max(0, centerTileX - DetailRadiusTiles);
              x <= Math.Min(tileCountX - 1, centerTileX + DetailRadiusTiles);
              x++)
-        for (int y = 0; y < tileCountY; y++)
+        for (int y = minY; y <= maxY; y++)
             coordinates.Add(new TerrainChunkCoord(x, y, z));
 
         return coordinates.ToArray();
