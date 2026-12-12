@@ -61,8 +61,21 @@ internal sealed class TerrainWorldScene
     public Task<TerrainHorizontalSliceResult> BuildHorizontalSliceAsync(float heightMeters) =>
         Task.Run(() =>
         {
-            TerrainSurfacePacket abovePacket =
-                TerrainAboveSectionBuilder.Build(_world, heightMeters);
+            long sourceVersion = _world.Version;
+            TerrainSurfacePacket? abovePacket = Volatile.Read(ref _aboveSectionPacket);
+
+            // The upper SDF surface is built once for the unchanged world.
+            // Its visible lower boundary moves in the fragment shader, so
+            // changing the slice height never rebuilds or reuploads this mesh.
+            if (abovePacket is null || abovePacket.SourceVersion != sourceVersion)
+            {
+                TerrainSurfacePacket builtAbovePacket =
+                    TerrainAboveSectionBuilder.Build(_world, 0f);
+
+                Interlocked.Exchange(ref _aboveSectionPacket, builtAbovePacket);
+                abovePacket = builtAbovePacket;
+            }
+
             TerrainSurfacePacket slicePacket =
                 TerrainHorizontalSliceBuilder.Build(_world, heightMeters);
 
