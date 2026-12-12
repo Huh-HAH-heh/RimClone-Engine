@@ -10,15 +10,18 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainEditorController
 {
     private const float StrokeIntervalSeconds = 1f / 30f;
-    private const float RaycastIntervalSeconds = 1f / 30f;
     private const float PendingClickTimeoutSeconds = 15f;
 
     private float _strokeAccumulator;
-    private float _raycastAccumulator;
     private float _diagnosticsAccumulator;
     private float _pendingClickAge;
     private float _statusHoldTimer;
     private bool _hasRaycast;
+    private Vector2 _lastRayCursor;
+    private CameraState _lastRayCamera;
+    private long _lastRayWorldVersion = long.MinValue;
+    private bool _lastRaySlice;
+    private float _lastRaySliceHeight = float.NaN;
     private bool _pendingClick;
     private bool? _lastEnabled;
     private bool? _lastPainting;
@@ -82,7 +85,6 @@ internal sealed class TerrainEditorController
             HasHit = false;
             _hasRaycast = false;
             _strokeAccumulator = 0f;
-            _raycastAccumulator = 0f;
             Status = "Кисть выключена.";
             return;
         }
@@ -102,21 +104,27 @@ internal sealed class TerrainEditorController
             HasHit = false;
             _hasRaycast = false;
             _strokeAccumulator = 0f;
-            _raycastAccumulator = 0f;
             Status = "Ожидание позиции курсора.";
             return;
         }
 
         float dt = Math.Min(deltaTime, 0.1f);
         _statusHoldTimer = Math.Max(0f, _statusHoldTimer - dt);
-        _raycastAccumulator += dt;
         _diagnosticsAccumulator += dt;
         if (_pendingClick)
             _pendingClickAge += dt;
 
-        if (!_hasRaycast ||
-            _raycastAccumulator >= RaycastIntervalSeconds ||
-            primaryPressed)
+        long worldVersion = scene.WorldForRaycast.Version;
+        bool raycastRequired =
+            !_hasRaycast ||
+            primaryPressed ||
+            input.CursorPosition != _lastRayCursor ||
+            camera != _lastRayCamera ||
+            worldVersion != _lastRayWorldVersion ||
+            showHorizontalSlice != _lastRaySlice ||
+            sectionHeightMeters != _lastRaySliceHeight;
+
+        if (raycastRequired)
         {
             long start = Stopwatch.GetTimestamp();
             bool hit = TerrainRaycaster.TryGetSurfaceHit(
@@ -137,7 +145,11 @@ internal sealed class TerrainEditorController
                 HitPosition = position;
 
             _hasRaycast = true;
-            _raycastAccumulator = 0f;
+            _lastRayCursor = input.CursorPosition;
+            _lastRayCamera = camera;
+            _lastRayWorldVersion = worldVersion;
+            _lastRaySlice = showHorizontalSlice;
+            _lastRaySliceHeight = sectionHeightMeters;
 
             bool hitChanged = _lastLoggedHit != HasHit;
             if (_diagnosticsAccumulator >= 0.25f || hitChanged || primaryPressed)
