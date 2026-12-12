@@ -179,7 +179,7 @@ internal sealed partial class TerrainWorldData
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
         TryGetBlock(key, out TerrainStorageBlock? oldBlock);
-        var builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
+        var builder = new TerrainStorageBlock.Builder(oldBlock);
         builder.SetFlags(TerrainStorageBlock.GetLocalIndex(x, y, z), flags);
         SetBlock(key, builder.Build(Interlocked.Increment(ref _version)));
         return new TerrainSampleBounds(x, y, z, x, y, z);
@@ -195,9 +195,10 @@ internal sealed partial class TerrainWorldData
             return -1f;
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
-        if (TryGetBlock(key, out TerrainStorageBlock? block) && block?.Density is not null)
-            return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
-                TerrainGrid.DensityQuantization;
+        if (TryGetBlock(key, out TerrainStorageBlock? block) &&
+            block is not null &&
+            block.TryGetDensity(TerrainStorageBlock.GetLocalIndex(x, y, z), out short density))
+            return density / TerrainGrid.DensityQuantization;
 
         return GetBaseDensity(x, y, z);
     }
@@ -209,8 +210,10 @@ internal sealed partial class TerrainWorldData
             return 0;
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
-        if (TryGetBlock(key, out TerrainStorageBlock? block) && block?.Materials is not null)
-            return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        if (TryGetBlock(key, out TerrainStorageBlock? block) &&
+            block is not null &&
+            block.TryGetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), out ushort material))
+            return material;
 
         return TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters);
     }
@@ -223,8 +226,10 @@ internal sealed partial class TerrainWorldData
             return 0;
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
-        if (TryGetBlock(key, out TerrainStorageBlock? block) && block?.Flags is not null)
-            return block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        if (TryGetBlock(key, out TerrainStorageBlock? block) &&
+            block is not null &&
+            block.TryGetFlags(TerrainStorageBlock.GetLocalIndex(x, y, z), out ushort flags))
+            return flags;
         return 0;
     }
 
