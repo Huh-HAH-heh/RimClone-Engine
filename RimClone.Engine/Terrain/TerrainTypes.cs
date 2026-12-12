@@ -18,8 +18,6 @@ internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, 
 {
     public bool IsValid => MinX >= 0 && MinZ >= 0 && MinX <= MaxX && MinZ <= MaxZ;
     public bool Contains(int x, int z) => x >= MinX && x <= MaxX && z >= MinZ && z <= MaxZ;
-    public bool IsCapSample(int x, int z) =>
-        x == MinX || x == MaxX || z == MinZ || z == MaxZ;
 }
 
 internal readonly record struct TerrainSampleBounds(
@@ -135,3 +133,10 @@ internal readonly record struct TerrainStorageStatistics(
 {
     public long EditedPayloadBytes => DensityBytes + MaterialBytes + FlagBytes;
 }
+
+
+internal readonly record struct TerrainMeshStatistics(
+    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
+
+internal readonly record struct TerrainGpuStatistics(
+    int ChunkCount, long Vertices, long Triangles, long VertexBytes);
