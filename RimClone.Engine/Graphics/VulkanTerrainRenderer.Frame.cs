@@ -18,6 +18,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float3 cameraTarget,
         float sectionHeightMeters,
         bool showHorizontalSlice,
+        bool useDetailedSurface,
         float3 terrainColor,
         float4 backgroundColor,
         VulkanBackend guiBackend,
@@ -83,7 +84,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
+        if (useDetailedSurface)
+        {
+            foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
+            {
+                if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
+                    DrawTerrainChunk(coordinate);
+            }
+        }
+        else
+        {
+            DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
+        }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
 
