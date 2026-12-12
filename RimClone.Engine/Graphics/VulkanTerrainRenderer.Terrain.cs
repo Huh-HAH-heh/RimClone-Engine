@@ -153,9 +153,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void EnsureTerrainWireBuffers(bool useDetailedSurface)
     {
-        if (_terrainChunks.TryGetValue(new TerrainChunkCoord(-1, -1, -1), out GpuChunk? overview))
-            EnsureWireBuffer(overview);
-
         if (!useDetailedSurface)
             return;
 
@@ -213,12 +210,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         chunk.WireVertexBytes = (long)vertexSize.Bytes;
         _gpuVertexCount += chunk.WireVertexCount;
         _gpuVertexBytes += chunk.WireVertexBytes;
-    }
-
-    private void DrawTerrainWireframeOverview(VkPipeline pipeline)
-    {
-        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        DrawWireChunk(new TerrainChunkCoord(-1, -1, -1));
     }
 
     private void DrawTerrainWireframeDetails(VkPipeline pipeline, bool useDetailedSurface)
