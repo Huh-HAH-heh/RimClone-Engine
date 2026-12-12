@@ -499,6 +499,7 @@ internal static class Program
                 worldScene.UseDetailedSurface,
                 settings.ShowTriangleWireframe,
                 worldScene.DetailBounds,
+                worldScene.DetailYBounds,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
