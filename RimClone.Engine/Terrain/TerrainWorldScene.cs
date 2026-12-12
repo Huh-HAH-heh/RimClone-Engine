@@ -25,6 +25,7 @@ internal sealed class TerrainWorldScene
     private bool _overviewDirty;
 
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
+    internal TerrainWorldData WorldForRaycast => _world;
     public bool UseDetailedSurface { get; private set; }
     public bool IsBuildingDetail => _pendingDetailBuild is not null;
     public bool IsBuildingOverview => _pendingOverviewBuild is not null;
