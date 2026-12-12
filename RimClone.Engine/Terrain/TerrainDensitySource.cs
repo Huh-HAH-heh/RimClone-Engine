@@ -475,4 +475,3 @@ internal static class TerrainDensitySource
     private static float Lerp(float a, float b, float amount) =>
         a + (b - a) * amount;
 }
-}
