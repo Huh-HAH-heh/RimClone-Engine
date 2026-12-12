@@ -20,7 +20,7 @@ The default landform includes rolling uplands and erosion valleys, a central alp
 
 ## One surface, two views
 
-`TerrainWorldSurfaceBuilder` derives one full-world packet wherever solid meets air. It includes the outside terrain and every sampled cave wall, overhang and cliff. The far-world overview uses a 6 m Surface Nets pitch. When the camera comes within 120 m, a 3 × 3 X/Z window of 32³-cell render tiles is built asynchronously at the source 20 cm pitch on all three axes. The overview is clipped only inside the exact rectangle covered by the complete local window.
+`TerrainWorldSurfaceBuilder` derives one full-world packet wherever solid meets air. It includes the outside terrain and every sampled cave wall, overhang and cliff. The far-world overview uses a 6 m Surface Nets pitch. When the camera comes within 120 m or the editor is armed, a 3 × 3 × up to 3 tile volume of 32³-cell render tiles is built asynchronously at the source 20 cm pitch on all three axes. The vertical window follows the camera target or brush contact. The overview is clipped only inside the exact 3D volume covered by the complete local window; terrain above and below it remains visible from the overview.
 
 F1 and F2 draw the exact same CPU packet and resident Vulkan vertex buffer:
 
@@ -40,9 +40,11 @@ Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memor
 
 F4 or the **Редактор** button opens a separate collapsible window. Enable the brush, choose a tool, set its radius and strength, then hold LMB over the terrain.
 
-The polymorphic `ITerrainBrush` tools are raise, lower, carve, fill, smooth, flatten and material paint. The ray picker uses the current camera projection and samples the same 3D SDF. Density edits update sparse blocks in one batched revision; material paint updates the MaterialId channel. The edited sample bounds invalidate only intersecting local render tiles. Per-tile build generations discard stale work without rebuilding unaffected tiles.
+The polymorphic `ITerrainBrush` tools are raise, lower, carve, fill, smooth, flatten and material paint. The ray picker uses the inverse of the current camera projection and trilinearly samples the same 3D SDF. Density edits update sparse blocks in one batched revision; material paint updates the MaterialId channel. The edited sample bounds invalidate only intersecting local render tiles. If a tile build becomes stale during a stroke, its completed packet is shown as a temporary preview and immediately queued for the newest revision. Unaffected tiles and GPU buffers are preserved.
 
-The overview is refreshed asynchronously after zooming out. To keep the world dictionary safe for the overview worker, editing pauses while that overview is being rebuilt. Edits currently live in memory; world save/load serialization is not yet implemented.
+The local high-resolution footprint is 3 × 3 × up to 3 tile layers around the active Y coordinate, at most 27 tiles rather than the former full-height 144-tile stack. Releasing LMB no longer starts a full-world overview rebuild while the cursor remains in the same detail window; the overview is refreshed asynchronously only when that window moves or is evicted. Edits currently live in memory; world save/load serialization is not yet implemented.
+
+Each launch writes subsystem diagnostics to `RimClone.Engine/logs/<UTC timestamp>/`: `terrain-editor.log`, `terrain-raycast.log`, `terrain-world.log`, `terrain-meshing.log`, `terrain-gpu.log`, `camera-input.log` and `engine.log`. The files record brush strokes, ray vectors, SDF costs, stale tile generations, mesh timings, GPU uploads/fence waits and MMB camera pan vectors.
 
 ## Camera
 
