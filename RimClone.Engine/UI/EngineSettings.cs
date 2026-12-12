@@ -203,7 +203,7 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraPitch))
             CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
-            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraDistance = 48f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
 
