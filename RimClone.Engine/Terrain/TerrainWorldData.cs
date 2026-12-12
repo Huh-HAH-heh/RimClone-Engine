@@ -3,6 +3,11 @@ using System.Threading;
 
 namespace RimClone.Engine.Terrain;
 
+/// <summary>
+/// The only authoritative world field. Explicit 16³ blocks are keyed in
+/// global X/Y/Z coordinates; unallocated samples resolve through the same
+/// deterministic 3D density function.
+/// </summary>
 internal sealed class TerrainWorldData
 {
     public const int WorldSizeMeters = 4_608;
@@ -72,13 +77,6 @@ internal sealed class TerrainWorldData
             heightSamples: (int)(WorldHeightMeters / TerrainGrid.SampleSpacingMeters) + 1,
             depthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
             originMeters: new Vector3(-WorldHalfSizeMeters, 0f, -WorldHalfSizeMeters));
-
-    public float GetSurfaceHeightMeters(float worldX, float worldZ) =>
-        TerrainDensitySource.GetSurfaceHeightMeters(
-            worldX - OriginMeters.X,
-            worldZ - OriginMeters.Z,
-            WidthMeters,
-            DepthMeters);
 
     public TerrainTileSnapshot CaptureTile(
         TerrainChunkCoord tile,
