@@ -113,6 +113,11 @@ Check(surfaceTree.Leaves.Length > 1 &&
     "Unbounded landform band refines instead of being discarded");
 Check(!surfaceTree.IsStale,
     "Hierarchy build reports a stable source revision");
+Check(surfaceTree.Leaves.All(node =>
+          node.Key.X % node.Key.IntervalSize == 0 &&
+          node.Key.Y % node.Key.IntervalSize == 0 &&
+          node.Key.Z % node.Key.IntervalSize == 0),
+    "Hierarchy node addresses stay globally aligned");
 
 var budgetTree = TerrainSourceHierarchy.Build(
     world, surfaceBounds, maxNodeCount: 2, minimumLevel: 0);
@@ -167,10 +172,11 @@ TerrainSurfacePacket? surfacePacket = BuildReferenceMesh(
 Check(surfacePacket is { TriangleCount: > 0 },
     "Uniform Surface Nets reference captures a surface crossing");
 
+// The tile containing the centerline may be fully inside the air volume.
 TerrainChunkCoord caveTile = new(
     caveX / TerrainGrid.RenderTileCells,
     caveY / TerrainGrid.RenderTileCells,
-    caveZ / TerrainGrid.RenderTileCells);
+    caveZ / TerrainGrid.RenderTileCells + 1);
 TerrainSurfacePacket? cavePacket = BuildReferenceMesh(
     world, caveTile, "lower-through-tunnel");
 Check(cavePacket is { TriangleCount: > 0 },

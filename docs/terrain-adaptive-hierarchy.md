@@ -5,7 +5,7 @@ This is the first implementation slice of the adaptive terrain plan. It is delib
 ## What is implemented
 
 - TerrainSourceNodeKey identifies a power-of-two node in source sample coordinates.
-- TerrainSourceHierarchy builds a bounded sparse octree only for a requested 3D sample region.
+- TerrainSourceHierarchy builds a bounded sparse octree only for a requested 3D sample region. Node addresses are aligned to the global source lattice so overlapping queries can reuse hierarchy keys.
 - TerrainFieldBounds uses conservative global bounds from the current source formula. TerrainLandform clamps its height to 1–99 m; the optional near-surface Perlin term changes density by no more than 0.12 m.
 - Proven-solid nodes are pruned only below the global minimum terrain height and only when no known cave volume or edited storage page can intersect them.
 - Proven-air nodes are pruned only above the global maximum terrain height and when no edited page can override them. Caves only remove solid, and the cliff's vertical extent ends below this upper band.

@@ -30,9 +30,28 @@ internal static class TerrainSourceHierarchy
         int span = Math.Max(
             query.MaxX - query.MinX,
             Math.Max(query.MaxY - query.MinY, query.MaxZ - query.MinZ));
-        byte rootLevel = (byte)CeilingLog2(span);
+        int rootLevel = CeilingLog2(span);
+        int rootX, rootY, rootZ, rootSize;
+
+        // Node addresses are globally aligned, so overlapping queries produce
+        // the same cache key for the same source-space region.
+        while (true)
+        {
+            rootSize = 1 << rootLevel;
+            rootX = query.MinX / rootSize * rootSize;
+            rootY = query.MinY / rootSize * rootSize;
+            rootZ = query.MinZ / rootSize * rootSize;
+
+            if ((long)rootX + rootSize >= query.MaxX &&
+                (long)rootY + rootSize >= query.MaxY &&
+                (long)rootZ + rootSize >= query.MaxZ)
+                break;
+
+            rootLevel++;
+        }
+
         TerrainSourceNodeKey root = new(
-            query.MinX, query.MinY, query.MinZ, rootLevel);
+            rootX, rootY, rootZ, (byte)rootLevel);
 
         // TerrainWorldData's sparse dictionary is main-thread-owned. Build
         // summaries on that owner thread, never concurrently with edits.
