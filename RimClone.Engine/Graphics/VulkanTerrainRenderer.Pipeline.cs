@@ -155,30 +155,39 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 discard;
 
                             vec3 shadedColor = color;
-                            if ((renderFlags & 16) != 0 && scene.brushPreview.w > 0.0)
+                            float brushRadius = scene.brushPreview.w;
+                            if ((renderFlags & 16) != 0 && brushRadius > 0.0)
                             {
-                                float brushDistance = distance(
-                                    worldPosition,
-                                    scene.brushPreview.xyz);
-                                float brushRadius = scene.brushPreview.w;
-                                float edgeWidth = clamp(brushRadius * 0.08, 0.035, 0.18);
-                                float inside = 1.0 - smoothstep(
-                                    brushRadius - edgeWidth,
-                                    brushRadius + 0.015,
-                                    brushDistance);
-                                float boundary = 1.0 - smoothstep(
-                                    edgeWidth * 0.25,
-                                    edgeWidth,
-                                    abs(brushDistance - brushRadius));
+                                vec3 brushDelta = worldPosition - scene.brushPreview.xyz;
+                                vec3 brushAbs = abs(brushDelta);
 
-                                shadedColor = mix(
-                                    shadedColor,
-                                    vec3(0.10, 1.0, 0.22),
-                                    inside * 0.78);
-                                shadedColor = mix(
-                                    shadedColor,
-                                    vec3(0.92, 1.0, 0.96),
-                                    boundary * 0.96);
+                                // Cheap AABB reject avoids distance work on almost
+                                // every terrain fragment outside the small brush.
+                                if (all(lessThanEqual(brushAbs, vec3(brushRadius))))
+                                {
+                                    float distanceSquared = dot(brushDelta, brushDelta);
+                                    float radiusSquared = brushRadius * brushRadius;
+                                    float edgeWidth = clamp(brushRadius * 0.08, 0.035, 0.18);
+                                    float edgeBand = max(2.0 * brushRadius * edgeWidth, 0.001);
+
+                                    float inside = 1.0 - smoothstep(
+                                        radiusSquared - edgeBand,
+                                        radiusSquared + 2.0 * brushRadius * 0.015,
+                                        distanceSquared);
+                                    float boundary = 1.0 - smoothstep(
+                                        edgeBand * 0.25,
+                                        edgeBand,
+                                        abs(distanceSquared - radiusSquared));
+
+                                    shadedColor = mix(
+                                        shadedColor,
+                                        vec3(0.10, 1.0, 0.22),
+                                        inside * 0.78);
+                                    shadedColor = mix(
+                                        shadedColor,
+                                        vec3(0.92, 1.0, 0.96),
+                                        boundary * 0.96);
+                                }
                             }
 
                             outColor = vec4(shadedColor, 1.0);
