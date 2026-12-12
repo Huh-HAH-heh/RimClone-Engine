@@ -415,9 +415,17 @@ internal static class Program
                 !settingsVisible &&
                 !ImGui.GetIO().WantCaptureMouse);
 
+            Vector3 detailTarget =
+                settings.ShowTerrainEditor &&
+                settings.TerrainEditingEnabled &&
+                terrainEditor.HasHit
+                    ? terrainEditor.HitPosition
+                    : camera.State.Target;
+
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
-                camera.State.Target,
-                camera.State.Distance);
+                detailTarget,
+                camera.State.Distance,
+                forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled);
             renderer.RemoveTerrainChunks(detailChanges.Removed);
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
