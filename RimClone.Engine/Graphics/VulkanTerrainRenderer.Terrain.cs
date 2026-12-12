@@ -90,14 +90,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     }
     
 
-    private void DrawTerrainChunk(TerrainChunkCoord coordinate, bool upperOverlay)
+    private void DrawTerrainChunk(TerrainChunkCoord coordinate)
     {
         if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
             return;
 
         _commandBuffer.BindPipeline(
             VkPipelineBindPoint.Graphics,
-            upperOverlay ? _upperSectionPipeline : _terrainPipeline);
+            _terrainPipeline);
         _commandBuffer.BindVertexBuffers(
             0,
             [chunk.Buffer],
