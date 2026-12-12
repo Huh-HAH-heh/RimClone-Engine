@@ -30,12 +30,15 @@ internal static class TerrainRaycaster
 
         if (viewport.X <= 0f || viewport.Y <= 0f ||
             !float.IsFinite(cursor.X) || !float.IsFinite(cursor.Y) ||
+            cursor.X < 0f || cursor.Y < 0f ||
+            cursor.X >= viewport.X || cursor.Y >= viewport.Y ||
             !float.IsFinite(camera.Yaw) || !float.IsFinite(camera.Pitch) ||
             !float.IsFinite(camera.Distance) || camera.Distance <= 0f)
             return false;
 
         float ndcX = cursor.X / viewport.X * 2f - 1f;
-        float ndcY = 1f - cursor.Y / viewport.Y * 2f;
+        // The Vulkan viewport has a positive height: screen top maps to NDC -1.
+        float ndcY = cursor.Y / viewport.Y * 2f - 1f;
         float aspect = viewport.X / viewport.Y;
 
         float sinPitch = MathF.Sin(camera.Pitch);
