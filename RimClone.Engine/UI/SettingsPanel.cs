@@ -429,18 +429,6 @@ internal sealed class SettingsPanel
             settings.BaseRockB = ToByte(rock.Z);
         }
 
-        float3 hatching = new(
-            settings.CutHatchingR / 255f,
-            settings.CutHatchingG / 255f,
-            settings.CutHatchingB / 255f);
-
-        if (ImGui.ColorEdit3("Штриховка среза"u8, ref hatching))
-        {
-            settings.CutHatchingR = ToByte(hatching.X);
-            settings.CutHatchingG = ToByte(hatching.Y);
-            settings.CutHatchingB = ToByte(hatching.Z);
-        }
-
         float3 background = new(
             settings.BackgroundR / 255f,
             settings.BackgroundG / 255f,
