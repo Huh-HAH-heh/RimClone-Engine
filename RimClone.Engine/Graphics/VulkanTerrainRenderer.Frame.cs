@@ -25,6 +25,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool showTriangleWireframe,
         Vector4 detailBounds,
         Vector2 detailYBounds,
+        Vector4 brushPreview,
         float3 terrainColor,
         float4 backgroundColor,
         VulkanBackend guiBackend,
@@ -74,7 +75,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[20]
+        Span<float> scenePushConstants = stackalloc float[24]
         {
             yaw,
             pitch,
@@ -87,15 +88,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.X,
             terrainColor.Y,
             terrainColor.Z,
-            (showHorizontalSlice ? 1f : 0f) + (useDetailedSurface ? 2f : 0f),
+            (showHorizontalSlice ? 1f : 0f) +
+                (useDetailedSurface ? 2f : 0f) +
+                (brushPreview.W > 0f ? 16f : 0f),
             detailBounds.X,
             detailBounds.Y,
             detailBounds.Z,
             detailBounds.W,
             detailYBounds.X,
             detailYBounds.Y,
-            0f,
-            0f
+            brushPreview.X,
+            brushPreview.Y,
+            brushPreview.Z,
+            brushPreview.W
         };
 
         _commandBuffer.PushConstants(
