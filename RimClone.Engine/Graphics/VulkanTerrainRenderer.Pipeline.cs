@@ -16,7 +16,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 20)
+                Size = (ByteSize32)(sizeof(float) * 24)
             }
         ];
 
@@ -131,13 +131,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                            layout(offset = 80) vec4 brushPreview;
                         } scene;
 
                         void main()
                         {
                             // terrainColor.w is a bit field: bit 0 enables the
                             // horizontal section; bit 1 replaces the overview only
-                            // inside the active 20 cm detail volume.
+                            // inside the active 20 cm detail volume; bit 4 enables
+                            // the live brush preview.
                             int renderFlags = int(scene.terrainColor.w + 0.5);
                             if ((renderFlags & 1) != 0 &&
                                 worldPosition.y < scene.cameraTarget.w)
@@ -152,7 +154,34 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 worldPosition.y <= scene.detailYBounds.y)
                                 discard;
 
-                            outColor = vec4(color, 1.0);
+                            vec3 shadedColor = color;
+                            if ((renderFlags & 16) != 0 && scene.brushPreview.w > 0.0)
+                            {
+                                float brushDistance = distance(
+                                    worldPosition,
+                                    scene.brushPreview.xyz);
+                                float brushRadius = scene.brushPreview.w;
+                                float edgeWidth = clamp(brushRadius * 0.08, 0.035, 0.18);
+                                float inside = 1.0 - smoothstep(
+                                    brushRadius - edgeWidth,
+                                    brushRadius + 0.015,
+                                    brushDistance);
+                                float boundary = 1.0 - smoothstep(
+                                    edgeWidth * 0.25,
+                                    edgeWidth,
+                                    abs(brushDistance - brushRadius));
+
+                                shadedColor = mix(
+                                    shadedColor,
+                                    vec3(1.0, 0.34, 0.035),
+                                    inside * 0.78);
+                                shadedColor = mix(
+                                    shadedColor,
+                                    vec3(1.0, 0.92, 0.22),
+                                    boundary * 0.96);
+                            }
+
+                            outColor = vec4(shadedColor, 1.0);
                         }
                         """u8,
                         ShaderKind.FragmentShader))
