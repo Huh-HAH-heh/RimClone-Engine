@@ -159,6 +159,7 @@ internal sealed class TerrainEditorController
                 $"hit={HasHit} position={Format(HitPosition)}");
             _pendingClick = false;
             Status = "Клик истёк: террейн не был готов к редактированию.";
+            _statusHoldTimer = 1.5f;
         }
 
         string? blockReason = CurrentBlockReason(scene);
