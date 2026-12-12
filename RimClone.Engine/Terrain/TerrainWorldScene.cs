@@ -87,7 +87,7 @@ internal sealed class TerrainWorldScene
             float spacing = TerrainGrid.SampleSpacingMeters;
             return new Vector2(
                 _world.OriginMeters.Y +
-                (minTileY * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo) * spacing,
+                (minTileY * TerrainGrid.RenderTileCells - 1) * spacing,
                 _world.OriginMeters.Y +
                 Math.Min((maxTileY + 1) * TerrainGrid.RenderTileCells, _world.HeightCells) * spacing);
         }
