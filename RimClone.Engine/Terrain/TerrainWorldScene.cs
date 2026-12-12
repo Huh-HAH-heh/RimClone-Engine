@@ -6,26 +6,32 @@ internal sealed class TerrainWorldScene
 {
     private const float DetailActivationDistanceMeters = 120f;
     private const int DetailRadiusTiles = 1;
+    private static readonly TerrainChunkCoord OverviewCoordinate = new(-1, -1, -1);
 
     private readonly TerrainWorldData _world;
-    private readonly TerrainSurfacePacket _overviewSurfacePacket;
+    private TerrainSurfacePacket _overviewSurfacePacket;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
+    private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
+    private readonly Dictionary<TerrainChunkCoord, long> _tileGenerations = new();
 
     private TerrainChunkCoord[] _detailCoordinates = [];
     private HashSet<TerrainChunkCoord> _desiredDetailTiles = [];
     private Task<TerrainDetailBatch>? _pendingDetailBuild;
+    private Task<TerrainSurfacePacket>? _pendingOverviewBuild;
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
-    private long _detailSourceVersion;
+    private long _nextTileGeneration;
+    private bool _overviewDirty;
 
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
     public bool UseDetailedSurface { get; private set; }
     public bool IsBuildingDetail => _pendingDetailBuild is not null;
+    public bool IsBuildingOverview => _pendingOverviewBuild is not null;
+    public bool CanEdit => _pendingOverviewBuild is null;
     public float ActiveMeshStepMeters =>
         UseDetailedSurface ? TerrainGrid.SampleSpacingMeters : TerrainWorldSurfaceBuilder.OverviewStepMeters;
 
-    // X/Z world-space rectangle covered by the detailed tiles: minX, minZ, maxX, maxZ.
     public Vector4 DetailBounds
     {
         get
@@ -62,30 +68,25 @@ internal sealed class TerrainWorldScene
     {
         get
         {
-            if (!UseDetailedSurface)
-            {
-                return new TerrainMeshStatistics(
-                    1,
-                    1,
-                    _overviewSurfacePacket.Positions.Length,
-                    _overviewSurfacePacket.TriangleCount,
-                    TerrainSurfaceCache.GetPacketBytes(_overviewSurfacePacket));
-            }
-
             long vertices = _overviewSurfacePacket.Positions.Length;
             long triangles = _overviewSurfacePacket.TriangleCount;
             long cpuBytes = TerrainSurfaceCache.GetPacketBytes(_overviewSurfacePacket);
+            int loadedTiles = 1;
 
-            foreach (TerrainSurfacePacket packet in _detailPackets.Values)
+            if (UseDetailedSurface)
             {
-                vertices += packet.Positions.Length;
-                triangles += packet.TriangleCount;
-                cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
+                foreach (TerrainSurfacePacket packet in _detailPackets.Values)
+                {
+                    vertices += packet.Positions.Length;
+                    triangles += packet.TriangleCount;
+                    cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
+                    loadedTiles++;
+                }
             }
 
             return new TerrainMeshStatistics(
-                _detailCoordinates.Length + 1,
-                _detailPackets.Count + 1,
+                loadedTiles,
+                loadedTiles,
                 vertices,
                 triangles,
                 cpuBytes);
@@ -99,79 +100,106 @@ internal sealed class TerrainWorldScene
     {
         _world = TerrainWorldData.CreateDefault();
         _overviewSurfacePacket = TerrainWorldSurfaceBuilder.Build(_world);
-        _detailSourceVersion = _world.Version;
     }
 
     public TerrainSurfacePacket[] BuildInitial() => [_overviewSurfacePacket];
 
-    /// <summary>
-    /// Keeps a 3x3 X/Z tile window at the source 20 cm pitch around the camera
-    /// target. The far-world overview remains active until every requested tile
-    /// has finished building. Only changed tiles are uploaded to the GPU.
-    /// </summary>
+    public bool ApplyBrush(
+        ITerrainBrush brush,
+        in TerrainBrushStroke stroke,
+        out TerrainSampleBounds changedBounds)
+    {
+        ArgumentNullException.ThrowIfNull(brush);
+        changedBounds = TerrainSampleBounds.Empty;
+
+        // The far overview builder reads the global block index. Keep world
+        // writes on the main thread and pause editing while that snapshot builds.
+        if (_pendingOverviewBuild is not null)
+            return false;
+
+        changedBounds = brush.Apply(_world, stroke);
+        if (changedBounds.IsEmpty)
+            return true;
+
+        _overviewDirty = true;
+        InvalidateVisibleTiles(changedBounds);
+        return true;
+    }
+
     public TerrainSurfaceChangeSet UpdateDetail(Vector3 target, float cameraDistance)
     {
         var updated = new List<TerrainSurfacePacket>();
         var removed = new List<TerrainChunkCoord>();
 
-        if (_world.Version != _detailSourceVersion)
-        {
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-                removed.Add(coordinate);
-
-            _detailPackets.Clear();
-            _knownDetailTiles.Clear();
-            _detailCoordinates = [];
-            _desiredDetailTiles.Clear();
-            _detailCenterTileX = int.MinValue;
-            _detailCenterTileZ = int.MinValue;
-            _detailSourceVersion = _world.Version;
-            UseDetailedSurface = false;
-        }
-
-        if (_pendingDetailBuild is { IsCompleted: true } completedBuild)
-        {
-            TerrainDetailBatch batch = completedBuild.GetAwaiter().GetResult();
-            _pendingDetailBuild = null;
-
-            if (batch.SourceVersion == _world.Version)
-            {
-                for (int i = 0; i < batch.Coordinates.Length; i++)
-                {
-                    TerrainChunkCoord coordinate = batch.Coordinates[i];
-                    if (!_desiredDetailTiles.Contains(coordinate))
-                        continue;
-
-                    _knownDetailTiles.Add(coordinate);
-                    TerrainSurfacePacket? packet = batch.Packets[i];
-                    if (packet is null)
-                        continue;
-
-                    _detailPackets[coordinate] = packet;
-                    updated.Add(packet);
-                }
-            }
-        }
-
         bool detailEnabled =
             float.IsFinite(cameraDistance) &&
             cameraDistance < DetailActivationDistanceMeters;
 
+        if (_pendingDetailBuild is { IsCompleted: true } completedDetailBuild)
+        {
+            TerrainDetailBatch batch = completedDetailBuild.GetAwaiter().GetResult();
+            _pendingDetailBuild = null;
+
+            for (int i = 0; i < batch.Coordinates.Length; i++)
+            {
+                TerrainChunkCoord coordinate = batch.Coordinates[i];
+                if (!_desiredDetailTiles.Contains(coordinate))
+                    continue;
+
+                long currentGeneration = GetTileGeneration(coordinate);
+                if (batch.Generations[i] != currentGeneration)
+                {
+                    _dirtyDetailTiles.Add(coordinate);
+                    continue;
+                }
+
+                _knownDetailTiles.Add(coordinate);
+                _dirtyDetailTiles.Remove(coordinate);
+                TerrainSurfacePacket? packet = batch.Packets[i];
+
+                if (packet is null)
+                {
+                    _detailPackets.Remove(coordinate);
+                    removed.Add(coordinate);
+                    continue;
+                }
+
+                _detailPackets[coordinate] = packet;
+                updated.Add(packet);
+            }
+        }
+
+        if (_pendingOverviewBuild is { IsCompleted: true } completedOverviewBuild)
+        {
+            TerrainSurfacePacket packet = completedOverviewBuild.GetAwaiter().GetResult();
+            _pendingOverviewBuild = null;
+
+            if (packet.SourceVersion == _world.Version)
+            {
+                _overviewSurfacePacket = packet;
+                _overviewDirty = false;
+                updated.Add(packet);
+            }
+            else
+            {
+                _overviewDirty = true;
+            }
+        }
+
         if (!detailEnabled)
         {
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+            // Keep the fine window resident until the overview reflects the
+            // edit. This avoids exposing an older coarse surface after zoom-out.
+            if (_overviewDirty)
             {
-                removed.Add(coordinate);
-                _detailPackets.Remove(coordinate);
-                _knownDetailTiles.Remove(coordinate);
+                if (_pendingOverviewBuild is null)
+                    _pendingOverviewBuild = BuildOverviewAsync(_world);
+                UseDetailedSurface = _detailCoordinates.Length > 0;
+                return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
             }
 
-            _detailCoordinates = [];
-            _desiredDetailTiles.Clear();
-            _detailCenterTileX = int.MinValue;
-            _detailCenterTileZ = int.MinValue;
+            RemoveAllDetailTiles(removed);
             UseDetailedSurface = false;
-            updated.Clear();
             return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
         }
 
@@ -191,48 +219,101 @@ internal sealed class TerrainWorldScene
                 removed.Add(coordinate);
                 _detailPackets.Remove(coordinate);
                 _knownDetailTiles.Remove(coordinate);
+                _dirtyDetailTiles.Remove(coordinate);
+                _tileGenerations.Remove(coordinate);
             }
 
             _detailCoordinates = nextCoordinates;
             _desiredDetailTiles = nextSet;
             _detailCenterTileX = centerTileX;
             _detailCenterTileZ = centerTileZ;
-            UseDetailedSurface = false;
         }
 
-        if (_pendingDetailBuild is null)
-        {
-            var missing = new List<TerrainChunkCoord>();
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-                if (!_knownDetailTiles.Contains(coordinate))
-                    missing.Add(coordinate);
+        ScheduleMissingDetailTiles();
 
-            if (missing.Count == 0)
-            {
-                UseDetailedSurface = true;
-            }
-            else
-            {
-                var coordinates = missing.ToArray();
-                var snapshots = new TerrainTileSnapshot[coordinates.Length];
-
-                for (int i = 0; i < coordinates.Length; i++)
-                    snapshots[i] = _world.CaptureTile(coordinates[i]);
-
-                _pendingDetailBuild = BuildDetailBatchAsync(
-                    _detailSourceVersion,
-                    coordinates,
-                    snapshots);
-            }
-        }
-
-        // A batch can complete on the same frame that the camera crosses
-        // into another tile window. Never re-upload packets evicted above.
-        for (int i = updated.Count - 1; i >= 0; i--)
-            if (!_desiredDetailTiles.Contains(updated[i].Chunk))
-                updated.RemoveAt(i);
+        UseDetailedSurface = _detailCoordinates.Length > 0 &&
+            _detailCoordinates.All(_knownDetailTiles.Contains);
 
         return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+    }
+
+    private void InvalidateVisibleTiles(TerrainSampleBounds changed)
+    {
+        TerrainSampleBounds bounds = changed.Expand(TerrainGrid.MesherHalo);
+        foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+        {
+            int minX = coordinate.X * TerrainGrid.RenderTileCells;
+            int minY = coordinate.Y * TerrainGrid.RenderTileCells;
+            int minZ = coordinate.Z * TerrainGrid.RenderTileCells;
+            int maxX = Math.Min(minX + TerrainGrid.RenderTileCells, _world.WidthCells);
+            int maxY = Math.Min(minY + TerrainGrid.RenderTileCells, _world.HeightCells);
+            int maxZ = Math.Min(minZ + TerrainGrid.RenderTileCells, _world.DepthCells);
+
+            bool intersects =
+                bounds.MinX <= maxX && bounds.MaxX >= minX &&
+                bounds.MinY <= maxY && bounds.MaxY >= minY &&
+                bounds.MinZ <= maxZ && bounds.MaxZ >= minZ;
+            if (!intersects)
+                continue;
+
+            _tileGenerations[coordinate] = ++_nextTileGeneration;
+            _dirtyDetailTiles.Add(coordinate);
+        }
+    }
+
+    private long GetTileGeneration(TerrainChunkCoord coordinate) =>
+        _tileGenerations.TryGetValue(coordinate, out long generation) ? generation : 0;
+
+    private void ScheduleMissingDetailTiles()
+    {
+        if (_pendingDetailBuild is not null)
+            return;
+
+        var coordinates = new List<TerrainChunkCoord>();
+        foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+        {
+            if (!_knownDetailTiles.Contains(coordinate) ||
+                _dirtyDetailTiles.Contains(coordinate))
+                coordinates.Add(coordinate);
+        }
+
+        if (coordinates.Count == 0)
+            return;
+
+        var tileCoordinates = coordinates.ToArray();
+        var generations = new long[tileCoordinates.Length];
+        var snapshots = new TerrainTileSnapshot[tileCoordinates.Length];
+
+        for (int i = 0; i < tileCoordinates.Length; i++)
+        {
+            TerrainChunkCoord coordinate = tileCoordinates[i];
+            generations[i] = GetTileGeneration(coordinate);
+            snapshots[i] = _world.CaptureTile(coordinate);
+            _dirtyDetailTiles.Remove(coordinate);
+        }
+
+        _pendingDetailBuild = BuildDetailBatchAsync(
+            tileCoordinates,
+            generations,
+            snapshots);
+    }
+
+    private void RemoveAllDetailTiles(List<TerrainChunkCoord> removed)
+    {
+        foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+        {
+            if (_detailPackets.Remove(coordinate))
+                removed.Add(coordinate);
+
+            _knownDetailTiles.Remove(coordinate);
+            _dirtyDetailTiles.Remove(coordinate);
+            _tileGenerations.Remove(coordinate);
+        }
+
+        _detailCoordinates = [];
+        _desiredDetailTiles.Clear();
+        _detailCenterTileX = int.MinValue;
+        _detailCenterTileZ = int.MinValue;
     }
 
     private TerrainChunkCoord[] BuildDetailCoordinates(int centerTileX, int centerTileZ)
@@ -271,8 +352,8 @@ internal sealed class TerrainWorldScene
     }
 
     private static Task<TerrainDetailBatch> BuildDetailBatchAsync(
-        long sourceVersion,
         TerrainChunkCoord[] coordinates,
+        long[] generations,
         TerrainTileSnapshot[] snapshots)
     {
         return Task.Run(() =>
@@ -288,12 +369,15 @@ internal sealed class TerrainWorldScene
                 packets[i] = TerrainChunkMesher.Build(snapshots[i], coordinates[i]);
             });
 
-            return new TerrainDetailBatch(sourceVersion, coordinates, packets);
+            return new TerrainDetailBatch(coordinates, generations, packets);
         });
     }
 
+    private static Task<TerrainSurfacePacket> BuildOverviewAsync(TerrainWorldData world) =>
+        Task.Run(() => TerrainWorldSurfaceBuilder.Build(world));
+
     private sealed record TerrainDetailBatch(
-        long SourceVersion,
         TerrainChunkCoord[] Coordinates,
+        long[] Generations,
         TerrainSurfacePacket?[] Packets);
 }
