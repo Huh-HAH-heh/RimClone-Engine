@@ -20,7 +20,7 @@ The default landform includes rolling uplands and erosion valleys, a central alp
 
 ## One surface, two views
 
-`TerrainWorldSurfaceBuilder` derives one full-world packet wherever solid meets air. It includes the outside terrain and every sampled cave wall, overhang and cliff. The current full-world overview uses a 6 m Surface Nets pitch; the logical source pitch remains 20 cm. Fine tile streaming and close-up refinement are still needed for narrow features.
+`TerrainWorldSurfaceBuilder` derives one full-world packet wherever solid meets air. It includes the outside terrain and every sampled cave wall, overhang and cliff. The far-world overview uses a 6 m Surface Nets pitch. When the camera comes within 120 m, a 3 × 3 X/Z window of 32³-cell render tiles is built asynchronously at the source 20 cm pitch on all three axes. The overview is clipped only inside the exact rectangle covered by the complete local window.
 
 F1 and F2 draw the exact same CPU packet and resident Vulkan vertex buffer:
 
@@ -34,7 +34,15 @@ Changing section height updates one push constant only. It does not start a terr
 
 Render tiles, tile snapshots, Surface Nets packets and GPU buffers are derived caches. They do not define the terrain or supply an alternative height source. They read the same `TerrainWorldData.GetDensity`, `GetMaterialId` and `GetFlags` interfaces.
 
-Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD identifies whether the renderer is using the 6 m overview or the 0.20 m local tile window. In Settings → Terrain, “Показывать треугольную сетку” overlays every triangle edge: orange-red edges are drawn without depth testing (occluded edges), and cyan edges are redrawn with depth testing (visible edges). Edge buffers are generated lazily from existing packets and stay cached with the corresponding GPU mesh. Payload figures exclude managed dictionary and allocator metadata.
+Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD identifies whether the renderer is using the 6 m overview or the 0.20 m local tile window. In Settings → Terrain, “Показывать треугольную сетку” overlays every triangle edge: orange-red edges are hidden by depth, cyan edges are depth-visible. Edge buffers are generated lazily and cached with each GPU mesh. Payload figures exclude managed dictionary and allocator metadata.
+
+## Terrain editing
+
+F4 or the **Редактор** button opens a separate collapsible window. Enable the brush, choose a tool, set its radius and strength, then hold LMB over the terrain.
+
+The polymorphic `ITerrainBrush` tools are raise, lower, carve, fill, smooth, flatten and material paint. The ray picker uses the current camera projection and samples the same 3D SDF. Density edits update sparse blocks in one batched revision; material paint updates the MaterialId channel. The edited sample bounds invalidate only intersecting local render tiles. Per-tile build generations discard stale work without rebuilding unaffected tiles.
+
+The overview is refreshed asynchronously after zooming out. To keep the world dictionary safe for the overview worker, editing pauses while that overview is being rebuilt. Edits currently live in memory; world save/load serialization is not yet implemented.
 
 ## Camera
 
@@ -47,7 +55,7 @@ Default controls:
 - WASD — camera-relative movement with acceleration, braking and inertia.
 - RMB + mouse wheel — adjust absolute WASD movement speed.
 - Mouse wheel without RMB — zoom.
-- F1 — full world surface; F2 — shader-clipped view; F3 — section panel.
+- F1 — full world surface; F2 — shader-clipped view; F3 — section panel; F4 — terrain editor.
 - Auto-rotation is disabled by default.
 
 ## Open and build
