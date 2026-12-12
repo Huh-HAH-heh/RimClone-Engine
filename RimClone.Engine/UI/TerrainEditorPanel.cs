@@ -94,10 +94,10 @@ internal sealed class TerrainEditorPanel
             }
 
             ImGui.Separator();
-            if (!canEdit)
-                ImGui.Text("Редактирование приостановлено: обновляется обзорный меш."u8);
-            else if (buildingOverview)
+            if (buildingOverview)
                 ImGui.Text("Обновление обзорного меша..."u8);
+            else if (!canEdit)
+                ImGui.Text("Редактирование временно недоступно."u8);
             else if (buildingDetail)
                 ImGui.Text("Обновление локальных тайлов..."u8);
             else
@@ -109,7 +109,7 @@ internal sealed class TerrainEditorPanel
             else
                 ImGui.Text("Под курсором нет доступной поверхности."u8);
 
-            ImGui.Text("Данные сохраняются в едином SDF; затронутые тайлы перестраиваются отдельно."u8);
+            ImGui.Text("Данные изменяются в едином SDF; затронутые тайлы перестраиваются отдельно."u8);
             ImGui.Text("F4 — показать или скрыть редактор."u8);
         }
 
