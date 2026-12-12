@@ -425,7 +425,8 @@ internal static class Program
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
                 detailTarget,
                 camera.State.Distance,
-                forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled);
+                forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
+                editingActive: terrainEditor.IsPainting);
             renderer.RemoveTerrainChunks(detailChanges.Removed);
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
