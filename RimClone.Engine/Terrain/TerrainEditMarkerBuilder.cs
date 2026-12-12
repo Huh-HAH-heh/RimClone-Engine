@@ -53,19 +53,23 @@ internal static class TerrainEditMarkerBuilder
         {
             float outerRadius = Math.Max(0.15f, marker.RadiusMeters);
             float innerRadius = Math.Max(0.05f, outerRadius - 0.075f);
-            float y = marker.Center.Y + 0.10f;
+            AddRingAtY(marker.Center.Y + 0.10f);
+            AddRingAtY(marker.Center.Y - 0.10f);
 
-            for (int i = 0; i < RingSegments; i++)
+            void AddRingAtY(float y)
             {
-                float angle0 = i * MathF.Tau / RingSegments;
-                float angle1 = (i + 1) * MathF.Tau / RingSegments;
+                for (int i = 0; i < RingSegments; i++)
+                {
+                    float angle0 = i * MathF.Tau / RingSegments;
+                    float angle1 = (i + 1) * MathF.Tau / RingSegments;
 
-                Vector3 outer0 = RingPoint(marker.Center, y, outerRadius, angle0);
-                Vector3 outer1 = RingPoint(marker.Center, y, outerRadius, angle1);
-                Vector3 inner1 = RingPoint(marker.Center, y, innerRadius, angle1);
-                Vector3 inner0 = RingPoint(marker.Center, y, innerRadius, angle0);
+                    Vector3 outer0 = RingPoint(marker.Center, y, outerRadius, angle0);
+                    Vector3 outer1 = RingPoint(marker.Center, y, outerRadius, angle1);
+                    Vector3 inner1 = RingPoint(marker.Center, y, innerRadius, angle1);
+                    Vector3 inner0 = RingPoint(marker.Center, y, innerRadius, angle0);
 
-                AddQuad(outer0, inner0, inner1, outer1, RingMaterial);
+                    AddQuad(outer0, inner0, inner1, outer1, RingMaterial);
+                }
             }
         }
 
@@ -73,11 +77,15 @@ internal static class TerrainEditMarkerBuilder
         {
             const int segments = 8;
             const float baseRadius = 0.16f;
-            float baseY = marker.Center.Y + 0.12f;
+            float baseY = marker.Center.Y;
             float height = Math.Max(1.6f, marker.RadiusMeters * 0.45f);
-            Vector3 apex = new(
+            Vector3 upperApex = new(
                 marker.Center.X,
                 marker.Center.Y + height,
+                marker.Center.Z);
+            Vector3 lowerApex = new(
+                marker.Center.X,
+                marker.Center.Y - height,
                 marker.Center.Z);
 
             for (int i = 0; i < segments; i++)
@@ -86,7 +94,8 @@ internal static class TerrainEditMarkerBuilder
                 float a1 = (i + 1) * MathF.Tau / segments;
                 Vector3 p0 = RingPoint(marker.Center, baseY, baseRadius, a0);
                 Vector3 p1 = RingPoint(marker.Center, baseY, baseRadius, a1);
-                AddTriangle(apex, p1, p0, PinMaterial);
+                AddTriangle(upperApex, p1, p0, PinMaterial);
+                AddTriangle(lowerApex, p0, p1, PinMaterial);
             }
         }
 
