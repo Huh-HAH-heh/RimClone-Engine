@@ -9,11 +9,7 @@ internal sealed class TerrainWorldData
     public const float WorldHeightMeters = 100f;
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
-    public const int RegionSizeMeters = TerrainWorldRegion.SizeMeters;
-    public const int SamplesPerRegion = (int)(RegionSizeMeters / TerrainGrid.SampleSpacingMeters);
-    public const int StorageBlocksPerRegion = SamplesPerRegion / TerrainGrid.StorageBlockSize;
-
-    private readonly TerrainWorldRegion[] _regions;
+    private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
     private long _version;
 
     public int WidthSamples { get; }
@@ -26,20 +22,15 @@ internal sealed class TerrainWorldData
     public float DepthMeters => DepthCells * TerrainGrid.SampleSpacingMeters;
     public Vector3 OriginMeters { get; }
     public long Version => Interlocked.Read(ref _version);
-    public int RegionCountX { get; }
-    public int RegionCountZ { get; }
-    public int StoredBlockCount => _regions.Sum(region => region.StoredBlockCount);
-    internal TerrainWorldRegion[] Regions => _regions;
+    public int StoredBlockCount => _blocks.Count;
 
     public TerrainStorageStatistics GetStorageStatistics()
     {
-        int storedBlocks = 0, densityBlocks = 0, materialBlocks = 0, flagBlocks = 0;
+        int densityBlocks = 0, materialBlocks = 0, flagBlocks = 0;
         long densityBytes = 0, materialBytes = 0, flagBytes = 0;
 
-        foreach (TerrainWorldRegion region in _regions)
-        foreach (TerrainStorageBlock block in region.StorageBlocks)
+        foreach (TerrainStorageBlock block in _blocks.Values)
         {
-            storedBlocks++;
             if (block.HasDensity) densityBlocks++;
             if (block.HasMaterials) materialBlocks++;
             if (block.HasFlags) flagBlocks++;
@@ -48,22 +39,18 @@ internal sealed class TerrainWorldData
             flagBytes += block.FlagBytes;
         }
 
-        long macroSamples = (long)_regions.Length * TerrainWorldRegion.HeightSampleCount;
         long volumeSamples = (long)WidthSamples * HeightSamples * DepthSamples;
+        long blocksX = ((long)WidthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+        long blocksY = ((long)HeightSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+        long blocksZ = ((long)DepthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
+
         return new TerrainStorageStatistics(
             WidthSamples, HeightSamples, DepthSamples,
-            WidthMeters,
-            HeightCells * TerrainGrid.SampleSpacingMeters,
-            DepthMeters,
-            TerrainWorldRegion.HeightSampleSpacingMeters,
-            _regions.Length, macroSamples, macroSamples * sizeof(ushort),
-            volumeSamples,
-            ((long)WidthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize *
-            (((long)HeightSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize) *
-            (((long)DepthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize),
+            WidthMeters, HeightCells * TerrainGrid.SampleSpacingMeters, DepthMeters,
+            volumeSamples, blocksX * blocksY * blocksZ,
             volumeSamples * sizeof(short),
             volumeSamples * (sizeof(short) + sizeof(ushort) * 2),
-            storedBlocks, densityBlocks, materialBlocks, flagBlocks,
+            _blocks.Count, densityBlocks, materialBlocks, flagBlocks,
             densityBytes, materialBytes, flagBytes);
     }
 
@@ -77,15 +64,6 @@ internal sealed class TerrainWorldData
         DepthSamples = depthSamples;
         OriginMeters = originMeters;
 
-        RegionCountX = Math.Max(1, (int)MathF.Ceiling(WidthMeters / RegionSizeMeters));
-        RegionCountZ = Math.Max(1, (int)MathF.Ceiling(DepthMeters / RegionSizeMeters));
-        _regions = new TerrainWorldRegion[RegionCountX * RegionCountZ];
-
-        for (int z = 0; z < RegionCountZ; z++)
-        for (int x = 0; x < RegionCountX; x++)
-            _regions[x + z * RegionCountX] = new TerrainWorldRegion(x, z);
-
-        TerrainBaseSampler.GenerateSmooth(this);
     }
 
     public static TerrainWorldData CreateDefault() =>
@@ -95,12 +73,12 @@ internal sealed class TerrainWorldData
             depthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
             originMeters: new Vector3(-WorldHalfSizeMeters, 0f, -WorldHalfSizeMeters));
 
-    internal TerrainWorldRegion GetRegion(int regionX, int regionZ) =>
-        _regions[regionX + regionZ * RegionCountX];
-
     public float GetSurfaceHeightMeters(float worldX, float worldZ) =>
-        TerrainBaseSampler.GetSurfaceHeightMeters(
-            worldX, worldZ, OriginMeters, WidthMeters, DepthMeters, _regions, RegionCountX);
+        TerrainDensitySource.GetSurfaceHeightMeters(
+            worldX - OriginMeters.X,
+            worldZ - OriginMeters.Z,
+            WidthMeters,
+            DepthMeters);
 
     public TerrainTileSnapshot CaptureTile(
         TerrainChunkCoord tile,
@@ -143,7 +121,7 @@ internal sealed class TerrainWorldData
         for (int y = minBlockY; y <= maxBlockY; y++)
         for (int x = minBlockX; x <= maxBlockX; x++)
         {
-            TryGetBlock(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
+            _blocks.TryGetValue(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
             int index =
                 (x - minBlockX) +
                 (y - minBlockY) * blocksX +
@@ -154,7 +132,7 @@ internal sealed class TerrainWorldData
         return new TerrainTileSnapshot(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
-            blocks, _regions, RegionCountX, WidthMeters, DepthMeters, clip);
+            blocks, WidthMeters, DepthMeters, clip);
     }
 
     public TerrainSampleBounds LoadBlock(
@@ -347,8 +325,7 @@ internal sealed class TerrainWorldData
         if (TryGetBlock(key, out TerrainStorageBlock? block) && block?.Materials is not null)
             return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
 
-        return TerrainBaseSampler.GetMaterialId(x, y, z, OriginMeters,
-            _regions, RegionCountX, WidthMeters, DepthMeters);
+        return TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters);
     }
 
     internal ushort GetFlags(int x, int y, int z)
@@ -373,14 +350,12 @@ internal sealed class TerrainWorldData
         if (y >= HeightSamples)
             return -1f;
 
-        return TerrainBaseSampler.GetDensity(x, y, z, OriginMeters,
-            _regions, RegionCountX, WidthMeters, DepthMeters);
+        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, WidthMeters, DepthMeters);
     }
 
     internal ushort GetBaseMaterialId(int x, int y, int z) =>
         GetBaseDensity(x, y, z) > 0f
-            ? TerrainBaseSampler.GetMaterialId(x, y, z, OriginMeters,
-                _regions, RegionCountX, WidthMeters, DepthMeters)
+            ? TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters)
             : (ushort)0;
 
     private void GetBrushBounds(
@@ -397,33 +372,11 @@ internal sealed class TerrainWorldData
         maxZ = Math.Clamp((int)MathF.Ceiling(relative.Z + radiusMeters / TerrainGrid.SampleSpacingMeters), 0, DepthSamples - 1);
     }
 
-    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block)
-    {
-        int regionX = Math.Min(global.X / StorageBlocksPerRegion, RegionCountX - 1);
-        int regionZ = Math.Min(global.Z / StorageBlocksPerRegion, RegionCountZ - 1);
-        if (regionX < 0 || regionZ < 0)
-        {
-            block = null;
-            return false;
-        }
+    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
+        _blocks.TryGetValue(global, out block);
 
-        TerrainStorageCoord local = new(
-            global.X - regionX * StorageBlocksPerRegion,
-            global.Y,
-            global.Z - regionZ * StorageBlocksPerRegion);
-        return GetRegion(regionX, regionZ).TryGetBlock(local, out block);
-    }
-
-    private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block)
-    {
-        int regionX = Math.Min(global.X / StorageBlocksPerRegion, RegionCountX - 1);
-        int regionZ = Math.Min(global.Z / StorageBlocksPerRegion, RegionCountZ - 1);
-        TerrainStorageCoord local = new(
-            global.X - regionX * StorageBlocksPerRegion,
-            global.Y,
-            global.Z - regionZ * StorageBlocksPerRegion);
-        GetRegion(regionX, regionZ).SetBlock(local, block);
-    }
+    private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block) =>
+        _blocks[global] = block;
 
     private static TerrainStorageCoord GetStorageCoord(int x, int y, int z) =>
         new(
