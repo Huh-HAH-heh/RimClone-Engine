@@ -45,6 +45,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
     private readonly VkPipeline _terrainPipeline;
+    private readonly VkPipeline _upperSectionPipeline;
 
     private readonly VkCommandPool _commandPool;
     private readonly CommandBuffer _commandBuffer;
@@ -243,7 +244,8 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         _framebuffers = CreateFramebuffers();
 
         _terrainPipelineLayout = CreateTerrainPipelineLayout();
-        _terrainPipeline = CreateTerrainPipeline();
+        _terrainPipeline = CreateTerrainPipeline(upperOverlay: false);
+        _upperSectionPipeline = CreateTerrainPipeline(upperOverlay: true);
 
         _commandPool = _device.CreateCommandPool(
             new VkCommandPoolCreateInfo
@@ -437,7 +439,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
         return _device.CreatePipelineLayout([], ranges, null);
     }
 
-    private VkPipeline CreateTerrainPipeline()
+    private VkPipeline CreateTerrainPipeline(bool upperOverlay)
     {
         using var compiler = ShaderC.CreateCompiler();
         using var options = ShaderC.CreateCompilerOptions();
@@ -560,7 +562,8 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                                 finalColor = scene.cutColor.rgb * mix(0.72, 1.08, stripe);
                             }
 
-                            outColor = vec4(finalColor, 1.0);
+                            float opacity = surfaceKind > 1.5 ? 0.28 : 1.0;
+                            outColor = vec4(finalColor, opacity);
                         }
                         """u8,
                         ShaderKind.FragmentShader))
@@ -589,11 +592,32 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
         VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
         {
-            DepthTestEnable = true,
-            DepthWriteEnable = true,
+            DepthTestEnable = !upperOverlay,
+            DepthWriteEnable = !upperOverlay,
             DepthCompareOp = VkCompareOp.LessOrEqual,
             DepthBoundsTestEnable = false,
             StencilTestEnable = false
+        };
+
+        VkPipelineColorBlendAttachmentState blendAttachment = new()
+        {
+            BlendEnable = upperOverlay,
+            SrcColorBlendFactor = VkBlendFactor.SrcAlpha,
+            DstColorBlendFactor = VkBlendFactor.OneMinusSrcAlpha,
+            ColorBlendOp = VkBlendOp.Add,
+            SrcAlphaBlendFactor = VkBlendFactor.One,
+            DstAlphaBlendFactor = VkBlendFactor.OneMinusSrcAlpha,
+            AlphaBlendOp = VkBlendOp.Add,
+            ColorWriteMask =
+                VkColorComponentFlags.RBit |
+                VkColorComponentFlags.GBit |
+                VkColorComponentFlags.BBit |
+                VkColorComponentFlags.ABit
+        };
+        VkPipelineColorBlendStateCreateInfo colorBlendState = new()
+        {
+            AttachmentCount = 1,
+            Attachments = &blendAttachment
         };
 
         return _device.CreateGraphicsPipeline(
@@ -608,7 +632,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
                 RasterizationState = Presets.Rasterization.Fill.CullNone,
                 MultisampleState = Presets.Multisample.None,
                 DepthStencilState = &depthStencilState,
-                ColorBlendState = Presets.BlendState.BlendNone,
+                ColorBlendState = colorBlendState,
                 Layout = _terrainPipelineLayout,
                 RenderPass = _renderPass,
                 Subpass = 0
@@ -767,30 +791,20 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             1f
         };
 
-        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _terrainPipeline);
         _commandBuffer.PushConstants(
             _terrainPipelineLayout,
             VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
+        if (showHorizontalSlice)
         {
-            bool isWorldSurface = coordinate == new TerrainChunkCoord(-1, -1, -1);
-            bool isHorizontalSlice = coordinate == new TerrainChunkCoord(-2, -2, -2);
-            bool isAboveSection = coordinate == new TerrainChunkCoord(-3, -3, -3);
-
-            if ((!showHorizontalSlice && !isWorldSurface) ||
-                (showHorizontalSlice && !isHorizontalSlice && !isAboveSection))
-                continue;
-
-            _commandBuffer.BindVertexBuffers(
-                0,
-                [chunk.Buffer],
-                [new ByteSize64(0)]);
-
-            foreach (TerrainDrawRange range in chunk.DrawRanges)
-                _commandBuffer.Draw(range.VertexCount, 1, range.FirstVertex, 0);
+            DrawTerrainChunk(new TerrainChunkCoord(-2, -2, -2), upperOverlay: false);
+            DrawTerrainChunk(new TerrainChunkCoord(-3, -3, -3), upperOverlay: true);
+        }
+        else
+        {
+            DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1), upperOverlay: false);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
@@ -819,6 +833,23 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
             });
     }
 
+    private void DrawTerrainChunk(TerrainChunkCoord coordinate, bool upperOverlay)
+    {
+        if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+            return;
+
+        _commandBuffer.BindPipeline(
+            VkPipelineBindPoint.Graphics,
+            upperOverlay ? _upperSectionPipeline : _terrainPipeline);
+        _commandBuffer.BindVertexBuffers(
+            0,
+            [chunk.Buffer],
+            [new ByteSize64(0)]);
+
+        foreach (TerrainDrawRange range in chunk.DrawRanges)
+            _commandBuffer.Draw(range.VertexCount, 1, range.FirstVertex, 0);
+    }
+
     public void WaitIdle() => _device.WaitIdle();
 
     public void Dispose()
@@ -839,6 +870,7 @@ internal sealed unsafe class VulkanTerrainRenderer : IDisposable
 
         _device.DestroyCommandPool(_commandPool, null);
 
+        _device.DestroyPipeline(_upperSectionPipeline, null);
         _device.DestroyPipeline(_terrainPipeline, null);
         _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
 
