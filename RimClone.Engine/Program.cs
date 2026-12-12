@@ -124,6 +124,7 @@ internal static class Program
         var cameraInputAdapter = new GlfwCameraInputAdapter();
         long uploadedEditMarkerRevision = -1;
         bool editMarkersVisible = false;
+        float markerUploadAccumulator = 0f;
 
         TerrainDiagnostics.Camera(
             $"BINDINGS pan={settings.CameraBindings.PanButton}+{settings.CameraBindings.PanModifier} " +
@@ -484,7 +485,9 @@ internal static class Program
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
 
-            if (settings.ShowTerrainEditMarkers)
+            markerUploadAccumulator += deltaTime;
+            bool markerUploadDue = !terrainEditor.IsPainting || markerUploadAccumulator >= 0.25f;
+            if (settings.ShowTerrainEditMarkers && markerUploadDue)
             {
                 TerrainSurfacePacket? markerPacket = worldScene.EditMarkerPacket;
                 if (markerPacket is not null &&
@@ -494,6 +497,7 @@ internal static class Program
                     renderer.UploadTerrainChunk(markerPacket);
                     uploadedEditMarkerRevision = markerPacket.SourceVersion;
                     editMarkersVisible = true;
+                    markerUploadAccumulator = 0f;
 
                     TerrainDiagnostics.Editor(
                         $"MARKERS_UPLOADED revision={markerPacket.SourceVersion} " +
