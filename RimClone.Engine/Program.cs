@@ -504,7 +504,8 @@ internal static class Program
                         $"markers={worldScene.RecentEditMarkerCount} triangles={markerPacket.TriangleCount}");
                 }
             }
-            else if (editMarkersVisible)
+
+            if (!settings.ShowTerrainEditMarkers && editMarkersVisible)
             {
                 renderer.RemoveTerrainChunk(TerrainEditMarkerBuilder.ChunkCoordinate);
                 editMarkersVisible = false;
