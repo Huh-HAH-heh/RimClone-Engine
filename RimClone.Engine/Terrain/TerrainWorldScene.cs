@@ -139,6 +139,7 @@ internal sealed class TerrainWorldScene
             _detailCenterTileX = int.MinValue;
             _detailCenterTileZ = int.MinValue;
             UseDetailedSurface = false;
+            updated.Clear();
             return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
         }
 
