@@ -6,7 +6,6 @@ internal sealed class TerrainWorldScene
 {
     private const float DetailActivationDistanceMeters = 120f;
     private const int DetailRadiusTiles = 1;
-    private static readonly TerrainChunkCoord OverviewCoordinate = new(-1, -1, -1);
 
     private readonly TerrainWorldData _world;
     private TerrainSurfacePacket _overviewSurfacePacket;
@@ -288,6 +287,9 @@ internal sealed class TerrainWorldScene
         for (int i = 0; i < tileCoordinates.Length; i++)
         {
             TerrainChunkCoord coordinate = tileCoordinates[i];
+            if (!_tileGenerations.ContainsKey(coordinate))
+                _tileGenerations.Add(coordinate, 0);
+
             generations[i] = GetTileGeneration(coordinate);
             snapshots[i] = _world.CaptureTile(coordinate);
             _dirtyDetailTiles.Remove(coordinate);
