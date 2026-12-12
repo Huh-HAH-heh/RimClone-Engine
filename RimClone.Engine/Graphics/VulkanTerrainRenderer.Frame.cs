@@ -20,7 +20,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool showHorizontalSlice,
         float3 terrainColor,
         float4 backgroundColor,
-        float3 cutColor,
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
     {
@@ -62,7 +61,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[16]
+        Span<float> scenePushConstants = stackalloc float[12]
         {
             yaw,
             pitch,
@@ -75,11 +74,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.X,
             terrainColor.Y,
             terrainColor.Z,
-            showHorizontalSlice ? 1f : 0f,
-            cutColor.X,
-            cutColor.Y,
-            cutColor.Z,
-            1f
+            showHorizontalSlice ? 1f : 0f
         };
 
         _commandBuffer.PushConstants(
