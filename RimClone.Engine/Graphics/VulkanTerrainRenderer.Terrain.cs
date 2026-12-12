@@ -79,14 +79,38 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
     {
-        if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
+        Span<TerrainChunkCoord> single = stackalloc TerrainChunkCoord[1];
+        single[0] = coordinate;
+        RemoveTerrainChunks(single);
+    }
+
+    public void RemoveTerrainChunks(ReadOnlySpan<TerrainChunkCoord> coordinates)
+    {
+        bool hasBuffers = false;
+        foreach (TerrainChunkCoord coordinate in coordinates)
+        {
+            if (_terrainChunks.ContainsKey(coordinate))
+            {
+                hasBuffers = true;
+                break;
+            }
+        }
+
+        if (!hasBuffers)
             return;
 
         _device.WaitForFence(_frameFence, -1);
-        _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
-        _gpuVertexCount -= chunk.VertexCount;
-        _gpuTriangleCount -= chunk.TriangleCount;
-        _gpuVertexBytes -= chunk.VertexBytes;
+
+        foreach (TerrainChunkCoord coordinate in coordinates)
+        {
+            if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
+                continue;
+
+            _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+            _gpuVertexCount -= chunk.VertexCount;
+            _gpuTriangleCount -= chunk.TriangleCount;
+            _gpuVertexBytes -= chunk.VertexBytes;
+        }
     }
     
 
