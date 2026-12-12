@@ -1,4 +1,4 @@
-using Brutal.Collections;
+using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -6,37 +6,58 @@ internal sealed class TerrainStorageBlock
 {
     private const int SampleCount =
         TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
+    private const int MaskWordCount = SampleCount / 64;
 
-    public NativeList<short>? Density { get; }
-    public NativeList<ushort>? Materials { get; }
-    public NativeList<ushort>? Flags { get; }
+    private readonly OverrideChannel<short>? _density;
+    private readonly OverrideChannel<ushort>? _materials;
+    private readonly OverrideChannel<ushort>? _flags;
+
     public long Revision { get; }
-    public bool HasDensity => Density is not null;
-    public bool HasMaterials => Materials is not null;
-    public bool HasFlags => Flags is not null;
-    public long DensityBytes => (long)(Density?.Count ?? 0) * sizeof(short);
-    public long MaterialBytes => (long)(Materials?.Count ?? 0) * sizeof(ushort);
-    public long FlagBytes => (long)(Flags?.Count ?? 0) * sizeof(ushort);
+    public bool HasDensity => _density is not null;
+    public bool HasMaterials => _materials is not null;
+    public bool HasFlags => _flags is not null;
+    public long DensityBytes => _density?.ByteCount ?? 0;
+    public long MaterialBytes => _materials?.ByteCount ?? 0;
+    public long FlagBytes => _flags?.ByteCount ?? 0;
 
-    internal TerrainStorageBlock(
-        NativeList<short>? density,
-        NativeList<ushort>? materials,
-        NativeList<ushort>? flags,
+    private TerrainStorageBlock(
+        OverrideChannel<short>? density,
+        OverrideChannel<ushort>? materials,
+        OverrideChannel<ushort>? flags,
         long revision)
     {
-        Density = density;
-        Materials = materials;
-        Flags = flags;
+        _density = density;
+        _materials = materials;
+        _flags = flags;
         Revision = revision;
     }
 
-    ~TerrainStorageBlock()
+    public bool TryGetDensity(int index, out short value)
     {
-        Density?.Dispose();
-        Materials?.Dispose();
-        Flags?.Dispose();
+        if (_density is not null)
+            return _density.TryGetValue(index, out value);
+
+        value = default;
+        return false;
     }
 
+    public bool TryGetMaterial(int index, out ushort value)
+    {
+        if (_materials is not null)
+            return _materials.TryGetValue(index, out value);
+
+        value = default;
+        return false;
+    }
+
+    public bool TryGetFlags(int index, out ushort value)
+    {
+        if (_flags is not null)
+            return _flags.TryGetValue(index, out value);
+
+        value = default;
+        return false;
+    }
 
     public static TerrainStorageBlock FromData(
         ReadOnlySpan<short> density,
@@ -52,9 +73,9 @@ internal sealed class TerrainStorageBlock
             throw new ArgumentException("Flags block must contain exactly 16³ samples.", nameof(flags));
 
         return new TerrainStorageBlock(
-            density.IsEmpty ? null : new NativeList<short>(density),
-            materials.IsEmpty ? null : new NativeList<ushort>(materials),
-            flags.IsEmpty ? null : new NativeList<ushort>(flags),
+            density.IsEmpty ? null : OverrideChannel<short>.FromDense(density),
+            materials.IsEmpty ? null : OverrideChannel<ushort>.FromDense(materials),
+            flags.IsEmpty ? null : OverrideChannel<ushort>.FromDense(flags),
             revision);
     }
 
@@ -65,98 +86,286 @@ internal sealed class TerrainStorageBlock
 
     internal sealed class Builder
     {
-        private readonly TerrainWorldData _world;
-        private readonly TerrainStorageCoord _coordinate;
-        private NativeList<short>? _density;
-        private NativeList<ushort>? _materials;
-        private NativeList<ushort>? _flags;
+        private OverrideChannel<short>? _density;
+        private OverrideChannel<ushort>? _materials;
+        private OverrideChannel<ushort>? _flags;
 
-        public Builder(TerrainWorldData world, TerrainStorageCoord coordinate, TerrainStorageBlock? source)
+        private short[]? _densityValues;
+        private ulong[]? _densityMask;
+        private ushort[]? _materialValues;
+        private ulong[]? _materialMask;
+        private ushort[]? _flagValues;
+        private ulong[]? _flagMask;
+
+        public Builder(TerrainStorageBlock? source)
         {
-            _world = world;
-            _coordinate = coordinate;
-
-            if (source?.Density is not null)
-                _density = new NativeList<short>(source.Density.AsSpan());
-            if (source?.Materials is not null)
-                _materials = new NativeList<ushort>(source.Materials.AsSpan());
-            if (source?.Flags is not null)
-                _flags = new NativeList<ushort>(source.Flags.AsSpan());
+            _density = source?._density;
+            _materials = source?._materials;
+            _flags = source?._flags;
         }
 
-        public void SetDensity(int index, short value) => EnsureDensity()[index] = value;
-        public void SetMaterial(int index, ushort value) => EnsureMaterials()[index] = value;
-        public void SetFlags(int index, ushort value) => EnsureFlags()[index] = value;
+        public void SetDensity(int index, short value)
+        {
+            EnsureDensity();
+            _densityValues![index] = value;
+            _densityMask![index >> 6] |= 1UL << (index & 63);
+        }
+
+        public void SetMaterial(int index, ushort value)
+        {
+            EnsureMaterials();
+            _materialValues![index] = value;
+            _materialMask![index >> 6] |= 1UL << (index & 63);
+        }
+
+        public void SetFlags(int index, ushort value)
+        {
+            EnsureFlags();
+            _flagValues![index] = value;
+            _flagMask![index >> 6] |= 1UL << (index & 63);
+        }
 
         public TerrainStorageBlock Build(long revision)
         {
-            TerrainStorageBlock block = new(_density, _materials, _flags, revision);
+            var result = new TerrainStorageBlock(
+                _densityValues is null
+                    ? _density
+                    : OverrideChannel<short>.FromScratch(_densityValues, _densityMask!),
+                _materialValues is null
+                    ? _materials
+                    : OverrideChannel<ushort>.FromScratch(_materialValues, _materialMask!),
+                _flagValues is null
+                    ? _flags
+                    : OverrideChannel<ushort>.FromScratch(_flagValues, _flagMask!),
+                revision);
+
+            _densityValues = null;
+            _densityMask = null;
+            _materialValues = null;
+            _materialMask = null;
+            _flagValues = null;
+            _flagMask = null;
             _density = null;
             _materials = null;
             _flags = null;
-            return block;
+            return result;
         }
 
-        private Span<short> EnsureDensity()
+        private void EnsureDensity()
         {
-            if (_density is null)
+            if (_densityValues is not null)
+                return;
+
+            _densityValues = new short[SampleCount];
+            _densityMask = new ulong[MaskWordCount];
+            _density?.CopyTo(_densityValues, _densityMask);
+        }
+
+        private void EnsureMaterials()
+        {
+            if (_materialValues is not null)
+                return;
+
+            _materialValues = new ushort[SampleCount];
+            _materialMask = new ulong[MaskWordCount];
+            _materials?.CopyTo(_materialValues, _materialMask);
+        }
+
+        private void EnsureFlags()
+        {
+            if (_flagValues is not null)
+                return;
+
+            _flagValues = new ushort[SampleCount];
+            _flagMask = new ulong[MaskWordCount];
+            _flags?.CopyTo(_flagValues, _flagMask);
+        }
+    }
+
+    /// <summary>
+    /// Hybrid immutable channel: sorted indices for tiny edits, a bitset plus
+    /// rank table for larger sparse edits, and a dense array for full imports.
+    /// Missing entries always fall through to the procedural source.
+    /// </summary>
+    private sealed class OverrideChannel<T> where T : unmanaged
+    {
+        private const int SparseLimit = 128;
+
+        private readonly ushort[]? _indices;
+        private readonly ulong[]? _presence;
+        private readonly ushort[]? _prefix;
+        private readonly T[] _values;
+        private readonly T[]? _dense;
+
+        public long ByteCount
+        {
+            get
             {
-                _density = new NativeList<short>(SampleCount);
-                _density.Count = SampleCount;
-                Span<short> values = _density.AsSpan();
+                if (_dense is not null)
+                    return (long)_dense.Length * sizeof(T);
 
-                int originX = _coordinate.X * TerrainGrid.StorageBlockSize;
-                int originY = _coordinate.Y * TerrainGrid.StorageBlockSize;
-                int originZ = _coordinate.Z * TerrainGrid.StorageBlockSize;
+                if (_indices is not null)
+                    return (long)_indices.Length * sizeof(ushort) +
+                           (long)_values.Length * sizeof(T);
 
-                for (int z = 0; z < TerrainGrid.StorageBlockSize; z++)
-                for (int y = 0; y < TerrainGrid.StorageBlockSize; y++)
-                for (int x = 0; x < TerrainGrid.StorageBlockSize; x++)
+                return (long)(_presence?.Length ?? 0) * sizeof(ulong) +
+                       (long)(_prefix?.Length ?? 0) * sizeof(ushort) +
+                       (long)_values.Length * sizeof(T);
+            }
+        }
+
+        private OverrideChannel(T[] dense)
+        {
+            _dense = dense;
+            _values = [];
+        }
+
+        private OverrideChannel(ushort[] indices, T[] values)
+        {
+            _indices = indices;
+            _values = values;
+        }
+
+        private OverrideChannel(ulong[] presence, ushort[] prefix, T[] values)
+        {
+            _presence = presence;
+            _prefix = prefix;
+            _values = values;
+        }
+
+        public bool TryGetValue(int index, out T value)
+        {
+            if (_dense is not null)
+            {
+                value = _dense[index];
+                return true;
+            }
+
+            if (_indices is not null)
+            {
+                int found = Array.BinarySearch(_indices, (ushort)index);
+                if (found >= 0)
                 {
-                    int index = x + y * TerrainGrid.StorageBlockSize +
-                        z * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
-                    values[index] = TerrainWorldData.QuantizeDensity(
-                        _world.GetBaseDensity(originX + x, originY + y, originZ + z));
+                    value = _values[found];
+                    return true;
                 }
+
+                value = default;
+                return false;
             }
 
-            return _density.AsSpan();
+            int wordIndex = index >> 6;
+            ulong word = _presence![wordIndex];
+            ulong bit = 1UL << (index & 63);
+            if ((word & bit) == 0)
+            {
+                value = default;
+                return false;
+            }
+
+            int rank = _prefix![wordIndex] +
+                       BitOperations.PopCount(word & (bit - 1));
+            value = _values[rank];
+            return true;
         }
 
-        private Span<ushort> EnsureMaterials()
+        public void CopyTo(T[] values, ulong[] presence)
         {
-            if (_materials is null)
+            if (_dense is not null)
             {
-                _materials = new NativeList<ushort>(SampleCount);
-                _materials.Count = SampleCount;
-                Span<ushort> values = _materials.AsSpan();
+                Array.Copy(_dense, values, SampleCount);
+                Array.Fill(presence, ulong.MaxValue);
+                return;
+            }
 
-                int originX = _coordinate.X * TerrainGrid.StorageBlockSize;
-                int originY = _coordinate.Y * TerrainGrid.StorageBlockSize;
-                int originZ = _coordinate.Z * TerrainGrid.StorageBlockSize;
-
-                for (int z = 0; z < TerrainGrid.StorageBlockSize; z++)
-                for (int y = 0; y < TerrainGrid.StorageBlockSize; y++)
-                for (int x = 0; x < TerrainGrid.StorageBlockSize; x++)
+            if (_indices is not null)
+            {
+                for (int i = 0; i < _indices.Length; i++)
                 {
-                    int index = x + y * TerrainGrid.StorageBlockSize +
-                        z * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
-                    values[index] = _world.GetMaterialId(originX + x, originY + y, originZ + z);
+                    int index = _indices[i];
+                    values[index] = _values[i];
+                    presence[index >> 6] |= 1UL << (index & 63);
                 }
+
+                return;
             }
 
-            return _materials.AsSpan();
+            int valueIndex = 0;
+            for (int wordIndex = 0; wordIndex < MaskWordCount; wordIndex++)
+            {
+                ulong bits = _presence![wordIndex];
+                while (bits != 0)
+                {
+                    int bitIndex = BitOperations.TrailingZeroCount(bits);
+                    values[wordIndex * 64 + bitIndex] = _values[valueIndex++];
+                    bits &= bits - 1;
+                }
+
+                presence[wordIndex] = _presence[wordIndex];
+            }
         }
 
-        private Span<ushort> EnsureFlags()
+        public static OverrideChannel<T> FromDense(ReadOnlySpan<T> values) =>
+            new(values.ToArray());
+
+        public static OverrideChannel<T>? FromScratch(T[] values, ulong[] presence)
         {
-            if (_flags is null)
+            int count = 0;
+            for (int i = 0; i < presence.Length; i++)
+                count += BitOperations.PopCount(presence[i]);
+
+            if (count == 0)
+                return null;
+
+            if (count == SampleCount)
+                return new OverrideChannel<T>(values);
+
+            if (count <= SparseLimit)
             {
-                _flags = new NativeList<ushort>(SampleCount);
-                _flags.Count = SampleCount;
+                var indices = new ushort[count];
+                var packed = new T[count];
+                int destination = 0;
+
+                for (int wordIndex = 0; wordIndex < presence.Length; wordIndex++)
+                {
+                    ulong bits = presence[wordIndex];
+                    while (bits != 0)
+                    {
+                        int bitIndex = BitOperations.TrailingZeroCount(bits);
+                        int index = wordIndex * 64 + bitIndex;
+                        indices[destination] = (ushort)index;
+                        packed[destination] = values[index];
+                        destination++;
+                        bits &= bits - 1;
+                    }
+                }
+
+                return new OverrideChannel<T>(indices, packed);
             }
 
-            return _flags.AsSpan();
+            var storedPresence = (ulong[])presence.Clone();
+            var prefix = new ushort[MaskWordCount + 1];
+            var storedValues = new T[count];
+            int running = 0;
+            int packedIndex = 0;
+
+            for (int wordIndex = 0; wordIndex < MaskWordCount; wordIndex++)
+            {
+                prefix[wordIndex] = (ushort)running;
+                ulong bits = storedPresence[wordIndex];
+
+                while (bits != 0)
+                {
+                    int bitIndex = BitOperations.TrailingZeroCount(bits);
+                    storedValues[packedIndex++] = values[wordIndex * 64 + bitIndex];
+                    bits &= bits - 1;
+                }
+
+                running += BitOperations.PopCount(storedPresence[wordIndex]);
+            }
+
+            prefix[MaskWordCount] = (ushort)running;
+            return new OverrideChannel<T>(storedPresence, prefix, storedValues);
         }
     }
 }
