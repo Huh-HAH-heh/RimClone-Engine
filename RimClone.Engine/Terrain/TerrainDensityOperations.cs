@@ -33,15 +33,23 @@ internal readonly struct LowerDensityOperation : ITerrainDensityOperation
 internal readonly struct CarveDensityOperation : ITerrainDensityOperation
 {
     public float Apply(TerrainWorldData world, int x, int y, int z, Vector3 position,
-        float density, float distance, float falloff, in TerrainBrushStroke stroke) =>
-        MathF.Min(density, distance - stroke.RadiusMeters);
+        float density, float distance, float falloff, in TerrainBrushStroke stroke)
+    {
+        float carved = MathF.Min(density, distance - stroke.RadiusMeters);
+        float blend = Math.Clamp(stroke.Strength * falloff, 0f, 1f);
+        return density + (carved - density) * blend;
+    }
 }
 
 internal readonly struct FillDensityOperation : ITerrainDensityOperation
 {
     public float Apply(TerrainWorldData world, int x, int y, int z, Vector3 position,
-        float density, float distance, float falloff, in TerrainBrushStroke stroke) =>
-        MathF.Max(density, stroke.RadiusMeters - distance);
+        float density, float distance, float falloff, in TerrainBrushStroke stroke)
+    {
+        float filled = MathF.Max(density, stroke.RadiusMeters - distance);
+        float blend = Math.Clamp(stroke.Strength * falloff, 0f, 1f);
+        return density + (filled - density) * blend;
+    }
 }
 
 internal readonly struct SmoothDensityOperation : ITerrainDensityOperation
