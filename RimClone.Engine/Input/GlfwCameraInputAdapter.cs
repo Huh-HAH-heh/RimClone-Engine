@@ -37,9 +37,8 @@ internal sealed class GlfwCameraInputAdapter
 
     public void SetEnabled(bool enabled)
     {
-        if (_enabled != enabled)
-            TerrainDiagnostics.Camera(
-                $"INPUT_CAPTURE enabled={enabled} left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown}");
+        if (_enabled == enabled)
+            return;
 
         _enabled = enabled;
         if (!enabled)
@@ -48,6 +47,17 @@ internal sealed class GlfwCameraInputAdapter
             _hasCursor = false;
             ClearPendingInput();
         }
+        else
+        {
+            // UI capture may temporarily disable the camera during an active
+            // MMB drag. Restore the drag from physical button state on resume.
+            _dragAllowed = _leftMouseDown || _rightMouseDown || _middleMouseDown;
+            _hasCursor = false;
+        }
+
+        TerrainDiagnostics.Camera(
+            $"INPUT_CAPTURE enabled={enabled} dragAllowed={_dragAllowed} " +
+            $"left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown}");
     }
 
     public void OnKey(GlfwKey key, bool down)
