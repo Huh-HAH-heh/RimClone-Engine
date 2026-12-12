@@ -122,7 +122,7 @@ internal static class TerrainGpuMeshAdapter
         static TerrainGpuVertex CreateWireVertex(System.Numerics.Vector3 position) =>
             new(
                 new float3(position.X, position.Y, position.Z),
-                float3.Zero,
+                new float3(0f, 0f, 0f),
                 RockColor);
     }
 }
