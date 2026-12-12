@@ -3,7 +3,8 @@
 **Implementation:** `RimClone.Engine/Terrain` + `RimClone.Engine/Graphics`  
 **Renderer:** BRUTAL Vulkan 1.3  
 **Logical source pitch:** 0.20 m on X/Y/Z  
-**Current world-surface mesh pitch:** 6 m overview
+**Far-world overview pitch:** 6 m  
+**Near-camera tile pitch:** 0.20 m
 
 ## 1. One authoritative world field
 
@@ -23,7 +24,7 @@ The full 23,041 × 501 × 23,041 lattice is not allocated densely. At a 0.20 m p
 
 `TerrainWorldSurfaceBuilder` reads the single field and extracts the boundary wherever solid meets air. That includes the exterior surface, vertical cliffs, overhangs, cave walls, chambers and openings. Render packets are derived caches; they do not own or redefine terrain data.
 
-The present full-world overview uses a 6 m Surface Nets sampling pitch to keep the 4.6 km map bounded. The source field remains logically sampled at 20 cm. Features narrower than the overview pitch can be lost in the displayed mesh; camera-driven fine 3D tile streaming and local refinement remain future work.
+The far-world overview uses a 6 m Surface Nets sampling pitch so the 4.6 km map remains bounded. When the camera distance falls below 120 m, the renderer asynchronously builds a 3 × 3 X/Z window of 32³-cell render tiles through `TerrainChunkMesher`. Every sample in those tiles is queried at the authoritative 0.20 m spacing on X/Y/Z. The overview is hidden only after the complete detailed window is ready. Camera movement by one tile keeps overlapping packets resident and builds only missing tiles.
 
 ## 3. Horizontal section is clipping, not geometry generation
 
@@ -59,7 +60,7 @@ Implemented:
 - one global world field and one global X/Y/Z sparse block directory;
 - one deterministic 3D density function for terrain, overhang forms, escarpment, caves and shafts;
 - no stored regional height pages;
-- one derived full-world SDF surface packet;
+- one derived 6 m full-world overview packet;\n- streamed 20 cm Surface Nets packets in a 3 × 3 X/Z window across the full 3D height;
 - F1/F2 selection over the same mesh and persistent GPU allocation;
 - immediate shader clipping from the section-height slider;
 - sparse 16³ channels for imported and edited samples.
@@ -68,7 +69,7 @@ Still pending:
 - camera-frustum streaming of arbitrary 20 cm 3D surface tiles;
 - fine surface refinement near the camera without rebuilding unrelated tiles;
 - local incremental mesh updates after edits;
-- bounded worker scheduling, cancellation and backpressure;
+- cancellation and backpressure for obsolete detail builds;
 - byte-bounded CPU/GPU cache and LRU eviction;
 - save/load streaming for the global sparse edit pages;
 - regression tests for cave topology, overhangs, boundary closure and mesh stability;
