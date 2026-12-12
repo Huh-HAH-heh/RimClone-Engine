@@ -77,6 +77,14 @@ static TerrainSurfacePacket? BuildReferenceMesh(
     return packet;
 }
 
+var sourceResolutionScene = new TerrainWorldScene();
+Check(sourceResolutionScene.ActiveMeshStepMeters == TerrainGrid.SampleSpacingMeters,
+    "Scene renders at the canonical source pitch");
+Check(sourceResolutionScene.BuildInitial().Length == 0,
+    "Scene does not create a coarse overview mesh");
+Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
+    "Scene never switches to an overview representation");
+
 var world = new TerrainWorldData(
     widthSamples: 10_001,
     heightSamples: 501,
