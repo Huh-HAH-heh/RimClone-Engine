@@ -6,7 +6,7 @@ The authoritative world is a single `TerrainWorldData` instance covering 4608 ×
 
 The only default terrain source is `TerrainDensitySource.GetDensity(x,y,z)`. It evaluates one deterministic 3D scalar field: base landform, central massif, ridge belt, caldera, mesa, basin, escarpment, caves and shafts are combined into the same density value.
 
-There is no separately stored heightmap and no per-region height directory. The old `TerrainWorldRegion.SurfaceHeightDm` pages have been removed.
+There is no separately stored heightmap, regional surface-height array or region-owned storage directory.
 
 ## Sparse sample storage
 
