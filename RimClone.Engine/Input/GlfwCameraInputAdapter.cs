@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Brutal.GlfwApi;
 using RimClone.Camera.Core;
+using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Input;
 
@@ -36,6 +37,10 @@ internal sealed class GlfwCameraInputAdapter
 
     public void SetEnabled(bool enabled)
     {
+        if (_enabled != enabled)
+            TerrainDiagnostics.Camera(
+                $"INPUT_CAPTURE enabled={enabled} left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown}");
+
         _enabled = enabled;
         if (!enabled)
         {
@@ -77,6 +82,12 @@ internal sealed class GlfwCameraInputAdapter
             _dragAllowed = false;
 
         _hasCursor = false;
+
+        if (button == GlfwMouseButton.Middle)
+            TerrainDiagnostics.Camera(
+                $"MMB {(down ? "DOWN" : "UP")} enabled={_enabled} dragAllowed={_dragAllowed} " +
+                $"left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown} " +
+                $"shift={_leftShiftDown || _rightShiftDown}");
     }
 
     public void OnCursor(double x, double y, CameraBindings bindings)
