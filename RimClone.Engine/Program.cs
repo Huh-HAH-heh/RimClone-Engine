@@ -68,7 +68,7 @@ internal static class Program
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | density=0.20m | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | source=0.20m | overview=6m | local=0.20m | " +
                 $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
 
             try
@@ -261,6 +261,14 @@ internal static class Program
                 autoRotate);
             camera.Update(cameraInput, deltaTime);
 
+            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
+                camera.State.Target,
+                camera.State.Distance);
+            foreach (TerrainChunkCoord coordinate in detailChanges.Removed)
+                renderer.RemoveTerrainChunk(coordinate);
+            foreach (TerrainSurfacePacket packet in detailChanges.Updated)
+                renderer.UploadTerrainChunk(packet);
+
             platformBackend.NewFrame();
             guiBackend.NewFrame();
             ImGui.NewFrame();
@@ -342,6 +350,12 @@ internal static class Program
             if (ImGui.Button("Сечение"u8))
                 sectionPanelVisible = !sectionPanelVisible;
 
+            ImGui.Text(
+                $"Геометрия: {(worldScene.UseDetailedSurface ? "локальная 0,20 м" : "обзорная 6 м")} | " +
+                $"тайлы: {worldScene.MeshStatistics.LoadedTiles} | " +
+                $"треугольники: {worldScene.SurfaceTriangleCount:N0}" +
+                (worldScene.IsBuildingDetail ? " | построение..." : string.Empty));
+
             if (showHorizontalSlice)
                 ImGui.Text(
                     $"SDF clipping | Y={settings.HorizontalSliceHeightMeters:0.0} м | " +
@@ -382,6 +396,7 @@ internal static class Program
                     cameraState.Target.Z),
                 settings.HorizontalSliceHeightMeters,
                 showHorizontalSlice,
+                worldScene.UseDetailedSurface,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
