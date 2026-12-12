@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 10;
+    private const int CurrentSchemaVersion = 11;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -35,6 +35,7 @@ internal sealed class EngineSettings
     public bool ShowTriangleWireframe { get; set; }
     public bool ShowTerrainEditor { get; set; }
     public bool TerrainEditingEnabled { get; set; }
+    public bool ShowTerrainEditMarkers { get; set; } = true;
     public int TerrainBrushIndex { get; set; }
     public float TerrainBrushRadiusMeters { get; set; } = 3f;
     public float TerrainBrushStrength { get; set; } = 4f;
@@ -173,6 +174,12 @@ internal sealed class EngineSettings
             TerrainBrushStrength = 4f;
             TerrainBrushMaterialId = 2;
             SchemaVersion = 10;
+        }
+
+        if (SchemaVersion < 11)
+        {
+            ShowTerrainEditMarkers = true;
+            SchemaVersion = 11;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
