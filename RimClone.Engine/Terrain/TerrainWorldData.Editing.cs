@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
@@ -9,12 +10,18 @@ internal sealed partial class TerrainWorldData
         in T operation)
         where T : struct, ITerrainDensityOperation
     {
+        long started = Stopwatch.GetTimestamp();
         ValidateBrush(stroke);
         GetBrushBounds(stroke.Center, stroke.RadiusMeters,
             out int minX, out int minY, out int minZ,
             out int maxX, out int maxY, out int maxZ);
 
+        int scannedSamples = 0;
+        int insideSamples = 0;
+        int changedSamples = 0;
         float radiusSquared = stroke.RadiusMeters * stroke.RadiusMeters;
+        int scannedSamples = 0;
+        int changedSamples = 0;
         int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
         int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
         var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
@@ -23,12 +30,14 @@ internal sealed partial class TerrainWorldData
         for (int y = minY; y <= maxY; y++)
         for (int x = minX; x <= maxX; x++)
         {
+            scannedSamples++;
             Vector3 position = OriginMeters +
                 new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
             float distanceSquared = Vector3.DistanceSquared(position, stroke.Center);
             if (distanceSquared > radiusSquared)
                 continue;
 
+            insideSamples++;
             float distance = MathF.Sqrt(distanceSquared);
             float t = distance / stroke.RadiusMeters;
             float inverse = 1f - t;
@@ -50,6 +59,7 @@ internal sealed partial class TerrainWorldData
             }
 
             builder.SetDensity(TerrainStorageBlock.GetLocalIndex(x, y, z), encoded);
+            changedSamples++;
             changedMinX = Math.Min(changedMinX, x);
             changedMinY = Math.Min(changedMinY, y);
             changedMinZ = Math.Min(changedMinZ, z);
@@ -59,15 +69,28 @@ internal sealed partial class TerrainWorldData
         }
 
         if (builders.Count == 0)
+        {
+            TerrainDiagnostics.World(
+                $"density-edit operation={typeof(T).Name} center={stroke.Center} radius={stroke.RadiusMeters:0.###}m " +
+                $"scanned={scannedSamples} inside={insideSamples} changed=0 blocks=0 " +
+                $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
             return TerrainSampleBounds.Empty;
+        }
 
         long revision = Interlocked.Increment(ref _version);
         foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
             SetBlock(key, builder.Build(revision));
 
-        return new TerrainSampleBounds(
+        TerrainSampleBounds result = new(
             changedMinX, changedMinY, changedMinZ,
             changedMaxX, changedMaxY, changedMaxZ);
+
+        TerrainDiagnostics.World(
+            $"density-edit operation={typeof(T).Name} center={stroke.Center} radius={stroke.RadiusMeters:0.###}m " +
+            $"strength={stroke.Strength:0.###} scanned={scannedSamples} inside={insideSamples} " +
+            $"changed={changedSamples} blocks={builders.Count} version={revision} bounds={result} " +
+            $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+        return result;
     }
 
     internal TerrainSampleBounds PaintMaterialSphere(
@@ -78,6 +101,7 @@ internal sealed partial class TerrainWorldData
         if (materialId == 0)
             throw new ArgumentOutOfRangeException(nameof(materialId));
 
+        long started = Stopwatch.GetTimestamp();
         var stroke = new TerrainBrushStroke(centerMeters, radiusMeters, 1f, materialId);
         ValidateBrush(stroke);
         GetBrushBounds(centerMeters, radiusMeters,
@@ -93,6 +117,7 @@ internal sealed partial class TerrainWorldData
         for (int y = minY; y <= maxY; y++)
         for (int x = minX; x <= maxX; x++)
         {
+            scannedSamples++;
             Vector3 position = OriginMeters +
                 new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
             if (Vector3.DistanceSquared(position, centerMeters) > radiusSquared ||
@@ -109,6 +134,7 @@ internal sealed partial class TerrainWorldData
             }
 
             builder.SetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), materialId);
+            changedSamples++;
             changedMinX = Math.Min(changedMinX, x);
             changedMinY = Math.Min(changedMinY, y);
             changedMinZ = Math.Min(changedMinZ, z);
@@ -118,15 +144,27 @@ internal sealed partial class TerrainWorldData
         }
 
         if (builders.Count == 0)
+        {
+            TerrainDiagnostics.World(
+                $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
+                $"scanned={scannedSamples} changed=0 blocks=0 " +
+                $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
             return TerrainSampleBounds.Empty;
+        }
 
         long revision = Interlocked.Increment(ref _version);
         foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
             SetBlock(key, builder.Build(revision));
 
-        return new TerrainSampleBounds(
+        TerrainSampleBounds result = new(
             changedMinX, changedMinY, changedMinZ,
             changedMaxX, changedMaxY, changedMaxZ);
+
+        TerrainDiagnostics.World(
+            $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
+            $"scanned={scannedSamples} changed={changedSamples} blocks={builders.Count} " +
+            $"version={revision} bounds={result} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+        return result;
     }
 
     private static void ValidateBrush(in TerrainBrushStroke stroke)
