@@ -5,7 +5,8 @@
 - Press **F4** or click **Редактор** to open the separate collapsible editor window.
 - Enable **Активировать кисть**.
 - Choose a brush and set radius / strength.
-- Hold **LMB** over the world to apply strokes. The ray uses the inverse of the same yaw/pitch projection as the terrain shader and trilinearly samples the 20 cm SDF.
+- A short **LMB click** applies one complete stroke immediately; holding LMB continues at 30 strokes per second. Clicks made while the local detail tiles are still building are queued for up to 15 seconds instead of being lost. A click with no ray hit expires quickly and reports the reason in the editor panel/log.
+- The ray uses the inverse of the same yaw/pitch projection as the terrain shader and trilinearly samples the 20 cm SDF.
 - The editor can be collapsed while retaining the active brush.
 
 ## Polymorphic brush model
@@ -53,3 +54,9 @@ Every launch creates a separate session folder under `RimClone.Engine/logs/<UTC 
 - `engine.log`: startup and shutdown.
 
 The logs are written by one asynchronous background consumer; the rendering thread does not open or flush files for each event.
+
+## Recent edit markers
+
+The editor checkbox **Маркеры последних изменений** controls a derived overlay mesh. It retains the last 12 successful brush changes in the current run. Each marker has an orange radius ring, a yellow center pin and a cyan box around the exact changed sample bounds. Marker data is separate from the world SDF and is not saved with terrain.
+
+Marker geometry is rebuilt only when a successful edit changes the marker list. During a continuous drag, GPU marker-buffer refresh is throttled to 4 Hz; the final marker state is uploaded immediately after releasing the brush. Turning the checkbox off removes the overlay buffer; turning it back on restores the current marker set.
