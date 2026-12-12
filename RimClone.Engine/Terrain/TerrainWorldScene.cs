@@ -226,6 +226,12 @@ internal sealed class TerrainWorldScene
             }
         }
 
+        // A batch can complete on the same frame that the camera crosses
+        // into another tile window. Never re-upload packets evicted above.
+        for (int i = updated.Count - 1; i >= 0; i--)
+            if (!_desiredDetailTiles.Contains(updated[i].Chunk))
+                updated.RemoveAt(i);
+
         return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
     }
 
