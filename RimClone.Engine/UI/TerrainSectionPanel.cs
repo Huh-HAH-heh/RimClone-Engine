@@ -10,7 +10,7 @@ internal sealed class TerrainSectionPanel
         ref bool visible,
         ref bool showHorizontalSlice,
         ref float heightMeters,
-        ref bool rebuildRequested,
+        ref bool sliceUpdateRequested,
         bool building,
         bool ready,
         float appliedHeightMeters,
@@ -34,31 +34,38 @@ internal sealed class TerrainSectionPanel
             ImGui.Separator();
 
             ImGui.Text("Высота горизонтального среза"u8);
-            ImGui.SliderFloat(
+            if (ImGui.SliderFloat(
                 "Y"u8,
                 ref heightMeters,
                 0f,
                 RimClone.Engine.Terrain.TerrainWorldData.WorldHeightMeters,
-                "%.1f м"u8);
+                "%.1f м"u8) && showHorizontalSlice)
+            {
+                // Slider changes request the newest height automatically.
+                // No separate Apply/Rebuild button is needed.
+                sliceUpdateRequested = true;
+            }
 
             if (building)
-                ImGui.Text("Перестроение геометрии..."u8);
-            else if (ImGui.Button("Применить высоту"u8))
-                rebuildRequested = true;
+                ImGui.Text("Обновляется только плоскость сечения..."u8);
+            else if (ready && MathF.Abs(heightMeters - appliedHeightMeters) < 0.11f)
+                ImGui.Text("Срез актуален. Основная геометрия не перестраивается."u8);
+            else if (ready)
+                ImGui.Text("Новое положение среза будет применено автоматически."u8);
+            else
+                ImGui.Text("Передвиньте ползунок — срез обновится автоматически."u8);
 
+            ImGui.Separator();
             if (ready)
             {
                 ImGui.Text($"Активная высота: {appliedHeightMeters:0.00} м");
                 ImGui.Text($"Плоскость среза: {cutTriangleCount:N0} треугольников");
-                ImGui.Text($"Геометрия выше среза: {upperTriangleCount:N0} треугольников");
-            }
-            else if (!building)
-            {
-                ImGui.Text("Сечение ещё не построено."u8);
+                ImGui.Text($"Верхняя поверхность: {upperTriangleCount:N0} треугольников");
             }
 
             ImGui.Separator();
-            ImGui.Text("F2 — включить вид сечения; F3 — скрыть эту панель."u8);
+            ImGui.Text("Верхняя 3D-геометрия создаётся один раз и остаётся в GPU-кэше."u8);
+            ImGui.Text("F1 — поверхность мира; F2 — сечение; F3 — скрыть панель."u8);
         }
 
         ImGui.End();
