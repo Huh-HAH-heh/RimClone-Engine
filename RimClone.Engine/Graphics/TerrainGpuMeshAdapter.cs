@@ -42,7 +42,6 @@ internal struct TerrainGpuVertex
 
 internal static class TerrainGpuMeshAdapter
 {
-    private static readonly float3 RockColor = new(1f, 1f, 1f);
     public static TerrainGpuMeshData Build(TerrainSurfacePacket packet)
     {
         SortedDictionary<int, List<TerrainGpuVertex>> groups = new();
@@ -52,6 +51,7 @@ internal static class TerrainGpuMeshAdapter
             ushort materialId = packet.MaterialIds[triangle];
             ushort flags = packet.Flags[triangle];
             int key = (materialId << 16) | flags;
+            float3 materialColor = GetMaterialColor(materialId);
 
             if (!groups.TryGetValue(key, out List<TerrainGpuVertex>? vertices))
             {
@@ -70,7 +70,7 @@ internal static class TerrainGpuMeshAdapter
                 vertices.Add(new TerrainGpuVertex(
                     new float3(position.X, position.Y, position.Z),
                     new float3(normal.X, normal.Y, normal.Z),
-                    RockColor));
+                    materialColor));
             }
         }
 
@@ -89,6 +89,14 @@ internal static class TerrainGpuMeshAdapter
 
         return new TerrainGpuMeshData(output, ranges, packet.GeometryHash);
     }
+
+    private static float3 GetMaterialColor(ushort materialId) => materialId switch
+    {
+        1 => new float3(1f, 1f, 1f),
+        2 => new float3(0.78f, 0.62f, 0.40f),
+        3 => new float3(0.62f, 0.72f, 0.82f),
+        _ => new float3(0.88f, 0.88f, 0.88f)
+    };
 
     public static TerrainGpuVertex[] BuildWireVertices(TerrainSurfacePacket packet)
     {
@@ -123,6 +131,6 @@ internal static class TerrainGpuMeshAdapter
             new(
                 new float3(position.X, position.Y, position.Z),
                 new float3(0f, 0f, 0f),
-                RockColor);
+                new float3(1f, 1f, 1f));
     }
 }
