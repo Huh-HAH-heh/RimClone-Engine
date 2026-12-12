@@ -211,6 +211,12 @@ internal sealed class TerrainWorldScene
                 return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
             }
 
+            // Detail packets completed earlier in this same update are
+            // no longer wanted. Do not let Program upload them after eviction.
+            for (int i = updated.Count - 1; i >= 0; i--)
+                if (updated[i].Chunk.X >= 0)
+                    updated.RemoveAt(i);
+
             RemoveAllDetailTiles(removed);
             UseDetailedSurface = false;
             return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
