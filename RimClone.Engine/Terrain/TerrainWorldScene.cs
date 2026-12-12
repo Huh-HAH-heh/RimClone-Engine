@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
@@ -124,14 +125,28 @@ internal sealed class TerrainWorldScene
         // The far overview builder reads the global block index. Keep world
         // writes on the main thread and pause editing while that snapshot builds.
         if (_pendingOverviewBuild is not null)
+        {
+            TerrainDiagnostics.Editor(
+                $"STROKE_REJECTED reason=overview-build brush={brush.Name} worldVersion={_world.Version}");
             return false;
+        }
 
+        long started = Stopwatch.GetTimestamp();
+        long beforeVersion = _world.Version;
         changedBounds = brush.Apply(_world, stroke);
+        double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (changedBounds.IsEmpty)
+        {
+            TerrainDiagnostics.Editor(
+                $"STROKE_NO_CHANGE brush={brush.Name} version={beforeVersion} elapsed={elapsedMs:0.###}ms");
             return true;
+        }
 
         _overviewDirty = true;
         InvalidateVisibleTiles(changedBounds);
+        TerrainDiagnostics.Editor(
+            $"STROKE_COMMITTED brush={brush.Name} version={beforeVersion}->{_world.Version} " +
+            $"bounds={changedBounds} edit={elapsedMs:0.###}ms dirtyTiles={_dirtyDetailTiles.Count}");
         return true;
     }
 
@@ -152,6 +167,11 @@ internal sealed class TerrainWorldScene
         {
             TerrainDetailBatch batch = completedDetailBuild.GetAwaiter().GetResult();
             _pendingDetailBuild = null;
+
+            TerrainDiagnostics.Meshing(
+                $"BATCH_APPLY tiles={batch.Coordinates.Length} packets={batch.Packets.Count(packet => packet is not null)} " +
+                $"triangles={batch.Packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
+                $"dirtyBefore={_dirtyDetailTiles.Count}");
 
             for (int i = 0; i < batch.Coordinates.Length; i++)
             {
@@ -340,6 +360,10 @@ internal sealed class TerrainWorldScene
             _dirtyDetailTiles.Remove(coordinate);
         }
 
+        TerrainDiagnostics.Meshing(
+            $"BATCH_START tiles={tileCoordinates.Length} worldVersion={_world.Version} " +
+            $"coords={string.Join(';', tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
+
         _pendingDetailBuild = BuildDetailBatchAsync(
             tileCoordinates,
             generations,
@@ -406,6 +430,7 @@ internal sealed class TerrainWorldScene
     {
         return Task.Run(() =>
         {
+            long started = Stopwatch.GetTimestamp();
             var packets = new TerrainSurfacePacket?[coordinates.Length];
             var options = new ParallelOptions
             {
@@ -414,15 +439,33 @@ internal sealed class TerrainWorldScene
 
             Parallel.For(0, coordinates.Length, options, i =>
             {
+                long tileStarted = Stopwatch.GetTimestamp();
                 packets[i] = TerrainChunkMesher.Build(snapshots[i], coordinates[i]);
+                TerrainDiagnostics.Meshing(
+                    $"TILE_BUILT tile={coordinates[i]} generation={generations[i]} " +
+                    $"sourceVersion={snapshots[i].Version} triangles={packets[i]?.TriangleCount ?? 0} " +
+                    $"elapsed={Stopwatch.GetElapsedTime(tileStarted).TotalMilliseconds:0.###}ms");
             });
 
+            TerrainDiagnostics.Meshing(
+                $"BATCH_BUILT tiles={coordinates.Length} triangles={packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
+                $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
             return new TerrainDetailBatch(coordinates, generations, packets);
         });
     }
 
     private static Task<TerrainSurfacePacket> BuildOverviewAsync(TerrainWorldData world) =>
-        Task.Run(() => TerrainWorldSurfaceBuilder.Build(world));
+        Task.Run(() =>
+        {
+            long started = Stopwatch.GetTimestamp();
+            long version = world.Version;
+            TerrainDiagnostics.Meshing($"OVERVIEW_START version={version}");
+            TerrainSurfacePacket packet = TerrainWorldSurfaceBuilder.Build(world);
+            TerrainDiagnostics.Meshing(
+                $"OVERVIEW_BUILT sourceVersion={packet.SourceVersion} vertices={packet.Positions.Length} " +
+                $"triangles={packet.TriangleCount} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+            return packet;
+        });
 
     private sealed record TerrainDetailBatch(
         TerrainChunkCoord[] Coordinates,
