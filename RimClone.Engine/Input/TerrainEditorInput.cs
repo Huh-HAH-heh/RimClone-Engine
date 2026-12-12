@@ -9,6 +9,7 @@ internal sealed class TerrainEditorInput
     public Vector2 CursorPosition { get; private set; }
     public bool HasCursor { get; private set; }
     public bool PrimaryDown { get; private set; }
+    private bool _primaryPressed;
 
     public void OnCursor(double x, double y)
     {
@@ -18,13 +19,25 @@ internal sealed class TerrainEditorInput
 
     public void OnMouseButton(GlfwMouseButton button, bool down)
     {
-        if (button == GlfwMouseButton.Left)
-            PrimaryDown = down;
+        if (button != GlfwMouseButton.Left)
+            return;
+
+        if (down && !PrimaryDown)
+            _primaryPressed = true;
+        PrimaryDown = down;
+    }
+
+    public bool ConsumePrimaryPress()
+    {
+        bool pressed = _primaryPressed;
+        _primaryPressed = false;
+        return pressed;
     }
 
     public void Reset()
     {
         PrimaryDown = false;
+        _primaryPressed = false;
         HasCursor = false;
     }
 }
