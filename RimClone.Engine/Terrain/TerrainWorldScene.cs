@@ -239,6 +239,7 @@ internal sealed class TerrainWorldScene
                 _detailPackets.Remove(coordinate);
                 _knownDetailTiles.Remove(coordinate);
                 _dirtyDetailTiles.Remove(coordinate);
+                _tileGenerations.Remove(coordinate);
             }
 
             _detailCoordinates = nextCoordinates;
@@ -270,8 +271,7 @@ internal sealed class TerrainWorldScene
         for (int x = minTileX; x <= maxTileX; x++)
         {
             var coordinate = new TerrainChunkCoord(x, y, z);
-            if (!_desiredDetailTiles.Contains(coordinate) &&
-                !_tileGenerations.ContainsKey(coordinate))
+            if (!_desiredDetailTiles.Contains(coordinate))
                 continue;
 
             _tileGenerations[coordinate] = ++_nextTileGeneration;
@@ -306,7 +306,7 @@ internal sealed class TerrainWorldScene
         {
             TerrainChunkCoord coordinate = tileCoordinates[i];
             if (!_tileGenerations.ContainsKey(coordinate))
-                _tileGenerations.Add(coordinate, 0);
+                _tileGenerations.Add(coordinate, ++_nextTileGeneration);
 
             generations[i] = GetTileGeneration(coordinate);
             snapshots[i] = _world.CaptureTile(coordinate);
@@ -328,6 +328,7 @@ internal sealed class TerrainWorldScene
 
             _knownDetailTiles.Remove(coordinate);
             _dirtyDetailTiles.Remove(coordinate);
+            _tileGenerations.Remove(coordinate);
         }
 
         _detailCoordinates = [];
