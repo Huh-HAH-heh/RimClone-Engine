@@ -97,6 +97,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             detailBounds.W,
             detailYBounds.X,
             detailYBounds.Y,
+            0f,
+            0f,
             brushPreview.X,
             brushPreview.Y,
             brushPreview.Z,
