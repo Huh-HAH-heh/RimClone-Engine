@@ -24,9 +24,14 @@ internal static class TerrainDiagnostics
         if (_channel is not null)
             return _directory!;
 
+        string workingDirectory = Environment.CurrentDirectory;
+        string projectDirectory = Directory.Exists(Path.Combine(workingDirectory, "RimClone.Engine"))
+            ? Path.Combine(workingDirectory, "RimClone.Engine")
+            : workingDirectory;
+
         _directory = Path.Combine(
-            Environment.CurrentDirectory,
-            "Logs",
+            projectDirectory,
+            "logs",
             DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
 
         Directory.CreateDirectory(_directory);
