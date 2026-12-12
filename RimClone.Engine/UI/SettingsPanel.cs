@@ -234,6 +234,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Скорость: {MouseLabel(bindings.SpeedPrimaryButton)} + колесо");
         ImGui.Text($"Движение: {KeyLabel(bindings.MoveForward)} / {KeyLabel(bindings.MoveBackward)} / {KeyLabel(bindings.MoveLeft)} / {KeyLabel(bindings.MoveRight)}");
         ImGui.Text("Камера использует плавное ускорение и демпфирование."u8);
+        ImGui.Text("F1 — поверхность, F2 — сечение, F3 — панель сечения."u8);
 
         float cameraMoveSpeed = camera.MoveSpeed;
         if (ImGui.SliderFloat("Скорость перемещения"u8, ref cameraMoveSpeed, 1f, 2000f, "%.0f м/с"u8))
@@ -405,9 +406,10 @@ internal sealed class SettingsPanel
         if (ImGui.Button("Горизонтальное сечение"u8))
             settings.ShowHorizontalSlice = true;
 
-        ImGui.Text(settings.ShowHorizontalSlice
-            ? "Активен режим горизонтального сечения."u8
-            : "Активна поверхность всей карты."u8);
+        if (settings.ShowHorizontalSlice)
+            ImGui.Text("Активен режим горизонтального сечения."u8);
+        else
+            ImGui.Text("Активна поверхность всей карты."u8);
 
         ImGui.Separator();
         ImGui.Text("Высота сечения настраивается в отдельной панели."u8);
@@ -502,7 +504,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
         ImGui.Text($"Общий объём GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes)}");
-        ImGui.Text("Включены буферы поверхности мира и горизонтального среза."u8);
+        ImGui.Text("Включены буферы поверхности мира, плоскости среза и верхнего 3D-объёма."u8);
         ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
     }
 
