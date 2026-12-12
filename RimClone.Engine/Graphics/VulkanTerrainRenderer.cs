@@ -45,6 +45,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
     private readonly VkPipeline _terrainPipeline;
+    private readonly VkPipeline _terrainWireHiddenPipeline;
+    private readonly VkPipeline _terrainWireVisiblePipeline;
 
     private readonly VkCommandPool _commandPool;
     private readonly CommandBuffer _commandBuffer;
@@ -244,6 +246,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _terrainPipelineLayout = CreateTerrainPipelineLayout();
         _terrainPipeline = CreateTerrainPipeline();
+        _terrainWireHiddenPipeline = CreateTerrainWirePipeline(depthTest: false);
+        _terrainWireVisiblePipeline = CreateTerrainWirePipeline(depthTest: true);
 
         _commandPool = _device.CreateCommandPool(
             new VkCommandPoolCreateInfo
