@@ -240,12 +240,12 @@ internal sealed class TerrainWorldScene
     private void InvalidateVisibleTiles(TerrainSampleBounds changed)
     {
         TerrainSampleBounds bounds = changed.Expand(TerrainGrid.MesherHalo);
-        int minTileX = Math.Max(0, bounds.MinX) / TerrainGrid.RenderTileCells;
-        int minTileY = Math.Max(0, bounds.MinY) / TerrainGrid.RenderTileCells;
-        int minTileZ = Math.Max(0, bounds.MinZ) / TerrainGrid.RenderTileCells;
-        int maxTileX = Math.Min(_world.WidthCells, bounds.MaxX) / TerrainGrid.RenderTileCells;
-        int maxTileY = Math.Min(_world.HeightCells, bounds.MaxY) / TerrainGrid.RenderTileCells;
-        int maxTileZ = Math.Min(_world.DepthCells, bounds.MaxZ) / TerrainGrid.RenderTileCells;
+        int minTileX = Math.Clamp(bounds.MinX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
+        int minTileY = Math.Clamp(bounds.MinY, 0, _world.HeightCells - 1) / TerrainGrid.RenderTileCells;
+        int minTileZ = Math.Clamp(bounds.MinZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
+        int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
+        int maxTileY = Math.Clamp(bounds.MaxY, 0, _world.HeightCells - 1) / TerrainGrid.RenderTileCells;
+        int maxTileZ = Math.Clamp(bounds.MaxZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
 
         for (int z = minTileZ; z <= maxTileZ; z++)
         for (int y = minTileY; y <= maxTileY; y++)
