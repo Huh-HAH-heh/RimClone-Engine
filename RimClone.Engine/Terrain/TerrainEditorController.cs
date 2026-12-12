@@ -26,12 +26,13 @@ internal sealed class TerrainEditorController
         float deltaTime,
         bool enabled)
     {
+        Vector3 hit = default;
         HasHit = input.HasCursor && TerrainRaycaster.TryGetSurfaceHit(
             scene.WorldForRaycast,
             camera,
             input.CursorPosition,
             viewport,
-            out Vector3 hit);
+            out hit);
 
         if (HasHit)
             HitPosition = hit;
