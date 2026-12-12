@@ -8,7 +8,10 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainEditorController
 {
     private const float StrokeIntervalSeconds = 0.08f;
+    private const float RaycastIntervalSeconds = 0.05f;
     private float _strokeAccumulator;
+    private float _raycastAccumulator;
+    private bool _hasRaycast;
 
     public Vector3 HitPosition { get; private set; }
     public bool HasHit { get; private set; }
@@ -27,28 +30,43 @@ internal sealed class TerrainEditorController
         bool enabled)
     {
         IsPainting = enabled && input.PrimaryDown;
-        if (!enabled || !input.HasCursor || !input.PrimaryDown)
+        if (!enabled || !input.HasCursor ||
+            !float.IsFinite(deltaTime) || deltaTime <= 0f)
         {
             HasHit = false;
+            _hasRaycast = false;
+            _strokeAccumulator = 0f;
+            _raycastAccumulator = 0f;
+            return;
+        }
+
+        _raycastAccumulator += Math.Min(deltaTime, 0.1f);
+        if (!_hasRaycast || _raycastAccumulator >= RaycastIntervalSeconds)
+        {
+            Vector3 hit = default;
+            HasHit = TerrainRaycaster.TryGetSurfaceHit(
+                scene.WorldForRaycast,
+                camera,
+                input.CursorPosition,
+                viewport,
+                out hit);
+
+            if (HasHit)
+                HitPosition = hit;
+
+            _hasRaycast = true;
+            _raycastAccumulator = 0f;
+        }
+
+        if (!IsPainting)
+        {
             _strokeAccumulator = 0f;
             return;
         }
 
-        Vector3 hit = default;
-        HasHit = TerrainRaycaster.TryGetSurfaceHit(
-            scene.WorldForRaycast,
-            camera,
-            input.CursorPosition,
-            viewport,
-            out hit);
-
-        if (HasHit)
-            HitPosition = hit;
-
-        if (!IsPainting || !HasHit || !scene.CanEdit ||
+        if (!HasHit || !scene.CanEdit ||
             !scene.UseDetailedSurface ||
-            !scene.ContainsDetailPosition(HitPosition) ||
-            !float.IsFinite(deltaTime) || deltaTime <= 0f)
+            !scene.ContainsDetailPosition(HitPosition))
         {
             _strokeAccumulator = 0f;
             return;
