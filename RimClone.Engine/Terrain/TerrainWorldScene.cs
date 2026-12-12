@@ -243,23 +243,23 @@ internal sealed class TerrainWorldScene
 
             if (centerTileX != _detailCenterTileX || centerTileZ != _detailCenterTileZ)
             {
-            TerrainChunkCoord[] nextCoordinates = BuildDetailCoordinates(centerTileX, centerTileZ);
-            var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
+                TerrainChunkCoord[] nextCoordinates = BuildDetailCoordinates(centerTileX, centerTileZ);
+                var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
 
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-            {
-                if (nextSet.Contains(coordinate))
-                    continue;
+                foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+                {
+                    if (nextSet.Contains(coordinate))
+                        continue;
 
-                removed.Add(coordinate);
-                _detailPackets.Remove(coordinate);
-                _knownDetailTiles.Remove(coordinate);
-                _dirtyDetailTiles.Remove(coordinate);
-                _tileGenerations.Remove(coordinate);
-            }
+                    removed.Add(coordinate);
+                    _detailPackets.Remove(coordinate);
+                    _knownDetailTiles.Remove(coordinate);
+                    _dirtyDetailTiles.Remove(coordinate);
+                    _tileGenerations.Remove(coordinate);
+                }
 
-            _detailCoordinates = nextCoordinates;
-            _desiredDetailTiles = nextSet;
+                _detailCoordinates = nextCoordinates;
+                _desiredDetailTiles = nextSet;
                 _detailCenterTileX = centerTileX;
                 _detailCenterTileZ = centerTileZ;
             }
