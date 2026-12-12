@@ -15,6 +15,9 @@ internal sealed class TerrainEditorPanel
         bool buildingDetail,
         bool buildingOverview)
     {
+        if (!settings.ShowTerrainEditor)
+            return;
+
         float panelX = Math.Max(18f, viewportSize.X - 360f);
         ImGui.SetNextWindowPos(new float2(panelX, 410f), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(344f, 0f), ImGuiCond.FirstUseEver);
