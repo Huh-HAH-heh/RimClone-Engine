@@ -7,12 +7,10 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    private const float DetailActivationDistanceMeters = 120f;
+    // Uniform source-resolution pass: no camera-distance mesh simplification.
     private const int DetailRadiusTiles = 1;
-    private const int DetailVerticalRadiusTiles = 1;
 
     private readonly TerrainWorldData _world;
-    private TerrainSurfacePacket _overviewSurfacePacket;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
     private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
@@ -24,19 +22,16 @@ internal sealed class TerrainWorldScene
     private TerrainChunkCoord[] _detailCoordinates = [];
     private HashSet<TerrainChunkCoord> _desiredDetailTiles = [];
     private Task<TerrainDetailBatch>? _pendingDetailBuild;
-    private Task<TerrainSurfacePacket>? _pendingOverviewBuild;
     private int _detailCenterTileX = int.MinValue;
-    private int _detailCenterTileY = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private long _nextTileGeneration;
-    private bool _overviewDirty;
 
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
     internal TerrainWorldData WorldForRaycast => _world;
-    public bool UseDetailedSurface { get; private set; }
+    public bool UseDetailedSurface => true;
     public bool IsBuildingDetail => _pendingDetailBuild is not null;
-    public bool IsBuildingOverview => _pendingOverviewBuild is not null;
-    public bool CanEdit => _pendingOverviewBuild is null;
+    public bool IsBuildingOverview => false;
+    public bool CanEdit => true;
     public long EditMarkerRevision => _editMarkerRevision;
     public TerrainSurfacePacket? EditMarkerPacket
     {
@@ -58,8 +53,7 @@ internal sealed class TerrainWorldScene
         }
     }
     public int RecentEditMarkerCount => _recentEditMarkers.Count;
-    public float ActiveMeshStepMeters =>
-        UseDetailedSurface ? TerrainGrid.SampleSpacingMeters : TerrainWorldSurfaceBuilder.OverviewStepMeters;
+    public float ActiveMeshStepMeters => TerrainGrid.SampleSpacingMeters;
 
     public Vector4 DetailBounds
     {
@@ -131,25 +125,20 @@ internal sealed class TerrainWorldScene
     {
         get
         {
-            long vertices = _overviewSurfacePacket.Positions.Length;
-            long triangles = _overviewSurfacePacket.TriangleCount;
-            long cpuBytes = TerrainSurfaceCache.GetPacketBytes(_overviewSurfacePacket);
-            int loadedTiles = 1;
+            long vertices = 0;
+            long triangles = 0;
+            long cpuBytes = 0;
 
-            if (UseDetailedSurface)
+            foreach (TerrainSurfacePacket packet in _detailPackets.Values)
             {
-                foreach (TerrainSurfacePacket packet in _detailPackets.Values)
-                {
-                    vertices += packet.Positions.Length;
-                    triangles += packet.TriangleCount;
-                    cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
-                    loadedTiles++;
-                }
+                vertices += packet.Positions.Length;
+                triangles += packet.TriangleCount;
+                cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
             }
 
             return new TerrainMeshStatistics(
-                loadedTiles,
-                loadedTiles,
+                _knownDetailTiles.Count,
+                _detailPackets.Count,
                 vertices,
                 triangles,
                 cpuBytes);
@@ -162,10 +151,11 @@ internal sealed class TerrainWorldScene
     public TerrainWorldScene()
     {
         _world = TerrainWorldData.CreateDefault();
-        _overviewSurfacePacket = TerrainWorldSurfaceBuilder.Build(_world);
     }
 
-    public TerrainSurfacePacket[] BuildInitial() => [_overviewSurfacePacket];
+    // BuildInitial intentionally returns no overview packet. All terrain is
+    // requested as ordinary 0.20 m source tiles by UpdateDetail.
+    public TerrainSurfacePacket[] BuildInitial() => [];
 
     public bool ApplyBrush(
         ITerrainBrush brush,
@@ -174,15 +164,6 @@ internal sealed class TerrainWorldScene
     {
         ArgumentNullException.ThrowIfNull(brush);
         changedBounds = TerrainSampleBounds.Empty;
-
-        // The far overview builder reads the global block index. Keep world
-        // writes on the main thread and pause editing while that snapshot builds.
-        if (_pendingOverviewBuild is not null)
-        {
-            TerrainDiagnostics.Editor(
-                $"STROKE_REJECTED reason=overview-build brush={brush.Name} worldVersion={_world.Version}");
-            return false;
-        }
 
         long started = Stopwatch.GetTimestamp();
         long beforeVersion = _world.Version;
@@ -195,7 +176,6 @@ internal sealed class TerrainWorldScene
             return true;
         }
 
-        _overviewDirty = true;
         InvalidateVisibleTiles(changedBounds);
         _recentEditMarkers.Add(new TerrainEditMarker(
             stroke.Center,
@@ -222,20 +202,23 @@ internal sealed class TerrainWorldScene
         bool forceDetail = false,
         bool editingActive = false)
     {
+        // Distance never selects a different geometry representation. Keep
+        // the old parameters for compatibility with current call sites.
+        _ = cameraDistance;
+        _ = forceDetail;
+        _ = editingActive;
+
         var updated = new List<TerrainSurfacePacket>();
         var removed = new List<TerrainChunkCoord>();
 
-        bool detailEnabled = forceDetail ||
-            (float.IsFinite(cameraDistance) &&
-             cameraDistance < DetailActivationDistanceMeters);
-
-        if (_pendingDetailBuild is { IsCompleted: true } completedDetailBuild)
+        if (_pendingDetailBuild is { IsCompleted: true } completedBuild)
         {
-            TerrainDetailBatch batch = completedDetailBuild.GetAwaiter().GetResult();
+            TerrainDetailBatch batch = completedBuild.GetAwaiter().GetResult();
             _pendingDetailBuild = null;
 
             TerrainDiagnostics.Meshing(
-                $"BATCH_APPLY tiles={batch.Coordinates.Length} packets={batch.Packets.Count(packet => packet is not null)} " +
+                $"SOURCE_BATCH_APPLY tiles={batch.Coordinates.Length} " +
+                $"packets={batch.Packets.Count(packet => packet is not null)} " +
                 $"triangles={batch.Packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
                 $"dirtyBefore={_dirtyDetailTiles.Count}");
 
@@ -249,23 +232,21 @@ internal sealed class TerrainWorldScene
                 bool stale = batch.Generations[i] != currentGeneration;
                 TerrainSurfacePacket? packet = batch.Packets[i];
 
-                // A complete older mesh is still useful as an immediate preview.
-                // Keep the tile dirty so the newest SDF state is rebuilt next.
-                if (packet is null && stale && !_detailPackets.ContainsKey(coordinate))
+                // An empty stale result must not erase a still-valid old mesh.
+                if (stale && packet is null)
                 {
-                    _knownDetailTiles.Remove(coordinate);
+                    if (!_detailPackets.ContainsKey(coordinate))
+                        _knownDetailTiles.Remove(coordinate);
+
                     _dirtyDetailTiles.Add(coordinate);
-                    TerrainDiagnostics.Meshing(
-                        $"STALE_EMPTY_TILE tile={coordinate} builtGeneration={batch.Generations[i]} " +
-                        $"currentGeneration={currentGeneration}; overview kept visible until rebuild");
                     continue;
                 }
 
                 _knownDetailTiles.Add(coordinate);
                 if (packet is null)
                 {
-                    _detailPackets.Remove(coordinate);
-                    removed.Add(coordinate);
+                    if (_detailPackets.Remove(coordinate))
+                        removed.Add(coordinate);
                 }
                 else
                 {
@@ -274,136 +255,51 @@ internal sealed class TerrainWorldScene
                 }
 
                 if (stale)
-                {
                     _dirtyDetailTiles.Add(coordinate);
-                    TerrainDiagnostics.Meshing(
-                        $"STALE_PREVIEW tile={coordinate} builtGeneration={batch.Generations[i]} " +
-                        $"currentGeneration={currentGeneration} triangles={packet?.TriangleCount ?? 0}; " +
-                        "preview accepted, newest rebuild queued");
-                }
                 else
-                {
                     _dirtyDetailTiles.Remove(coordinate);
-                }
             }
-        }
-
-        if (_pendingOverviewBuild is { IsCompleted: true } completedOverviewBuild)
-        {
-            TerrainSurfacePacket packet = completedOverviewBuild.GetAwaiter().GetResult();
-            _pendingOverviewBuild = null;
-
-            if (packet.SourceVersion == _world.Version)
-            {
-                _overviewSurfacePacket = packet;
-                _overviewDirty = false;
-                updated.Add(packet);
-            }
-            else
-            {
-                _overviewDirty = true;
-            }
-        }
-
-        if (!detailEnabled)
-        {
-            // Keep the fine window resident until the overview reflects the
-            // edit. This avoids exposing an older coarse surface after zoom-out.
-            if (_overviewDirty)
-            {
-                if (_pendingOverviewBuild is null)
-                    _pendingOverviewBuild = BuildOverviewAsync(_world);
-                UseDetailedSurface = _detailCoordinates.Length > 0 &&
-                    _detailCoordinates.All(_knownDetailTiles.Contains);
-                return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
-            }
-
-            // Detail packets completed earlier in this same update are
-            // no longer wanted. Do not let Program upload them after eviction.
-            for (int i = updated.Count - 1; i >= 0; i--)
-                if (updated[i].Chunk.X >= 0)
-                    updated.RemoveAt(i);
-
-            RemoveAllDetailTiles(removed);
-            UseDetailedSurface = false;
-            return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
         }
 
         int targetTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
-        int targetTileY = GetTargetTile(target.Y, _world.OriginMeters.Y, _world.HeightCells);
         int targetTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
 
-        // A dirty overview is only needed when its currently hidden detail
-        // footprint is about to move or be evicted. Rebuilding it after every
-        // mouse release would block subsequent strokes for a full-world mesh.
-        bool targetMovesDetail =
-            targetTileX != _detailCenterTileX ||
-            targetTileY != _detailCenterTileY ||
-            targetTileZ != _detailCenterTileZ;
-
-        if (_overviewDirty && !editingActive && targetMovesDetail)
+        if (targetTileX != _detailCenterTileX || targetTileZ != _detailCenterTileZ)
         {
-            if (_pendingOverviewBuild is null)
+            TerrainChunkCoord[] nextCoordinates =
+                BuildDetailCoordinates(targetTileX, targetTileZ);
+            var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
+
+            // Do not upload packets for tiles that leave the requested window.
+            for (int i = updated.Count - 1; i >= 0; i--)
+                if (!nextSet.Contains(updated[i].Chunk))
+                    updated.RemoveAt(i);
+
+            TerrainDiagnostics.Meshing(
+                $"SOURCE_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileZ}) " +
+                $"to=({targetTileX},{targetTileZ}) tiles={nextCoordinates.Length} " +
+                $"pitch={TerrainGrid.SampleSpacingMeters:0.00}m");
+
+            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
             {
-                TerrainDiagnostics.Meshing(
-                    $"OVERVIEW_DEFERRED_BUILD reason=detail-window-move targetTile=({targetTileX},{targetTileY},{targetTileZ})");
-                _pendingOverviewBuild = BuildOverviewAsync(_world);
-            }
+                if (nextSet.Contains(coordinate))
+                    continue;
 
-            UseDetailedSurface = _detailCoordinates.Length > 0 &&
-                _detailCoordinates.All(_knownDetailTiles.Contains);
-            return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
-        }
-
-        if (!_overviewDirty || !editingActive)
-        {
-            int centerTileX = targetTileX;
-            int centerTileY = targetTileY;
-            int centerTileZ = targetTileZ;
-
-            if (centerTileX != _detailCenterTileX ||
-                centerTileY != _detailCenterTileY ||
-                centerTileZ != _detailCenterTileZ)
-            {
-                TerrainChunkCoord[] nextCoordinates =
-                    BuildDetailCoordinates(centerTileX, centerTileY, centerTileZ);
-                var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
-
-                // A batch can finish in the same frame that the window moves.
-                // Do not upload packets that are about to be evicted.
-                for (int i = updated.Count - 1; i >= 0; i--)
-                    if (updated[i].Chunk.X >= 0 && !nextSet.Contains(updated[i].Chunk))
-                        updated.RemoveAt(i);
-
-                TerrainDiagnostics.Meshing(
-                    $"DETAIL_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileY},{_detailCenterTileZ}) " +
-                    $"to=({centerTileX},{centerTileY},{centerTileZ}) tiles={nextCoordinates.Length}");
-
-                foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-                {
-                    if (nextSet.Contains(coordinate))
-                        continue;
-
+                if (_detailPackets.Remove(coordinate))
                     removed.Add(coordinate);
-                    _detailPackets.Remove(coordinate);
-                    _knownDetailTiles.Remove(coordinate);
-                    _dirtyDetailTiles.Remove(coordinate);
-                    _tileGenerations.Remove(coordinate);
-                }
 
-                _detailCoordinates = nextCoordinates;
-                _desiredDetailTiles = nextSet;
-                _detailCenterTileX = centerTileX;
-                _detailCenterTileY = centerTileY;
-                _detailCenterTileZ = centerTileZ;
+                _knownDetailTiles.Remove(coordinate);
+                _dirtyDetailTiles.Remove(coordinate);
+                _tileGenerations.Remove(coordinate);
             }
+
+            _detailCoordinates = nextCoordinates;
+            _desiredDetailTiles = nextSet;
+            _detailCenterTileX = targetTileX;
+            _detailCenterTileZ = targetTileZ;
         }
 
         ScheduleMissingDetailTiles();
-
-        UseDetailedSurface = _detailCoordinates.Length > 0 &&
-            _detailCoordinates.All(_knownDetailTiles.Contains);
-
         return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
     }
 
@@ -489,13 +385,11 @@ internal sealed class TerrainWorldScene
         _detailCoordinates = [];
         _desiredDetailTiles.Clear();
         _detailCenterTileX = int.MinValue;
-        _detailCenterTileY = int.MinValue;
         _detailCenterTileZ = int.MinValue;
     }
 
     private TerrainChunkCoord[] BuildDetailCoordinates(
         int centerTileX,
-        int centerTileY,
         int centerTileZ)
     {
         int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
@@ -505,19 +399,22 @@ internal sealed class TerrainWorldScene
         int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
 
-        int minY = Math.Max(0, centerTileY - DetailVerticalRadiusTiles);
-        int maxY = Math.Min(tileCountY - 1, centerTileY + DetailVerticalRadiusTiles);
-        var coordinates = new List<TerrainChunkCoord>(
-            (DetailRadiusTiles * 2 + 1) * (DetailRadiusTiles * 2 + 1) *
-            (maxY - minY + 1));
+        int minTileX = Math.Max(0, centerTileX - DetailRadiusTiles);
+        int maxTileX = Math.Min(tileCountX - 1, centerTileX + DetailRadiusTiles);
+        int minTileZ = Math.Max(0, centerTileZ - DetailRadiusTiles);
+        int maxTileZ = Math.Min(tileCountZ - 1, centerTileZ + DetailRadiusTiles);
 
-        for (int z = Math.Max(0, centerTileZ - DetailRadiusTiles);
-             z <= Math.Min(tileCountZ - 1, centerTileZ + DetailRadiusTiles);
-             z++)
-        for (int x = Math.Max(0, centerTileX - DetailRadiusTiles);
-             x <= Math.Min(tileCountX - 1, centerTileX + DetailRadiusTiles);
-             x++)
-        for (int y = minY; y <= maxY; y++)
+        var coordinates = new List<TerrainChunkCoord>(
+            (maxTileX - minTileX + 1) *
+            (maxTileZ - minTileZ + 1) *
+            tileCountY);
+
+        // Keep the entire vertical source range for every requested X/Z
+        // column. Caves, overhangs and detached edited solids are not dropped
+        // because a camera-centred Y window happens to miss them.
+        for (int z = minTileZ; z <= maxTileZ; z++)
+        for (int x = minTileX; x <= maxTileX; x++)
+        for (int y = 0; y < tileCountY; y++)
             coordinates.Add(new TerrainChunkCoord(x, y, z));
 
         return coordinates.ToArray();
@@ -564,19 +461,6 @@ internal sealed class TerrainWorldScene
             return new TerrainDetailBatch(coordinates, generations, packets);
         });
     }
-
-    private static Task<TerrainSurfacePacket> BuildOverviewAsync(TerrainWorldData world) =>
-        Task.Run(() =>
-        {
-            long started = Stopwatch.GetTimestamp();
-            long version = world.Version;
-            TerrainDiagnostics.Meshing($"OVERVIEW_START version={version}");
-            TerrainSurfacePacket packet = TerrainWorldSurfaceBuilder.Build(world);
-            TerrainDiagnostics.Meshing(
-                $"OVERVIEW_BUILT sourceVersion={packet.SourceVersion} vertices={packet.Positions.Length} " +
-                $"triangles={packet.TriangleCount} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
-            return packet;
-        });
 
     private sealed record TerrainDetailBatch(
         TerrainChunkCoord[] Coordinates,
