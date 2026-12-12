@@ -395,6 +395,8 @@ internal static class Program
                 settings,
                 terrainEditor.HasHit,
                 terrainEditor.HitPosition,
+                terrainEditor.HasHit && worldScene.ContainsDetailPosition(terrainEditor.HitPosition),
+                terrainEditor.IsPainting,
                 worldScene.CanEdit,
                 worldScene.IsBuildingDetail,
                 worldScene.IsBuildingOverview);
