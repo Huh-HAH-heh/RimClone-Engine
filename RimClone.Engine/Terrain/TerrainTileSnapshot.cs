@@ -58,9 +58,9 @@ internal sealed class TerrainTileSnapshot
             return -1f;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
-        if (block?.Density is not null)
-            return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
-                TerrainGrid.DensityQuantization;
+        if (block is not null &&
+            block.TryGetDensity(TerrainStorageBlock.GetLocalIndex(x, y, z), out short density))
+            return density / TerrainGrid.DensityQuantization;
 
         return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters, _sourceColumns);
     }
@@ -72,8 +72,9 @@ internal sealed class TerrainTileSnapshot
             return 0;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
-        if (block?.Materials is not null)
-            return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        if (block is not null &&
+            block.TryGetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), out ushort material))
+            return material;
 
         return TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, _widthMeters, _depthMeters);
     }
@@ -86,11 +87,10 @@ internal sealed class TerrainTileSnapshot
             return 0;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
-        ushort flags = block?.Flags is not null
-            ? block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)]
+        return block is not null &&
+               block.TryGetFlags(TerrainStorageBlock.GetLocalIndex(x, y, z), out ushort flags)
+            ? flags
             : (ushort)0;
-
-        return flags;
     }
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)
