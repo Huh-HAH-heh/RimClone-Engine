@@ -107,6 +107,9 @@ internal static class Program
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
         var sectionPanel = new TerrainSectionPanel();
+        var terrainEditorPanel = new TerrainEditorPanel();
+        var terrainEditorInput = new TerrainEditorInput();
+        var terrainEditor = new TerrainEditorController();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
 
         var camera = new CameraController(
@@ -207,13 +210,19 @@ internal static class Program
                 SetHorizontalSliceView();
             else if (key == GlfwKey.F3)
                 sectionPanelVisible = !sectionPanelVisible;
+            else if (key == GlfwKey.F4)
+            {
+                settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
+                if (!settings.ShowTerrainEditor)
+                    terrainEditorInput.Reset();
+            }
         };
 
         window.OnMouseButton += (_, button, action, _) =>
         {
-            cameraInputAdapter.OnMouseButton(
-                button,
-                action == GlfwButtonAction.Press);
+            bool down = action == GlfwButtonAction.Press;
+            cameraInputAdapter.OnMouseButton(button, down);
+            terrainEditorInput.OnMouseButton(button, down);
         };
 
         window.OnCursorPos += (_, position) =>
@@ -222,6 +231,7 @@ internal static class Program
                 position.X,
                 position.Y,
                 settings.CameraBindings);
+            terrainEditorInput.OnCursor(position.X, position.Y);
         };
 
         window.OnScroll += (_, offset) =>
@@ -239,7 +249,10 @@ internal static class Program
                 mainMenu.IsOpen ||
                 settingsVisible ||
                 ImGui.GetIO().WantCaptureKeyboard ||
-                ImGui.GetIO().WantCaptureMouse;
+                ImGui.GetIO().WantCaptureMouse ||
+                (settings.ShowTerrainEditor &&
+                 settings.TerrainEditingEnabled &&
+                 terrainEditorInput.PrimaryDown);
             cameraInputAdapter.SetEnabled(!cameraBlocked);
 
             Glfw.PollEvents();
@@ -252,7 +265,10 @@ internal static class Program
                 mainMenu.IsOpen ||
                 settingsVisible ||
                 ImGui.GetIO().WantCaptureKeyboard ||
-                ImGui.GetIO().WantCaptureMouse;
+                ImGui.GetIO().WantCaptureMouse ||
+                (settings.ShowTerrainEditor &&
+                 settings.TerrainEditingEnabled &&
+                 terrainEditorInput.PrimaryDown);
             cameraInputAdapter.SetEnabled(!cameraBlocked);
 
             CameraInput cameraInput = cameraInputAdapter.Consume(
@@ -260,13 +276,6 @@ internal static class Program
                 Math.Max(1, window.Size.Y),
                 autoRotate);
             camera.Update(cameraInput, deltaTime);
-
-            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
-                camera.State.Target,
-                camera.State.Distance);
-            renderer.RemoveTerrainChunks(detailChanges.Removed);
-            foreach (TerrainSurfacePacket packet in detailChanges.Updated)
-                renderer.UploadTerrainChunk(packet);
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
@@ -344,10 +353,13 @@ internal static class Program
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
-            ImGui.Text("F1 — поверхность мира    F2 — сечение    F3 — панель сечения    Управление — настройки");
+            ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
             ImGui.SameLine();
             if (ImGui.Button("Сечение"u8))
                 sectionPanelVisible = !sectionPanelVisible;
+            ImGui.SameLine();
+            if (ImGui.Button("Редактор"u8))
+                settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
             ImGui.Text(
                 $"Геометрия: {(worldScene.UseDetailedSurface ? "локальная 0,20 м" : "обзорная 6 м")} | " +
@@ -377,6 +389,38 @@ internal static class Program
                 else
                     SetWorldSurfaceView(hideSectionPanel: false);
             }
+
+            terrainEditorPanel.Draw(
+                window.Size,
+                settings,
+                terrainEditor.HasHit,
+                terrainEditor.HitPosition,
+                worldScene.CanEdit,
+                worldScene.IsBuildingDetail,
+                worldScene.IsBuildingOverview);
+
+            terrainEditor.Update(
+                worldScene,
+                terrainEditorInput,
+                camera.State,
+                new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                TerrainBrushCatalog.Get(settings.TerrainBrushIndex),
+                settings.TerrainBrushRadiusMeters,
+                settings.TerrainBrushStrength,
+                settings.TerrainBrushMaterialId,
+                deltaTime,
+                settings.ShowTerrainEditor &&
+                settings.TerrainEditingEnabled &&
+                !mainMenu.IsOpen &&
+                !settingsVisible &&
+                !ImGui.GetIO().WantCaptureMouse);
+
+            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
+                camera.State.Target,
+                camera.State.Distance);
+            renderer.RemoveTerrainChunks(detailChanges.Removed);
+            foreach (TerrainSurfacePacket packet in detailChanges.Updated)
+                renderer.UploadTerrainChunk(packet);
 
             UiTheme.Pop();
             ImGui.Render();
