@@ -18,17 +18,13 @@ The logical lattice has 23,041 × 501 × 23,041 samples (265,974,728,181 values)
 
 The default landform includes rolling uplands and erosion valleys, a central alpine massif with a folded multi-summit crest, a broken ridge belt, a volcanic caldera, a stepped mesa and a rimmed basin. The massif also contains a deterministic cave system: a lower through-gallery, side chambers, a middle branching gallery, upper chambers, connecting shafts and a summit chimney. Solid and air volumes all contribute to the same scalar field.
 
-## One surface, two views
+## Rendering architecture: current state and target
 
-`TerrainWorldSurfaceBuilder` derives one full-world packet wherever solid meets air. It includes the outside terrain and every sampled cave wall, overhang and cliff. The far-world overview uses a 6 m Surface Nets pitch. When the camera comes within 120 m or the editor is armed, a 3 × 3 × up to 3 tile volume of 32³-cell render tiles is built asynchronously at the source 20 cm pitch on all three axes. The vertical window follows the camera target or brush contact. The overview is clipped only inside the exact 3D volume covered by the complete local window; terrain above and below it remains visible from the overview.
+The authoritative source is one global 3D SDF on a 0.20 m X/Y/Z lattice. The renderer is currently transitional: `TerrainWorldSurfaceBuilder` creates a separate 6 m overview mesh, while `TerrainChunkMesher` creates local 0.20 m meshes. Both query the same SDF, but different sampling pitches produce different geometry. Switching and clipping these representations can change the apparent landform and create seams or holes.
 
-F1 and F2 draw the exact same CPU packet and resident Vulkan vertex buffer:
+**This two-resolution design is not the intended architecture.** The target is to render all visible terrain from the same 0.20 m source lattice. Tile boundaries may be used for parallel builds, streaming, visibility tests and CPU/GPU caching; they must never select a lower geometry resolution. Optimize source evaluation and access rather than replacing distant terrain with a coarse surface.
 
-- **F1 — full surface:** fragment clipping is disabled.
-- **F2 — horizontal section:** the fragment shader discards fragments below the selected world Y.
-- **F3 — section panel:** opens a floating panel with an immediate height slider.
-
-Changing section height updates one push constant only. It does not start a terrain build, recalculate a packet, hash geometry, allocate a VMA buffer or upload a replacement mesh. There is no separate cut-cap mesh and no Apply/Rebuild button. The view simply reveals the pre-existing solid/air boundaries above the chosen height.
+The target architecture and migration steps are specified in [`docs/terrain-rendering-architecture.md`](../docs/terrain-rendering-architecture.md). That document describes the desired state; the migration is not yet implemented.
 
 ## Derived render data
 
