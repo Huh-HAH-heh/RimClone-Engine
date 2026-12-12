@@ -67,7 +67,7 @@ internal sealed class TerrainEditorPanel
                 "Радиус"u8,
                 ref radius,
                 TerrainGrid.SampleSpacingMeters * 0.5f,
-                32f,
+                6f,
                 "%.1f м"u8))
                 settings.TerrainBrushRadiusMeters = radius;
 
