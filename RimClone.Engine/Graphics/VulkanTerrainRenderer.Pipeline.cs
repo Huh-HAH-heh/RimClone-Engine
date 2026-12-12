@@ -16,7 +16,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 12)
+                Size = (ByteSize32)(sizeof(float) * 16)
             }
         ];
 
@@ -61,6 +61,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
+                            layout(offset = 48) vec4 detailBounds;
                         } scene;
 
                         void main()
@@ -127,13 +128,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
+                            layout(offset = 48) vec4 detailBounds;
                         } scene;
 
                         void main()
                         {
-                            // The upper world mesh is static. Move its visible
-                            // lower boundary with the camera's section height.
-                            if (scene.terrainColor.w > 0.5 && worldPosition.y < scene.cameraTarget.w)
+                            // terrainColor.w is a bit field: bit 0 enables the
+                            // horizontal section; bit 1 replaces the overview inside
+                            // the exact X/Z rectangle covered by 20 cm detail tiles.
+                            int renderFlags = int(scene.terrainColor.w + 0.5);
+                            if ((renderFlags & 1) != 0 &&
+                                worldPosition.y < scene.cameraTarget.w)
+                                discard;
+
+                            if ((renderFlags & 2) != 0 &&
+                                worldPosition.x >= scene.detailBounds.x &&
+                                worldPosition.x <= scene.detailBounds.z &&
+                                worldPosition.z >= scene.detailBounds.y &&
+                                worldPosition.z <= scene.detailBounds.w)
                                 discard;
 
                             outColor = vec4(color, 1.0);
