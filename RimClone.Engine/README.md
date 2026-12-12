@@ -18,19 +18,19 @@ The logical lattice has 23,041 × 501 × 23,041 samples (265,974,728,181 values)
 
 The default landform includes rolling uplands and erosion valleys, a central alpine massif with a folded multi-summit crest, a broken ridge belt, a volcanic caldera, a stepped mesa and a rimmed basin. The massif also contains a deterministic cave system: a lower through-gallery, side chambers, a middle branching gallery, upper chambers, connecting shafts and a summit chimney. Solid and air volumes all contribute to the same scalar field.
 
-## Rendering architecture: current state and target
+## Rendering architecture: current prototype and target
 
-The authoritative source is one global 3D SDF on a 0.20 m X/Y/Z lattice. The renderer is currently transitional: `TerrainWorldSurfaceBuilder` creates a separate 6 m overview mesh, while `TerrainChunkMesher` creates local 0.20 m meshes. Both query the same SDF, but different sampling pitches produce different geometry. Switching and clipping these representations can change the apparent landform and create seams or holes.
+The authoritative source is one global 3D SDF with a finest supported pitch of 0.20 m. The current renderer is transitional: `TerrainWorldSurfaceBuilder` creates a separate 6 m overview mesh, while `TerrainChunkMesher` creates local uniform 0.20 m tiles. Both query the same field, but their different sampling pitches can produce different geometry and seams.
 
-**This two-resolution design is not the intended architecture.** The target is to render all visible terrain from the same 0.20 m source lattice. Tile boundaries may be used for parallel builds, streaming, visibility tests and CPU/GPU caching; they must never select a lower geometry resolution. Optimize source evaluation and access rather than replacing distant terrain with a coarse surface.
+The target is **one feature-aware adaptive 3D hierarchy and one coherent surface**. The algorithm chooses local resolution from both projected screen-space error and source complexity/topology. Smooth homogeneous areas stay compact; visible cliffs, ridges, caves, tunnels, overhangs and small features are refined to the size they require. Camera distance alone never removes a source feature. Coarse hierarchy nodes must use conservative density/feature bounds; equal-sign corners are not enough to declare a volume empty because caves and detached solids may exist inside it.
 
-The target architecture and migration steps are specified in [`docs/terrain-rendering-architecture.md`](../docs/terrain-rendering-architecture.md). That document describes the desired state; the migration is not yet implemented.
+The 0.20 m pitch is the current finest source/edit resolution, not a rule to sample the entire world uniformly. The hierarchy is a cache/index over `TerrainWorldData`, never a second authority. Adaptive surface extraction must stitch unequal neighbouring cells without holes or T-junctions. This architecture is documented in [`docs/terrain-rendering-architecture.md`](../docs/terrain-rendering-architecture.md); it is the target design and has not yet been implemented.
 
 ## Derived render data
 
 Render tiles, tile snapshots, Surface Nets packets and GPU buffers are derived caches. They do not define the terrain or supply an alternative height source. They read the same `TerrainWorldData.GetDensity`, `GetMaterialId` and `GetFlags` interfaces.
 
-Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD identifies whether the renderer is using the 6 m overview or the 0.20 m local tile window. In Settings → Terrain, “Показывать треугольную сетку” overlays every triangle edge: orange-red edges are hidden by depth, cyan edges are depth-visible. Edge buffers are generated lazily and cached with each GPU mesh. Payload figures exclude managed dictionary and allocator metadata.
+Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD currently identifies whether the prototype is using the 6 m overview or the 0.20 m local tile window; this is transitional behaviour to be removed during the adaptive hierarchy migration. In Settings → Terrain, “Показывать треугольную сетку” overlays every triangle edge: orange-red edges are hidden by depth, cyan edges are depth-visible. Edge buffers are generated lazily and cached with each GPU mesh. Payload figures exclude managed dictionary and allocator metadata.
 
 ## Terrain editing
 
@@ -40,7 +40,7 @@ The polymorphic `ITerrainBrush` tools are raise, lower, carve, fill, smooth, fla
 
 The editor's **Маркеры последних изменений** checkbox toggles a derived overlay with the last 12 successful changes: orange brush-radius rings, yellow center pins and cyan boxes around exact changed sample bounds. Marker geometry is not part of the authoritative SDF or save data; GPU refresh during a continuous drag is throttled to 4 Hz.
 
-The local high-resolution footprint is 3 × 3 × up to 3 tile layers around the active Y coordinate, at most 27 tiles rather than the former full-height 144-tile stack. Releasing LMB no longer starts a full-world overview rebuild while the cursor remains in the same detail window; the overview is refreshed asynchronously only when that window moves or is evicted. Edits currently live in memory; world save/load serialization is not yet implemented.
+The current prototype limits 0.20 m detail builds to a 3 × 3 × up to 3 tile window around the active Y coordinate, while the rest of the world uses the 6 m overview. This is not the final design: the feature-aware adaptive hierarchy will replace this two-path footprint. Edits currently live in memory; world save/load serialization is not yet implemented.
 
 Each launch writes subsystem diagnostics to `RimClone.Engine/logs/<UTC timestamp>/`: `terrain-editor.log`, `terrain-raycast.log`, `terrain-world.log`, `terrain-meshing.log`, `terrain-gpu.log`, `camera-input.log` and `engine.log`. The files record brush strokes, ray vectors, SDF costs, stale tile generations, mesh timings, GPU uploads/fence waits and MMB camera pan vectors.
 
