@@ -25,8 +25,8 @@ internal static class TerrainBaseSampler
         // Its crest follows a fixed, gently folded spine rather than scattered peaks.
         float mountainX = width * 0.5f;
         float mountainZ = depth * 0.5f;
-        float mountainRadiusX = width * 0.16f;
-        float mountainRadiusZ = depth * 0.13f;
+        float mountainRadiusX = width * 0.13f;
+        float mountainRadiusZ = depth * 0.105f;
 
         Parallel.For(0, world.RegionCountX * world.RegionCountZ, regionIndex =>
         {
@@ -174,6 +174,17 @@ internal static class TerrainBaseSampler
                             (x - (mountainX - 170f)) * (x - (mountainX - 170f)) +
                             (z - (mountainZ + 130f)) * (z - (mountainZ + 130f))));
 
+                    // A narrow, fractured crown gives the massif one readable
+                    // landmark peak instead of a broad, rounded plateau.
+                    float crownDistance = MathF.Sqrt(
+                        ((spineX - 28f) / 82f) * ((spineX - 28f) / 82f) +
+                        ((spineZ + 16f) / 68f) * ((spineZ + 16f) / 68f));
+                    float crown = 1f - SmoothStep(0.04f, 1.12f, crownDistance);
+                    float crownBreakup = MathF.Abs(PerlinNoise(
+                        (x + warpX) * 0.018f,
+                        (z + warpZ) * 0.018f,
+                        1601));
+
                     float mountainHeight =
                         52f +
                         mountainMask * 15f +
@@ -183,7 +194,8 @@ internal static class TerrainBaseSampler
                         summitEast * 7f +
                         summitNorth * 5f +
                         rolling * 1.1f +
-                        hills * 0.6f;
+                        hills * 0.6f +
+                        crown * (10f + crownBreakup * 4f);
                     height = Lerp(height, mountainHeight, mountainMask);
                 }
 
