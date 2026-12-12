@@ -122,14 +122,14 @@ internal static class TerrainRaycaster
         float ty = grid.Y - y0;
         float tz = grid.Z - z0;
 
-        float d000 = Get(x0, y0, z0);
-        float d100 = Get(x0 + 1, y0, z0);
-        float d010 = Get(x0, y0 + 1, z0);
-        float d110 = Get(x0 + 1, y0 + 1, z0);
-        float d001 = Get(x0, y0, z0 + 1);
-        float d101 = Get(x0 + 1, y0, z0 + 1);
-        float d011 = Get(x0, y0 + 1, z0 + 1);
-        float d111 = Get(x0 + 1, y0 + 1, z0 + 1);
+        float d000 = Get(world, x0, y0, z0, ref sampleCount);
+        float d100 = Get(world, x0 + 1, y0, z0, ref sampleCount);
+        float d010 = Get(world, x0, y0 + 1, z0, ref sampleCount);
+        float d110 = Get(world, x0 + 1, y0 + 1, z0, ref sampleCount);
+        float d001 = Get(world, x0, y0, z0 + 1, ref sampleCount);
+        float d101 = Get(world, x0 + 1, y0, z0 + 1, ref sampleCount);
+        float d011 = Get(world, x0, y0 + 1, z0 + 1, ref sampleCount);
+        float d111 = Get(world, x0 + 1, y0 + 1, z0 + 1, ref sampleCount);
 
         float z0Value = Lerp(
             Lerp(d000, d100, tx),
@@ -141,12 +141,17 @@ internal static class TerrainRaycaster
             ty);
 
         return Lerp(z0Value, z1Value, tz);
+    }
 
-        float Get(int x, int y, int z)
-        {
-            sampleCount++;
-            return world.GetDensity(x, y, z);
-        }
+    private static float Get(
+        TerrainWorldData world,
+        int x,
+        int y,
+        int z,
+        ref int sampleCount)
+    {
+        sampleCount++;
+        return world.GetDensity(x, y, z);
     }
 
     private static float Lerp(float a, float b, float t) =>
