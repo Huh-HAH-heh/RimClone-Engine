@@ -415,6 +415,7 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
+            ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
             ImGui.Text("F1 — поверхность мира    F2 — сечение    F3 — панель сечения    Управление — настройки");
             ImGui.SameLine();
             if (ImGui.Button("Сечение"u8))
