@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 9;
+    private const int CurrentSchemaVersion = 10;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -33,6 +33,12 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public bool ShowTerrainEditor { get; set; }
+    public bool TerrainEditingEnabled { get; set; }
+    public int TerrainBrushIndex { get; set; }
+    public float TerrainBrushRadiusMeters { get; set; } = 3f;
+    public float TerrainBrushStrength { get; set; } = 4f;
+    public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
@@ -158,6 +164,17 @@ internal sealed class EngineSettings
             SchemaVersion = 9;
         }
 
+        if (SchemaVersion < 10)
+        {
+            ShowTerrainEditor = false;
+            TerrainEditingEnabled = false;
+            TerrainBrushIndex = 0;
+            TerrainBrushRadiusMeters = 3f;
+            TerrainBrushStrength = 4f;
+            TerrainBrushMaterialId = 2;
+            SchemaVersion = 10;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -205,6 +222,19 @@ internal sealed class EngineSettings
         BackgroundR = Math.Clamp(BackgroundR, 0, 255);
         BackgroundG = Math.Clamp(BackgroundG, 0, 255);
         BackgroundB = Math.Clamp(BackgroundB, 0, 255);
+
+        TerrainBrushIndex = Math.Clamp(TerrainBrushIndex, 0, 6);
+        if (!float.IsFinite(TerrainBrushRadiusMeters))
+            TerrainBrushRadiusMeters = 3f;
+        if (!float.IsFinite(TerrainBrushStrength))
+            TerrainBrushStrength = 4f;
+        TerrainBrushRadiusMeters = Math.Clamp(
+            TerrainBrushRadiusMeters,
+            TerrainGrid.SampleSpacingMeters * 0.5f,
+            64f);
+        TerrainBrushStrength = Math.Clamp(TerrainBrushStrength, 0.1f, 20f);
+        if (TerrainBrushMaterialId is < 1 or > 3)
+            TerrainBrushMaterialId = 2;
     }
 
     private static string GetSettingsPath()
