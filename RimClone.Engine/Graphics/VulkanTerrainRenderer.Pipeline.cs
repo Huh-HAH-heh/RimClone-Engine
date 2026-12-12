@@ -136,8 +136,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         void main()
                         {
                             // terrainColor.w is a bit field: bit 0 enables the
-                            // horizontal section; bit 1 replaces the overview inside
-                            // the exact X/Z rectangle covered by 20 cm detail tiles.
+                            // horizontal section; bit 1 replaces the overview only
+                            // inside the active 20 cm detail volume.
                             int renderFlags = int(scene.terrainColor.w + 0.5);
                             if ((renderFlags & 1) != 0 &&
                                 worldPosition.y < scene.cameraTarget.w)
@@ -332,7 +332,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 worldPosition.x >= scene.detailBounds.x &&
                                 worldPosition.x <= scene.detailBounds.z &&
                                 worldPosition.z >= scene.detailBounds.y &&
-                                worldPosition.z <= scene.detailBounds.w)
+                                worldPosition.z <= scene.detailBounds.w &&
+                                worldPosition.y >= scene.detailYBounds.x &&
+                                worldPosition.y <= scene.detailYBounds.y)
                                 discard;
 
                             bool visibleEdge = (renderFlags & 8) != 0;
