@@ -56,6 +56,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             _device.WaitForFence(_frameFence, -1);
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
+            if (previous.HasWireBuffer)
+            {
+                _allocator.DestroyBuffer(previous.WireBuffer, previous.WireAllocation);
+                _gpuVertexBytes -= previous.WireVertexBytes;
+            }
             _gpuVertexCount -= previous.VertexCount;
             _gpuTriangleCount -= previous.TriangleCount;
             _gpuVertexBytes -= previous.VertexBytes;
@@ -69,7 +74,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packet.GeometryHash,
             mesh.Vertices.Length,
             newVertexBytes,
-            packet.TriangleCount);
+            packet.TriangleCount,
+            packet);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
@@ -106,12 +112,109 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 continue;
 
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+            if (chunk.HasWireBuffer)
+            {
+                _allocator.DestroyBuffer(chunk.WireBuffer, chunk.WireAllocation);
+                _gpuVertexBytes -= chunk.WireVertexBytes;
+            }
             _gpuVertexCount -= chunk.VertexCount;
             _gpuTriangleCount -= chunk.TriangleCount;
             _gpuVertexBytes -= chunk.VertexBytes;
         }
     }
     
+
+    private void EnsureTerrainWireBuffers(bool useDetailedSurface)
+    {
+        if (_terrainChunks.TryGetValue(new TerrainChunkCoord(-1, -1, -1), out GpuChunk? overview))
+            EnsureWireBuffer(overview);
+
+        if (!useDetailedSurface)
+            return;
+
+        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
+        {
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
+                continue;
+
+            EnsureWireBuffer(_terrainChunks[coordinate]);
+        }
+    }
+
+    private void EnsureWireBuffer(GpuChunk chunk)
+    {
+        if (chunk.HasWireBuffer)
+            return;
+
+        TerrainGpuVertex[] vertices = TerrainGpuMeshAdapter.BuildWireVertices(chunk.Packet);
+        chunk.HasWireBuffer = true;
+        chunk.WireVertexCount = vertices.Length;
+        if (vertices.Length == 0)
+            return;
+
+        ByteSize vertexSize = ByteSize.Of(vertices);
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = vertexSize,
+                Usage = VkBufferUsageFlags.VertexBufferBit
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags =
+                    VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                    VmaAllocationCreateFlags.MappedBit
+            },
+            out VkBuffer buffer,
+            out VmaAllocation allocation,
+            out VmaAllocationInfo allocationInfo);
+
+        if (result != VkResult.Success)
+        {
+            chunk.HasWireBuffer = false;
+            chunk.WireVertexCount = 0;
+            throw new InvalidOperationException($"VMA terrain wire allocation failed: {result}.");
+        }
+
+        vertices.AsSpan().CopyTo(
+            new Span<TerrainGpuVertex>((void*)allocationInfo.PMappedData, vertices.Length));
+        _allocator.FlushAllocation(allocation, ByteSize.Zero, vertexSize);
+
+        chunk.WireBuffer = buffer;
+        chunk.WireAllocation = allocation;
+        chunk.WireVertexBytes = (long)vertexSize.Bytes;
+        _gpuVertexBytes += chunk.WireVertexBytes;
+    }
+
+    private void DrawTerrainWireframe(VkPipeline pipeline, bool useDetailedSurface)
+    {
+        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+
+        DrawWireChunk(new TerrainChunkCoord(-1, -1, -1));
+        if (!useDetailedSurface)
+            return;
+
+        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
+        {
+            if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
+                DrawWireChunk(coordinate);
+        }
+    }
+
+    private void DrawWireChunk(TerrainChunkCoord coordinate)
+    {
+        if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
+            !chunk.HasWireBuffer ||
+            chunk.WireVertexCount == 0)
+            return;
+
+        _commandBuffer.BindVertexBuffers(
+            0,
+            [chunk.WireBuffer],
+            [new ByteSize64(0)]);
+        _commandBuffer.Draw(chunk.WireVertexCount, 1, 0, 0);
+    }
 
     private void DrawTerrainChunk(TerrainChunkCoord coordinate)
     {
@@ -140,6 +243,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public int VertexCount { get; }
         public long VertexBytes { get; }
         public int TriangleCount { get; }
+        public TerrainSurfacePacket Packet { get; }
+
+        public VkBuffer WireBuffer { get; set; }
+        public VmaAllocation WireAllocation { get; set; }
+        public bool HasWireBuffer { get; set; }
+        public int WireVertexCount { get; set; }
+        public long WireVertexBytes { get; set; }
 
         public GpuChunk(
             VkBuffer buffer,
@@ -148,7 +258,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ulong geometryHash,
             int vertexCount,
             long vertexBytes,
-            int triangleCount)
+            int triangleCount,
+            TerrainSurfacePacket packet)
         {
             Buffer = buffer;
             Allocation = allocation;
@@ -157,6 +268,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VertexCount = vertexCount;
             VertexBytes = vertexBytes;
             TriangleCount = triangleCount;
+            Packet = packet;
         }
     }
 }
