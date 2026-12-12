@@ -1,17 +1,28 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using RimClone.Camera.Core;
+using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Input;
 
 namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainEditorController
 {
-    private const float StrokeIntervalSeconds = 0.08f;
-    private const float RaycastIntervalSeconds = 0.05f;
+    private const float StrokeIntervalSeconds = 1f / 30f;
+    private const float RaycastIntervalSeconds = 1f / 30f;
+
     private float _strokeAccumulator;
     private float _raycastAccumulator;
+    private float _diagnosticsAccumulator;
     private bool _hasRaycast;
+    private bool? _lastEnabled;
+    private bool? _lastPainting;
+    private string? _lastBrushName;
+    private float _lastRadius = float.NaN;
+    private float _lastStrength = float.NaN;
+    private ushort _lastMaterial;
+    private bool? _lastLoggedHit;
 
     public Vector3 HitPosition { get; private set; }
     public bool HasHit { get; private set; }
@@ -30,6 +41,30 @@ internal sealed class TerrainEditorController
         bool enabled)
     {
         IsPainting = enabled && input.PrimaryDown;
+
+        if (_lastEnabled != enabled ||
+            _lastBrushName != brush.Name ||
+            _lastRadius != radiusMeters ||
+            _lastStrength != strengthPerSecond ||
+            _lastMaterial != materialId)
+        {
+            TerrainDiagnostics.Editor(
+                $"CONFIG enabled={enabled} brush={brush.Name} radius={radiusMeters:0.###}m " +
+                $"strength={strengthPerSecond:0.###}/s material={materialId}");
+            _lastEnabled = enabled;
+            _lastBrushName = brush.Name;
+            _lastRadius = radiusMeters;
+            _lastStrength = strengthPerSecond;
+            _lastMaterial = materialId;
+        }
+
+        if (_lastPainting != IsPainting)
+        {
+            TerrainDiagnostics.Editor(
+                IsPainting ? "STROKE_BEGIN button=Left" : "STROKE_END button=Left");
+            _lastPainting = IsPainting;
+        }
+
         if (!enabled || !input.HasCursor ||
             !float.IsFinite(deltaTime) || deltaTime <= 0f)
         {
@@ -40,22 +75,45 @@ internal sealed class TerrainEditorController
             return;
         }
 
-        _raycastAccumulator += Math.Min(deltaTime, 0.1f);
+        float dt = Math.Min(deltaTime, 0.1f);
+        _raycastAccumulator += dt;
+        _diagnosticsAccumulator += dt;
+
         if (!_hasRaycast || _raycastAccumulator >= RaycastIntervalSeconds)
         {
-            Vector3 hit = default;
-            HasHit = TerrainRaycaster.TryGetSurfaceHit(
+            long start = Stopwatch.GetTimestamp();
+            bool hit = TerrainRaycaster.TryGetSurfaceHit(
                 scene.WorldForRaycast,
                 camera,
                 input.CursorPosition,
                 viewport,
-                out hit);
+                out Vector3 position,
+                out Vector3 rayOrigin,
+                out Vector3 rayDirection,
+                out float hitDistance,
+                out int sampleCount);
 
-            if (HasHit)
-                HitPosition = hit;
+            HasHit = hit;
+            if (hit)
+                HitPosition = position;
 
             _hasRaycast = true;
             _raycastAccumulator = 0f;
+
+            bool hitChanged = _lastLoggedHit != HasHit;
+            if (_diagnosticsAccumulator >= 0.25f || hitChanged)
+            {
+                double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                TerrainDiagnostics.Raycast(
+                    $"hit={HasHit} cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
+                    $"viewport=({viewport.X:0},{viewport.Y:0}) origin={Format(rayOrigin)} " +
+                    $"direction={Format(rayDirection)} distance={hitDistance:0.###}m " +
+                    $"position={(hit ? Format(position) : "none")} samples={sampleCount} " +
+                    $"elapsed={elapsedMs:0.###}ms cameraYaw={camera.Yaw:0.###} " +
+                    $"pitch={camera.Pitch:0.###} zoom={camera.Distance:0.###}");
+                _lastLoggedHit = HasHit;
+                _diagnosticsAccumulator = 0f;
+            }
         }
 
         if (!IsPainting)
@@ -72,7 +130,7 @@ internal sealed class TerrainEditorController
             return;
         }
 
-        _strokeAccumulator += Math.Min(deltaTime, 0.1f);
+        _strokeAccumulator += dt;
         if (_strokeAccumulator < StrokeIntervalSeconds)
             return;
 
@@ -85,6 +143,21 @@ internal sealed class TerrainEditorController
             Math.Max(0f, strengthPerSecond) * elapsed,
             materialId);
 
-        scene.ApplyBrush(brush, stroke, out _);
+        long applyStart = Stopwatch.GetTimestamp();
+        bool accepted = scene.ApplyBrush(brush, stroke, out TerrainSampleBounds changedBounds);
+        double applyMs = Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds;
+
+        TerrainDiagnostics.Editor(
+            $"STROKE brush={brush.Name} center={Format(HitPosition)} radius={radiusMeters:0.###}m " +
+            $"strength={stroke.Strength:0.###} elapsed={elapsed:0.###}s accepted={accepted} " +
+            $"bounds={Format(changedBounds)} apply={applyMs:0.###}ms");
     }
+
+    private static string Format(Vector3 value) =>
+        $"({value.X:0.###},{value.Y:0.###},{value.Z:0.###})";
+
+    private static string Format(TerrainSampleBounds bounds) =>
+        bounds.IsEmpty
+            ? "empty"
+            : $"[{bounds.MinX},{bounds.MinY},{bounds.MinZ}..{bounds.MaxX},{bounds.MaxY},{bounds.MaxZ}]";
 }
