@@ -23,7 +23,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return _device.CreatePipelineLayout([], ranges, null);
     }
 
-    private VkPipeline CreateTerrainPipeline(bool upperOverlay)
+    private VkPipeline CreateTerrainPipeline()
     {
         using var compiler = ShaderC.CreateCompiler();
         using var options = ShaderC.CreateCompilerOptions();
@@ -139,7 +139,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         {
                             // The upper world mesh is static. Move its visible
                             // lower boundary with the camera's section height.
-                            if (surfaceKind > 1.5 && worldPosition.y < scene.cameraTarget.w)
+                            if (scene.terrainColor.w > 0.5 && worldPosition.y < scene.cameraTarget.w)
                                 discard;
 
                             vec3 finalColor = color;
@@ -181,8 +181,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
         {
-            DepthTestEnable = !upperOverlay,
-            DepthWriteEnable = !upperOverlay,
+            DepthTestEnable = true,
+            DepthWriteEnable = true,
             DepthCompareOp = VkCompareOp.LessOrEqual,
             DepthBoundsTestEnable = false,
             StencilTestEnable = false
@@ -190,7 +190,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         VkPipelineColorBlendAttachmentState blendAttachment = new()
         {
-            BlendEnable = upperOverlay,
+            BlendEnable = false,
             SrcColorBlendFactor = VkBlendFactor.SrcAlpha,
             DstColorBlendFactor = VkBlendFactor.OneMinusSrcAlpha,
             ColorBlendOp = VkBlendOp.Add,
