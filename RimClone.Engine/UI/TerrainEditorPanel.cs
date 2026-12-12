@@ -1,0 +1,133 @@
+using Brutal.ImGuiApi;
+using Brutal.Numerics;
+using RimClone.Engine.Terrain;
+
+namespace RimClone.Engine.UI;
+
+internal sealed class TerrainEditorPanel
+{
+    public void Draw(
+        int2 viewportSize,
+        EngineSettings settings,
+        bool hasSurfaceHit,
+        System.Numerics.Vector3 hitPosition,
+        bool canEdit,
+        bool buildingDetail,
+        bool buildingOverview)
+    {
+        float panelX = Math.Max(18f, viewportSize.X - 360f);
+        ImGui.SetNextWindowPos(new float2(panelX, 410f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSize(new float2(344f, 0f), ImGuiCond.FirstUseEver);
+
+        bool open = settings.ShowTerrainEditor;
+        bool contentsVisible = ImGui.Begin(
+            "Редактор рельефа"u8,
+            ref open,
+            ImGuiWindowFlags.NoSavedSettings);
+
+        settings.ShowTerrainEditor = open;
+        if (contentsVisible)
+        {
+            bool enabled = settings.TerrainEditingEnabled;
+            if (ImGui.Checkbox("Активировать кисть"u8, ref enabled))
+                settings.TerrainEditingEnabled = enabled;
+
+            ImGui.Separator();
+            ReadOnlySpan<ITerrainBrush> brushes = TerrainBrushCatalog.All;
+            settings.TerrainBrushIndex = Math.Clamp(
+                settings.TerrainBrushIndex, 0, brushes.Length - 1);
+
+            ITerrainBrush selectedBrush = brushes[settings.TerrainBrushIndex];
+            if (ImGui.BeginCombo("Инструмент"u8, selectedBrush.Name))
+            {
+                for (int i = 0; i < brushes.Length; i++)
+                {
+                    bool selected = i == settings.TerrainBrushIndex;
+                    if (ImGui.Selectable(brushes[i].Name, selected))
+                    {
+                        settings.TerrainBrushIndex = i;
+                        selectedBrush = brushes[i];
+                    }
+
+                    if (selected)
+                        ImGui.SetItemDefaultFocus();
+                }
+
+                ImGui.EndCombo();
+            }
+
+            ImGui.TextWrapped(selectedBrush.Description);
+            ImGui.Separator();
+
+            float radius = settings.TerrainBrushRadiusMeters;
+            if (ImGui.SliderFloat(
+                "Радиус"u8,
+                ref radius,
+                TerrainGrid.SampleSpacingMeters * 0.5f,
+                32f,
+                "%.1f м"u8))
+                settings.TerrainBrushRadiusMeters = radius;
+
+            float strength = settings.TerrainBrushStrength;
+            if (ImGui.SliderFloat(
+                "Сила"u8,
+                ref strength,
+                0.1f,
+                20f,
+                "%.1f"u8))
+                settings.TerrainBrushStrength = strength;
+
+            if (settings.TerrainBrushIndex == 6)
+            {
+                if (ImGui.BeginCombo(
+                    "Материал"u8,
+                    MaterialLabel(settings.TerrainBrushMaterialId)))
+                {
+                    SelectMaterial(settings, 1, "Камень");
+                    SelectMaterial(settings, 2, "Почва");
+                    SelectMaterial(settings, 3, "Скала");
+                    ImGui.EndCombo();
+                }
+            }
+
+            ImGui.Separator();
+            if (!canEdit)
+                ImGui.Text("Редактирование приостановлено: обновляется обзорный меш."u8);
+            else if (buildingOverview)
+                ImGui.Text("Обновление обзорного меша..."u8);
+            else if (buildingDetail)
+                ImGui.Text("Обновление локальных тайлов..."u8);
+            else
+                ImGui.Text("ЛКМ — мазок, удержание — непрерывное применение."u8);
+
+            if (hasSurfaceHit)
+                ImGui.Text(
+                    $"Контакт: X {hitPosition.X:0.0} | Y {hitPosition.Y:0.0} | Z {hitPosition.Z:0.0} м");
+            else
+                ImGui.Text("Под курсором нет доступной поверхности."u8);
+
+            ImGui.Text("Данные сохраняются в едином SDF; затронутые тайлы перестраиваются отдельно."u8);
+            ImGui.Text("F4 — показать или скрыть редактор."u8);
+        }
+
+        ImGui.End();
+    }
+
+    private static void SelectMaterial(EngineSettings settings, ushort id, string label)
+    {
+        bool selected = settings.TerrainBrushMaterialId == id;
+        if (ImGui.Selectable(label, selected))
+            settings.TerrainBrushMaterialId = id;
+
+        if (selected)
+            ImGui.SetItemDefaultFocus();
+    }
+
+    private static string MaterialLabel(ushort materialId) => materialId switch
+    {
+        1 => "Камень",
+        2 => "Почва",
+        3 => "Скала",
+        _ => "Неизвестный"
+    };
+}
