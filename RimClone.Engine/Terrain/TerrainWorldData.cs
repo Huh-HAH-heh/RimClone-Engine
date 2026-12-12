@@ -51,6 +51,7 @@ internal sealed partial class TerrainWorldData
         long blocksY = ((long)HeightSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
         long blocksZ = ((long)DepthSamples + TerrainGrid.StorageBlockSize - 1) / TerrainGrid.StorageBlockSize;
 
+        TerrainSourceCacheStatistics sourceCache = _sourceColumns.GetStatistics();
         return new TerrainStorageStatistics(
             WidthSamples, HeightSamples, DepthSamples,
             WidthMeters, HeightCells * TerrainGrid.SampleSpacingMeters, DepthMeters,
@@ -58,7 +59,9 @@ internal sealed partial class TerrainWorldData
             volumeSamples * sizeof(short),
             volumeSamples * (sizeof(short) + sizeof(ushort) * 2),
             _blocks.Count, densityBlocks, materialBlocks, flagBlocks,
-            densityBytes, materialBytes, flagBytes);
+            densityBytes, materialBytes, flagBytes,
+            sourceCache.Pages, sourceCache.Capacity, sourceCache.Bytes,
+            sourceCache.Hits, sourceCache.Misses, sourceCache.Evictions);
     }
 
     public TerrainWorldData(int widthSamples, int heightSamples, int depthSamples, Vector3 originMeters)
