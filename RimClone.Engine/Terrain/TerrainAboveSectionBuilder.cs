@@ -34,9 +34,10 @@ internal static class TerrainAboveSectionBuilder
             0,
             world.HeightSamples - 1);
 
-        int[] xs = BuildAxis(0, world.WidthCells, stride);
+        // One negative-density sample outside X/Z closes the world boundary.
+        int[] xs = BuildAxis(-stride, world.WidthCells + stride, stride);
         int[] ys = BuildAxis(startY, world.HeightCells, stride);
-        int[] zs = BuildAxis(0, world.DepthCells, stride);
+        int[] zs = BuildAxis(-stride, world.DepthCells + stride, stride);
 
         int sampleXCount = xs.Length;
         int sampleYCount = ys.Length;
@@ -162,9 +163,10 @@ internal static class TerrainAboveSectionBuilder
                 material, triangleFlags, a > 0f);
         }
 
-        // Y edges. Skip y=0: that boundary is the horizontal section plane.
+        // Y edges include the first interval above the cut. These are the
+        // vertical walls that meet the perimeter of the horizontal cap.
         for (int z = 1; z < cellsZ; z++)
-        for (int y = 1; y < cellsY; y++)
+        for (int y = 0; y < cellsY; y++)
         for (int x = 1; x < cellsX; x++)
         {
             float a = DensityAt(x, y, z);
