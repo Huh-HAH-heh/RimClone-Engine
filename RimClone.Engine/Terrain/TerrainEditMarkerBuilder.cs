@@ -65,7 +65,7 @@ internal static class TerrainEditMarkerBuilder
                 Vector3 inner1 = RingPoint(marker.Center, y, innerRadius, angle1);
                 Vector3 inner0 = RingPoint(marker.Center, y, innerRadius, angle0);
 
-                AddQuad(outer0, outer1, inner1, inner0, RingMaterial);
+                AddQuad(outer0, inner0, inner1, outer1, RingMaterial);
             }
         }
 
@@ -86,7 +86,7 @@ internal static class TerrainEditMarkerBuilder
                 float a1 = (i + 1) * MathF.Tau / segments;
                 Vector3 p0 = RingPoint(marker.Center, baseY, baseRadius, a0);
                 Vector3 p1 = RingPoint(marker.Center, baseY, baseRadius, a1);
-                AddTriangle(apex, p0, p1, PinMaterial);
+                AddTriangle(apex, p1, p0, PinMaterial);
             }
         }
 
