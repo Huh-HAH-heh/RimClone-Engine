@@ -7,20 +7,31 @@ namespace RimClone.Engine.Terrain;
 internal static class TerrainRaycaster
 {
     private const float FocalLength = 2.25f;
-    private const float MinimumStep = TerrainGrid.SampleSpacingMeters;
+    private const float MinimumStep = TerrainGrid.SampleSpacingMeters * 0.5f;
     private const float MaximumStep = 1.5f;
-    private const int RefinementIterations = 6;
+    private const int RefinementIterations = 8;
 
     public static bool TryGetSurfaceHit(
         TerrainWorldData world,
         in CameraState camera,
         Vector2 cursor,
         Vector2 viewport,
-        out Vector3 hit)
+        out Vector3 hit,
+        out Vector3 rayOrigin,
+        out Vector3 rayDirection,
+        out float hitDistance,
+        out int sampleCount)
     {
         hit = default;
+        rayOrigin = default;
+        rayDirection = default;
+        hitDistance = 0f;
+        sampleCount = 0;
+
         if (viewport.X <= 0f || viewport.Y <= 0f ||
-            !float.IsFinite(cursor.X) || !float.IsFinite(cursor.Y))
+            !float.IsFinite(cursor.X) || !float.IsFinite(cursor.Y) ||
+            !float.IsFinite(camera.Yaw) || !float.IsFinite(camera.Pitch) ||
+            !float.IsFinite(camera.Distance) || camera.Distance <= 0f)
             return false;
 
         float ndcX = cursor.X / viewport.X * 2f - 1f;
@@ -32,28 +43,35 @@ internal static class TerrainRaycaster
         float sinYaw = MathF.Sin(camera.Yaw);
         float cosYaw = MathF.Cos(camera.Yaw);
 
-        Vector3 origin = camera.Target + new Vector3(
+        // Inverse of the exact yaw/pitch transform used by the terrain vertex shader.
+        // Camera-space ray is (ndcX * aspect / focal, ndcY / focal, -1).
+        rayOrigin = camera.Target + new Vector3(
             -camera.Distance * cosPitch * sinYaw,
             -camera.Distance * sinPitch,
             camera.Distance * cosPitch * cosYaw);
 
         float viewX = ndcX * aspect / FocalLength;
         float viewY = ndcY / FocalLength;
-
-        Vector3 direction = new(
+        Vector3 unnormalizedDirection = new(
             viewX * cosYaw - (viewY * sinPitch - cosPitch) * sinYaw,
             viewY * cosPitch + sinPitch,
             viewX * sinYaw + (viewY * sinPitch - cosPitch) * cosYaw);
-        direction = Vector3.Normalize(direction);
+
+        float directionLengthSquared = unnormalizedDirection.LengthSquared();
+        if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f)
+            return false;
+
+        rayDirection = unnormalizedDirection / MathF.Sqrt(directionLengthSquared);
 
         float maxDistance = Math.Min(camera.Distance + 512f, 10_000f);
         float previousT = 0f;
-        bool previousSolid = Sample(world, origin) > 0f;
+        float previousDensity = Sample(world, rayOrigin, ref sampleCount);
+        bool previousSolid = previousDensity > 0f;
 
         for (float t = MinimumStep; t <= maxDistance;)
         {
-            Vector3 point = origin + direction * t;
-            float density = Sample(world, point);
+            Vector3 point = rayOrigin + rayDirection * t;
+            float density = Sample(world, point, ref sampleCount);
             bool solid = density > 0f;
 
             if (solid != previousSolid)
@@ -64,33 +82,73 @@ internal static class TerrainRaycaster
                 for (int i = 0; i < RefinementIterations; i++)
                 {
                     float middle = (low + high) * 0.5f;
-                    bool middleSolid = Sample(world, origin + direction * middle) > 0f;
+                    bool middleSolid =
+                        Sample(world, rayOrigin + rayDirection * middle, ref sampleCount) > 0f;
+
                     if (middleSolid == previousSolid)
                         low = middle;
                     else
                         high = middle;
                 }
 
-                hit = origin + direction * ((low + high) * 0.5f);
+                hitDistance = (low + high) * 0.5f;
+                hit = rayOrigin + rayDirection * hitDistance;
                 return true;
             }
 
             previousT = t;
+            previousDensity = density;
             previousSolid = solid;
-            t += Math.Clamp(MathF.Abs(density) * 0.65f, MinimumStep, MaximumStep);
+            t += Math.Clamp(MathF.Abs(previousDensity) * 0.65f, MinimumStep, MaximumStep);
         }
 
         return false;
     }
 
-    private static float Sample(TerrainWorldData world, Vector3 position)
+    // Trilinear sampling avoids the 20 cm staircase caused by rounding each ray
+    // position to a single lattice point.
+    private static float Sample(
+        TerrainWorldData world,
+        Vector3 position,
+        ref int sampleCount)
     {
-        Vector3 relative = (position - world.OriginMeters) /
-            TerrainGrid.SampleSpacingMeters;
+        Vector3 grid = (position - world.OriginMeters) / TerrainGrid.SampleSpacingMeters;
 
-        int x = (int)MathF.Round(relative.X);
-        int y = (int)MathF.Round(relative.Y);
-        int z = (int)MathF.Round(relative.Z);
-        return world.GetDensity(x, y, z);
+        int x0 = (int)MathF.Floor(grid.X);
+        int y0 = (int)MathF.Floor(grid.Y);
+        int z0 = (int)MathF.Floor(grid.Z);
+
+        float tx = grid.X - x0;
+        float ty = grid.Y - y0;
+        float tz = grid.Z - z0;
+
+        float d000 = Get(x0, y0, z0);
+        float d100 = Get(x0 + 1, y0, z0);
+        float d010 = Get(x0, y0 + 1, z0);
+        float d110 = Get(x0 + 1, y0 + 1, z0);
+        float d001 = Get(x0, y0, z0 + 1);
+        float d101 = Get(x0 + 1, y0, z0 + 1);
+        float d011 = Get(x0, y0 + 1, z0 + 1);
+        float d111 = Get(x0 + 1, y0 + 1, z0 + 1);
+
+        float z0Value = Lerp(
+            Lerp(d000, d100, tx),
+            Lerp(d010, d110, tx),
+            ty);
+        float z1Value = Lerp(
+            Lerp(d001, d101, tx),
+            Lerp(d011, d111, tx),
+            ty);
+
+        return Lerp(z0Value, z1Value, tz);
+
+        float Get(int x, int y, int z)
+        {
+            sampleCount++;
+            return world.GetDensity(x, y, z);
+        }
     }
+
+    private static float Lerp(float a, float b, float t) =>
+        a + (b - a) * t;
 }
