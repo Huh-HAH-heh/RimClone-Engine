@@ -6,7 +6,6 @@ internal sealed class TerrainWorldScene
 {
     private const float DetailActivationDistanceMeters = 120f;
     private const int DetailRadiusTiles = 1;
-    private static readonly TerrainChunkCoord OverviewCoordinate = new(-1, -1, -1);
 
     private readonly TerrainWorldData _world;
     private readonly TerrainSurfacePacket _overviewSurfacePacket;
