@@ -473,6 +473,7 @@ internal static class Program
                     cameraState.Target.X,
                     cameraState.Target.Y,
                     cameraState.Target.Z),
+                appliedSliceHeight,
                 renderHorizontalSlice,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
