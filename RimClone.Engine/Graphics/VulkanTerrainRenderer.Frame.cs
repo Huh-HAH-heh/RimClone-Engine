@@ -1,0 +1,124 @@
+using System.Runtime.InteropServices;
+using Brutal.ImGuiApi;
+using Brutal.ImGuiApi.Backends;
+using Brutal.Numerics;
+using Brutal.VulkanApi;
+using RimClone.Engine.Terrain;
+
+namespace RimClone.Engine.Graphics;
+
+internal sealed unsafe partial class VulkanTerrainRenderer
+{
+    public void RenderFrame(
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float aspectRatio,
+        float3 cameraTarget,
+        bool showHorizontalSlice,
+        float3 terrainColor,
+        float4 backgroundColor,
+        float3 cutColor,
+        VulkanBackend guiBackend,
+        ImDrawDataPtr drawData)
+    {
+        _device.WaitForFence(_frameFence, -1);
+        _device.ResetFences([_frameFence]);
+
+        _device.AcquireNextImageKHR(
+            _swapchain,
+            -1,
+            _imageAvailable,
+            VkFence.NullHandle,
+            out int imageIndex);
+
+        _commandBuffer.Reset();
+        _commandBuffer.Begin(new VkCommandBufferBeginInfo
+        {
+            Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
+        });
+
+        VkClearValue* clearValues = stackalloc VkClearValue[2];
+        clearValues[0] = new VkClearColorValue
+        {
+            Float32 = backgroundColor
+        };
+        clearValues[1] = new VkClearDepthStencilValue
+        {
+            Depth = 1.0f,
+            Stencil = 0
+        };
+
+        _commandBuffer.BeginRenderPass(
+            new VkRenderPassBeginInfo
+            {
+                RenderPass = _renderPass,
+                Framebuffer = _framebuffers[imageIndex],
+                RenderArea = new VkRect2D(_extent),
+                ClearValueCount = 2,
+                ClearValues = clearValues
+            },
+            VkSubpassContents.Inline);
+
+        Span<float> scenePushConstants = stackalloc float[16]
+        {
+            yaw,
+            pitch,
+            cameraDistance,
+            aspectRatio,
+            cameraTarget.X,
+            cameraTarget.Y,
+            cameraTarget.Z,
+            0f,
+            terrainColor.X,
+            terrainColor.Y,
+            terrainColor.Z,
+            1f,
+            cutColor.X,
+            cutColor.Y,
+            cutColor.Z,
+            1f
+        };
+
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            MemoryMarshal.AsBytes(scenePushConstants));
+
+        if (showHorizontalSlice)
+        {
+            DrawTerrainChunk(new TerrainChunkCoord(-2, -2, -2), upperOverlay: false);
+            DrawTerrainChunk(new TerrainChunkCoord(-3, -3, -3), upperOverlay: true);
+        }
+        else
+        {
+            DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1), upperOverlay: false);
+        }
+
+        guiBackend.RenderDrawData(drawData, _commandBuffer);
+
+        _commandBuffer.EndRenderPass();
+        _commandBuffer.End();
+
+        VkSemaphore signalSemaphore = _renderFinished[imageIndex];
+        _graphicsQueue.Submit(
+            [_imageAvailable],
+            [VkPipelineStageFlags.ColorAttachmentOutputBit],
+            [_commandBuffer],
+            [signalSemaphore],
+            _frameFence);
+
+        int presentIndex = imageIndex;
+        VkSwapchainKHR swapchain = _swapchain;
+        _graphicsQueue.PresentKHR(
+            new VkPresentInfoKHR
+            {
+                WaitSemaphoreCount = 1,
+                WaitSemaphores = &signalSemaphore,
+                SwapchainCount = 1,
+                Swapchains = &swapchain,
+                ImageIndices = &presentIndex
+            });
+    }
+}
