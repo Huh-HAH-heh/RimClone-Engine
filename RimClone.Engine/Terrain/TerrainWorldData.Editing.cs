@@ -1,0 +1,147 @@
+using System.Numerics;
+
+namespace RimClone.Engine.Terrain;
+
+internal sealed partial class TerrainWorldData
+{
+    internal TerrainSampleBounds ApplyDensityBrush<T>(
+        in TerrainBrushStroke stroke,
+        in T operation)
+        where T : struct, ITerrainDensityOperation
+    {
+        ValidateBrush(stroke);
+        GetBrushBounds(stroke.Center, stroke.RadiusMeters,
+            out int minX, out int minY, out int minZ,
+            out int maxX, out int maxY, out int maxZ);
+
+        float radiusSquared = stroke.RadiusMeters * stroke.RadiusMeters;
+        int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
+        int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
+        var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            Vector3 position = OriginMeters +
+                new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
+            float distanceSquared = Vector3.DistanceSquared(position, stroke.Center);
+            if (distanceSquared > radiusSquared)
+                continue;
+
+            float distance = MathF.Sqrt(distanceSquared);
+            float t = distance / stroke.RadiusMeters;
+            float inverse = 1f - t;
+            float falloff = inverse * inverse * (1f + 2f * t);
+
+            float current = GetDensity(x, y, z);
+            float modified = operation.Apply(
+                this, x, y, z, position, current, distance, falloff, stroke);
+            short encoded = QuantizeDensity(modified);
+            if (encoded == QuantizeDensity(current))
+                continue;
+
+            TerrainStorageCoord key = GetStorageCoord(x, y, z);
+            if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
+            {
+                TryGetBlock(key, out TerrainStorageBlock? oldBlock);
+                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
+                builders.Add(key, builder);
+            }
+
+            builder.SetDensity(TerrainStorageBlock.GetLocalIndex(x, y, z), encoded);
+            changedMinX = Math.Min(changedMinX, x);
+            changedMinY = Math.Min(changedMinY, y);
+            changedMinZ = Math.Min(changedMinZ, z);
+            changedMaxX = Math.Max(changedMaxX, x);
+            changedMaxY = Math.Max(changedMaxY, y);
+            changedMaxZ = Math.Max(changedMaxZ, z);
+        }
+
+        if (builders.Count == 0)
+            return TerrainSampleBounds.Empty;
+
+        long revision = Interlocked.Increment(ref _version);
+        foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
+            SetBlock(key, builder.Build(revision));
+
+        return new TerrainSampleBounds(
+            changedMinX, changedMinY, changedMinZ,
+            changedMaxX, changedMaxY, changedMaxZ);
+    }
+
+    internal TerrainSampleBounds PaintMaterialSphere(
+        Vector3 centerMeters,
+        float radiusMeters,
+        ushort materialId)
+    {
+        if (materialId == 0)
+            throw new ArgumentOutOfRangeException(nameof(materialId));
+
+        var stroke = new TerrainBrushStroke(centerMeters, radiusMeters, 1f, materialId);
+        ValidateBrush(stroke);
+        GetBrushBounds(centerMeters, radiusMeters,
+            out int minX, out int minY, out int minZ,
+            out int maxX, out int maxY, out int maxZ);
+
+        float radiusSquared = radiusMeters * radiusMeters;
+        int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
+        int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
+        var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            Vector3 position = OriginMeters +
+                new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
+            if (Vector3.DistanceSquared(position, centerMeters) > radiusSquared ||
+                GetDensity(x, y, z) <= 0f ||
+                GetMaterialId(x, y, z) == materialId)
+                continue;
+
+            TerrainStorageCoord key = GetStorageCoord(x, y, z);
+            if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
+            {
+                TryGetBlock(key, out TerrainStorageBlock? oldBlock);
+                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
+                builders.Add(key, builder);
+            }
+
+            builder.SetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), materialId);
+            changedMinX = Math.Min(changedMinX, x);
+            changedMinY = Math.Min(changedMinY, y);
+            changedMinZ = Math.Min(changedMinZ, z);
+            changedMaxX = Math.Max(changedMaxX, x);
+            changedMaxY = Math.Max(changedMaxY, y);
+            changedMaxZ = Math.Max(changedMaxZ, z);
+        }
+
+        if (builders.Count == 0)
+            return TerrainSampleBounds.Empty;
+
+        long revision = Interlocked.Increment(ref _version);
+        foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
+            SetBlock(key, builder.Build(revision));
+
+        return new TerrainSampleBounds(
+            changedMinX, changedMinY, changedMinZ,
+            changedMaxX, changedMaxY, changedMaxZ);
+    }
+
+    private static void ValidateBrush(in TerrainBrushStroke stroke)
+    {
+        if (!float.IsFinite(stroke.Center.X) ||
+            !float.IsFinite(stroke.Center.Y) ||
+            !float.IsFinite(stroke.Center.Z))
+            throw new ArgumentOutOfRangeException(nameof(stroke));
+
+        if (!float.IsFinite(stroke.RadiusMeters) ||
+            stroke.RadiusMeters < TerrainGrid.SampleSpacingMeters * 0.5f ||
+            stroke.RadiusMeters > 64f)
+            throw new ArgumentOutOfRangeException(nameof(stroke.RadiusMeters));
+
+        if (!float.IsFinite(stroke.Strength) || stroke.Strength < 0f)
+            throw new ArgumentOutOfRangeException(nameof(stroke.Strength));
+    }
+}
