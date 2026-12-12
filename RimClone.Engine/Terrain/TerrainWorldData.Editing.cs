@@ -138,7 +138,7 @@ internal sealed partial class TerrainWorldData
 
         if (!float.IsFinite(stroke.RadiusMeters) ||
             stroke.RadiusMeters < TerrainGrid.SampleSpacingMeters * 0.5f ||
-            stroke.RadiusMeters > 64f)
+            stroke.RadiusMeters > 6f)
             throw new ArgumentOutOfRangeException(nameof(stroke.RadiusMeters));
 
         if (!float.IsFinite(stroke.Strength) || stroke.Strength < 0f)
