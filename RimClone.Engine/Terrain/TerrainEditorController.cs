@@ -26,8 +26,16 @@ internal sealed class TerrainEditorController
         float deltaTime,
         bool enabled)
     {
+        IsPainting = enabled && input.PrimaryDown;
+        if (!enabled || !input.HasCursor || !input.PrimaryDown)
+        {
+            HasHit = false;
+            _strokeAccumulator = 0f;
+            return;
+        }
+
         Vector3 hit = default;
-        HasHit = input.HasCursor && TerrainRaycaster.TryGetSurfaceHit(
+        HasHit = TerrainRaycaster.TryGetSurfaceHit(
             scene.WorldForRaycast,
             camera,
             input.CursorPosition,
@@ -37,7 +45,6 @@ internal sealed class TerrainEditorController
         if (HasHit)
             HitPosition = hit;
 
-        IsPainting = enabled && input.PrimaryDown;
         if (!IsPainting || !HasHit || !scene.CanEdit ||
             !float.IsFinite(deltaTime) || deltaTime <= 0f)
         {
