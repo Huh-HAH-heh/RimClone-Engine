@@ -9,12 +9,12 @@ namespace RimClone.Engine.Terrain;
 /// </summary>
 internal static class TerrainWorldSurfaceBuilder
 {
-    public const int WorldStepMeters = 6;
+    public const int OverviewStepMeters = 6;
     private const float DensityEpsilon = 0.000001f;
 
     public static TerrainSurfacePacket Build(
         TerrainWorldData world,
-        int stepMeters = WorldStepMeters)
+        int stepMeters = OverviewStepMeters)
     {
         ArgumentNullException.ThrowIfNull(world);
         if (stepMeters <= 0)
