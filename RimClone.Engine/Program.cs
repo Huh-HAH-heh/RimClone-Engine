@@ -384,7 +384,6 @@ internal static class Program
                 showHorizontalSlice,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
-                settings.CutHatchingColor,
                 guiBackend,
                 ImGui.GetDrawData());
         }
