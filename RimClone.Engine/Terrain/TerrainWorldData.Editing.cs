@@ -52,7 +52,7 @@ internal sealed partial class TerrainWorldData
             if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
             {
                 TryGetBlock(key, out TerrainStorageBlock? oldBlock);
-                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
+                builder = new TerrainStorageBlock.Builder(oldBlock);
                 builders.Add(key, builder);
             }
 
@@ -128,7 +128,7 @@ internal sealed partial class TerrainWorldData
             if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
             {
                 TryGetBlock(key, out TerrainStorageBlock? oldBlock);
-                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
+                builder = new TerrainStorageBlock.Builder(oldBlock);
                 builders.Add(key, builder);
             }
 
