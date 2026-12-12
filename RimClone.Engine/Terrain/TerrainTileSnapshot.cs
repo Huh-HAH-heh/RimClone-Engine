@@ -9,6 +9,7 @@ internal sealed class TerrainTileSnapshot
     private readonly int _blocksX, _blocksY, _blocksZ;
     private readonly float _widthMeters, _depthMeters;
     private readonly TerrainVolumeClip? _clip;
+    private readonly TerrainSourceColumnCache _sourceColumns;
 
     public int WidthSamples { get; }
     public int HeightSamples { get; }
@@ -24,7 +25,8 @@ internal sealed class TerrainTileSnapshot
         TerrainStorageBlock?[] blocks,
         float widthMeters,
         float depthMeters,
-        TerrainVolumeClip? clip)
+        TerrainVolumeClip? clip,
+        TerrainSourceColumnCache sourceColumns)
     {
         WidthSamples = widthSamples;
         HeightSamples = heightSamples;
@@ -41,6 +43,7 @@ internal sealed class TerrainTileSnapshot
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
         _clip = clip;
+        _sourceColumns = sourceColumns;
     }
 
     public float GetDensity(int x, int y, int z)
@@ -59,7 +62,7 @@ internal sealed class TerrainTileSnapshot
             return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
                 TerrainGrid.DensityQuantization;
 
-        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
+        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters, _sourceColumns);
     }
 
     public ushort GetMaterialId(int x, int y, int z)
