@@ -46,6 +46,8 @@ internal sealed class TerrainEditorController
             HitPosition = hit;
 
         if (!IsPainting || !HasHit || !scene.CanEdit ||
+            !scene.UseDetailedSurface ||
+            !scene.ContainsDetailPosition(HitPosition) ||
             !float.IsFinite(deltaTime) || deltaTime <= 0f)
         {
             _strokeAccumulator = 0f;
