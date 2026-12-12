@@ -160,25 +160,35 @@ internal sealed class TerrainWorldScene
                     continue;
 
                 long currentGeneration = GetTileGeneration(coordinate);
-                if (batch.Generations[i] != currentGeneration)
-                {
-                    _dirtyDetailTiles.Add(coordinate);
-                    continue;
-                }
-
+                bool stale = batch.Generations[i] != currentGeneration;
                 _knownDetailTiles.Add(coordinate);
-                _dirtyDetailTiles.Remove(coordinate);
-                TerrainSurfacePacket? packet = batch.Packets[i];
 
+                // A complete older mesh is still useful as an immediate preview.
+                // Keep the tile dirty so the newest SDF state is rebuilt next.
+                TerrainSurfacePacket? packet = batch.Packets[i];
                 if (packet is null)
                 {
                     _detailPackets.Remove(coordinate);
                     removed.Add(coordinate);
-                    continue;
+                }
+                else
+                {
+                    _detailPackets[coordinate] = packet;
+                    updated.Add(packet);
                 }
 
-                _detailPackets[coordinate] = packet;
-                updated.Add(packet);
+                if (stale)
+                {
+                    _dirtyDetailTiles.Add(coordinate);
+                    TerrainDiagnostics.Meshing(
+                        $"STALE_PREVIEW tile={coordinate} builtGeneration={batch.Generations[i]} " +
+                        $"currentGeneration={currentGeneration} triangles={packet?.TriangleCount ?? 0}; " +
+                        "preview accepted, newest rebuild queued");
+                }
+                else
+                {
+                    _dirtyDetailTiles.Remove(coordinate);
+                }
             }
         }
 
