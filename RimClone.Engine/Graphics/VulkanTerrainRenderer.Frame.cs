@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Numerics;
 using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
 using Brutal.Numerics;
@@ -19,6 +20,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float sectionHeightMeters,
         bool showHorizontalSlice,
         bool useDetailedSurface,
+        Vector4 detailBounds,
         float3 terrainColor,
         float4 backgroundColor,
         VulkanBackend guiBackend,
@@ -62,7 +64,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[12]
+        Span<float> scenePushConstants = stackalloc float[16]
         {
             yaw,
             pitch,
@@ -75,7 +77,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.X,
             terrainColor.Y,
             terrainColor.Z,
-            showHorizontalSlice ? 1f : 0f
+            (showHorizontalSlice ? 1f : 0f) + (useDetailedSurface ? 2f : 0f),
+            detailBounds.X,
+            detailBounds.Y,
+            detailBounds.Z,
+            detailBounds.W
         };
 
         _commandBuffer.PushConstants(
@@ -84,6 +90,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
+        // The overview remains visible outside the locally refined X/Z window.
+        DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
+
         if (useDetailedSurface)
         {
             foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
@@ -91,10 +100,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
                     DrawTerrainChunk(coordinate);
             }
-        }
-        else
-        {
-            DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
