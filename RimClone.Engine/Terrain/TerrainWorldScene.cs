@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
