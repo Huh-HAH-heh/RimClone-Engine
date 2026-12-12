@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Numerics;
 using Brutal.ImGuiApi;
@@ -5,6 +6,7 @@ using Brutal.ImGuiApi.Backends;
 using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
@@ -28,7 +30,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
     {
+        long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
+        double fenceWaitMs = Stopwatch.GetElapsedTime(fenceStarted).TotalMilliseconds;
+        if (fenceWaitMs >= 1d)
+            TerrainDiagnostics.Gpu($"FRAME_FENCE_WAIT elapsed={fenceWaitMs:0.###}ms");
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(useDetailedSurface);
         _device.ResetFences([_frameFence]);
