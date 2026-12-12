@@ -20,6 +20,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float sectionHeightMeters,
         bool showHorizontalSlice,
         bool useDetailedSurface,
+        bool showTriangleWireframe,
         Vector4 detailBounds,
         float3 terrainColor,
         float4 backgroundColor,
@@ -27,6 +28,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         ImDrawDataPtr drawData)
     {
         _device.WaitForFence(_frameFence, -1);
+        if (showTriangleWireframe)
+            EnsureTerrainWireBuffers(useDetailedSurface);
         _device.ResetFences([_frameFence]);
 
         _device.AcquireNextImageKHR(
@@ -100,6 +103,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
                     DrawTerrainChunk(coordinate);
             }
+        }
+
+        if (showTriangleWireframe)
+        {
+            float baseFlags = scenePushConstants[11];
+
+            // First draw every edge without depth testing. These edges remain
+            // visible through solid terrain and are colored warm red.
+            scenePushConstants[11] = baseFlags + 4f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                MemoryMarshal.AsBytes(scenePushConstants));
+            DrawTerrainWireframe(_terrainWireHiddenPipeline, useDetailedSurface);
+
+            // Then redraw front-facing edges with depth testing. Visible lines
+            // replace the red underlay with cyan; hidden edges remain red.
+            scenePushConstants[11] = baseFlags + 12f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                MemoryMarshal.AsBytes(scenePushConstants));
+            DrawTerrainWireframe(_terrainWireVisiblePipeline, useDetailedSurface);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
