@@ -8,7 +8,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainWorldScene
 {
     // Uniform source-resolution pass: no camera-distance mesh simplification.
-    private const int DetailRadiusTiles = 1;
+    private const int DetailRadiusTiles = 2;
 
     private readonly TerrainWorldData _world;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
