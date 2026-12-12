@@ -39,10 +39,6 @@ internal sealed class EngineSettings
     public int BaseRockG { get; set; } = 96;
     public int BaseRockB { get; set; } = 103;
 
-    public int CutHatchingR { get; set; } = 137;
-    public int CutHatchingG { get; set; } = 143;
-    public int CutHatchingB { get; set; } = 152;
-
     public int BackgroundR { get; set; } = 31;
     public int BackgroundG { get; set; } = 35;
     public int BackgroundB { get; set; } = 43;
@@ -52,12 +48,6 @@ internal sealed class EngineSettings
         BaseRockR / 255f,
         BaseRockG / 255f,
         BaseRockB / 255f);
-
-    [System.Text.Json.Serialization.JsonIgnore]
-    public float3 CutHatchingColor => new(
-        CutHatchingR / 255f,
-        CutHatchingG / 255f,
-        CutHatchingB / 255f);
 
     [System.Text.Json.Serialization.JsonIgnore]
     public float4 BackgroundColor => new(
@@ -204,10 +194,6 @@ internal sealed class EngineSettings
         BaseRockR = Math.Clamp(BaseRockR, 0, 255);
         BaseRockG = Math.Clamp(BaseRockG, 0, 255);
         BaseRockB = Math.Clamp(BaseRockB, 0, 255);
-
-        CutHatchingR = Math.Clamp(CutHatchingR, 0, 255);
-        CutHatchingG = Math.Clamp(CutHatchingG, 0, 255);
-        CutHatchingB = Math.Clamp(CutHatchingB, 0, 255);
 
         BackgroundR = Math.Clamp(BackgroundR, 0, 255);
         BackgroundG = Math.Clamp(BackgroundG, 0, 255);
