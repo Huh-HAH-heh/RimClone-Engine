@@ -59,6 +59,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (previous.HasWireBuffer)
             {
                 _allocator.DestroyBuffer(previous.WireBuffer, previous.WireAllocation);
+                _gpuVertexCount -= previous.WireVertexCount;
                 _gpuVertexBytes -= previous.WireVertexBytes;
             }
             _gpuVertexCount -= previous.VertexCount;
@@ -115,6 +116,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (chunk.HasWireBuffer)
             {
                 _allocator.DestroyBuffer(chunk.WireBuffer, chunk.WireAllocation);
+                _gpuVertexCount -= chunk.WireVertexCount;
                 _gpuVertexBytes -= chunk.WireVertexBytes;
             }
             _gpuVertexCount -= chunk.VertexCount;
@@ -184,6 +186,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         chunk.WireBuffer = buffer;
         chunk.WireAllocation = allocation;
         chunk.WireVertexBytes = (long)vertexSize.Bytes;
+        _gpuVertexCount += chunk.WireVertexCount;
         _gpuVertexBytes += chunk.WireVertexBytes;
     }
 
