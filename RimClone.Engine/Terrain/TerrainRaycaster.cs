@@ -48,8 +48,7 @@ internal static class TerrainRaycaster
 
         float maxDistance = Math.Min(camera.Distance + 512f, 10_000f);
         float previousT = 0f;
-        float previousDensity = Sample(world, origin);
-        bool previousSolid = previousDensity > 0f;
+        bool previousSolid = Sample(world, origin) > 0f;
 
         for (float t = MinimumStep; t <= maxDistance;)
         {
@@ -77,7 +76,6 @@ internal static class TerrainRaycaster
             }
 
             previousT = t;
-            previousDensity = density;
             previousSolid = solid;
             t += Math.Clamp(MathF.Abs(density) * 0.65f, MinimumStep, MaximumStep);
         }
