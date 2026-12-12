@@ -11,6 +11,8 @@ internal sealed class TerrainEditorPanel
         EngineSettings settings,
         bool hasSurfaceHit,
         System.Numerics.Vector3 hitPosition,
+        bool hitInsideDetail,
+        bool painting,
         bool canEdit,
         bool buildingDetail,
         bool buildingOverview)
@@ -100,6 +102,8 @@ internal sealed class TerrainEditorPanel
                 ImGui.Text("Редактирование временно недоступно."u8);
             else if (buildingDetail)
                 ImGui.Text("Обновление локальных тайлов..."u8);
+            else if (painting && hasSurfaceHit && !hitInsideDetail)
+                ImGui.Text("Кисть вышла за границу детального окна. Отпустите ЛКМ, чтобы переместить окно."u8);
             else
                 ImGui.Text("ЛКМ — мазок, удержание — непрерывное применение."u8);
 
