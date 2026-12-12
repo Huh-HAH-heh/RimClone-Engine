@@ -73,11 +73,12 @@ internal static class Program
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
-                $"sourceStep=0.20m overviewStep=6m initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
+                $"surface=uniform-source-step-{worldScene.ActiveMeshStepMeters:0.00}m " +
+                $"initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | source=0.20m | overview=6m | local=0.20m | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | surface=uniform 0.20m | " +
                 $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
 
             try
@@ -425,7 +426,7 @@ internal static class Program
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
             ImGui.Text(
-                $"Геометрия: {(worldScene.UseDetailedSurface ? "локальная 0,20 м" : "обзорная 6 м")} | " +
+                $"Геометрия: единая исходная сетка {worldScene.ActiveMeshStepMeters:0.00} м | " +
                 $"тайлы: {worldScene.MeshStatistics.LoadedTiles} | " +
                 $"треугольники: {worldScene.SurfaceTriangleCount:N0}" +
                 (worldScene.IsBuildingDetail ? " | построение..." : string.Empty));
