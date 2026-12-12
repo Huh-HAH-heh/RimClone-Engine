@@ -95,8 +95,9 @@ internal static class TerrainGpuMeshAdapter
         1 => new float3(1f, 1f, 1f),
         2 => new float3(0.78f, 0.62f, 0.40f),
         3 => new float3(0.62f, 0.72f, 0.82f),
-        4 => new float3(1.0f, 0.24f, 0.035f),
-        5 => new float3(1.0f, 0.82f, 0.18f),
+        4 => new float3(2.6f, 0.62f, 0.08f),
+        5 => new float3(2.6f, 2.1f, 0.15f),
+        6 => new float3(0.2f, 2.5f, 3.2f),
         _ => new float3(0.88f, 0.88f, 0.88f)
     };
 
