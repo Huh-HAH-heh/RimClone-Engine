@@ -414,9 +414,10 @@ internal sealed class SettingsPanel
         ImGui.Separator();
         ImGui.Text("Высота сечения настраивается в отдельной панели."u8);
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
-        ImGui.Text($"Единая поверхность SDF: шаг {TerrainWorldSurfaceBuilder.WorldStepMeters} м");
-        ImGui.Text("Срез — fragment clipping уже готовой поверхности; меш не перестраивается."u8);
-        ImGui.Text("Источник SDF сохраняет шаг 20 см; глобальная визуализация использует более крупный шаг."u8);
+        ImGui.Text($"Обзорный меш: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м");
+        ImGui.Text("При приближении локальные 3D-тайлы строятся с шагом 20 см."u8);
+        ImGui.Text("Источник плотности общий; тайлы — только производная геометрия."u8);
+        ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
     }
 
     private static void DrawColors(EngineSettings settings)
@@ -465,7 +466,7 @@ internal sealed class SettingsPanel
         ImGui.Text(
             $"Сетка SDF: {storage.WidthSamples:N0} × {storage.HeightSamples:N0} × {storage.DepthSamples:N0} samples");
         ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг {TerrainGrid.SampleSpacingMeters:0.00} м");
-        ImGui.Text($"Полная SDF-поверхность: шаг {TerrainWorldSurfaceBuilder.WorldStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
+        ImGui.Text($"Полная SDF-поверхность: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
         ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
         ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
         ImGui.Text("Плотный массив не выделяется: отсутствующие sparse-блоки читаются из одной функции SDF."u8);
