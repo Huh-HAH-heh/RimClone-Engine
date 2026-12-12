@@ -208,11 +208,21 @@ internal sealed class TerrainWorldScene
 
                 long currentGeneration = GetTileGeneration(coordinate);
                 bool stale = batch.Generations[i] != currentGeneration;
-                _knownDetailTiles.Add(coordinate);
+                TerrainSurfacePacket? packet = batch.Packets[i];
 
                 // A complete older mesh is still useful as an immediate preview.
                 // Keep the tile dirty so the newest SDF state is rebuilt next.
-                TerrainSurfacePacket? packet = batch.Packets[i];
+                if (packet is null && stale && !_detailPackets.ContainsKey(coordinate))
+                {
+                    _knownDetailTiles.Remove(coordinate);
+                    _dirtyDetailTiles.Add(coordinate);
+                    TerrainDiagnostics.Meshing(
+                        $"STALE_EMPTY_TILE tile={coordinate} builtGeneration={batch.Generations[i]} " +
+                        $"currentGeneration={currentGeneration}; overview kept visible until rebuild");
+                    continue;
+                }
+
+                _knownDetailTiles.Add(coordinate);
                 if (packet is null)
                 {
                     _detailPackets.Remove(coordinate);
@@ -280,13 +290,26 @@ internal sealed class TerrainWorldScene
             return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
         }
 
-        // While a brush is held, keep the active detail footprint fixed.
-        // Once released, refresh the coarse overview before following a new
-        // hit position, so completed edits never fall back to stale geometry.
-        if (_overviewDirty && !editingActive)
+        int targetTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
+        int targetTileY = GetTargetTile(target.Y, _world.OriginMeters.Y, _world.HeightCells);
+        int targetTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
+
+        // A dirty overview is only needed when its currently hidden detail
+        // footprint is about to move or be evicted. Rebuilding it after every
+        // mouse release would block subsequent strokes for a full-world mesh.
+        bool targetMovesDetail =
+            targetTileX != _detailCenterTileX ||
+            targetTileY != _detailCenterTileY ||
+            targetTileZ != _detailCenterTileZ;
+
+        if (_overviewDirty && !editingActive && targetMovesDetail)
         {
             if (_pendingOverviewBuild is null)
+            {
+                TerrainDiagnostics.Meshing(
+                    $"OVERVIEW_DEFERRED_BUILD reason=detail-window-move targetTile=({targetTileX},{targetTileY},{targetTileZ})");
                 _pendingOverviewBuild = BuildOverviewAsync(_world);
+            }
 
             UseDetailedSurface = _detailCoordinates.Length > 0 &&
                 _detailCoordinates.All(_knownDetailTiles.Contains);
@@ -295,9 +318,9 @@ internal sealed class TerrainWorldScene
 
         if (!_overviewDirty || !editingActive)
         {
-            int centerTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
-            int centerTileY = GetTargetTile(target.Y, _world.OriginMeters.Y, _world.HeightCells);
-            int centerTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
+            int centerTileX = targetTileX;
+            int centerTileY = targetTileY;
+            int centerTileZ = targetTileZ;
 
             if (centerTileX != _detailCenterTileX ||
                 centerTileY != _detailCenterTileY ||
