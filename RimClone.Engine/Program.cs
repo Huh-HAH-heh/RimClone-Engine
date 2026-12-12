@@ -185,7 +185,12 @@ internal static class Program
                 Distance = TerrainWorldData.WorldSizeMeters * 1.65f
             };
 
-            if (!horizontalSliceReady && horizontalSliceBuild is null)
+            float requestedHeight = MathF.Round(
+                Math.Clamp(settings.HorizontalSliceHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
+                TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
+            if (horizontalSliceBuild is null &&
+                (!horizontalSliceReady ||
+                 MathF.Abs(requestedHeight - appliedSliceHeight) > 0.001f))
                 horizontalSliceRequested = true;
         }
 
