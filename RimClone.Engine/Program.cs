@@ -532,6 +532,13 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
+            Vector4 brushPreview =
+                settings.ShowTerrainEditor &&
+                settings.TerrainEditingEnabled &&
+                terrainEditor.HasHit
+                    ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
+                    : Vector4.Zero;
+
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -547,6 +554,7 @@ internal static class Program
                 settings.ShowTriangleWireframe,
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
+                brushPreview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
