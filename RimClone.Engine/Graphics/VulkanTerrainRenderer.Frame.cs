@@ -104,7 +104,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // The overview remains visible outside the locally refined X/Z window.
+        // The overview remains visible outside the locally refined 3D volume.
         DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
 
         if (useDetailedSurface)
