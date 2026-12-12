@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Numerics;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
@@ -362,7 +364,7 @@ internal sealed class TerrainWorldScene
 
         TerrainDiagnostics.Meshing(
             $"BATCH_START tiles={tileCoordinates.Length} worldVersion={_world.Version} " +
-            $"coords={string.Join(';', tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
+            $"coords={string.Join(",", tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
 
         _pendingDetailBuild = BuildDetailBatchAsync(
             tileCoordinates,
