@@ -137,6 +137,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         void main()
                         {
+                            // The upper world mesh is static. Move its visible
+                            // lower boundary with the camera's section height.
+                            if (surfaceKind > 1.5 && worldPosition.y < scene.cameraTarget.y)
+                                discard;
+
                             vec3 finalColor = color;
                             if (surfaceKind > 0.5 && surfaceKind < 1.5)
                             {
