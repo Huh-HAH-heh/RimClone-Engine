@@ -36,7 +36,7 @@ internal static class TerrainAboveSectionBuilder
 
         // One negative-density sample outside X/Z closes the world boundary.
         int[] xs = BuildAxis(-stride, world.WidthCells + stride, stride);
-        int[] ys = BuildAxis(startY, world.HeightCells, stride);
+        int[] ys = BuildVerticalAxis(startY, world.HeightCells, stride);
         int[] zs = BuildAxis(-stride, world.DepthCells + stride, stride);
 
         int sampleXCount = xs.Length;
@@ -286,6 +286,28 @@ internal static class TerrainAboveSectionBuilder
             samples[i] = Math.Min(start + i * stride, end);
 
         return samples;
+    }
+
+    private static int[] BuildVerticalAxis(int start, int end, int stride)
+    {
+        var samples = new List<int>(Math.Max(1, (end - start + stride - 1) / stride + 2))
+        {
+            start
+        };
+
+        // Keep a 20 cm first layer immediately above the section plane. This
+        // lets the upper shell meet the cap without a full 12 m vertical gap.
+        if (start < end)
+            samples.Add(start + 1);
+
+        for (int next = start + stride; next < end; next += stride)
+            if (next > samples[^1])
+                samples.Add(next);
+
+        if (samples[^1] < end)
+            samples.Add(end);
+
+        return samples.ToArray();
     }
 
     private static void AddCrossing(
