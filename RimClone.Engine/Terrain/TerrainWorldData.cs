@@ -15,6 +15,7 @@ internal sealed partial class TerrainWorldData
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+    private readonly TerrainSourceColumnCache _sourceColumns;
     private long _version;
 
     public int WidthSamples { get; }
@@ -28,6 +29,7 @@ internal sealed partial class TerrainWorldData
     public Vector3 OriginMeters { get; }
     public long Version => Interlocked.Read(ref _version);
     public int StoredBlockCount => _blocks.Count;
+    public TerrainSourceCacheStatistics GetSourceCacheStatistics() => _sourceColumns.GetStatistics();
 
     public TerrainStorageStatistics GetStorageStatistics()
     {
@@ -68,8 +70,8 @@ internal sealed partial class TerrainWorldData
         HeightSamples = heightSamples;
         DepthSamples = depthSamples;
         OriginMeters = originMeters;
-
-    }
+        _sourceColumns = new TerrainSourceColumnCache(originMeters, WidthMeters, DepthMeters);
+    
 
     public static TerrainWorldData CreateDefault() =>
         new(
@@ -130,7 +132,7 @@ internal sealed partial class TerrainWorldData
         return new TerrainTileSnapshot(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
-            blocks, WidthMeters, DepthMeters, clip);
+            blocks, WidthMeters, DepthMeters, clip, _sourceColumns);
     }
 
     public TerrainSampleBounds LoadBlock(
@@ -235,7 +237,7 @@ internal sealed partial class TerrainWorldData
         if (y >= HeightSamples)
             return -1f;
 
-        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, WidthMeters, DepthMeters);
+        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, WidthMeters, DepthMeters, _sourceColumns);
     }
 
     internal ushort GetBaseMaterialId(int x, int y, int z) =>
