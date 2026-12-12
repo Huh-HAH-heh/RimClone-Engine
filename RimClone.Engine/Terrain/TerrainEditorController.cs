@@ -11,11 +11,14 @@ internal sealed class TerrainEditorController
 {
     private const float StrokeIntervalSeconds = 1f / 30f;
     private const float RaycastIntervalSeconds = 1f / 30f;
+    private const float PendingClickTimeoutSeconds = 3f;
 
     private float _strokeAccumulator;
     private float _raycastAccumulator;
     private float _diagnosticsAccumulator;
+    private float _pendingClickAge;
     private bool _hasRaycast;
+    private bool _pendingClick;
     private bool? _lastEnabled;
     private bool? _lastPainting;
     private string? _lastBrushName;
@@ -28,6 +31,8 @@ internal sealed class TerrainEditorController
     public Vector3 HitPosition { get; private set; }
     public bool HasHit { get; private set; }
     public bool IsPainting { get; private set; }
+    public bool HasPendingClick => _pendingClick;
+    public string Status { get; private set; } = "Редактор ожидает ввода.";
 
     public void Update(
         TerrainWorldScene scene,
@@ -41,6 +46,7 @@ internal sealed class TerrainEditorController
         float deltaTime,
         bool enabled)
     {
+        bool primaryPressed = input.ConsumePrimaryPress();
         IsPainting = enabled && input.PrimaryDown;
 
         if (_lastEnabled != enabled ||
@@ -66,21 +72,47 @@ internal sealed class TerrainEditorController
             _lastPainting = IsPainting;
         }
 
-        if (!enabled || !input.HasCursor ||
-            !float.IsFinite(deltaTime) || deltaTime <= 0f)
+        if (!enabled)
+        {
+            _pendingClick = false;
+            _pendingClickAge = 0f;
+            HasHit = false;
+            _hasRaycast = false;
+            _strokeAccumulator = 0f;
+            _raycastAccumulator = 0f;
+            Status = "Кисть выключена.";
+            return;
+        }
+
+        if (primaryPressed)
+        {
+            _pendingClick = true;
+            _pendingClickAge = 0f;
+            _hasRaycast = false;
+            TerrainDiagnostics.Editor(
+                $"CLICK_RECEIVED cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
+                $"buttonStillDown={input.PrimaryDown}");
+        }
+
+        if (!input.HasCursor || !float.IsFinite(deltaTime) || deltaTime <= 0f)
         {
             HasHit = false;
             _hasRaycast = false;
             _strokeAccumulator = 0f;
             _raycastAccumulator = 0f;
+            Status = "Ожидание позиции курсора.";
             return;
         }
 
         float dt = Math.Min(deltaTime, 0.1f);
         _raycastAccumulator += dt;
         _diagnosticsAccumulator += dt;
+        if (_pendingClick)
+            _pendingClickAge += dt;
 
-        if (!_hasRaycast || _raycastAccumulator >= RaycastIntervalSeconds)
+        if (!_hasRaycast ||
+            _raycastAccumulator >= RaycastIntervalSeconds ||
+            primaryPressed)
         {
             long start = Stopwatch.GetTimestamp();
             bool hit = TerrainRaycaster.TryGetSurfaceHit(
@@ -102,11 +134,11 @@ internal sealed class TerrainEditorController
             _raycastAccumulator = 0f;
 
             bool hitChanged = _lastLoggedHit != HasHit;
-            if (_diagnosticsAccumulator >= 0.25f || hitChanged)
+            if (_diagnosticsAccumulator >= 0.25f || hitChanged || primaryPressed)
             {
                 double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 TerrainDiagnostics.Raycast(
-                    $"hit={HasHit} cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
+                    $"hit={HasHit} click={primaryPressed} cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
                     $"viewport=({viewport.X:0},{viewport.Y:0}) origin={Format(rayOrigin)} " +
                     $"direction={Format(rayDirection)} distance={hitDistance:0.###}m " +
                     $"position={(hit ? Format(position) : "none")} samples={sampleCount} " +
@@ -117,32 +149,66 @@ internal sealed class TerrainEditorController
             }
         }
 
+        if (_pendingClick && _pendingClickAge > PendingClickTimeoutSeconds)
+        {
+            TerrainDiagnostics.Editor(
+                $"CLICK_EXPIRED reason={CurrentBlockReason(scene)} age={_pendingClickAge:0.###}s " +
+                $"hit={HasHit} position={Format(HitPosition)}");
+            _pendingClick = false;
+            Status = "Клик истёк: террейн не был готов к редактированию.";
+        }
+
+        string? blockReason = CurrentBlockReason(scene);
+        if (_pendingClick || IsPainting)
+        {
+            if (_lastBlockReason != blockReason)
+            {
+                TerrainDiagnostics.Editor(
+                    blockReason is null
+                        ? "STROKE_READY"
+                        : $"STROKE_BLOCKED reason={blockReason} hit={Format(HitPosition)}");
+                _lastBlockReason = blockReason;
+            }
+
+            if (blockReason is not null)
+            {
+                Status = blockReason switch
+                {
+                    "no-surface-hit" => "Под курсором не найдена поверхность.",
+                    "overview-build" => "Ожидание перестройки обзорной поверхности...",
+                    "detail-build" => "Ожидание построения детальных тайлов...",
+                    "outside-detail-volume" => "Перемещение локальной области под курсор...",
+                    _ => blockReason
+                };
+                _strokeAccumulator = 0f;
+                return;
+            }
+
+            if (_pendingClick)
+            {
+                // A click is one complete stroke, even when press/release
+                // both arrive between two rendered frames.
+                ApplyStroke(
+                    scene, brush, radiusMeters, strengthPerSecond,
+                    materialId, 1f / 30f, "CLICK");
+                _pendingClick = false;
+                _pendingClickAge = 0f;
+                _strokeAccumulator = 0f;
+                _lastBlockReason = null;
+                if (IsPainting)
+                    return;
+            }
+        }
+
         if (!IsPainting)
         {
             _strokeAccumulator = 0f;
             if (_lastBlockReason is not null)
                 TerrainDiagnostics.Editor($"STROKE_UNBLOCKED previousReason={_lastBlockReason}");
             _lastBlockReason = null;
+            if (!_pendingClick)
+                Status = HasHit ? "Поверхность найдена. ЛКМ — изменить рельеф." : "Под курсором нет поверхности.";
             return;
-        }
-
-        string? blockReason = !HasHit
-            ? "no-surface-hit"
-            : !scene.CanEdit
-                ? "overview-build"
-                : !scene.UseDetailedSurface
-                    ? "detail-build"
-                    : !scene.ContainsDetailPosition(HitPosition)
-                        ? "outside-detail-volume"
-                        : null;
-
-        if (_lastBlockReason != blockReason)
-        {
-            TerrainDiagnostics.Editor(
-                blockReason is null
-                    ? "STROKE_READY"
-                    : $"STROKE_BLOCKED reason={blockReason} hit={Format(HitPosition)}");
-            _lastBlockReason = blockReason;
         }
 
         if (blockReason is not null)
@@ -157,7 +223,33 @@ internal sealed class TerrainEditorController
 
         float elapsed = Math.Min(_strokeAccumulator, 0.25f);
         _strokeAccumulator = 0f;
+        ApplyStroke(
+            scene, brush, radiusMeters, strengthPerSecond,
+            materialId, elapsed, "DRAG");
+    }
 
+    private string? CurrentBlockReason(TerrainWorldScene scene)
+    {
+        if (!HasHit)
+            return "no-surface-hit";
+        if (!scene.CanEdit)
+            return "overview-build";
+        if (!scene.UseDetailedSurface)
+            return "detail-build";
+        if (!scene.ContainsDetailPosition(HitPosition))
+            return "outside-detail-volume";
+        return null;
+    }
+
+    private void ApplyStroke(
+        TerrainWorldScene scene,
+        ITerrainBrush brush,
+        float radiusMeters,
+        float strengthPerSecond,
+        ushort materialId,
+        float elapsed,
+        string source)
+    {
         var stroke = new TerrainBrushStroke(
             HitPosition,
             radiusMeters,
@@ -168,8 +260,14 @@ internal sealed class TerrainEditorController
         bool accepted = scene.ApplyBrush(brush, stroke, out TerrainSampleBounds changedBounds);
         double applyMs = Stopwatch.GetElapsedTime(applyStart).TotalMilliseconds;
 
+        Status = !accepted
+            ? "Изменение отклонено: система строит обзорную поверхность."
+            : changedBounds.IsEmpty
+                ? "Кисть применена, но плотность в этой области не изменилась."
+                : $"Изменено: {brush.Name}, маркеры: {scene.RecentEditMarkerCount}.";
+
         TerrainDiagnostics.Editor(
-            $"STROKE brush={brush.Name} center={Format(HitPosition)} radius={radiusMeters:0.###}m " +
+            $"{source} brush={brush.Name} center={Format(HitPosition)} radius={radiusMeters:0.###}m " +
             $"strength={stroke.Strength:0.###} elapsed={elapsed:0.###}s accepted={accepted} " +
             $"bounds={Format(changedBounds)} apply={applyMs:0.###}ms");
     }
