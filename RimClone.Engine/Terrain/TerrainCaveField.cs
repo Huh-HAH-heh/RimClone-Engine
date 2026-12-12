@@ -5,6 +5,40 @@ namespace RimClone.Engine.Terrain;
 /// <summary>Air volumes carved from the same global density field.</summary>
 internal static class TerrainCaveField
 {
+
+    internal static bool IntersectsPotentialCave(
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ,
+        float centerX, float centerZ)
+    {
+        // Broad activation gates enclose every cave capsule and ellipsoid.
+        return IntersectsBounds(
+                   minX, minY, minZ, maxX, maxY, maxZ,
+                   centerX - 745f, 22f, centerZ - 56f,
+                   centerX + 745f, 52f, centerZ + 56f) ||
+               IntersectsBounds(
+                   minX, minY, minZ, maxX, maxY, maxZ,
+                   centerX - 155f, 48f, centerZ - 52f,
+                   centerX + 155f, 77f, centerZ + 52f) ||
+               IntersectsBounds(
+                   minX, minY, minZ, maxX, maxY, maxZ,
+                   centerX - 120f, 64f, centerZ - 42f,
+                   centerX + 120f, 92f, centerZ + 42f) ||
+               IntersectsBounds(
+                   minX, minY, minZ, maxX, maxY, maxZ,
+                   centerX - 48f, 34f, centerZ - 30f,
+                   centerX + 48f, 100f, centerZ + 30f);
+    }
+
+    private static bool IntersectsBounds(
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ,
+        float featureMinX, float featureMinY, float featureMinZ,
+        float featureMaxX, float featureMaxY, float featureMaxZ) =>
+        maxX >= featureMinX && minX <= featureMaxX &&
+        maxY >= featureMinY && minY <= featureMaxY &&
+        maxZ >= featureMinZ && minZ <= featureMaxZ;
+
     internal static float Sample(Vector3 point, float centerX, float centerZ)
     {
         float dx = point.X - centerX;

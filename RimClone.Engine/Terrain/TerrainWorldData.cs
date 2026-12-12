@@ -257,6 +257,28 @@ internal sealed partial class TerrainWorldData
         maxZ = Math.Clamp((int)MathF.Ceiling(relative.Z + radiusMeters / TerrainGrid.SampleSpacingMeters), 0, DepthSamples - 1);
     }
 
+
+    internal bool IntersectsStoredBlocks(in TerrainSampleBounds bounds)
+    {
+        if (bounds.IsEmpty)
+            return false;
+
+        int minBlockX = bounds.MinX / TerrainGrid.StorageBlockSize;
+        int minBlockY = bounds.MinY / TerrainGrid.StorageBlockSize;
+        int minBlockZ = bounds.MinZ / TerrainGrid.StorageBlockSize;
+        int maxBlockX = bounds.MaxX / TerrainGrid.StorageBlockSize;
+        int maxBlockY = bounds.MaxY / TerrainGrid.StorageBlockSize;
+        int maxBlockZ = bounds.MaxZ / TerrainGrid.StorageBlockSize;
+
+        for (int z = minBlockZ; z <= maxBlockZ; z++)
+        for (int y = minBlockY; y <= maxBlockY; y++)
+        for (int x = minBlockX; x <= maxBlockX; x++)
+            if (_blocks.ContainsKey(new TerrainStorageCoord(x, y, z)))
+                return true;
+
+        return false;
+    }
+
     private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
         _blocks.TryGetValue(global, out block);
 

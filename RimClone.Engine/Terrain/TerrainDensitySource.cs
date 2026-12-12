@@ -8,6 +8,15 @@ namespace RimClone.Engine.Terrain;
 /// </summary>
 internal static class TerrainDensitySource
 {
+
+    internal static bool IntersectsPotentialCliff(
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ,
+        float centerX, float centerZ) =>
+        maxX >= centerX - 62f && minX <= centerX + 62f &&
+        maxY >= 0f && minY <= 99f &&
+        maxZ >= centerZ - 10f && minZ <= centerZ + 10f;
+
     public static float GetDensity(
         int x,
         int y,

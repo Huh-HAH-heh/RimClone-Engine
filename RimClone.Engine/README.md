@@ -28,6 +28,8 @@ The 0.20 m pitch is the current finest source/edit resolution, not a rule to sam
 
 The concrete mapping from OpenVDB, AMR, screen-space error, Dual Contouring and GigaVoxels concepts to the current C# classes is documented in [`docs/terrain-technology-integration.md`](../docs/terrain-technology-integration.md). It includes implementation stages, topology-safety rules and validation gates.
 
+The first CPU-only source hierarchy/classifier and its bounded validation harness are documented in [docs/terrain-adaptive-hierarchy.md](../docs/terrain-adaptive-hierarchy.md). This prototype is not wired into rendering yet; it currently prunes only volumes whose sign is proven by global field bounds and keeps caves, edits and unbounded landform regions for refinement.
+
 ## Derived render data
 
 Render tiles, tile snapshots, Surface Nets packets and GPU buffers are derived caches. They do not define the terrain or supply an alternative height source. They read the same `TerrainWorldData.GetDensity`, `GetMaterialId` and `GetFlags` interfaces.
@@ -69,5 +71,6 @@ From PowerShell at the repository root:
 ~~~powershell
 dotnet restore .\RimClone-Engine.sln
 dotnet build .\RimClone-Engine.sln -c Release
+dotnet run --project .\RimClone.Engine.Terrain.Tests\RimClone.Engine.Terrain.Tests.csproj -c Release
 dotnet run --project .\RimClone.Engine\RimClone.Engine.csproj -c Release
 ~~~
