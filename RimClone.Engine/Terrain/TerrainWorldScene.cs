@@ -64,6 +64,15 @@ internal sealed class TerrainWorldScene
         }
     }
 
+    public bool ContainsDetailPosition(Vector3 position)
+    {
+        Vector4 bounds = DetailBounds;
+        return _detailCoordinates.Length > 0 &&
+            position.X >= bounds.X && position.X <= bounds.Z &&
+            position.Z >= bounds.Y && position.Z <= bounds.W &&
+            position.Y >= 0f && position.Y <= TerrainWorldData.WorldHeightMeters;
+    }
+
     public TerrainMeshStatistics MeshStatistics
     {
         get
@@ -126,14 +135,17 @@ internal sealed class TerrainWorldScene
         return true;
     }
 
-    public TerrainSurfaceChangeSet UpdateDetail(Vector3 target, float cameraDistance)
+    public TerrainSurfaceChangeSet UpdateDetail(
+        Vector3 target,
+        float cameraDistance,
+        bool forceDetail = false)
     {
         var updated = new List<TerrainSurfacePacket>();
         var removed = new List<TerrainChunkCoord>();
 
-        bool detailEnabled =
-            float.IsFinite(cameraDistance) &&
-            cameraDistance < DetailActivationDistanceMeters;
+        bool detailEnabled = forceDetail ||
+            (float.IsFinite(cameraDistance) &&
+             cameraDistance < DetailActivationDistanceMeters);
 
         if (_pendingDetailBuild is { IsCompleted: true } completedDetailBuild)
         {
