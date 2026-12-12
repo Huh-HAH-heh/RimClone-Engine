@@ -417,6 +417,16 @@ internal sealed class SettingsPanel
         ImGui.Text($"Обзорный меш: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м");
         ImGui.Text("При приближении локальные 3D-тайлы строятся с шагом 20 см."u8);
         ImGui.Text("Источник плотности общий; тайлы — только производная геометрия."u8);
+        ImGui.Separator();
+        bool showTriangles = settings.ShowTriangleWireframe;
+        if (ImGui.Checkbox("Показывать треугольную сетку"u8, ref showTriangles))
+            settings.ShowTriangleWireframe = showTriangles;
+        if (showTriangles)
+        {
+            ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
+            ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Голубой — видимые рёбра");
+        }
+        ImGui.Text("Режим сетки использует готовые треугольники и не перестраивает меш."u8);
         ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
     }
 
