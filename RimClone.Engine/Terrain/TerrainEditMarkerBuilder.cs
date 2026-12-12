@@ -20,11 +20,11 @@ internal static class TerrainEditMarkerBuilder
     private const int RingSegments = 32;
     private const ushort RingMaterial = 4;
     private const ushort PinMaterial = 5;
-    private const ushort BoundsMaterial = 3;
+    private const ushort BoundsMaterial = 6;
 
     public static TerrainSurfacePacket Build(
         Vector3 worldOrigin,
-        ReadOnlySpan<TerrainEditMarker> markers,
+        TerrainEditMarker[] markers,
         long revision)
     {
         var positions = new List<Vector3>(markers.Length * 800);
