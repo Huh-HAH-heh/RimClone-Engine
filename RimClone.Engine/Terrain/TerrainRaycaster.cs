@@ -16,6 +16,8 @@ internal static class TerrainRaycaster
         in CameraState camera,
         Vector2 cursor,
         Vector2 viewport,
+        bool clipBelowHeight,
+        float minimumVisibleY,
         out Vector3 hit,
         out Vector3 rayOrigin,
         out Vector3 rayDirection,
@@ -94,9 +96,14 @@ internal static class TerrainRaycaster
                         high = middle;
                 }
 
-                hitDistance = (low + high) * 0.5f;
-                hit = rayOrigin + rayDirection * hitDistance;
-                return true;
+                float candidateDistance = (low + high) * 0.5f;
+                Vector3 candidate = rayOrigin + rayDirection * candidateDistance;
+                if (!clipBelowHeight || candidate.Y >= minimumVisibleY)
+                {
+                    hitDistance = candidateDistance;
+                    hit = candidate;
+                    return true;
+                }
             }
 
             previousT = t;
