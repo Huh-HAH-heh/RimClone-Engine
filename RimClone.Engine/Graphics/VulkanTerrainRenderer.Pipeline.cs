@@ -130,6 +130,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
+                            layout(offset = 64) vec4 detailYBounds;
                         } scene;
 
                         void main()
@@ -264,6 +265,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
+                            layout(offset = 64) vec4 detailYBounds;
                         } scene;
 
                         void main()
@@ -315,6 +317,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
+                            layout(offset = 64) vec4 detailYBounds;
                         } scene;
 
                         void main()
