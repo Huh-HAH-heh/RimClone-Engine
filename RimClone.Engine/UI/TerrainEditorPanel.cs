@@ -13,6 +13,9 @@ internal sealed class TerrainEditorPanel
         System.Numerics.Vector3 hitPosition,
         bool hitInsideDetail,
         bool painting,
+        bool pendingClick,
+        string editorStatus,
+        int recentMarkerCount,
         bool canEdit,
         bool buildingDetail,
         bool buildingOverview)
@@ -37,6 +40,11 @@ internal sealed class TerrainEditorPanel
             if (ImGui.Checkbox("Активировать кисть"u8, ref enabled))
                 settings.TerrainEditingEnabled = enabled;
 
+            bool showMarkers = settings.ShowTerrainEditMarkers;
+            if (ImGui.Checkbox("Маркеры последних изменений"u8, ref showMarkers))
+                settings.ShowTerrainEditMarkers = showMarkers;
+
+            ImGui.Text($"Последних областей: {recentMarkerCount}");
             ImGui.Separator();
             ReadOnlySpan<ITerrainBrush> brushes = TerrainBrushCatalog.All;
             settings.TerrainBrushIndex = Math.Clamp(
@@ -96,7 +104,9 @@ internal sealed class TerrainEditorPanel
             }
 
             ImGui.Separator();
-            if (buildingOverview)
+            if (pendingClick)
+                ImGui.Text("Клик сохранён — ожидаю готовности области...");
+            else if (buildingOverview)
                 ImGui.Text("Обновление обзорного меша..."u8);
             else if (!canEdit)
                 ImGui.Text("Редактирование временно недоступно."u8);
@@ -105,7 +115,7 @@ internal sealed class TerrainEditorPanel
             else if (painting && hasSurfaceHit && !hitInsideDetail)
                 ImGui.Text("Кисть вышла за границу детального окна. Отпустите ЛКМ, чтобы переместить окно."u8);
             else
-                ImGui.Text("ЛКМ — мазок, удержание — непрерывное применение."u8);
+                ImGui.Text(editorStatus);
 
             if (hasSurfaceHit)
                 ImGui.Text(
@@ -113,6 +123,8 @@ internal sealed class TerrainEditorPanel
             else
                 ImGui.Text("Под курсором нет доступной поверхности."u8);
 
+            ImGui.Text("Одиночный клик создаёт один мазок; удержание продолжает рисовать."u8);
+            ImGui.Text("Маркеры: кольцо — радиус, рамка — изменённый объём, метка — центр мазка."u8);
             ImGui.Text("Данные изменяются в едином SDF; затронутые тайлы перестраиваются отдельно."u8);
             ImGui.Text("F4 — показать или скрыть редактор."u8);
         }
