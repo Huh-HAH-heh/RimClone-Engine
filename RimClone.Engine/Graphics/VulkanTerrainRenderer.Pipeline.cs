@@ -16,7 +16,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 16)
+                Size = (ByteSize32)(sizeof(float) * 12)
             }
         ];
 
@@ -61,7 +61,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
-                            layout(offset = 48) vec4 cutColor;
                         } scene;
 
                         void main()
@@ -128,7 +127,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             float aspectRatio;
                             layout(offset = 16) vec4 cameraTarget;
                             layout(offset = 32) vec4 terrainColor;
-                            layout(offset = 48) vec4 cutColor;
                         } scene;
 
                         void main()
