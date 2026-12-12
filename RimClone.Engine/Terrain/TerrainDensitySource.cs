@@ -21,9 +21,8 @@ internal static class TerrainDensitySource
         float localY = p.Y - origin.Y;
         float localZ = p.Z - origin.Z;
 
-        float landform = TerrainLandform.SampleBaseLandformHeightMeters(
-            localX, localZ, widthMeters, depthMeters);
-        float density = landform - localY;
+        float density = TerrainLandform.EvaluateBaseSolidDistance(
+            localX, localY, localZ, widthMeters, depthMeters);
 
         if (MathF.Abs(density) < 0.65f)
             density += TerrainNoise.PerlinNoise(p.X * 0.8f, p.Z * 0.8f, 1207) * 0.12f;
@@ -67,16 +66,14 @@ internal static class TerrainDensitySource
         float localZ = p.Z - origin.Z;
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;
-        float landform = TerrainLandform.SampleBaseLandformHeightMeters(
-            localX, localZ, widthMeters, depthMeters);
-
         bool insideMassif =
             MathF.Abs(localX - centerX) <= 175f &&
             MathF.Abs(localZ - centerZ) <= 60f;
 
-        if (insideMassif && localY >= 29f && localY < 48f && landform >= 50f)
+        // Material is metadata on a solid SDF sample, not a second geometry source.
+        if (insideMassif && localY >= 29f && localY < 48f)
             return 2;
-        if (insideMassif && localY >= 54f && localY < 92f && landform >= 82f)
+        if (insideMassif && localY >= 54f && localY < 92f)
             return 3;
         return 1;
     }
