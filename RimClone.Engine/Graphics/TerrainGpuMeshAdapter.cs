@@ -89,4 +89,40 @@ internal static class TerrainGpuMeshAdapter
 
         return new TerrainGpuMeshData(output, ranges, packet.GeometryHash);
     }
+
+    public static TerrainGpuVertex[] BuildWireVertices(TerrainSurfacePacket packet)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+
+        // Three independent line segments per triangle. This preserves every
+        // triangle boundary and diagonal so the actual triangulation is visible.
+        var output = new TerrainGpuVertex[checked(packet.TriangleCount * 6)];
+        int write = 0;
+
+        for (int triangle = 0; triangle < packet.TriangleCount; triangle++)
+        {
+            int offset = triangle * 3;
+            System.Numerics.Vector3 a = packet.Positions[checked((int)packet.Indices[offset])];
+            System.Numerics.Vector3 b = packet.Positions[checked((int)packet.Indices[offset + 1])];
+            System.Numerics.Vector3 d = packet.Positions[checked((int)packet.Indices[offset + 2])];
+
+            AddEdge(a, b);
+            AddEdge(b, d);
+            AddEdge(d, a);
+        }
+
+        return output;
+
+        void AddEdge(System.Numerics.Vector3 a, System.Numerics.Vector3 b)
+        {
+            output[write++] = CreateWireVertex(a);
+            output[write++] = CreateWireVertex(b);
+        }
+
+        static TerrainGpuVertex CreateWireVertex(System.Numerics.Vector3 position) =>
+            new(
+                new float3(position.X, position.Y, position.Z),
+                float3.Zero,
+                RockColor);
+    }
 }
