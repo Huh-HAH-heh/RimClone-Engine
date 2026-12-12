@@ -171,7 +171,7 @@ internal static class Program
             {
                 Pitch = 0.92f,
                 Target = new Vector3(0f, 55f, 0f),
-                Distance = 48f
+                Distance = 32f
             };
         }
 
@@ -186,7 +186,7 @@ internal static class Program
             {
                 Pitch = 1.18f,
                 Target = new Vector3(0f, settings.HorizontalSliceHeightMeters, 0f),
-                Distance = 48f
+                Distance = 32f
             };
 
 
