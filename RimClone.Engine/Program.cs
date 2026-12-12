@@ -481,7 +481,9 @@ internal static class Program
                 settings.TerrainEditingEnabled &&
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
-                !ImGui.GetIO().WantCaptureMouse);
+                !ImGui.GetIO().WantCaptureMouse,
+                showHorizontalSlice,
+                settings.HorizontalSliceHeightMeters);
 
             Vector3 detailTarget =
                 settings.ShowTerrainEditor &&
