@@ -45,7 +45,9 @@ internal sealed class TerrainEditorController
         float strengthPerSecond,
         ushort materialId,
         float deltaTime,
-        bool enabled)
+        bool enabled,
+        bool showHorizontalSlice,
+        float sectionHeightMeters)
     {
         bool primaryPressed = input.ConsumePrimaryPress();
         IsPainting = enabled && input.PrimaryDown;
@@ -122,6 +124,8 @@ internal sealed class TerrainEditorController
                 camera,
                 input.CursorPosition,
                 viewport,
+                showHorizontalSlice,
+                sectionHeightMeters,
                 out Vector3 position,
                 out Vector3 rayOrigin,
                 out Vector3 rayDirection,
@@ -145,7 +149,8 @@ internal sealed class TerrainEditorController
                     $"direction={Format(rayDirection)} distance={hitDistance:0.###}m " +
                     $"position={(hit ? Format(position) : "none")} samples={sampleCount} " +
                     $"elapsed={elapsedMs:0.###}ms cameraYaw={camera.Yaw:0.###} " +
-                    $"pitch={camera.Pitch:0.###} zoom={camera.Distance:0.###}");
+                    $"pitch={camera.Pitch:0.###} zoom={camera.Distance:0.###} " +
+                    $"slice={showHorizontalSlice} sliceY={sectionHeightMeters:0.###}");
                 _lastLoggedHit = HasHit;
                 _diagnosticsAccumulator = 0f;
             }
