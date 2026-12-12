@@ -15,7 +15,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _device.WaitIdle();
 
         foreach (GpuChunk chunk in _terrainChunks.Values)
+        {
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+            if (chunk.HasWireBuffer)
+                _allocator.DestroyBuffer(chunk.WireBuffer, chunk.WireAllocation);
+        }
         _terrainChunks.Clear();
 
         _device.DestroyFence(_frameFence, null);
@@ -25,6 +29,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _device.DestroyCommandPool(_commandPool, null);
 
+        _device.DestroyPipeline(_terrainWireVisiblePipeline, null);
+        _device.DestroyPipeline(_terrainWireHiddenPipeline, null);
         _device.DestroyPipeline(_terrainPipeline, null);
         _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
 
