@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 7;
+    private const int CurrentSchemaVersion = 8;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -146,6 +146,19 @@ internal sealed class EngineSettings
             ShowHorizontalSlice = false;
             HorizontalSliceHeightMeters = 35f;
             SchemaVersion = 7;
+        }
+
+        if (SchemaVersion < 8)
+        {
+            // Start focused on the new central mountain instead of showing
+            // the entire 4.6 km world as a nearly flat thumbnail.
+            CameraRotation = 0.45f;
+            CameraPitch = 0.82f;
+            CameraDistance = TerrainWorldData.WorldSizeMeters * 0.78f;
+            CameraTargetX = 0f;
+            CameraTargetY = 70f;
+            CameraTargetZ = 0f;
+            SchemaVersion = 8;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
