@@ -18,11 +18,11 @@ Untouched density is evaluated by TerrainBaseSampler. Edited/imported samples ov
 
 ## Tunnels and volumetric geometry
 
-Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active height generator places a stepped mesa, a deep rimmed basin, a high central alpine massif with a folded crest and three fixed summits, rolling uplands and branching valley channels. The cave structure is also fixed: a lower through-gallery, side chambers, a middle branching gallery and cavern, an upper chamber level, two connecting shafts and a summit chimney. Smooth capsule and ellipsoid SDFs carve those passages from the solid mountain; the layout is not randomly scattered.
+Macro terrain is generated from deterministic multi-scale noise fields with domain warping. The active height generator places a stepped mesa, a deep rimmed basin, a high central alpine massif with a folded crest and three summits, a broken northern ridge belt, a volcanic caldera, rolling uplands and branching valley channels. The cave structure is also fixed: a lower through-gallery, side chambers, a middle branching gallery and cavern, an upper chamber level, two connecting shafts and a summit chimney. Smooth capsule and ellipsoid SDFs carve those passages from the solid mountain; the layout is not randomly scattered.
 
-F1 and F2 are two views of the same world source. F1 displays the complete 4608 × 4608 m surface. F2 samples the signed density field at one selected Y height across the complete 4608 × 4608 m map. Positive density becomes the filled section surface; negative density, including cave voids intersecting that height, remains open. The requested height snaps to the 20 cm vertical lattice. The world density is not modified.
+F1 and F2 are two views of the same world source. F1 displays the complete 4608 × 4608 m surface. F2 combines a horizontal cap sampled from the signed density field at one selected Y height with the SDF boundary of the solid volume above that plane. The upper mesh includes outer terrain surfaces and coarse cave walls; the cap displays solid material at the exact selected level, while negative density remains open. The requested height snaps to the 20 cm vertical lattice. The world density is not modified. F3 opens a floating section panel with a height slider, Apply button and mesh statistics.
 
-The full-world horizontal view currently samples X/Z at 6 m spacing. This keeps a 21.23 km² section practical, but narrow passages can be under-resolved. The 20 cm source pitch is retained; 20 cm horizontal section tiles around a zoomed camera are a separate streaming/refinement task.
+The full-world horizontal cap samples X/Z at 6 m spacing. The upper SDF boundary uses a 12 m X/Y/Z overview grid to keep the 3D mesh affordable. This keeps the full 21.23 km² view bounded but can miss narrow cave passages and fine overhangs; 20 cm source pitch is retained, and close-up 20 cm section tiles remain a separate streaming/refinement task.
 
 ## Runtime memory diagnostics
 
@@ -35,9 +35,11 @@ Settings → Performance reports the actual number of allocated edit blocks and 
 - Render tile: 32³ cells (6.4 m).
 - Mesher halo: two samples.
 - F1: complete world surface mesh sampled at 6 m spacing from 1 m macro height pages.
-- F2: full-world horizontal density section sampled at 6 m in X/Z and snapped to 20 cm in Y.
+- F2 cap: full-world horizontal density section sampled at 6 m in X/Z and snapped to 20 cm in Y.
+- F2 upper volume: SDF Surface Nets boundary sampled at 12 m in X/Y/Z above the selected plane.
+- F3: floating panel for the section height and rebuild action.
 
-The surface and section are built from one authoritative TerrainWorldData. They have separate persistent GPU buffers, selected by the current view. The horizontal slice is built on a background task and uploaded only when its source revision and requested height still match. Unchanged world-surface geometry retains its GPU buffer.
+The surface, cut cap and upper volume are built from one authoritative TerrainWorldData. They have separate persistent GPU buffers, selected by the current view. Both section packets are built on a background task and uploaded only when their source revision and requested height still match. Unchanged world-surface geometry retains its GPU buffer.
 
 ## Not implemented yet
 
