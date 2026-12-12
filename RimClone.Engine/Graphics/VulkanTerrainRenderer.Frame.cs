@@ -116,6 +116,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         if (useDetailedSurface)
         {
+            // Bit 1 clips the coarse overview only. Clear it before drawing
+            // the fine tiles; otherwise the fragment shader rejects both
+            // meshes and leaves a rectangular hole after the detail build.
+            scenePushConstants[11] =
+                (showHorizontalSlice ? 1f : 0f) +
+                (brushPreview.W > 0f ? 16f : 0f);
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                MemoryMarshal.AsBytes(scenePushConstants));
+
             foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
             {
                 if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
@@ -148,26 +160,41 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (showTriangleWireframe)
         {
             float baseFlags = scenePushConstants[11];
+            float overviewClip = useDetailedSurface ? 2f : 0f;
 
-            // First draw every edge without depth testing. These edges remain
-            // visible through solid terrain and are colored warm red.
+            // Overview wireframe keeps the detail-window clip; fine wireframe
+            // must not inherit it.
+            scenePushConstants[11] = baseFlags + overviewClip + 4f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                MemoryMarshal.AsBytes(scenePushConstants));
+            DrawTerrainWireframeOverview(_terrainWireHiddenPipeline);
+
             scenePushConstants[11] = baseFlags + 4f;
             _commandBuffer.PushConstants(
                 _terrainPipelineLayout,
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframe(_terrainWireHiddenPipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
 
-            // Then redraw front-facing edges with depth testing. Visible lines
-            // replace the red underlay with cyan; hidden edges remain red.
+            scenePushConstants[11] = baseFlags + overviewClip + 12f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                MemoryMarshal.AsBytes(scenePushConstants));
+            DrawTerrainWireframeOverview(_terrainWireVisiblePipeline);
+
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
                 _terrainPipelineLayout,
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframe(_terrainWireVisiblePipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(_terrainWireVisiblePipeline, useDetailedSurface);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
