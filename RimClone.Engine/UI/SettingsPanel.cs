@@ -393,7 +393,7 @@ internal sealed class SettingsPanel
     {
         ImGui.Text("ЕДИНАЯ КАРТА МИРА"u8);
         ImGui.Text("Поверхность и сечение используют один источник данных."u8);
-        ImGui.Text("В режиме сечения отображаются верхняя 3D-геометрия и плоскость среза."u8);
+        ImGui.Text("Режим сечения отсекает ту же самую поверхность мира по высоте."u8);
 
         ImGui.Separator();
         ImGui.Text("РЕЖИМ ОТОБРАЖЕНИЯ"u8);
@@ -471,17 +471,16 @@ internal sealed class SettingsPanel
         ImGui.Separator();
         ImGui.Text("МИР И ИСХОДНЫЕ ДАННЫЕ"u8);
         ImGui.Text(
-            $"Размер мира: {storage.WidthMeters:0} × {storage.HeightMeters:0} × {storage.DepthMeters:0} м | " +
-            $"высотные страницы: {storage.HeightPageSampleSpacingMeters} м");
-        ImGui.Text($"Регионы: {storage.RegionCount} | Height samples: {storage.MacroHeightSamples:N0}");
-        ImGui.Text($"Payload страниц высот: {FormatBytes(storage.MacroHeightBytes)} (ushort)");
+            $"Размер единого мира: {storage.WidthMeters:0} × {storage.HeightMeters:0} × {storage.DepthMeters:0} м");
+        ImGui.Text("Источник истины: один глобальный 3D SDF; пространственные блоки — только sparse-хранилище."u8);
+        ImGui.Text("Отдельной карты высот, региональных копий высоты и второго генератора поверхности нет."u8);
         ImGui.Text(
             $"Сетка SDF: {storage.WidthSamples:N0} × {storage.HeightSamples:N0} × {storage.DepthSamples:N0} samples");
         ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг {TerrainGrid.SampleSpacingMeters:0.00} м");
         ImGui.Text($"Полная SDF-поверхность: шаг {TerrainWorldSurfaceBuilder.WorldStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
         ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
         ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
-        ImGui.Text("Плотный SDF-массив НЕ выделяется: базовая плотность вычисляется по запросу."u8);
+        ImGui.Text("Плотный массив не выделяется: отсутствующие sparse-блоки читаются из одной функции SDF."u8);
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
@@ -504,7 +503,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
         ImGui.Text($"Общий объём GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes)}");
-        ImGui.Text("Включены буферы поверхности мира, плоскости среза и верхнего 3D-объёма."u8);
+        ImGui.Text("Один источник поверхности мира; режим сечения меняет только fragment clipping."u8);
         ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
     }
 
