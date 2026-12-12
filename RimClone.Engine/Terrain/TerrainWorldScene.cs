@@ -242,7 +242,7 @@ internal sealed class TerrainWorldScene
             int centerTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
 
             if (centerTileX != _detailCenterTileX || centerTileZ != _detailCenterTileZ)
-        {
+            {
             TerrainChunkCoord[] nextCoordinates = BuildDetailCoordinates(centerTileX, centerTileZ);
             var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
 
