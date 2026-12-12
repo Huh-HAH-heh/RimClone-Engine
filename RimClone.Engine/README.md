@@ -34,7 +34,7 @@ Changing section height updates one push constant only. It does not start a terr
 
 Render tiles, tile snapshots, Surface Nets packets and GPU buffers are derived caches. They do not define the terrain or supply an alternative height source. They read the same `TerrainWorldData.GetDensity`, `GetMaterialId` and `GetFlags` interfaces.
 
-Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD identifies whether the renderer is using the 6 m overview or the 0.20 m local tile window. Payload figures exclude managed dictionary and allocator metadata.
+Settings → Performance shows logical X/Y/Z dimensions, theoretical dense-memory equivalents, actual sparse block/channel counts, CPU packet memory and resident GPU vertex bytes. The HUD identifies whether the renderer is using the 6 m overview or the 0.20 m local tile window. In Settings → Terrain, “Показывать треугольную сетку” overlays every triangle edge: orange-red edges are drawn without depth testing (occluded edges), and cyan edges are redrawn with depth testing (visible edges). Edge buffers are generated lazily from existing packets and stay cached with the corresponding GPU mesh. Payload figures exclude managed dictionary and allocator metadata.
 
 ## Camera
 
