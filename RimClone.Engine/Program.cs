@@ -132,28 +132,8 @@ internal static class Program
 
         bool autoRotate = settings.AutoRotate;
         bool showHorizontalSlice = settings.ShowHorizontalSlice;
-        bool horizontalSliceReady = false;
-        float appliedSliceHeight = settings.HorizontalSliceHeightMeters;
-        bool horizontalSliceFailed = false;
-        bool horizontalSliceRequested = false;
         bool settingsVisible = false;
         bool sectionPanelVisible = settings.ShowHorizontalSlice;
-
-        Task<TerrainHorizontalSliceResult>? horizontalSliceBuild = null;
-        float pendingSliceHeight = settings.HorizontalSliceHeightMeters;
-
-        if (showHorizontalSlice)
-            StartHorizontalSliceBuild();
-
-        void StartHorizontalSliceBuild()
-        {
-            if (horizontalSliceBuild is not null)
-                return;
-
-            pendingSliceHeight = settings.HorizontalSliceHeightMeters;
-            horizontalSliceBuild = worldScene.BuildHorizontalSliceAsync(pendingSliceHeight);
-            horizontalSliceFailed = false;
-        }
 
         void SetWorldSurfaceView(bool hideSectionPanel = true)
         {
@@ -185,13 +165,7 @@ internal static class Program
                 Distance = TerrainWorldData.WorldSizeMeters * 1.65f
             };
 
-            float requestedHeight = MathF.Round(
-                Math.Clamp(settings.HorizontalSliceHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
-                TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
-            if (horizontalSliceBuild is null &&
-                (!horizontalSliceReady ||
-                 MathF.Abs(requestedHeight - appliedSliceHeight) > 0.001f))
-                horizontalSliceRequested = true;
+
         }
 
         window.OnKey += (_, key, _, action, _) =>
@@ -270,50 +244,6 @@ internal static class Program
 
             Glfw.PollEvents();
 
-            if (horizontalSliceBuild is { IsCompleted: true })
-            {
-                try
-                {
-                    TerrainHorizontalSliceResult result =
-                        horizontalSliceBuild.GetAwaiter().GetResult();
-
-                    if (worldScene.IsHorizontalSliceCurrent(result, settings.HorizontalSliceHeightMeters))
-                    {
-                        worldScene.SetHorizontalSlice(result);
-                        renderer.UploadTerrainChunk(result.Packet);
-                        renderer.UploadTerrainChunk(result.AbovePacket);
-                        horizontalSliceReady = true;
-                        appliedSliceHeight = result.HeightMeters;
-                        horizontalSliceRequested = false;
-
-                        float requestedHeight = MathF.Round(
-                            Math.Clamp(settings.HorizontalSliceHeightMeters, 0f, TerrainWorldData.WorldHeightMeters) /
-                            TerrainGrid.SampleSpacingMeters) * TerrainGrid.SampleSpacingMeters;
-                        if (showHorizontalSlice &&
-                            MathF.Abs(requestedHeight - result.HeightMeters) > 0.001f)
-                            horizontalSliceRequested = true;
-
-                        Console.WriteLine(
-                            $"World horizontal slice ready: Y={result.HeightMeters:0.00}m | " +
-                            $"triangles={result.Packet.TriangleCount:N0}");
-                    }
-                    else
-                    {
-                        Console.WriteLine("Horizontal slice discarded: newer height requested; keeping the active GPU mesh.");
-                        horizontalSliceRequested = showHorizontalSlice;
-                    }
-                }
-                catch (Exception error)
-                {
-                    horizontalSliceFailed = true;
-                    Console.Error.WriteLine($"World horizontal slice build failed: {error}");
-                }
-                finally
-                {
-                    horizontalSliceBuild = null;
-                }
-            }
-
             double currentTime = Glfw.Time;
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
@@ -378,24 +308,15 @@ internal static class Program
                     settingsPanel.CancelCameraKeyCapture();
             }
 
-            if (horizontalSliceRequested && horizontalSliceBuild is null)
-            {
-                horizontalSliceRequested = false;
-                StartHorizontalSliceBuild();
-            }
-
             CameraState cameraState = camera.State;
             if (showHorizontalSlice)
             {
                 CameraState target = camera.Target;
-                float activeHeight = horizontalSliceReady
-                    ? appliedSliceHeight
-                    : settings.HorizontalSliceHeightMeters;
                 camera.Target = target with
                 {
                     Target = new Vector3(
                         target.Target.X,
-                        activeHeight,
+                        settings.HorizontalSliceHeightMeters,
                         target.Target.Z)
                 };
                 cameraState = camera.State;
@@ -422,18 +343,9 @@ internal static class Program
                 sectionPanelVisible = !sectionPanelVisible;
 
             if (showHorizontalSlice)
-            {
-                if (horizontalSliceFailed)
-                    ImGui.Text("Не удалось построить срез мира. Подробности — в консоли.");
-                else if (horizontalSliceBuild is not null)
-                    ImGui.Text($"Построение горизонтального среза всего мира | Y={pendingSliceHeight:0.0} м...");
-                else if (horizontalSliceReady)
-                    ImGui.Text(
-                        $"Горизонтальный срез всего мира | Y={appliedSliceHeight:0.00} м | " +
-                        $"треугольников: {worldScene.HorizontalSliceTriangleCount:N0}");
-                else
-                    ImGui.Text("Горизонтальный срез ещё не построен.");
-            }
+                ImGui.Text(
+                    $"SDF clipping | Y={settings.HorizontalSliceHeightMeters:0.0} м | " +
+                    $"поверхность: {worldScene.SurfaceTriangleCount:N0} треугольников");
 
             bool previousSectionView = showHorizontalSlice;
             float sectionHeight = settings.HorizontalSliceHeightMeters;
@@ -442,12 +354,7 @@ internal static class Program
                 ref sectionPanelVisible,
                 ref showHorizontalSlice,
                 ref sectionHeight,
-                ref horizontalSliceRequested,
-                horizontalSliceBuild is not null,
-                horizontalSliceReady,
-                appliedSliceHeight,
-                worldScene.HorizontalSliceTriangleCount,
-                worldScene.AboveSectionTriangleCount);
+                worldScene.SurfaceTriangleCount);
             settings.HorizontalSliceHeightMeters = sectionHeight;
 
             if (previousSectionView != showHorizontalSlice)
@@ -464,7 +371,6 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            bool renderHorizontalSlice = showHorizontalSlice && horizontalSliceReady;
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -474,8 +380,8 @@ internal static class Program
                     cameraState.Target.X,
                     cameraState.Target.Y,
                     cameraState.Target.Z),
-                appliedSliceHeight,
-                renderHorizontalSlice,
+                settings.HorizontalSliceHeightMeters,
+                showHorizontalSlice,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 settings.CutHatchingColor,
