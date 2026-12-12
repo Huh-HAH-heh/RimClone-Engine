@@ -17,6 +17,9 @@ internal sealed class TerrainWorldScene
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
     private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
     private readonly Dictionary<TerrainChunkCoord, long> _tileGenerations = new();
+    private readonly List<TerrainEditMarker> _recentEditMarkers = new(12);
+    private TerrainSurfacePacket? _editMarkerPacket;
+    private long _editMarkerRevision;
 
     private TerrainChunkCoord[] _detailCoordinates = [];
     private HashSet<TerrainChunkCoord> _desiredDetailTiles = [];
@@ -34,6 +37,27 @@ internal sealed class TerrainWorldScene
     public bool IsBuildingDetail => _pendingDetailBuild is not null;
     public bool IsBuildingOverview => _pendingOverviewBuild is not null;
     public bool CanEdit => _pendingOverviewBuild is null;
+    public long EditMarkerRevision => _editMarkerRevision;
+    public TerrainSurfacePacket? EditMarkerPacket
+    {
+        get
+        {
+            if (_recentEditMarkers.Count == 0)
+                return null;
+
+            if (_editMarkerPacket is null ||
+                _editMarkerPacket.SourceVersion != _editMarkerRevision)
+            {
+                _editMarkerPacket = TerrainEditMarkerBuilder.Build(
+                    _world.OriginMeters,
+                    _recentEditMarkers.ToArray(),
+                    _editMarkerRevision);
+            }
+
+            return _editMarkerPacket;
+        }
+    }
+    public int RecentEditMarkerCount => _recentEditMarkers.Count;
     public float ActiveMeshStepMeters =>
         UseDetailedSurface ? TerrainGrid.SampleSpacingMeters : TerrainWorldSurfaceBuilder.OverviewStepMeters;
 
@@ -173,9 +197,22 @@ internal sealed class TerrainWorldScene
 
         _overviewDirty = true;
         InvalidateVisibleTiles(changedBounds);
+        _recentEditMarkers.Add(new TerrainEditMarker(
+            stroke.Center,
+            stroke.RadiusMeters,
+            changedBounds,
+            brush.Name,
+            _world.Version));
+        if (_recentEditMarkers.Count > 12)
+            _recentEditMarkers.RemoveAt(0);
+
+        _editMarkerRevision++;
+        _editMarkerPacket = null;
+
         TerrainDiagnostics.Editor(
             $"STROKE_COMMITTED brush={brush.Name} version={beforeVersion}->{_world.Version} " +
-            $"bounds={changedBounds} edit={elapsedMs:0.###}ms dirtyTiles={_dirtyDetailTiles.Count}");
+            $"bounds={changedBounds} edit={elapsedMs:0.###}ms dirtyTiles={_dirtyDetailTiles.Count} " +
+            $"markerRevision={_editMarkerRevision} recentMarkers={_recentEditMarkers.Count}");
         return true;
     }
 
