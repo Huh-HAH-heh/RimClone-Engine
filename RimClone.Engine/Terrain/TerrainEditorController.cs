@@ -17,6 +17,7 @@ internal sealed class TerrainEditorController
     private float _raycastAccumulator;
     private float _diagnosticsAccumulator;
     private float _pendingClickAge;
+    private float _statusHoldTimer;
     private bool _hasRaycast;
     private bool _pendingClick;
     private bool? _lastEnabled;
@@ -105,6 +106,7 @@ internal sealed class TerrainEditorController
         }
 
         float dt = Math.Min(deltaTime, 0.1f);
+        _statusHoldTimer = Math.Max(0f, _statusHoldTimer - dt);
         _raycastAccumulator += dt;
         _diagnosticsAccumulator += dt;
         if (_pendingClick)
@@ -149,7 +151,8 @@ internal sealed class TerrainEditorController
             }
         }
 
-        if (_pendingClick && _pendingClickAge > PendingClickTimeoutSeconds)
+        float clickTimeout = HasHit ? PendingClickTimeoutSeconds : 0.75f;
+        if (_pendingClick && _pendingClickAge > clickTimeout)
         {
             TerrainDiagnostics.Editor(
                 $"CLICK_EXPIRED reason={CurrentBlockReason(scene)} age={_pendingClickAge:0.###}s " +
@@ -205,7 +208,7 @@ internal sealed class TerrainEditorController
             if (_lastBlockReason is not null)
                 TerrainDiagnostics.Editor($"STROKE_UNBLOCKED previousReason={_lastBlockReason}");
             _lastBlockReason = null;
-            if (!_pendingClick)
+            if (!_pendingClick && _statusHoldTimer <= 0f)
                 Status = HasHit ? "Поверхность найдена. ЛКМ — изменить рельеф." : "Под курсором нет поверхности.";
             return;
         }
@@ -264,6 +267,7 @@ internal sealed class TerrainEditorController
             : changedBounds.IsEmpty
                 ? "Кисть применена, но плотность в этой области не изменилась."
                 : $"Изменено: {brush.Name}, маркеры: {scene.RecentEditMarkerCount}.";
+        _statusHoldTimer = 1.5f;
 
         TerrainDiagnostics.Editor(
             $"{source} brush={brush.Name} center={Format(HitPosition)} radius={radiusMeters:0.###}m " +
