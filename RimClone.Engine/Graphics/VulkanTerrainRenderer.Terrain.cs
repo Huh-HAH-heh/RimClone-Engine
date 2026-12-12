@@ -98,7 +98,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.Gpu(
             $"UPLOAD tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
             $"vertices={mesh.Vertices.Length} triangles={packet.TriangleCount} bytes={newVertexBytes} " +
-            $"replaced={previous is not null} convertAndAllocate={convertMs:0.###}ms " +
+            $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"fenceWait={waitMs:0.###}ms total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
 
@@ -124,7 +124,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!hasBuffers)
             return;
 
+        long waitStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
+        double waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
+        if (waitMs >= 1d)
+            TerrainDiagnostics.Gpu($"REMOVE_FENCE_WAIT tiles={coordinates.Length} elapsed={waitMs:0.###}ms");
 
         foreach (TerrainChunkCoord coordinate in coordinates)
         {
