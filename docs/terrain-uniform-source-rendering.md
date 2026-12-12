@@ -22,7 +22,7 @@ The source remains authoritative:
 - The local view is initialized at 48 m and centred near the central massif. Existing settings are migrated to this view.
 - Existing CPU/GPU packet hashes remain in place so unchanged meshes are not uploaded again.
 
-The current working window is 3 × 3 horizontal render tiles. A tile is 32 source cells, so the window covers 19.2 × 19.2 m in X/Z and the full 100 m vertical world. It requests 144 tile volumes; most volumes are empty and produce no GPU packet.
+The current working window is 5 × 5 horizontal render tiles. A tile is 32 source cells, so the window covers 32 × 32 m in X/Z and the full 100 m vertical world. It requests 400 tile volumes; most volumes are empty and produce no GPU packet.
 
 ## Important scope limit
 
