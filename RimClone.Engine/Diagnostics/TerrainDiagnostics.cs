@@ -32,7 +32,7 @@ internal static class TerrainDiagnostics
         _directory = Path.Combine(
             projectDirectory,
             "logs",
-            DateTime.UtcNow.ToString("yyyyMMdd-HHmmss"));
+            $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Environment.ProcessId}");
 
         Directory.CreateDirectory(_directory);
 
