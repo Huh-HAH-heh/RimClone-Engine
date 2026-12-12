@@ -173,11 +173,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                                 shadedColor = mix(
                                     shadedColor,
-                                    vec3(1.0, 0.34, 0.035),
+                                    vec3(0.10, 1.0, 0.22),
                                     inside * 0.78);
                                 shadedColor = mix(
                                     shadedColor,
-                                    vec3(1.0, 0.92, 0.22),
+                                    vec3(0.92, 1.0, 0.96),
                                     boundary * 0.96);
                             }
 
