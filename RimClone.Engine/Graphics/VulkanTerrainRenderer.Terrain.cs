@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 using Brutal;
 using Brutal.Memory;
 using Brutal.VulkanApi;
@@ -12,12 +14,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     public void UploadTerrainChunk(TerrainSurfacePacket packet)
     {
         ArgumentNullException.ThrowIfNull(packet);
+        long started = Stopwatch.GetTimestamp();
 
         if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
             previous.GeometryHash == packet.GeometryHash)
+        {
+            TerrainDiagnostics.Gpu(
+                $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
+                $"triangles={packet.TriangleCount} reason=unchanged");
             return;
+        }
 
         TerrainGpuMeshData mesh = TerrainGpuMeshAdapter.Build(packet);
+        double convertMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (mesh.Vertices.Length == 0)
         {
             RemoveTerrainChunk(packet.Chunk);
@@ -52,9 +61,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         // A new buffer is not referenced by an in-flight frame. Wait only
         // when replacing a buffer that the previous frame may still use.
+        double waitMs = 0d;
         if (previous is not null)
         {
+            long waitStarted = Stopwatch.GetTimestamp();
             _device.WaitForFence(_frameFence, -1);
+            waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
             if (previous.HasWireBuffer)
             {
@@ -81,6 +93,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
         _gpuVertexBytes += newVertexBytes;
+
+        TerrainDiagnostics.Gpu(
+            $"UPLOAD tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
+            $"vertices={mesh.Vertices.Length} triangles={packet.TriangleCount} bytes={newVertexBytes} " +
+            $"replaced={previous is not null} convertAndAllocate={convertMs:0.###}ms " +
+            $"fenceWait={waitMs:0.###}ms total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
 
     public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
@@ -122,6 +140,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _gpuVertexCount -= chunk.VertexCount;
             _gpuTriangleCount -= chunk.TriangleCount;
             _gpuVertexBytes -= chunk.VertexBytes;
+            TerrainDiagnostics.Gpu(
+                $"REMOVE tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
         }
     }
     
