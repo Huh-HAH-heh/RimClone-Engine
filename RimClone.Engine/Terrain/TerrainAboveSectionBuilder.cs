@@ -129,10 +129,17 @@ internal static class TerrainAboveSectionBuilder
             if (crossings == 0)
                 continue;
 
+            float inverseDx = 1f /
+                ((xs[x + 1] - xs[x]) * TerrainGrid.SampleSpacingMeters);
+            float inverseDy = 1f /
+                ((ys[y + 1] - ys[y]) * TerrainGrid.SampleSpacingMeters);
+            float inverseDz = 1f /
+                ((zs[z + 1] - zs[z]) * TerrainGrid.SampleSpacingMeters);
+
             Vector3 gradient = new(
-                (d1 + d2 + d5 + d6 - d0 - d3 - d4 - d7) * 0.25f,
-                (d2 + d3 + d6 + d7 - d0 - d1 - d4 - d5) * 0.25f,
-                (d4 + d5 + d6 + d7 - d0 - d1 - d2 - d3) * 0.25f);
+                (d1 + d2 + d5 + d6 - d0 - d3 - d4 - d7) * 0.25f * inverseDx,
+                (d2 + d3 + d6 + d7 - d0 - d1 - d4 - d5) * 0.25f * inverseDy,
+                (d4 + d5 + d6 + d7 - d0 - d1 - d2 - d3) * 0.25f * inverseDz);
 
             Vector3 normal = gradient.LengthSquared() > 1e-12f
                 ? Vector3.Normalize(-gradient)
