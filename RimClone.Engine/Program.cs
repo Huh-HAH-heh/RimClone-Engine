@@ -8,6 +8,7 @@ using Brutal.Strings;
 using Brutal.VulkanApi;
 
 using RimClone.Camera.Core;
+using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
@@ -22,6 +23,10 @@ internal static class Program
             var errorCode = Glfw.GetError(out var errorMessage);
             throw new InvalidOperationException($"GLFW initialization failed: {errorCode}, {errorMessage}");
         }
+
+        string logDirectory = TerrainDiagnostics.Start();
+        Console.WriteLine($"Diagnostics: {logDirectory}");
+        TerrainDiagnostics.Engine("GLFW initialized.");
 
         ScreenResolution[] supportedResolutions =
             DisplayModeCatalog.GetPrimaryMonitorModes(out ScreenResolution desktopResolution);
@@ -66,6 +71,10 @@ internal static class Program
 
             UiTheme.Initialize();
 
+            TerrainDiagnostics.Engine(
+                $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
+                $"sourceStep=0.20m overviewStep=6m initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
+
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
                 $"world={TerrainWorldData.WorldSizeMeters}m | source=0.20m | overview=6m | local=0.20m | " +
@@ -92,6 +101,8 @@ internal static class Program
         {
             ImGui.DestroyContext(imguiContext);
             Glfw.Terminate();
+            TerrainDiagnostics.Engine("Application shutdown.");
+            TerrainDiagnostics.Shutdown();
         }
     }
 
@@ -111,6 +122,12 @@ internal static class Program
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
+
+        TerrainDiagnostics.Camera(
+            $"BINDINGS pan={settings.CameraBindings.PanButton}+{settings.CameraBindings.PanModifier} " +
+            $"orbit={settings.CameraBindings.OrbitButton}+{settings.CameraBindings.OrbitModifier} " +
+            $"orbitSecondary={settings.CameraBindings.OrbitSecondaryButton}+{settings.CameraBindings.OrbitSecondaryModifier} " +
+            $"speedWheel={settings.CameraBindings.SpeedPrimaryButton}");
 
         var camera = new CameraController(
             new CameraState(
@@ -275,7 +292,36 @@ internal static class Program
                 settings.CameraBindings,
                 Math.Max(1, window.Size.Y),
                 autoRotate);
+
+            CameraState panBasis = camera.Target;
+            Vector3 stateTargetBefore = camera.State.Target;
+            float panWorldPerPixel =
+                2f * panBasis.Distance / (2.25f * Math.Max(1, window.Size.Y));
+            Vector3 panRight = new(
+                MathF.Cos(panBasis.Yaw), 0f, MathF.Sin(panBasis.Yaw));
+            Vector3 panScreenUp = new(
+                -MathF.Sin(panBasis.Yaw), 0f, MathF.Cos(panBasis.Yaw));
+            Vector3 expectedPan = -panRight * (cameraInput.PanDeltaPixels.X * panWorldPerPixel) +
+                panScreenUp * (
+                    cameraInput.PanDeltaPixels.Y * panWorldPerPixel /
+                    Math.Max(0.35f, MathF.Sin(panBasis.Pitch)));
+
             camera.Update(cameraInput, deltaTime);
+            if (cameraInput.PanDeltaPixels != Vector2.Zero ||
+                cameraInput.OrbitDeltaPixels != Vector2.Zero ||
+                cameraInput.Movement != Vector2.Zero ||
+                cameraInput.ZoomSteps != 0f ||
+                cameraInput.SpeedSteps != 0f)
+            {
+                Vector3 stateTargetAfter = camera.State.Target;
+                TerrainDiagnostics.Camera(
+                    $"INPUT panPixels={cameraInput.PanDeltaPixels} panWorldRequest={expectedPan} " +
+                    $"panRight={panRight} panScreenUp={panScreenUp} orbitPixels={cameraInput.OrbitDeltaPixels} " +
+                    $"move={cameraInput.Movement} zoom={cameraInput.ZoomSteps:0.###} " +
+                    $"speed={cameraInput.SpeedSteps:0.###} pitch={panBasis.Pitch:0.###} yaw={panBasis.Yaw:0.###} " +
+                    $"distance={panBasis.Distance:0.###} targetBefore={panBasis.Target} " +
+                    $"stateDelta={stateTargetAfter - stateTargetBefore} targetAfter={camera.Target.Target}");
+            }
 
             platformBackend.NewFrame();
             guiBackend.NewFrame();
