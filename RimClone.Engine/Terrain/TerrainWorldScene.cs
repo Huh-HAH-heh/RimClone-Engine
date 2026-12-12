@@ -25,6 +25,39 @@ internal sealed class TerrainWorldScene
     public float ActiveMeshStepMeters =>
         UseDetailedSurface ? TerrainGrid.SampleSpacingMeters : TerrainWorldSurfaceBuilder.OverviewStepMeters;
 
+    // X/Z world-space rectangle covered by the detailed tiles: minX, minZ, maxX, maxZ.
+    public Vector4 DetailBounds
+    {
+        get
+        {
+            if (_detailCoordinates.Length == 0)
+                return Vector4.Zero;
+
+            int minTileX = int.MaxValue, minTileZ = int.MaxValue;
+            int maxTileX = int.MinValue, maxTileZ = int.MinValue;
+
+            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+            {
+                minTileX = Math.Min(minTileX, coordinate.X);
+                minTileZ = Math.Min(minTileZ, coordinate.Z);
+                maxTileX = Math.Max(maxTileX, coordinate.X);
+                maxTileZ = Math.Max(maxTileZ, coordinate.Z);
+            }
+
+            int minSampleX = minTileX * TerrainGrid.RenderTileCells;
+            int minSampleZ = minTileZ * TerrainGrid.RenderTileCells;
+            int maxSampleX = Math.Min((maxTileX + 1) * TerrainGrid.RenderTileCells, _world.WidthCells);
+            int maxSampleZ = Math.Min((maxTileZ + 1) * TerrainGrid.RenderTileCells, _world.DepthCells);
+            float spacing = TerrainGrid.SampleSpacingMeters;
+
+            return new Vector4(
+                _world.OriginMeters.X + minSampleX * spacing,
+                _world.OriginMeters.Z + minSampleZ * spacing,
+                _world.OriginMeters.X + maxSampleX * spacing,
+                _world.OriginMeters.Z + maxSampleZ * spacing);
+        }
+    }
+
     public TerrainMeshStatistics MeshStatistics
     {
         get
@@ -39,9 +72,9 @@ internal sealed class TerrainWorldScene
                     TerrainSurfaceCache.GetPacketBytes(_overviewSurfacePacket));
             }
 
-            long vertices = 0;
-            long triangles = 0;
-            long cpuBytes = 0;
+            long vertices = _overviewSurfacePacket.Positions.Length;
+            long triangles = _overviewSurfacePacket.TriangleCount;
+            long cpuBytes = TerrainSurfaceCache.GetPacketBytes(_overviewSurfacePacket);
 
             foreach (TerrainSurfacePacket packet in _detailPackets.Values)
             {
@@ -51,8 +84,8 @@ internal sealed class TerrainWorldScene
             }
 
             return new TerrainMeshStatistics(
-                _detailCoordinates.Length,
-                _detailPackets.Count,
+                _detailCoordinates.Length + 1,
+                _detailPackets.Count + 1,
                 vertices,
                 triangles,
                 cpuBytes);
