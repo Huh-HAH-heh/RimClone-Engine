@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 8;
+    private const int CurrentSchemaVersion = 9;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -32,6 +32,7 @@ internal sealed class EngineSettings
     public float CameraTargetZ { get; set; }
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
+    public bool ShowTriangleWireframe { get; set; }
     public bool ShowFps { get; set; } = true;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
@@ -149,6 +150,12 @@ internal sealed class EngineSettings
             CameraTargetY = 70f;
             CameraTargetZ = 0f;
             SchemaVersion = 8;
+        }
+
+        if (SchemaVersion < 9)
+        {
+            ShowTriangleWireframe = false;
+            SchemaVersion = 9;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
