@@ -396,6 +396,7 @@ internal static class Program
                 settings.HorizontalSliceHeightMeters,
                 showHorizontalSlice,
                 worldScene.UseDetailedSurface,
+                worldScene.DetailBounds,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 guiBackend,
