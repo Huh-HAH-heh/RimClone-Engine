@@ -31,18 +31,12 @@ internal struct TerrainGpuVertex
     public float3 Position;
     public float3 Normal;
     public float3 Color;
-    public float SurfaceKind;
 
-    public TerrainGpuVertex(
-        float3 position,
-        float3 normal,
-        float3 color,
-        float surfaceKind)
+    public TerrainGpuVertex(float3 position, float3 normal, float3 color)
     {
         Position = position;
         Normal = normal;
         Color = color;
-        SurfaceKind = surfaceKind;
     }
 }
 
@@ -65,11 +59,6 @@ internal static class TerrainGpuMeshAdapter
                 groups.Add(key, vertices);
             }
 
-            float surfaceKind = (flags & TerrainSurfaceFlags.HorizontalSection) != 0
-                ? 1f
-                : (flags & TerrainSurfaceFlags.AboveSection) != 0
-                    ? 2f
-                    : 0f;
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
@@ -81,8 +70,7 @@ internal static class TerrainGpuMeshAdapter
                 vertices.Add(new TerrainGpuVertex(
                     new float3(position.X, position.Y, position.Z),
                     new float3(normal.X, normal.Y, normal.Z),
-                    RockColor,
-                    surfaceKind));
+                    RockColor));
             }
         }
 
