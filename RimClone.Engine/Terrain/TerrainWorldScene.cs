@@ -86,7 +86,8 @@ internal sealed class TerrainWorldScene
 
             float spacing = TerrainGrid.SampleSpacingMeters;
             return new Vector2(
-                minTileY * TerrainGrid.RenderTileCells * spacing,
+                _world.OriginMeters.Y + minTileY * TerrainGrid.RenderTileCells * spacing,
+                _world.OriginMeters.Y +
                 Math.Min((maxTileY + 1) * TerrainGrid.RenderTileCells, _world.HeightCells) * spacing);
         }
     }
@@ -329,6 +330,16 @@ internal sealed class TerrainWorldScene
                 TerrainChunkCoord[] nextCoordinates =
                     BuildDetailCoordinates(centerTileX, centerTileY, centerTileZ);
                 var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
+
+                // A batch can finish in the same frame that the window moves.
+                // Do not upload packets that are about to be evicted.
+                for (int i = updated.Count - 1; i >= 0; i--)
+                    if (updated[i].Chunk.X >= 0 && !nextSet.Contains(updated[i].Chunk))
+                        updated.RemoveAt(i);
+
+                TerrainDiagnostics.Meshing(
+                    $"DETAIL_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileY},{_detailCenterTileZ}) " +
+                    $"to=({centerTileX},{centerTileY},{centerTileZ}) tiles={nextCoordinates.Length}");
 
                 foreach (TerrainChunkCoord coordinate in _detailCoordinates)
                 {
