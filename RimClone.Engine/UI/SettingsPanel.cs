@@ -489,14 +489,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Material: {storage.MaterialBlocks} блоков | {FormatBytes(storage.MaterialBytes)}");
         ImGui.Text($"Flags: {storage.FlagBlocks} блоков | {FormatBytes(storage.FlagBytes)}");
         ImGui.Text($"Всего payload изменённых каналов: {FormatBytes(storage.EditedPayloadBytes)}");
-        ImGui.Text("Переопределяются только изменённые значения; базовый SDF не копируется в блок."u8);
-
-        ImGui.Separator();
-        ImGui.Text("ПРОЦЕДУРНЫЕ ДАННЫЕ: КЭШ СТОЛБЦОВ X/Z"u8);
-        ImGui.Text($"Страниц источника: {storage.SourceCachePages:N0} / {storage.SourceCacheCapacity:N0} | {FormatBytes(storage.SourceCacheBytes)}");
-        ImGui.Text($"Cache hits: {storage.SourceCacheHits:N0} | misses: {storage.SourceCacheMisses:N0} | evictions: {storage.SourceCacheEvictions:N0}");
-        ImGui.Text("Каждый столбец вычисляет исходную высоту один раз для всех Y; кэш ограничен по памяти."u8);
-        ImGui.Text("Значения хранятся как точные float из исходной формулы, без снижения разрешения."u8);
+        ImGui.Text("Оценка без накладных расходов NativeList, словарей и объектов GC."u8);
 
         ImGui.Separator();
         ImGui.Text("CPU: ГЕОМЕТРИЯ И КЭШ"u8);
