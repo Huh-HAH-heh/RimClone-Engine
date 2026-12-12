@@ -1,122 +1,81 @@
 # Terrain pipeline — implementation contract
 
-**Implementation:** RimClone.Engine/Terrain + RimClone.Engine/Graphics  
+**Implementation:** `RimClone.Engine/Terrain` + `RimClone.Engine/Graphics`  
 **Renderer:** BRUTAL Vulkan 1.3  
-**Authoritative density pitch:** 0.20 m on X/Y/Z
+**Logical source pitch:** 0.20 m on X/Y/Z  
+**Current world-surface mesh pitch:** 6 m overview
 
-## 1. Source is authoritative
+## 1. One authoritative world field
 
-The world is a 4608 × 4608 m region map with a 100 m vertical range (24 × 24 regions, 192 m each; 21.23 km² total surface). Regional height pages carry the large-scale terrain form. The signed density field is evaluated at 20 cm spacing from those pages plus the procedural cave volumes.
-
-The scalar convention is:
+There is exactly one world: `TerrainWorldData`. Its scalar field is queried in global X/Y/Z coordinates:
 
 - density > 0: solid;
 - density < 0: air;
-- density = 0: boundary.
+- density = 0: solid/air boundary.
 
-The complete 23,041 × 501 × 23,041 source lattice is not allocated as one dense tensor. Untouched density is evaluated procedurally. Imported and edited data is published through copy-on-write 16³ storage pages. Material IDs and gameplay flags remain independent channels.
+There is no regional heightmap, no per-region surface-height array and no second terrain generator. `TerrainDensitySource.GetDensity(x,y,z)` evaluates the deterministic default 3D field. The rolling landform term, mountain, mesa, basin, escarpment, caves and shafts are combined inside that same density function.
 
-The regional height page keeps macro relief compact at 1 m spacing. Its deterministic generator creates a high central alpine massif with a folded crest and three summits, a broken northern ridge belt, a volcanic caldera, a stepped mesa, a rimmed basin, rolling uplands and branching erosion valleys. Domain-warped multi-scale noise adds fractured ridges, floodplain erosion and local relief while the large landforms remain fixed and reproducible. The highland rises to roughly 85–95 m inside the 100 m source range. Near the zero surface, the density sampler adds deterministic sub-metre relief at the 20 cm sample coordinates without allocating another height atlas.
+The field's explicit data is stored in one sparse dictionary keyed by global `TerrainStorageCoord(X,Y,Z)`. A 16³ block is only a storage page for samples that have been imported or edited; it is not a separate region or world. `TerrainWorldData.GetDensity` resolves an explicit sample when its block exists and otherwise evaluates the same default scalar field. Materials and gameplay flags are channels attached to those same global sample addresses.
 
-## 2. One world source and its horizontal section
+The full 23,041 × 501 × 23,041 lattice is not allocated densely. At a 0.20 m pitch it represents 265,974,728,181 logical samples; a dense short array would require roughly 495.4 GiB. Sparse pages and procedural evaluation avoid allocating that volume up front.
 
-The central massif is a solid volume with an authored internal cave layout. A lower S-shaped through-gallery runs between the mountain flanks and passes through a large lower hall; side branches end in separate chambers. Above it, a middle branching gallery crosses a broad cavern, while a third upper level forms a smaller gallery beneath the summit. Two vertical shafts connect the levels and a narrow chimney exits through the main peak. The cave network uses fixed capsule and ellipsoid SDF primitives: its topology and placement are deterministic, not random. The ridge spine is also part of the signed-density field.
+## 2. Geometry is derived, never authoritative
 
-There is one `TerrainWorldData` for the entire 4608 × 4608 m map. The views do not create separate worlds or isolated demonstration volumes:
+`TerrainWorldSurfaceBuilder` reads the single field and extracts the boundary wherever solid meets air. That includes the exterior surface, vertical cliffs, overhangs, cave walls, chambers and openings. Render packets are derived caches; they do not own or redefine terrain data.
 
-- **F1 — world surface:** the full map surface, built from the same regional height pages.
-- **F2 — horizontal section:** a combined view containing the horizontal cut cap at the chosen Y and the SDF boundary of the terrain volume above that plane. The upper mesh includes exterior relief, cliffs and cave walls that survive the coarse sampling; the cut cap shows solid material at the exact section height.
-- **F3 — floating section panel:** a dedicated height slider and Apply button, plus build status and triangle counts. The panel can also be opened from the in-view “Сечение” control. It edits the same world view, not a separate map.
+The present full-world overview uses a 6 m Surface Nets sampling pitch to keep the 4.6 km map bounded. The source field remains logically sampled at 20 cm. Features narrower than the overview pitch can be lost in the displayed mesh; camera-driven fine 3D tile streaming and local refinement remain future work.
 
-The horizontal builder reads the authoritative `TerrainWorldData.GetDensity` path, so sparse density edits override the procedural base and cave SDFs remain part of the section. It never creates or mutates a second density field. The selected height snaps to the source's 20 cm vertical lattice.
+## 3. Horizontal section is clipping, not geometry generation
 
-The 21.23 km² cut cap is sampled at **6 m in X/Z**. The upper 3D volume is extracted with Surface Nets on a **12 m coarse grid** beginning at the selected plane. Both builders sample the same authoritative density source and tag their packets with the source revision. These are world-scale overview meshes, not 20 cm close-up geometry: narrow cave passages can be lost in the 12 m upper mesh and details narrower than 6 m can be under-resolved in the cut cap. Close-up 20 cm section tiles and camera-driven refinement are still required for detailed inspection.
+F1 and F2 draw the same world mesh and use the same GPU buffer:
 
-## 3. Surface extraction and packets
+- **F1:** fragment clipping disabled;
+- **F2:** fragments below the chosen world Y are discarded in the fragment shader.
 
-TerrainChunkMesher performs Surface Nets at one source cell per step. A two-sample halo supplies neighbouring cell vertices and normal context. Every grid edge has one owning tile; adjacent tiles read identical global samples.
+The section slider changes only the height push constant. It does not start a terrain build, allocate a CPU packet, compute a geometry hash, create a VMA buffer or upload a replacement mesh. No horizontal cap mesh is generated. The view exposes the pre-existing surfaces that border air inside the volume.
 
-Each CPU packet contains:
+F3 opens the floating section panel. The slider applies immediately; there is no Apply/Rebuild action. The camera may follow the selected height, but the mesh remains unchanged.
 
-- shared positions and normals;
-- indexed triangles;
-- one ushort MaterialId per triangle;
-- one ushort Flags bit field per triangle;
-- source revision metadata;
-- a geometry hash over positions, normals, indices, materials and flags.
+## 4. Surface packets and GPU residency
 
-A source revision is not part of the hash. If the effective packet is unchanged, the cache reuses the previous packet and the GPU keeps its allocation.
+A packet contains positions, normals, triangle indices, per-triangle MaterialId and flags, source revision and a geometry hash. The GPU adapter converts the packet into one vertex stream grouped by material/flags. The renderer owns persistent VMA buffers and keeps unchanged geometry resident.
 
-## 4. World view builds
+The fragment shader receives the clipping-enabled flag and section Y through push constants. No surface-kind channel is needed: exterior, overhang and cave triangles all use the same path.
 
-The world surface is built once from the regional height pages. The horizontal section samples the same immutable world source at a selected Y plane. Its X/Z grid is world-aligned and covers the complete map, with a 6 m step. Each grid cell is split into two consistently wound triangles; each triangle is clipped against the positive-density half-space. This leaves polygonal solid regions and preserves negative-density voids.
+## 5. Storage and edits
 
-The combined build is one background task. It produces two CPU packets: the horizontal cut cap and the upper SDF boundary. The upper builder samples a coarse 12 m X/Y/Z lattice and performs Surface Nets extraction; the cut-cap builder samples X/Z at 6 m and clips triangles against positive density at the snapped 20 cm Y level. Both packets carry the same source revision. If the requested height or world revision no longer matches, the whole result is discarded. Valid packets replace their dedicated persistent GPU buffers only after completion.
+- Global sample pitch: 0.20 m.
+- Sparse storage page: 16³ samples (3.2 m).
+- Render-tile mesher: 32³ cells with a two-sample halo.
+- Density: signed short quantized at 256 units per density metre.
+- MaterialId: ushort.
+- Flags: ushort.
 
-The view switch itself does not rebuild the source world. Camera movement and view toggles only select which already-built world packet is drawn.
+Edits clone only affected sparse pages and publish them under their global 3D key. The world revision changes once per completed edit batch. Tile snapshots copy references to the intersecting immutable pages and use the same default density function for untouched samples.
 
-## 5. Vulkan resource path
+## 6. Current limits
 
-Each world representation is converted into a vertex stream grouped by the exact pair (MaterialId, Flags). The groups become draw ranges in one VMA buffer per representation. The world surface, horizontal cut cap and upper SDF boundary have separate persistent GPU buffers. F1 draws the world surface; F2 draws both section packets. Geometry hashes prevent uploading identical geometry again.
+Implemented:
+- one global world field and one global X/Y/Z sparse block directory;
+- one deterministic 3D density function for terrain, overhang forms, escarpment, caves and shafts;
+- no stored regional height pages;
+- one derived full-world SDF surface packet;
+- F1/F2 selection over the same mesh and persistent GPU allocation;
+- immediate shader clipping from the section-height slider;
+- sparse 16³ channels for imported and edited samples.
 
-The adapter converts HorizontalSection and AboveSection packet flags into distinct SurfaceKind values. The fragment shader applies the configurable cut tint and world-space hatch only to the cap; upper geometry keeps the normal terrain lighting. Camera yaw, pitch, target, distance, aspect ratio, terrain tint and cut tint are push constants; camera motion and view switching do not rebuild the world source or either mesh.
+Still pending:
+- camera-frustum streaming of arbitrary 20 cm 3D surface tiles;
+- fine surface refinement near the camera without rebuilding unrelated tiles;
+- local incremental mesh updates after edits;
+- bounded worker scheduling, cancellation and backpressure;
+- byte-bounded CPU/GPU cache and LRU eviction;
+- save/load streaming for the global sparse edit pages;
+- regression tests for cave topology, overhangs, boundary closure and mesh stability;
+- target-PC performance and edit-to-visible latency measurements.
 
 ## 7. Camera contract
 
-The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. Its public boundary is:
+The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraInputAdapter` translates platform events into camera input; the renderer receives only camera state.
 
-- `CameraInput`: movement axis, accumulated orbit/pan deltas, zoom/speed wheel steps, viewport height and auto-rotation flag;
-- `CameraController`: target state, camera state, movement speed, constraints and damped update;
-- `CameraState`: yaw, pitch, distance and target position;
-- `CameraBindings`: serializable semantic key and mouse bindings.
-
-The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraInputAdapter` is an engine-side adapter: it reads GLFW events, applies the saved bindings and emits `CameraInput`. The renderer receives `CameraState` only. A different project can reuse the same core with a Raylib, Stride or custom adapter and its own render-state conversion.
-
-Default controls:
-
-- Shift + RMB drag or Shift + MMB drag: orbit yaw and pitch around the current target.
-- MMB drag without Shift: pan the target in the camera ground plane.
-- WASD: camera-relative movement with a fixed maximum world speed (default 60 m/s), smooth acceleration, braking and damped follow.
-- RMB + mouse wheel: adjust absolute camera movement speed (1–2000 m/s).
-- Mouse wheel without RMB: smooth zoom changes camera distance only; the camera target stays fixed.
-- Orbit, pitch, pan and zoom use frame-rate-independent critically damped smoothing.
-- F1: full 4608 × 4608 m height overview at 6 m mesh spacing.
-- F2: 3D horizontal section, with the cut cap and upper SDF boundary.
-- F3: open or hide the floating section-height panel.
-- Auto-rotation is disabled by default.
-
-Settings → Camera and controls allows press-to-rebind for movement keys (letters, digits and navigation keys), orbit/pan mouse buttons and modifiers, and the two mouse buttons used for speed adjustment. Duplicate movement keys are swapped. Escape cancels capture; F1 and F2 switch the world views. These bindings and the camera state are persisted in engine-settings.json.
-
-## 8. Current limits
-
-Implemented:
-
-- one 4608 × 4608 m world source (24 × 24 regions) and 100 m vertical range;
-- 20 cm signed density sampling in all three axes;
-- deterministic three-level mountain cave network, summit chimney and sub-metre surface relief;
-- sparse 16³ edit pages and immutable tile snapshots;
-- complete F1 world surface;
-- F2 3D section made from the horizontal density cap plus the upper SDF boundary;
-- F3 floating section panel with a height slider and explicit rebuild action;
-- section height snapped to the 20 cm vertical source pitch;
-- 6 m world-scale X/Z sampling for the cut cap and 12 m Surface Nets sampling for the upper volume;
-- separate persistent VMA buffers for world surface, cut cap and upper volume;
-- world-space cut tint and hatch shader;
-- damped RTS-style camera orbit, pan, zoom and inertial keyboard movement;
-- diagnostics for source storage, edited channels, CPU world mesh and resident GPU geometry.
-
-Still pending:
-
-- camera-driven 20 cm horizontal slice tiles and local refinement when zooming in;
-- higher-resolution upper-volume meshing for close inspection of narrow caves and fine SDF features;
-- camera-frustum streaming of arbitrary 20 cm 3D surface tiles over the world;
-- lower-memory indexed GPU draws for large world representations;
-- generic map-generation profiles (dimensions, seed, relief features and cave layouts) instead of the current authored RimClone world profile;
-- fixed bounded worker scheduler and cancellation/backpressure for repeated map builds;
-- byte-bounded CPU/GPU cache and LRU eviction;
-- save/load streaming for edited region pages;
-- detachable fragments and general CSG;
-- automated seam/geometry/material and horizontal-section topology regression suite;
-- swapchain resize and multi-frame synchronization;
-- target-PC performance and edit-to-visible latency measurements.
-
+F1 toggles the full world view, F2 enables the horizontal shader clip, and F3 opens or hides the section-height panel. The section slider does not rebuild geometry.
