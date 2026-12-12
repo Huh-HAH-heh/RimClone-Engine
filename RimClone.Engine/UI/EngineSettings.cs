@@ -24,7 +24,7 @@ internal sealed class EngineSettings
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
-    public float CameraDistance { get; set; } = 48f;
+    public float CameraDistance { get; set; } = 32f;
     public float CameraMoveSpeed { get; set; } = 60f;
     public CameraBindings CameraBindings { get; set; } = new();
     public float CameraTargetX { get; set; }
@@ -137,7 +137,7 @@ internal sealed class EngineSettings
         {
             CameraRotation = 0.45f;
             CameraPitch = 0.92f;
-            CameraDistance = 48f;
+            CameraDistance = 32f;
             CameraTargetX = 0f;
             CameraTargetY = 22f;
             CameraTargetZ = 0f;
@@ -188,7 +188,7 @@ internal sealed class EngineSettings
             // Start inside the local source window instead of the old 4.6 km overview zoom.
             CameraRotation = 0.45f;
             CameraPitch = 0.92f;
-            CameraDistance = 48f;
+            CameraDistance = 32f;
             CameraTargetX = 0f;
             CameraTargetY = 55f;
             CameraTargetZ = 0f;
@@ -203,7 +203,7 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraPitch))
             CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
-            CameraDistance = 48f;
+            CameraDistance = 32f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
 
