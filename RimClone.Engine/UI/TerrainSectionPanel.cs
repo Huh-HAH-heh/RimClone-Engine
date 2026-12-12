@@ -10,7 +10,7 @@ internal sealed class TerrainSectionPanel
         ref bool visible,
         ref bool showSection,
         ref float heightMeters,
-        int surfaceTriangleCount)
+        long surfaceTriangleCount)
     {
         if (!visible)
             return;
