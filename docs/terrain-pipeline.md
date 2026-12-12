@@ -43,6 +43,8 @@ A packet contains positions, normals, triangle indices, per-triangle MaterialId 
 
 The fragment shader receives the clipping-enabled flag and section Y through push constants. No surface-kind channel is needed: exterior, overhang and cave triangles all use the same path.
 
+The optional **triangle wireframe** debug mode uses a cached line-list buffer derived from each packet's triangle indices. It draws all edges in orange-red with depth testing disabled, then redraws depth-visible edges in cyan with depth testing enabled. This exposes occluded triangles without relying on Vulkan's optional non-solid polygon mode. Edge buffers are created only when the setting is first enabled and are retained with the corresponding GPU chunk; toggling the mode does not rebuild or re-upload the surface mesh.
+
 ## 5. Storage and edits
 
 - Global sample pitch: 0.20 m.
