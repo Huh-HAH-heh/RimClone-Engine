@@ -277,6 +277,11 @@ internal static class Program
 
             Glfw.PollEvents();
 
+            // Keep a valid cursor position even when the user clicks without
+            // moving the pointer after the editor/window was opened.
+            Glfw.PInvoke.GetCursorPos(window, out double cursorX, out double cursorY);
+            terrainEditorInput.OnCursor(cursorX, cursorY);
+
             double currentTime = Glfw.Time;
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
