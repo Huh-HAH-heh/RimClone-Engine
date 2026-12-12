@@ -3,6 +3,7 @@ using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
 using Brutal.Numerics;
 using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
