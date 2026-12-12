@@ -50,10 +50,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
                         layout(location = 2) in vec3 inColor;
-                        layout(location = 3) in float inSurfaceKind;
                         layout(location = 0) out vec3 color;
                         layout(location = 1) out vec3 worldPosition;
-                        layout(location = 2) flat out float surfaceKind;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -69,7 +67,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         void main()
                         {
                             worldPosition = inPosition;
-                            surfaceKind = inSurfaceKind;
                             vec3 relativePosition = inPosition - scene.cameraTarget.xyz;
 
                             float cy = cos(scene.yaw);
@@ -121,7 +118,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 color;
                         layout(location = 1) in vec3 worldPosition;
-                        layout(location = 2) flat in float surfaceKind;
                         layout(location = 0) out vec4 outColor;
 
                         layout(push_constant) uniform ScenePush
@@ -142,24 +138,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             if (scene.terrainColor.w > 0.5 && worldPosition.y < scene.cameraTarget.w)
                                 discard;
 
-                            vec3 finalColor = color;
-                            if (surfaceKind > 0.5 && surfaceKind < 1.5)
-                            {
-                                float stripe = step(
-                                    0.5,
-                                    fract((worldPosition.x + worldPosition.z * 0.71 + worldPosition.y * 0.37) * 1.2));
-                                finalColor = scene.cutColor.rgb * mix(0.72, 1.08, stripe);
-                            }
-
-                            float opacity = surfaceKind > 1.5 ? 0.28 : 1.0;
-                            outColor = vec4(finalColor, opacity);
+                            outColor = vec4(color, 1.0);
                         }
                         """u8,
                         ShaderKind.FragmentShader))
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 4)
+        var vertexInput = new VertexInput(1, 3)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
