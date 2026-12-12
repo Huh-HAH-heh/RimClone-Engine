@@ -3,13 +3,14 @@ using System.Numerics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Pure default SDF generator. It owns no terrain data and has no height-map
-/// cache: every sample is derived from the same world-space density function.
+/// Pure default 3D density function. It owns no terrain data and no height-map
+/// cache: every sample is derived from this single world-space scalar field.
+/// The base landform term is evaluated inside GetDensity(x,y,z), not stored as a second map.
 /// Edited samples are stored by TerrainWorldData in its sparse 3D block map.
 /// </summary>
 internal static class TerrainDensitySource
 {
-    public static float GetSurfaceHeightMeters(
+    private static float SampleBaseLandformHeightMeters(
         float x,
         float z,
         float width,
@@ -184,7 +185,7 @@ internal static class TerrainDensitySource
         float localY = p.Y - origin.Y;
         float localZ = p.Z - origin.Z;
 
-        float surface = GetSurfaceHeightMeters(localX, localZ, widthMeters, depthMeters);
+        float surface = SampleBaseLandformHeightMeters(localX, localZ, widthMeters, depthMeters);
         float density = surface - localY;
 
         // Fine relief modifies the same signed-distance function.
@@ -230,7 +231,7 @@ internal static class TerrainDensitySource
         float localZ = p.Z - origin.Z;
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;
-        float surface = GetSurfaceHeightMeters(localX, localZ, widthMeters, depthMeters);
+        float surface = SampleBaseLandformHeightMeters(localX, localZ, widthMeters, depthMeters);
 
         bool insideMassif =
             MathF.Abs(localX - centerX) <= 175f &&
