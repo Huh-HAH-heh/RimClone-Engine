@@ -231,7 +231,7 @@ internal sealed class EngineSettings
         TerrainBrushRadiusMeters = Math.Clamp(
             TerrainBrushRadiusMeters,
             TerrainGrid.SampleSpacingMeters * 0.5f,
-            64f);
+            6f);
         TerrainBrushStrength = Math.Clamp(TerrainBrushStrength, 0.1f, 20f);
         if (TerrainBrushMaterialId is < 1 or > 3)
             TerrainBrushMaterialId = 2;
