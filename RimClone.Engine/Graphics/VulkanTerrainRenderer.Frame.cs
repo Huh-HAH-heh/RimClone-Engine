@@ -75,7 +75,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.X,
             terrainColor.Y,
             terrainColor.Z,
-            1f,
+            showHorizontalSlice ? 1f : 0f,
             cutColor.X,
             cutColor.Y,
             cutColor.Z,
@@ -88,15 +88,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        if (showHorizontalSlice)
-        {
-            DrawTerrainChunk(new TerrainChunkCoord(-2, -2, -2), upperOverlay: false);
-            DrawTerrainChunk(new TerrainChunkCoord(-3, -3, -3), upperOverlay: true);
-        }
-        else
-        {
-            DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1), upperOverlay: false);
-        }
+        DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);
 
