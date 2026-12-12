@@ -89,7 +89,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.Y,
             terrainColor.Z,
             (showHorizontalSlice ? 1f : 0f) +
-                (useDetailedSurface ? 2f : 0f) +
                 (brushPreview.W > 0f ? 16f : 0f),
             detailBounds.X,
             detailBounds.Y,
@@ -131,8 +130,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
         if (_terrainChunks.ContainsKey(markerCoordinate))
         {
-            // Markers are independent overlay geometry and must not be hidden
-            // by the overview/detail replacement clip. Keep horizontal section.
+            // Markers are independent overlay geometry. Keep horizontal section.
             float terrainFlags = scenePushConstants[11];
             scenePushConstants[11] = showHorizontalSlice ? 1f : 0f;
             _commandBuffer.PushConstants(
@@ -161,14 +159,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
-
-            scenePushConstants[11] = baseFlags + 12f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeOverview(_terrainWireVisiblePipeline);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
