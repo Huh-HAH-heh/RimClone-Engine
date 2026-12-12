@@ -195,7 +195,8 @@ internal sealed class TerrainWorldScene
             {
                 if (_pendingOverviewBuild is null)
                     _pendingOverviewBuild = BuildOverviewAsync(_world);
-                UseDetailedSurface = _detailCoordinates.Length > 0;
+                UseDetailedSurface = _detailCoordinates.Length > 0 &&
+                    _detailCoordinates.All(_knownDetailTiles.Contains);
                 return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
             }
 
@@ -221,7 +222,6 @@ internal sealed class TerrainWorldScene
                 _detailPackets.Remove(coordinate);
                 _knownDetailTiles.Remove(coordinate);
                 _dirtyDetailTiles.Remove(coordinate);
-                _tileGenerations.Remove(coordinate);
             }
 
             _detailCoordinates = nextCoordinates;
@@ -241,20 +241,20 @@ internal sealed class TerrainWorldScene
     private void InvalidateVisibleTiles(TerrainSampleBounds changed)
     {
         TerrainSampleBounds bounds = changed.Expand(TerrainGrid.MesherHalo);
-        foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-        {
-            int minX = coordinate.X * TerrainGrid.RenderTileCells;
-            int minY = coordinate.Y * TerrainGrid.RenderTileCells;
-            int minZ = coordinate.Z * TerrainGrid.RenderTileCells;
-            int maxX = Math.Min(minX + TerrainGrid.RenderTileCells, _world.WidthCells);
-            int maxY = Math.Min(minY + TerrainGrid.RenderTileCells, _world.HeightCells);
-            int maxZ = Math.Min(minZ + TerrainGrid.RenderTileCells, _world.DepthCells);
+        int minTileX = Math.Max(0, bounds.MinX) / TerrainGrid.RenderTileCells;
+        int minTileY = Math.Max(0, bounds.MinY) / TerrainGrid.RenderTileCells;
+        int minTileZ = Math.Max(0, bounds.MinZ) / TerrainGrid.RenderTileCells;
+        int maxTileX = Math.Min(_world.WidthCells, bounds.MaxX) / TerrainGrid.RenderTileCells;
+        int maxTileY = Math.Min(_world.HeightCells, bounds.MaxY) / TerrainGrid.RenderTileCells;
+        int maxTileZ = Math.Min(_world.DepthCells, bounds.MaxZ) / TerrainGrid.RenderTileCells;
 
-            bool intersects =
-                bounds.MinX <= maxX && bounds.MaxX >= minX &&
-                bounds.MinY <= maxY && bounds.MaxY >= minY &&
-                bounds.MinZ <= maxZ && bounds.MaxZ >= minZ;
-            if (!intersects)
+        for (int z = minTileZ; z <= maxTileZ; z++)
+        for (int y = minTileY; y <= maxTileY; y++)
+        for (int x = minTileX; x <= maxTileX; x++)
+        {
+            var coordinate = new TerrainChunkCoord(x, y, z);
+            if (!_desiredDetailTiles.Contains(coordinate) &&
+                !_tileGenerations.ContainsKey(coordinate))
                 continue;
 
             _tileGenerations[coordinate] = ++_nextTileGeneration;
@@ -308,7 +308,6 @@ internal sealed class TerrainWorldScene
 
             _knownDetailTiles.Remove(coordinate);
             _dirtyDetailTiles.Remove(coordinate);
-            _tileGenerations.Remove(coordinate);
         }
 
         _detailCoordinates = [];
