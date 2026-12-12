@@ -1,6 +1,7 @@
 using Brutal;
 using Brutal.Memory;
 using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 using RimClone.Engine.Terrain;
 
