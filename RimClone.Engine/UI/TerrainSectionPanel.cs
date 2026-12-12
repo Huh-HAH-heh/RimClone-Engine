@@ -20,7 +20,8 @@ internal sealed class TerrainSectionPanel
         if (!visible)
             return;
 
-        ImGui.SetNextWindowPos(new float2(18f, 72f), ImGuiCond.FirstUseEver);
+        float panelX = Math.Max(18f, viewportSize.X - 358f);
+        ImGui.SetNextWindowPos(new float2(panelX, 72f), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSize(new float2(340f, 0f), ImGuiCond.FirstUseEver);
 
         bool open = visible;
