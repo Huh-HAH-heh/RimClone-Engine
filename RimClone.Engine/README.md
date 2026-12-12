@@ -26,6 +26,8 @@ The target is **one feature-aware adaptive 3D hierarchy and one coherent surface
 
 The 0.20 m pitch is the current finest source/edit resolution, not a rule to sample the entire world uniformly. The hierarchy is a cache/index over `TerrainWorldData`, never a second authority. Adaptive surface extraction must stitch unequal neighbouring cells without holes or T-junctions. This architecture is documented in [`docs/terrain-rendering-architecture.md`](../docs/terrain-rendering-architecture.md); it is the target design and has not yet been implemented.
 
+The concrete mapping from OpenVDB, AMR, screen-space error, Dual Contouring and GigaVoxels concepts to the current C# classes is documented in [`docs/terrain-technology-integration.md`](../docs/terrain-technology-integration.md). It includes implementation stages, topology-safety rules and validation gates.
+
 ## Derived render data
 
 Render tiles, tile snapshots, Surface Nets packets and GPU buffers are derived caches. They do not define the terrain or supply an alternative height source. They read the same `TerrainWorldData.GetDensity`, `GetMaterialId` and `GetFlags` interfaces.
