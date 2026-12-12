@@ -23,6 +23,7 @@ internal sealed class TerrainEditorController
     private float _lastStrength = float.NaN;
     private ushort _lastMaterial;
     private bool? _lastLoggedHit;
+    private string? _lastBlockReason;
 
     public Vector3 HitPosition { get; private set; }
     public bool HasHit { get; private set; }
@@ -119,12 +120,32 @@ internal sealed class TerrainEditorController
         if (!IsPainting)
         {
             _strokeAccumulator = 0f;
+            if (_lastBlockReason is not null)
+                TerrainDiagnostics.Editor($"STROKE_UNBLOCKED previousReason={_lastBlockReason}");
+            _lastBlockReason = null;
             return;
         }
 
-        if (!HasHit || !scene.CanEdit ||
-            !scene.UseDetailedSurface ||
-            !scene.ContainsDetailPosition(HitPosition))
+        string? blockReason = !HasHit
+            ? "no-surface-hit"
+            : !scene.CanEdit
+                ? "overview-build"
+                : !scene.UseDetailedSurface
+                    ? "detail-build"
+                    : !scene.ContainsDetailPosition(HitPosition)
+                        ? "outside-detail-volume"
+                        : null;
+
+        if (_lastBlockReason != blockReason)
+        {
+            TerrainDiagnostics.Editor(
+                blockReason is null
+                    ? "STROKE_READY"
+                    : $"STROKE_BLOCKED reason={blockReason} hit={Format(HitPosition)}");
+            _lastBlockReason = blockReason;
+        }
+
+        if (blockReason is not null)
         {
             _strokeAccumulator = 0f;
             return;
