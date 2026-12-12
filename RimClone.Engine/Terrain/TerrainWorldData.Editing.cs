@@ -16,12 +16,8 @@ internal sealed partial class TerrainWorldData
             out int minX, out int minY, out int minZ,
             out int maxX, out int maxY, out int maxZ);
 
-        int scannedSamples = 0;
-        int insideSamples = 0;
-        int changedSamples = 0;
         float radiusSquared = stroke.RadiusMeters * stroke.RadiusMeters;
-        int scannedSamples = 0;
-        int changedSamples = 0;
+        int scannedSamples = 0, insideSamples = 0, changedSamples = 0;
         int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
         int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
         var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
@@ -109,6 +105,7 @@ internal sealed partial class TerrainWorldData
             out int maxX, out int maxY, out int maxZ);
 
         float radiusSquared = radiusMeters * radiusMeters;
+        int scannedSamples = 0, changedSamples = 0;
         int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
         int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
         var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
