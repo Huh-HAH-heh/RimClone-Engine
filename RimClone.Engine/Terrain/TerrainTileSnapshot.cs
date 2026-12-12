@@ -7,8 +7,6 @@ internal sealed class TerrainTileSnapshot
     private readonly TerrainStorageBlock?[] _blocks;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
     private readonly int _blocksX, _blocksY, _blocksZ;
-    private readonly TerrainWorldRegion[] _regions;
-    private readonly int _regionCountX;
     private readonly float _widthMeters, _depthMeters;
     private readonly TerrainVolumeClip? _clip;
 
@@ -24,8 +22,6 @@ internal sealed class TerrainTileSnapshot
         int minBlockX, int minBlockY, int minBlockZ,
         int blocksX, int blocksY, int blocksZ,
         TerrainStorageBlock?[] blocks,
-        TerrainWorldRegion[] regions,
-        int regionCountX,
         float widthMeters,
         float depthMeters,
         TerrainVolumeClip? clip)
@@ -42,8 +38,6 @@ internal sealed class TerrainTileSnapshot
         _blocksY = blocksY;
         _blocksZ = blocksZ;
         _blocks = blocks;
-        _regions = regions;
-        _regionCountX = regionCountX;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
         _clip = clip;
@@ -65,8 +59,7 @@ internal sealed class TerrainTileSnapshot
             return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
                 TerrainGrid.DensityQuantization;
 
-        return TerrainBaseSampler.GetDensity(x, y, z, OriginMeters,
-            _regions, _regionCountX, _widthMeters, _depthMeters);
+        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
     }
 
     public ushort GetMaterialId(int x, int y, int z)
@@ -79,8 +72,7 @@ internal sealed class TerrainTileSnapshot
         if (block?.Materials is not null)
             return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
 
-        return TerrainBaseSampler.GetMaterialId(x, y, z, OriginMeters,
-            _regions, _regionCountX, _widthMeters, _depthMeters);
+        return TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, _widthMeters, _depthMeters);
     }
 
     public ushort GetFlags(int x, int y, int z)
@@ -94,9 +86,6 @@ internal sealed class TerrainTileSnapshot
         ushort flags = block?.Flags is not null
             ? block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)]
             : (ushort)0;
-
-        if (_clip is TerrainVolumeClip clip && clip.IsCapSample(x, z))
-            flags |= TerrainSurfaceFlags.HorizontalSection;
 
         return flags;
     }
