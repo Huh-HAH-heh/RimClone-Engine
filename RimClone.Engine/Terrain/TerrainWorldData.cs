@@ -8,7 +8,7 @@ namespace RimClone.Engine.Terrain;
 /// global X/Y/Z coordinates; unallocated samples resolve through the same
 /// deterministic 3D density function.
 /// </summary>
-internal sealed class TerrainWorldData
+internal sealed partial class TerrainWorldData
 {
     public const int WorldSizeMeters = 4_608;
     public const float WorldHeightMeters = 100f;
@@ -163,119 +163,6 @@ internal sealed class TerrainWorldData
             Math.Min(minX + TerrainGrid.StorageBlockSize - 1, WidthSamples - 1),
             Math.Min(minY + TerrainGrid.StorageBlockSize - 1, HeightSamples - 1),
             Math.Min(minZ + TerrainGrid.StorageBlockSize - 1, DepthSamples - 1));
-    }
-
-    public TerrainSampleBounds CarveSphere(Vector3 centerMeters, float radiusMeters)
-    {
-        if (!float.IsFinite(radiusMeters) || radiusMeters <= 0f)
-            throw new ArgumentOutOfRangeException(nameof(radiusMeters));
-
-        GetBrushBounds(centerMeters, radiusMeters,
-            out int minX, out int minY, out int minZ,
-            out int maxX, out int maxY, out int maxZ);
-
-        float radiusSquared = radiusMeters * radiusMeters;
-        int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
-        int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
-        var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
-
-        for (int z = minZ; z <= maxZ; z++)
-        for (int y = minY; y <= maxY; y++)
-        for (int x = minX; x <= maxX; x++)
-        {
-            Vector3 p = OriginMeters + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
-            Vector3 delta = p - centerMeters;
-            float distanceSquared = delta.LengthSquared();
-            if (distanceSquared > radiusSquared)
-                continue;
-
-            float currentDensity = GetDensity(x, y, z);
-            float carvedDensity = MathF.Min(currentDensity, MathF.Sqrt(distanceSquared) - radiusMeters);
-            if (MathF.Abs(carvedDensity - currentDensity) < 1e-5f)
-                continue;
-
-            TerrainStorageCoord key = GetStorageCoord(x, y, z);
-            if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
-            {
-                TryGetBlock(key, out TerrainStorageBlock? oldBlock);
-                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
-                builders.Add(key, builder);
-            }
-
-            builder.SetDensity(TerrainStorageBlock.GetLocalIndex(x, y, z), QuantizeDensity(carvedDensity));
-            changedMinX = Math.Min(changedMinX, x);
-            changedMinY = Math.Min(changedMinY, y);
-            changedMinZ = Math.Min(changedMinZ, z);
-            changedMaxX = Math.Max(changedMaxX, x);
-            changedMaxY = Math.Max(changedMaxY, y);
-            changedMaxZ = Math.Max(changedMaxZ, z);
-        }
-
-        if (builders.Count == 0)
-            return TerrainSampleBounds.Empty;
-
-        long revision = Interlocked.Increment(ref _version);
-        foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
-            SetBlock(key, builder.Build(revision));
-
-        return new TerrainSampleBounds(
-            changedMinX, changedMinY, changedMinZ,
-            changedMaxX, changedMaxY, changedMaxZ);
-    }
-
-    public TerrainSampleBounds PaintSphere(Vector3 centerMeters, float radiusMeters, ushort materialId)
-    {
-        if (!float.IsFinite(radiusMeters) || radiusMeters <= 0f)
-            throw new ArgumentOutOfRangeException(nameof(radiusMeters));
-        if (materialId == 0)
-            throw new ArgumentOutOfRangeException(nameof(materialId));
-
-        GetBrushBounds(centerMeters, radiusMeters,
-            out int minX, out int minY, out int minZ,
-            out int maxX, out int maxY, out int maxZ);
-
-        float radiusSquared = radiusMeters * radiusMeters;
-        int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
-        int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
-        var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
-
-        for (int z = minZ; z <= maxZ; z++)
-        for (int y = minY; y <= maxY; y++)
-        for (int x = minX; x <= maxX; x++)
-        {
-            Vector3 p = OriginMeters + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
-            if (Vector3.DistanceSquared(p, centerMeters) > radiusSquared)
-                continue;
-            if (GetDensity(x, y, z) <= 0f || GetMaterialId(x, y, z) == materialId)
-                continue;
-
-            TerrainStorageCoord key = GetStorageCoord(x, y, z);
-            if (!builders.TryGetValue(key, out TerrainStorageBlock.Builder? builder))
-            {
-                TryGetBlock(key, out TerrainStorageBlock? oldBlock);
-                builder = new TerrainStorageBlock.Builder(this, key, oldBlock);
-                builders.Add(key, builder);
-            }
-
-            builder.SetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), materialId);
-            changedMinX = Math.Min(changedMinX, x);
-            changedMinY = Math.Min(changedMinY, y);
-            changedMinZ = Math.Min(changedMinZ, z);
-            changedMaxX = Math.Max(changedMaxX, x);
-            changedMaxY = Math.Max(changedMaxY, y);
-            changedMaxZ = Math.Max(changedMaxZ, z);
-        }
-
-        if (builders.Count == 0)
-            return TerrainSampleBounds.Empty;
-
-        long revision = Interlocked.Increment(ref _version);
-        foreach ((TerrainStorageCoord key, TerrainStorageBlock.Builder builder) in builders)
-            SetBlock(key, builder.Build(revision));
-
-        return new TerrainSampleBounds(
-            changedMinX, changedMinY, changedMinZ,
-            changedMaxX, changedMaxY, changedMaxZ);
     }
 
     public TerrainSampleBounds SetFlags(int x, int y, int z, ushort flags)
