@@ -141,7 +141,7 @@ internal sealed class TerrainStorageBlock
                 {
                     int index = x + y * TerrainGrid.StorageBlockSize +
                         z * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
-                    values[index] = _world.GetBaseMaterialId(originX + x, originY + y, originZ + z);
+                    values[index] = _world.GetMaterialId(originX + x, originY + y, originZ + z);
                 }
             }
 
