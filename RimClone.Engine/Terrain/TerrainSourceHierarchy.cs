@@ -2,7 +2,7 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainSourceHierarchy
 {
-    private const int FeatureProbeSpanSamples = 16;
+    private const int FeatureProbeSpanSamples = 4;
     private const int SurfaceProbeSpanSamples = 16;
 
     public static TerrainHierarchyBuildResult Build(
@@ -131,6 +131,8 @@ internal static class TerrainSourceHierarchy
                 analysis.SignMismatch;
             bool nearZero =
                 analysis.NearestSurfaceDistance <= maximumInterpolationErrorMeters + 0.2f;
+            bool nearZeroWithoutCrossing =
+                nearZero && !analysis.HasMixedSigns && !analysis.SignMismatch;
             bool hasObservedSurface = analysis.HasMixedSigns || analysis.SignMismatch || nearZero;
 
             // A smooth, sign-uniform node far from zero is stored as one solid/air
@@ -182,7 +184,7 @@ internal static class TerrainSourceHierarchy
                            featureNeedsProbeRefinement ||
                            surfaceProbeRefinement ||
                            boundaryNeedsRefinement ||
-                           nearZero ||
+                           nearZeroWithoutCrossing ||
                            exceedsError);
 
             if (refine)
@@ -209,7 +211,7 @@ internal static class TerrainSourceHierarchy
                      key.Level == minimumLevel &&
                      (exceedsError || edited || materialBoundary ||
                       featureNeedsProbeRefinement || surfaceProbeRefinement ||
-                      boundaryNeedsRefinement || nearZero))
+                      boundaryNeedsRefinement || nearZeroWithoutCrossing))
             {
                 summary = summary with
                 {
