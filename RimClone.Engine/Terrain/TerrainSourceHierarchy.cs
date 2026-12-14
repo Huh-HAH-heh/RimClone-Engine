@@ -105,7 +105,6 @@ internal static class TerrainSourceHierarchy
             maxObservedError = Math.Max(maxObservedError, analysis.MaxErrorMeters);
             summary = summary with
             {
-                MaxInterpolationErrorMeters = analysis.MaxErrorMeters,
                 RefinementReason = summary.RefinementReason |
                     (analysis.HasMaterialBoundary
                         ? TerrainNodeRefinementReason.MaterialBoundary
@@ -154,8 +153,8 @@ internal static class TerrainSourceHierarchy
                     Classification = solid
                         ? TerrainNodeClassification.ProvenSolid
                         : TerrainNodeClassification.ProvenAir,
-                    MinDensity = analysis.MinDensity,
-                    MaxDensity = analysis.MaxDensity
+                    UniformDensity = TerrainWorldData.QuantizeDensity(
+                        solid ? analysis.MinDensity : analysis.MaxDensity)
                 };
 
                 leaves.Add(summary);
