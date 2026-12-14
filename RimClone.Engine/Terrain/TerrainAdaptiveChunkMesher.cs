@@ -65,7 +65,7 @@ internal static class TerrainAdaptiveChunkMesher
             if (!leaf.HasSurfaceData)
                 continue;
 
-            TerrainDensityCorners corners = leaf.DensityCorners;
+            TerrainDensityCorners corners = hierarchy.GetDensityCorners(leaf);
             float d0 = corners.Get(0);
             float d1 = corners.Get(1);
             float d2 = corners.Get(2);
