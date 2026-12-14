@@ -257,7 +257,8 @@ internal sealed partial class TerrainWorldData
 
         TerrainStorageCoord coordinate = GetStorageCoord(x, y, z);
         TerrainBaseDensityPage page = _baseDensityCache.Get(coordinate);
-        return page.Values[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        return page.GetDensity(
+            TerrainStorageBlock.GetLocalIndex(x, y, z), x, y, z);
     }
 
     private void GetBrushBounds(
