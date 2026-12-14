@@ -7,7 +7,7 @@ internal static class TerrainFieldBounds
     private const float SurfaceNoiseAmplitude = 0.12f;
 
     public static TerrainNodeSummary Classify(
-        TerrainWorldData world,
+        ITerrainDensityView world,
         TerrainSourceNodeKey key,
         in TerrainSampleBounds bounds) =>
         Classify(world, key, bounds, world.Version);
