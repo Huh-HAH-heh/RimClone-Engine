@@ -100,15 +100,23 @@ Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==
 
 var cacheBeforeNeighbor = world.BaseDensityCacheStatistics;
 var neighborSourceTile = world.CaptureTile(new TerrainChunkCoord(1, 0, 0));
-float neighborBaseDensity = world.GetBaseDensity(33, 30, 8);
-float neighborCachedDensity = neighborSourceTile.GetDensity(33, 30, 8);
+float neighborBaseDensity = world.GetBaseDensity(32, 30, 8);
+float neighborCachedDensity = neighborSourceTile.GetDensity(32, 30, 8);
 var cacheAfterNeighbor = world.BaseDensityCacheStatistics;
 Check(BitConverter.SingleToInt32Bits(neighborCachedDensity) ==
       BitConverter.SingleToInt32Bits(neighborBaseDensity),
-    "Adjacent tile reads the same exact base-density sample");
+    "Adjacent tile reuses the exact shared boundary sample");
 Check(cacheAfterNeighbor.Hits > cacheBeforeNeighbor.Hits &&
+      cacheAfterNeighbor.SampleHits > cacheBeforeNeighbor.SampleHits &&
       cacheAfterNeighbor.Bytes <= (long)cacheAfterNeighbor.Capacity * 16 * 16 * 16 * sizeof(float),
-    "Overlapping tile snapshots reuse bounded shared density pages");
+    "Overlapping tile snapshots reuse bounded density pages without locking");
+
+float worldQueryDensity = world.GetDensity(32, 30, 8);
+var cacheAfterWorldQuery = world.BaseDensityCacheStatistics;
+Check(BitConverter.SingleToInt32Bits(worldQueryDensity) ==
+      BitConverter.SingleToInt32Bits(firstBaseDensity) &&
+      cacheAfterWorldQuery.SampleHits > cacheAfterNeighbor.SampleHits,
+    "World density queries share the same cached samples");
 
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
