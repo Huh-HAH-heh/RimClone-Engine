@@ -8,7 +8,7 @@ namespace RimClone.Engine.Terrain;
 /// global X/Y/Z coordinates; unallocated samples resolve through the same
 /// deterministic 3D density function.
 /// </summary>
-internal sealed partial class TerrainWorldData
+internal sealed partial class TerrainWorldData : ITerrainDensityView
 {
     public const int WorldSizeMeters = 4_608;
     public const float WorldHeightMeters = 100f;
@@ -102,9 +102,9 @@ internal sealed partial class TerrainWorldData
         int minX = Math.Max(0, originX - TerrainGrid.MesherHalo);
         int minY = Math.Max(0, originY - TerrainGrid.MesherHalo);
         int minZ = Math.Max(0, originZ - TerrainGrid.MesherHalo);
-        int maxX = Math.Min(WidthSamples - 1, originX + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo - 1);
-        int maxY = Math.Min(HeightSamples - 1, originY + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo - 1);
-        int maxZ = Math.Min(DepthSamples - 1, originZ + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo - 1);
+        int maxX = Math.Min(WidthSamples - 1, originX + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
+        int maxY = Math.Min(HeightSamples - 1, originY + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
+        int maxZ = Math.Min(DepthSamples - 1, originZ + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
 
         int minBlockX = minX / TerrainGrid.StorageBlockSize;
         int minBlockY = minY / TerrainGrid.StorageBlockSize;
@@ -203,10 +203,15 @@ internal sealed partial class TerrainWorldData
         return GetCachedBaseDensity(x, y, z);
     }
 
-    internal ushort GetMaterialId(int x, int y, int z)
+    internal ushort GetMaterialId(int x, int y, int z) =>
+        GetMaterialId(x, y, z, GetDensity(x, y, z) > 0f);
+
+    internal ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
-        if ((uint)x >= (uint)WidthSamples || (uint)z >= (uint)DepthSamples ||
-            y < 0 || y >= HeightSamples || GetDensity(x, y, z) <= 0f)
+        if (!knownSolid ||
+            (uint)x >= (uint)WidthSamples ||
+            (uint)z >= (uint)DepthSamples ||
+            (uint)y >= (uint)HeightSamples)
             return 0;
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
