@@ -7,8 +7,11 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    // Uniform source-resolution pass: no camera-distance mesh simplification.
+    // Mesh density is chosen by the adaptive source hierarchy, not camera distance.
     private const int DetailRadiusTiles = 2;
+    private const int MaxTilesPerBuildBatch = 8;
+    private const int AdaptiveMinimumLevel = 1;
+    private const float AdaptiveMaximumErrorMeters = 0.35f;
 
     private readonly TerrainWorldData _world;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
@@ -54,7 +57,7 @@ internal sealed class TerrainWorldScene
         }
     }
     public int RecentEditMarkerCount => _recentEditMarkers.Count;
-    public float ActiveMeshStepMeters => TerrainGrid.SampleSpacingMeters;
+    public float ActiveMeshStepMeters => TerrainGrid.SampleSpacingMeters * (1 << AdaptiveMinimumLevel);
 
     public Vector4 DetailBounds
     {
@@ -154,8 +157,8 @@ internal sealed class TerrainWorldScene
         _world = TerrainWorldData.CreateDefault();
     }
 
-    // BuildInitial intentionally returns no overview packet. All terrain is
-    // requested as ordinary 0.20 m source tiles by UpdateDetail.
+    // BuildInitial intentionally returns no overview packet. UpdateDetail builds
+    // adaptive source leaves and extracts the surface directly from those leaves.
     public TerrainSurfacePacket[] BuildInitial() => [];
 
     public bool ApplyBrush(
@@ -335,12 +338,16 @@ internal sealed class TerrainWorldScene
         if (_pendingDetailBuild is not null)
             return;
 
-        var coordinates = new List<TerrainChunkCoord>();
+        var coordinates = new List<TerrainChunkCoord>(MaxTilesPerBuildBatch);
         foreach (TerrainChunkCoord coordinate in _detailCoordinates)
         {
             if (!_knownDetailTiles.Contains(coordinate) ||
                 _dirtyDetailTiles.Contains(coordinate))
+            {
                 coordinates.Add(coordinate);
+                if (coordinates.Count == MaxTilesPerBuildBatch)
+                    break;
+            }
         }
 
         if (coordinates.Count == 0)
@@ -449,16 +456,37 @@ internal sealed class TerrainWorldScene
             Parallel.For(0, coordinates.Length, options, i =>
             {
                 long tileStarted = Stopwatch.GetTimestamp();
-                long sourceVersion = snapshots[i].Version;
-                packets[i] = TerrainChunkMesher.Build(snapshots[i], coordinates[i]);
+                TerrainTileSnapshot snapshot = snapshots[i];
+                long sourceVersion = snapshot.Version;
+                TerrainSampleBounds coreBounds =
+                    TerrainAdaptiveChunkMesher.GetCoreBounds(snapshot, coordinates[i]);
+                TerrainSampleBounds sourceBounds =
+                    coreBounds.Expand(1 << AdaptiveMinimumLevel);
+
+                TerrainHierarchyBuildResult adaptiveData = TerrainSourceHierarchy.Build(
+                    snapshot,
+                    sourceBounds,
+                    maxNodeCount: 32_768,
+                    minimumLevel: AdaptiveMinimumLevel,
+                    maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters,
+                    forceFineTileBounds: coreBounds);
+
+                packets[i] = TerrainAdaptiveChunkMesher.Build(
+                    snapshot, adaptiveData, coordinates[i]);
 
                 // Release per-snapshot page references as soon as this tile
-                // completes; the shared bounded cache owns long-lived pages.
+                // completes; adaptive leaves own only their compact corner data.
                 snapshots[i] = null!;
 
                 TerrainDiagnostics.Meshing(
                     $"TILE_BUILT tile={coordinates[i]} generation={generations[i]} " +
-                    $"sourceVersion={sourceVersion} triangles={packets[i]?.TriangleCount ?? 0} " +
+                    $"sourceVersion={sourceVersion} nodes={adaptiveData.Statistics.GeneratedNodes} " +
+                    $"leaves={adaptiveData.Statistics.LeafNodes} " +
+                    $"surfaceLeaves={adaptiveData.Statistics.SurfaceCandidateLeaves + adaptiveData.Statistics.UncertainLeaves} " +
+                    $"storedCorners={adaptiveData.Statistics.StoredCornerValues} " +
+                    $"denseEquivalent={adaptiveData.Statistics.DenseEquivalentSamples} " +
+                    $"maxError={adaptiveData.Statistics.MaxInterpolationErrorMeters:0.###}m " +
+                    $"triangles={packets[i]?.TriangleCount ?? 0} " +
                     $"elapsed={Stopwatch.GetElapsedTime(tileStarted).TotalMilliseconds:0.###}ms");
             });
 
