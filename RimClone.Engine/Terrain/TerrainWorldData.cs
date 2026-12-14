@@ -15,6 +15,7 @@ internal sealed partial class TerrainWorldData
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+    private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private long _version;
 
     public int WidthSamples { get; }
@@ -28,6 +29,8 @@ internal sealed partial class TerrainWorldData
     public Vector3 OriginMeters { get; }
     public long Version => Interlocked.Read(ref _version);
     public int StoredBlockCount => _blocks.Count;
+    public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics =>
+        _baseDensityCache.GetStatistics();
 
     public TerrainStorageStatistics GetStorageStatistics()
     {
@@ -68,7 +71,7 @@ internal sealed partial class TerrainWorldData
         HeightSamples = heightSamples;
         DepthSamples = depthSamples;
         OriginMeters = originMeters;
-
+        _baseDensityCache = new TerrainBaseDensityPageCache(this);
     }
 
     public static TerrainWorldData CreateDefault() =>
@@ -130,7 +133,7 @@ internal sealed partial class TerrainWorldData
         return new TerrainTileSnapshot(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
-            blocks, WidthMeters, DepthMeters, clip);
+            blocks, WidthMeters, DepthMeters, clip, _baseDensityCache);
     }
 
     public TerrainSampleBounds LoadBlock(
