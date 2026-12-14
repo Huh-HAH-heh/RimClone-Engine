@@ -5,6 +5,8 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainTileSnapshot
 {
     private readonly TerrainStorageBlock?[] _blocks;
+    private readonly TerrainBaseDensityPage?[] _baseDensityPages;
+    private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
     private readonly int _blocksX, _blocksY, _blocksZ;
     private readonly float _widthMeters, _depthMeters;
@@ -24,7 +26,8 @@ internal sealed class TerrainTileSnapshot
         TerrainStorageBlock?[] blocks,
         float widthMeters,
         float depthMeters,
-        TerrainVolumeClip? clip)
+        TerrainVolumeClip? clip,
+        TerrainBaseDensityPageCache baseDensityCache)
     {
         WidthSamples = widthSamples;
         HeightSamples = heightSamples;
@@ -38,6 +41,8 @@ internal sealed class TerrainTileSnapshot
         _blocksY = blocksY;
         _blocksZ = blocksZ;
         _blocks = blocks;
+        _baseDensityPages = new TerrainBaseDensityPage?[blocks.Length];
+        _baseDensityCache = baseDensityCache;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
         _clip = clip;
@@ -54,18 +59,42 @@ internal sealed class TerrainTileSnapshot
         if (_clip is TerrainVolumeClip clip && !clip.Contains(x, z))
             return -1f;
 
-        TerrainStorageBlock? block = GetBlock(x, y, z);
+        int blockIndex = GetBlockIndex(x, y, z);
+        TerrainStorageBlock? block = blockIndex >= 0 ? _blocks[blockIndex] : null;
+        int localIndex = TerrainStorageBlock.GetLocalIndex(x, y, z);
+
         if (block?.Density is not null)
-            return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
-                TerrainGrid.DensityQuantization;
+            return block.Density.AsSpan()[localIndex] / TerrainGrid.DensityQuantization;
+
+        if (blockIndex >= 0)
+        {
+            TerrainBaseDensityPage? page = _baseDensityPages[blockIndex];
+            if (page is null)
+            {
+                page = _baseDensityCache.Get(new TerrainStorageCoord(
+                    x / TerrainGrid.StorageBlockSize,
+                    y / TerrainGrid.StorageBlockSize,
+                    z / TerrainGrid.StorageBlockSize));
+                _baseDensityPages[blockIndex] = page;
+            }
+
+            return page.Values[localIndex];
+        }
 
         return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
     }
 
-    public ushort GetMaterialId(int x, int y, int z)
+    public ushort GetMaterialId(int x, int y, int z) =>
+        GetMaterialId(x, y, z, GetDensity(x, y, z) > 0f);
+
+    // The mesher already knows which edge endpoint is solid. Avoid evaluating
+    // the expensive procedural density function a second time just to confirm it.
+    public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
-        if ((uint)x >= (uint)WidthSamples || (uint)z >= (uint)DepthSamples ||
-            y < 0 || y >= HeightSamples || GetDensity(x, y, z) <= 0f)
+        if (!knownSolid ||
+            (uint)x >= (uint)WidthSamples ||
+            (uint)z >= (uint)DepthSamples ||
+            (uint)y >= (uint)HeightSamples)
             return 0;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
@@ -92,18 +121,21 @@ internal sealed class TerrainTileSnapshot
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)
     {
-        int blockX = x / TerrainGrid.StorageBlockSize;
-        int blockY = y / TerrainGrid.StorageBlockSize;
-        int blockZ = z / TerrainGrid.StorageBlockSize;
-        int localX = blockX - _minBlockX;
-        int localY = blockY - _minBlockY;
-        int localZ = blockZ - _minBlockZ;
+        int index = GetBlockIndex(x, y, z);
+        return index >= 0 ? _blocks[index] : null;
+    }
+
+    private int GetBlockIndex(int x, int y, int z)
+    {
+        int localX = x / TerrainGrid.StorageBlockSize - _minBlockX;
+        int localY = y / TerrainGrid.StorageBlockSize - _minBlockY;
+        int localZ = z / TerrainGrid.StorageBlockSize - _minBlockZ;
 
         if ((uint)localX >= (uint)_blocksX ||
             (uint)localY >= (uint)_blocksY ||
             (uint)localZ >= (uint)_blocksZ)
-            return null;
+            return -1;
 
-        return _blocks[localX + localY * _blocksX + localZ * _blocksX * _blocksY];
+        return localX + localY * _blocksX + localZ * _blocksX * _blocksY;
     }
 }
