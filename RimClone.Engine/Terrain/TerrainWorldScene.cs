@@ -9,7 +9,7 @@ internal sealed class TerrainWorldScene
 {
     // Mesh density is chosen by the adaptive source hierarchy, not camera distance.
     private const int DetailRadiusTiles = 2;
-    private const int MaxTilesPerBuildBatch = 8;
+    private const int MaxTilesPerBuildBatch = 4;
     private const int AdaptiveMinimumLevel = 1;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
@@ -28,8 +28,10 @@ internal sealed class TerrainWorldScene
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private long _nextTileGeneration;
+    private TerrainAdaptiveBuildStatistics _lastAdaptiveStatistics;
 
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
+    public TerrainAdaptiveBuildStatistics AdaptiveStatistics => _lastAdaptiveStatistics;
     public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics => _world.BaseDensityCacheStatistics;
     internal TerrainWorldData WorldForRaycast => _world;
     public bool UseDetailedSurface => true;
@@ -219,6 +221,7 @@ internal sealed class TerrainWorldScene
         {
             TerrainDetailBatch batch = completedBuild.GetAwaiter().GetResult();
             _pendingDetailBuild = null;
+            _lastAdaptiveStatistics = batch.AdaptiveStatistics;
 
             TerrainDiagnostics.Meshing(
                 $"SOURCE_BATCH_APPLY tiles={batch.Coordinates.Length} " +
@@ -448,6 +451,7 @@ internal sealed class TerrainWorldScene
         {
             long started = Stopwatch.GetTimestamp();
             var packets = new TerrainSurfacePacket?[coordinates.Length];
+            var adaptiveStats = new TerrainHierarchyStatistics[coordinates.Length];
             var options = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
@@ -471,6 +475,7 @@ internal sealed class TerrainWorldScene
                     maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters,
                     forceFineTileBounds: coreBounds);
 
+                adaptiveStats[i] = adaptiveData.Statistics;
                 packets[i] = TerrainAdaptiveChunkMesher.Build(
                     snapshot, adaptiveData, coordinates[i]);
 
@@ -490,15 +495,57 @@ internal sealed class TerrainWorldScene
                     $"elapsed={Stopwatch.GetElapsedTime(tileStarted).TotalMilliseconds:0.###}ms");
             });
 
+            long generatedNodes = 0;
+            long leafNodes = 0;
+            long solidLeaves = 0;
+            long airLeaves = 0;
+            long surfaceLeaves = 0;
+            long storedCorners = 0;
+            long denseSamples = 0;
+            int fallbackTiles = 0;
+            float maxInterpolationError = 0f;
+
+            for (int i = 0; i < adaptiveStats.Length; i++)
+            {
+                TerrainHierarchyStatistics stats = adaptiveStats[i];
+                generatedNodes += stats.GeneratedNodes;
+                leafNodes += stats.LeafNodes;
+                solidLeaves += stats.ProvenSolidLeaves;
+                airLeaves += stats.ProvenAirLeaves;
+                surfaceLeaves += stats.SurfaceCandidateLeaves + stats.UncertainLeaves;
+                storedCorners += stats.StoredCornerValues;
+                denseSamples += stats.DenseEquivalentSamples;
+                maxInterpolationError = Math.Max(
+                    maxInterpolationError, stats.MaxInterpolationErrorMeters);
+                if (stats.BudgetLimitedLeaves > 0)
+                    fallbackTiles++;
+            }
+
+            var batchStatistics = new TerrainAdaptiveBuildStatistics(
+                coordinates.Length,
+                generatedNodes,
+                leafNodes,
+                solidLeaves,
+                airLeaves,
+                surfaceLeaves,
+                storedCorners,
+                denseSamples,
+                fallbackTiles,
+                maxInterpolationError);
+
             TerrainDiagnostics.Meshing(
                 $"BATCH_BUILT tiles={coordinates.Length} triangles={packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
+                $"nodes={batchStatistics.GeneratedNodes} leaves={batchStatistics.LeafNodes} " +
+                $"storedCorners={batchStatistics.StoredCornerValues}/{batchStatistics.DenseEquivalentSamples} " +
+                $"fallbackTiles={batchStatistics.BudgetFallbackTiles} " +
                 $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
-            return new TerrainDetailBatch(coordinates, generations, packets);
+            return new TerrainDetailBatch(coordinates, generations, packets, batchStatistics);
         });
     }
 
     private sealed record TerrainDetailBatch(
         TerrainChunkCoord[] Coordinates,
         long[] Generations,
-        TerrainSurfacePacket?[] Packets);
+        TerrainSurfacePacket?[] Packets,
+        TerrainAdaptiveBuildStatistics AdaptiveStatistics);
 }
