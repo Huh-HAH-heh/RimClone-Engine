@@ -239,13 +239,15 @@ internal static class TerrainAdaptiveChunkMesher
                 {
                     AddTriangle(
                         ring[0], ring[1], ring[2],
-                        material, triangleFlags, startSolid);
+                        material, triangleFlags, startSolid,
+                        indices, materials, flags);
                 }
                 else
                 {
                     AddQuad(
                         ring[0], ring[1], ring[2], ring[3],
-                        material, triangleFlags, startSolid);
+                        material, triangleFlags, startSolid,
+                        indices, materials, flags);
                 }
             }
         }
