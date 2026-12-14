@@ -370,6 +370,7 @@ internal static class Program
                     camera,
                     ref autoRotate,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
+                    worldScene.BaseDensityCacheStatistics,
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
