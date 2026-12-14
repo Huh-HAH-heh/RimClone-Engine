@@ -49,7 +49,7 @@ internal readonly record struct TerrainSourceNodeKey(
 /// <summary>
 /// Eight quantized density samples in cube-corner order:
 /// 000, 100, 110, 010, 001, 101, 111, 011.
-/// Surface leaves store these values; uniform leaves store only their sign.
+/// Stored in a separate compact array only for surface leaves.
 /// </summary>
 internal readonly record struct TerrainDensityCorners(
     short D000,
@@ -108,7 +108,7 @@ internal readonly record struct TerrainNodeSummary(
     float MinDensity,
     float MaxDensity,
     long SourceVersion,
-    TerrainDensityCorners DensityCorners,
+    int DensityCornerIndex,
     float MaxInterpolationErrorMeters)
 {
     public bool HasSurfaceData =>
@@ -140,6 +140,7 @@ internal sealed class TerrainHierarchyBuildResult
     private readonly Dictionary<TerrainSourceNodeKey, TerrainNodeSummary> _leafLookup;
 
     public TerrainNodeSummary[] Leaves { get; }
+    public TerrainDensityCorners[] DensityCorners { get; }
     public TerrainHierarchyStatistics Statistics { get; }
     public long SourceVersion { get; }
     public bool IsStale { get; }
@@ -148,6 +149,7 @@ internal sealed class TerrainHierarchyBuildResult
 
     public TerrainHierarchyBuildResult(
         TerrainNodeSummary[] leaves,
+        TerrainDensityCorners[] densityCorners,
         TerrainHierarchyStatistics statistics,
         long sourceVersion,
         bool isStale,
@@ -155,6 +157,7 @@ internal sealed class TerrainHierarchyBuildResult
         int minimumLevel)
     {
         Leaves = leaves;
+        DensityCorners = densityCorners;
         Statistics = statistics;
         SourceVersion = sourceVersion;
         IsStale = isStale;
@@ -164,6 +167,14 @@ internal sealed class TerrainHierarchyBuildResult
 
         foreach (TerrainNodeSummary leaf in leaves)
             _leafLookup.Add(leaf.Key, leaf);
+    }
+
+    public TerrainDensityCorners GetDensityCorners(in TerrainNodeSummary leaf)
+    {
+        if ((uint)leaf.DensityCornerIndex >= (uint)DensityCorners.Length)
+            throw new InvalidOperationException("Surface leaf has no stored density corners.");
+
+        return DensityCorners[leaf.DensityCornerIndex];
     }
 
     public bool TryGetLeafAt(
@@ -220,8 +231,9 @@ internal sealed class TerrainHierarchyBuildResult
             return true;
         }
 
+        TerrainDensityCorners corners = GetDensityCorners(leaf);
         int size = leaf.Key.IntervalSize;
-        density = leaf.DensityCorners.Evaluate(
+        density = corners.Evaluate(
             Math.Clamp((x - leaf.Key.X) / (float)size, 0f, 1f),
             Math.Clamp((y - leaf.Key.Y) / (float)size, 0f, 1f),
             Math.Clamp((z - leaf.Key.Z) / (float)size, 0f, 1f));
