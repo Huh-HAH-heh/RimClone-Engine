@@ -91,6 +91,25 @@ var world = new TerrainWorldData(
     depthSamples: 10_001,
     originMeters: new Vector3(-1_000f, 0f, -1_000f));
 
+var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 0, 0));
+float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
+float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
+Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==
+      BitConverter.SingleToInt32Bits(firstBaseDensity),
+    "Base-density page cache preserves exact procedural float samples");
+
+var cacheBeforeNeighbor = world.BaseDensityCacheStatistics;
+var neighborSourceTile = world.CaptureTile(new TerrainChunkCoord(1, 0, 0));
+float neighborBaseDensity = world.GetBaseDensity(33, 30, 8);
+float neighborCachedDensity = neighborSourceTile.GetDensity(33, 30, 8);
+var cacheAfterNeighbor = world.BaseDensityCacheStatistics;
+Check(BitConverter.SingleToInt32Bits(neighborCachedDensity) ==
+      BitConverter.SingleToInt32Bits(neighborBaseDensity),
+    "Adjacent tile reads the same exact base-density sample");
+Check(cacheAfterNeighbor.Hits > cacheBeforeNeighbor.Hits &&
+      cacheAfterNeighbor.Bytes <= (long)cacheAfterNeighbor.Capacity * 16 * 16 * 16 * sizeof(float),
+    "Overlapping tile snapshots reuse bounded shared density pages");
+
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
     world, new TerrainSourceNodeKey(0, 0, 0, 4), bottomBounds);
