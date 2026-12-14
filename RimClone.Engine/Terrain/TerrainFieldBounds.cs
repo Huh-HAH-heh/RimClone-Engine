@@ -93,6 +93,6 @@ internal static class TerrainFieldBounds
         return new TerrainNodeSummary(
             key, bounds, classification, reason,
             conservativeMin, conservativeMax, sourceVersion,
-            default, 0f);
+            -1, 0f);
     }
 }
