@@ -486,6 +486,8 @@ internal sealed class SettingsPanel
             $"Кэш базовой плотности: {densityCache.Pages}/{densityCache.Capacity} страниц | {FormatBytes(densityCache.Bytes)}");
         ImGui.Text(
             $"Cache hits: {densityCache.Hits:N0} | misses: {densityCache.Misses:N0} | evictions: {densityCache.Evictions:N0}");
+        ImGui.Text(
+            $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
