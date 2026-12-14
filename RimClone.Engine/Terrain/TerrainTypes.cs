@@ -139,4 +139,4 @@ internal readonly record struct TerrainMeshStatistics(
     int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
 
 internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles, long VertexBytes);
+    int ChunkCount, long Vertices, long Triangles, long VertexBytes, long IndexBytes);
