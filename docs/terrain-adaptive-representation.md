@@ -135,6 +135,19 @@ The current branch is a transition, not the final design:
 - `TerrainWorldScene` still requests a fixed 5×5 horizontal window through the full vertical world.
 - The 6 m overview path has been removed, but it has not yet been replaced by adaptive mesh extraction.
 
+### Performance foundation now implemented on this branch
+
+These changes reduce repeated source work and GPU payload without pretending that adaptive geometry is already complete:
+
+- `TerrainBaseDensityPageCache` stores the exact procedural base-density values in a bounded 512-page cache (16³ samples/page; 8 MiB payload budget). Pages are shared by world queries and render snapshots. Edited `TerrainStorageBlock` values remain authoritative overrides and are never cached as base data.
+- Page samples are filled lazily and published once with `Interlocked.CompareExchange`. There is no page-wide lock or precomputation of samples a tile never uses. Active tile snapshots release page references as soon as their mesh build completes.
+- `TerrainTileSnapshot` keeps a direct page reference for each storage-page slot, avoiding a concurrent-dictionary lookup for every sample inside one tile.
+- The mesher reuses its large density and cell-map scratch arrays through `ArrayPool<T>`; material lookup accepts the already-known solid endpoint and no longer recalculates SDF solely to confirm solidity.
+- The GPU adapter now retains indexed geometry, sharing a source vertex between triangles with the same material/flags. Vulkan uses separate persistent vertex and UInt32 index buffers and indexed draws. BRUTAL `Ahwoo.Brutal.MeshOptimizer` reorders each material range for the GPU vertex cache. The existing geometry-hash skip still prevents re-uploading unchanged packets.
+- Performance UI reports page-cache residency/hits/misses, computed/reused samples, and separate GPU vertex/index payload bytes.
+
+This pass is not a substitute for the adaptive hierarchy or Manifold Dual Contouring. It improves the current uniform reference pipeline and provides reuse/telemetry that the future adaptive implementation can keep. The page cache's memory figure is payload only; managed object/array headers and the small active-snapshot working set are additional.
+
 Do not wire the existing hierarchy to the current mesher and call that adaptive rendering. The mesher must consume adaptive leaves and produce correct mixed-resolution connectivity first.
 
 ### Implementation order
