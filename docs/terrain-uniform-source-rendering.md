@@ -1,6 +1,8 @@
-# Uniform source-resolution terrain rendering
+> **Historical migration phase, not the final architecture.** This phase removed the 6 m overview and established the 0.20 m source path as a correctness baseline. It is superseded by [Adaptive terrain representation and meshing](terrain-adaptive-representation.md), where 0.20 m is the finest supported source pitch rather than a mandatory mesh-cell size.
 
-## Chosen contract
+# Uniform source-resolution terrain rendering (historical)
+
+## Historical contract (superseded)
 
 The renderer must consume the canonical terrain field at its native 0.20 m sample pitch. Camera distance must not replace the terrain with a coarser mesh. The current correctness-first pass intentionally accepts higher build time and memory use in exchange for removing the 6 m sampling path.
 
