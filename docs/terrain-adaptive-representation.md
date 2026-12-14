@@ -29,6 +29,10 @@ Do not allocate the theoretical 23,041 × 501 × 23,041 lattice densely. Base te
 
 Define one canonical reconstruction between the finest samples. Every consumer—adaptive field construction, raycast, brush hit testing, collision and mesh extraction—must query that same reconstruction. The adaptive representation is a cached approximation of this authority, never a second independent heightmap or density source.
 
+### Source continuity prerequisite
+
+Before building tricubic/C1 interpolants, fix and test discontinuities in the source function itself. The current `TerrainDensitySource.GetDensity` adds the 0.12 m detail-noise term only when `MathF.Abs(density) < 0.65f`. That hard gate can create a small density jump at the band boundary. Replace it with an explicit smooth fade across a documented band (and add regression samples immediately on both sides); this intentionally changes the field by at most the existing noise amplitude and must be validated against the current terrain. The `min/max` CSG composition can still create derivative kinks; preserve those as sharp features and refine locally rather than globally smoothing them.
+
 ### Adaptive field node
 
 Use a globally aligned sparse octree (or equivalent dyadic hierarchy). A node stores compact, immutable derived data:
