@@ -420,13 +420,47 @@ internal sealed class TerrainWorldScene
             (maxTileZ - minTileZ + 1) *
             tileCountY);
 
-        // Keep the entire vertical source range for every requested X/Z
-        // column. Caves, overhangs and detached edited solids are not dropped
-        // because a camera-centred Y window happens to miss them.
-        for (int z = minTileZ; z <= maxTileZ; z++)
-        for (int x = minTileX; x <= maxTileX; x++)
-        for (int y = 0; y < tileCountY; y++)
-            coordinates.Add(new TerrainChunkCoord(x, y, z));
+        // Prioritize the center column around its actual top surface. The full
+        // vertical range is still requested; this only changes build order so
+        // the visible surface does not wait behind dozens of empty lower tiles.
+        int sampleX = Math.Clamp(
+            centerTileX * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
+            0, _world.WidthSamples - 1);
+        int sampleZ = Math.Clamp(
+            centerTileZ * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
+            0, _world.DepthSamples - 1);
+
+        int surfaceSampleY = _world.HeightSamples - 1;
+        while (surfaceSampleY > 0 &&
+               _world.GetDensity(sampleX, surfaceSampleY, sampleZ) <= 0f)
+            surfaceSampleY--;
+
+        int centerTileY = surfaceSampleY / TerrainGrid.RenderTileCells;
+
+        for (int radius = 0; radius <= DetailRadiusTiles; radius++)
+        for (int dz = -radius; dz <= radius; dz++)
+        for (int dx = -radius; dx <= radius; dx++)
+        {
+            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != radius)
+                continue;
+
+            int x = centerTileX + dx;
+            int z = centerTileZ + dz;
+            if (x < minTileX || x > maxTileX ||
+                z < minTileZ || z > maxTileZ)
+                continue;
+
+            for (int offset = 0; offset < tileCountY; offset++)
+            {
+                int below = centerTileY - offset;
+                if ((uint)below < (uint)tileCountY)
+                    coordinates.Add(new TerrainChunkCoord(x, below, z));
+
+                int above = centerTileY + offset;
+                if (offset != 0 && (uint)above < (uint)tileCountY)
+                    coordinates.Add(new TerrainChunkCoord(x, above, z));
+            }
+        }
 
         return coordinates.ToArray();
     }
