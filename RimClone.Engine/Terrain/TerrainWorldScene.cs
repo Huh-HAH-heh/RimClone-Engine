@@ -10,7 +10,7 @@ internal sealed class TerrainWorldScene
     // Mesh density is chosen by the adaptive source hierarchy, not camera distance.
     private const int DetailRadiusTiles = 2;
     private const int MaxTilesPerBuildBatch = 4;
-    private const int AdaptiveMinimumLevel = 1;
+    private const int AdaptiveMinimumLevel = 0;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
     private readonly TerrainWorldData _world;
