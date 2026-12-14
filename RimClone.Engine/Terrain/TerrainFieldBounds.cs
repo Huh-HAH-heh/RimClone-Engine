@@ -13,7 +13,7 @@ internal static class TerrainFieldBounds
         Classify(world, key, bounds, world.Version);
 
     internal static TerrainNodeSummary Classify(
-        TerrainWorldData world,
+        ITerrainDensityView world,
         TerrainSourceNodeKey key,
         in TerrainSampleBounds bounds,
         long sourceVersion)
