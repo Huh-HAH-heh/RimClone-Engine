@@ -283,7 +283,7 @@ internal static class TerrainSourceHierarchy
         }
 
         // Material changes at the cube corners also require a boundary-safe leaf.
-        Span<short> cornerMaterials = stackalloc short[8];
+        Span<ushort> cornerMaterials = stackalloc ushort[8];
         Span<ushort> cornerFlags = stackalloc ushort[8];
         Span<float> cornerDensity = stackalloc float[8]
         {
@@ -310,7 +310,7 @@ internal static class TerrainSourceHierarchy
             if (cornerDensity[i] <= 0f)
                 continue;
 
-            cornerMaterials[i] = (short)source.GetMaterialId(
+            cornerMaterials[i] = source.GetMaterialId(
                 cornerX[i], cornerY[i], cornerZ[i], knownSolid: true);
             cornerFlags[i] = source.GetFlags(cornerX[i], cornerY[i], cornerZ[i]);
         }
