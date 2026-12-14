@@ -78,8 +78,9 @@ static TerrainSurfacePacket? BuildReferenceMesh(
 }
 
 var sourceResolutionScene = new TerrainWorldScene();
-Check(sourceResolutionScene.ActiveMeshStepMeters == TerrainGrid.SampleSpacingMeters,
-    "Scene renders at the canonical source pitch");
+Check(sourceResolutionScene.ActiveMeshStepMeters ==
+      TerrainGrid.SampleSpacingMeters * 2f,
+    "Adaptive mesher uses a coarser minimum geometry cell than source samples");
 Check(sourceResolutionScene.BuildInitial().Length == 0,
     "Scene does not create a coarse overview mesh");
 Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
@@ -206,6 +207,34 @@ TerrainSurfacePacket? surfacePacket = BuildReferenceMesh(
     world, surfaceTile, "procedural-surface");
 Check(surfacePacket is { TriangleCount: > 0 },
     "Uniform Surface Nets reference captures a surface crossing");
+
+TerrainTileSnapshot adaptiveSnapshot = world.CaptureTile(surfaceTile);
+TerrainSampleBounds adaptiveCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(adaptiveSnapshot, surfaceTile);
+TerrainHierarchyBuildResult adaptiveHierarchy = TerrainSourceHierarchy.Build(
+    adaptiveSnapshot,
+    adaptiveCore.Expand(TerrainGrid.RenderTileCells / 16),
+    maxNodeCount: 32_768,
+    minimumLevel: 1,
+    maximumInterpolationErrorMeters: 0.35f,
+    forceFineTileBounds: adaptiveCore);
+TerrainSurfacePacket? adaptivePacket = TerrainAdaptiveChunkMesher.Build(
+    adaptiveSnapshot, adaptiveHierarchy, surfaceTile);
+
+Console.WriteLine(
+    $"ADAPTIVE tile={surfaceTile} nodes={adaptiveHierarchy.Statistics.GeneratedNodes} " +
+    $"leaves={adaptiveHierarchy.Statistics.LeafNodes} " +
+    $"surfaceLeaves={adaptiveHierarchy.Statistics.SurfaceCandidateLeaves + adaptiveHierarchy.Statistics.UncertainLeaves} " +
+    $"corners={adaptiveHierarchy.Statistics.StoredCornerValues} " +
+    $"denseSamples={adaptiveHierarchy.Statistics.DenseEquivalentSamples} " +
+    $"triangles={adaptivePacket?.TriangleCount ?? 0} " +
+    $"uniformTriangles={surfacePacket?.TriangleCount ?? 0} " +
+    $"fallback={adaptiveHierarchy.Statistics.BudgetLimitedLeaves}");
+Check(adaptiveHierarchy.Statistics.StoredCornerValues <
+      adaptiveHierarchy.Statistics.DenseEquivalentSamples,
+    "Adaptive field stores fewer surface corner samples than a dense tile");
+Check(adaptivePacket is { TriangleCount: > 0 },
+    "Adaptive density leaves produce a surface mesh");
 
 // The tile containing the centerline may be fully inside the air volume.
 TerrainChunkCoord caveTile = new(
