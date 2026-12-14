@@ -3,6 +3,7 @@ namespace RimClone.Engine.Terrain;
 internal static class TerrainSourceHierarchy
 {
     private const int FeatureProbeSpanSamples = 16;
+    private const int SurfaceProbeSpanSamples = 16;
 
     public static TerrainHierarchyBuildResult Build(
         ITerrainDensityView source,
@@ -113,18 +114,61 @@ internal static class TerrainSourceHierarchy
             bool edited = (summary.RefinementReason &
                            TerrainNodeRefinementReason.EditedData) != 0;
             bool materialBoundary = analysis.HasMaterialBoundary;
-            bool featureNeedsProbeRefinement =
+            bool potentialFeature =
                 (summary.RefinementReason &
                  (TerrainNodeRefinementReason.PotentialCave |
-                  TerrainNodeRefinementReason.PotentialCliff)) != 0 &&
+                  TerrainNodeRefinementReason.PotentialCliff)) != 0;
+            bool featureNeedsProbeRefinement =
+                potentialFeature &&
                 key.IntervalSize > FeatureProbeSpanSamples;
-            bool boundaryNeedsRefinement =
-                forceFineTileBounds is TerrainSampleBounds coreBounds &&
-                TouchesTileBoundary(key, coreBounds, minimumCellSamples);
+            bool surfaceProbeRefinement =
+                (summary.RefinementReason &
+                 TerrainNodeRefinementReason.PotentialSurfaceBand) != 0 &&
+                key.IntervalSize > SurfaceProbeSpanSamples;
 
             bool exceedsError =
                 analysis.MaxErrorMeters > maximumInterpolationErrorMeters ||
                 analysis.SignMismatch;
+            bool nearZero =
+                analysis.NearestSurfaceDistance <= maximumInterpolationErrorMeters + 0.2f;
+            bool hasObservedSurface = analysis.HasMixedSigns || analysis.SignMismatch || nearZero;
+
+            // A smooth, sign-uniform node far from zero is stored as one solid/air
+            // leaf. This is field compression, not post-mesh polygon reduction.
+            bool canCollapse =
+                !edited &&
+                !materialBoundary &&
+                !potentialFeature &&
+                !analysis.HasMixedSigns &&
+                !analysis.SignMismatch &&
+                analysis.NearestSurfaceDistance >
+                    analysis.MaxErrorMeters + maximumInterpolationErrorMeters;
+
+            if (canCollapse)
+            {
+                bool solid = analysis.MinDensity > 0f;
+                summary = summary with
+                {
+                    Classification = solid
+                        ? TerrainNodeClassification.ProvenSolid
+                        : TerrainNodeClassification.ProvenAir,
+                    MinDensity = analysis.MinDensity,
+                    MaxDensity = analysis.MaxDensity
+                };
+
+                leaves.Add(summary);
+                finestLevel = Math.Min(finestLevel, key.Level);
+                if (solid)
+                    provenSolid++;
+                else
+                    provenAir++;
+                continue;
+            }
+
+            bool boundaryNeedsRefinement =
+                hasObservedSurface &&
+                forceFineTileBounds is TerrainSampleBounds coreBounds &&
+                TouchesTileBoundary(key, coreBounds, minimumCellSamples);
 
             bool needsRefinement =
                 summary.Classification is TerrainNodeClassification.SurfaceCandidate or
@@ -135,7 +179,9 @@ internal static class TerrainSourceHierarchy
                           (edited ||
                            materialBoundary ||
                            featureNeedsProbeRefinement ||
+                           surfaceProbeRefinement ||
                            boundaryNeedsRefinement ||
+                           nearZero ||
                            exceedsError);
 
             if (refine)
@@ -161,7 +207,8 @@ internal static class TerrainSourceHierarchy
             else if (needsRefinement &&
                      key.Level == minimumLevel &&
                      (exceedsError || edited || materialBoundary ||
-                      featureNeedsProbeRefinement || boundaryNeedsRefinement))
+                      featureNeedsProbeRefinement || surfaceProbeRefinement ||
+                      boundaryNeedsRefinement || nearZero))
             {
                 summary = summary with
                 {
@@ -235,6 +282,12 @@ internal static class TerrainSourceHierarchy
             TerrainWorldData.QuantizeDensity(d011));
 
         float maxError = 0f;
+        float minDensity = Math.Min(
+            Math.Min(Math.Min(d000, d100), Math.Min(d110, d010)),
+            Math.Min(Math.Min(d001, d101), Math.Min(d111, d011)));
+        float maxDensity = Math.Max(
+            Math.Max(Math.Max(d000, d100), Math.Max(d110, d010)),
+            Math.Max(Math.Max(d001, d101), Math.Max(d111, d011)));
         bool signMismatch = false;
         bool hasMaterialBoundary = false;
         ushort firstMaterial = 0;
@@ -259,6 +312,8 @@ internal static class TerrainSourceHierarchy
                 float actual = source.GetDensity(sampleX, sampleY, sampleZ);
                 float interpolated = corners.Evaluate(ix * 0.5f, iy * 0.5f, iz * 0.5f);
 
+                minDensity = Math.Min(minDensity, actual);
+                maxDensity = Math.Max(maxDensity, actual);
                 maxError = Math.Max(maxError, MathF.Abs(actual - interpolated));
                 if ((actual > 0f) != (interpolated > 0f))
                     signMismatch = true;
@@ -335,8 +390,22 @@ internal static class TerrainSourceHierarchy
             }
         }
 
+        bool hasMixedSigns = minDensity <= 0f && maxDensity > 0f;
+        float nearestSurfaceDistance = hasMixedSigns
+            ? 0f
+            : minDensity > 0f
+                ? minDensity
+                : -maxDensity;
+
         return new TerrainAdaptiveSampleAnalysis(
-            corners, maxError, signMismatch, hasMaterialBoundary);
+            corners,
+            maxError,
+            signMismatch,
+            hasMaterialBoundary,
+            minDensity,
+            maxDensity,
+            hasMixedSigns,
+            nearestSurfaceDistance);
     }
 
     private static bool TouchesTileBoundary(
@@ -467,5 +536,9 @@ internal static class TerrainSourceHierarchy
         TerrainDensityCorners Corners,
         float MaxErrorMeters,
         bool SignMismatch,
-        bool HasMaterialBoundary);
+        bool HasMaterialBoundary,
+        float MinDensity,
+        float MaxDensity,
+        bool HasMixedSigns,
+        float NearestSurfaceDistance);
 }
