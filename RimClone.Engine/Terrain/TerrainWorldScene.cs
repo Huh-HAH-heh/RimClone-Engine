@@ -450,6 +450,9 @@ internal sealed class TerrainWorldScene
             {
                 long tileStarted = Stopwatch.GetTimestamp();
                 packets[i] = TerrainChunkMesher.Build(snapshots[i], coordinates[i]);
+                // Release per-snapshot page references as soon as this tile
+                // completes; the shared bounded cache owns long-lived pages.
+                snapshots[i] = null!;
                 TerrainDiagnostics.Meshing(
                     $"TILE_BUILT tile={coordinates[i]} generation={generations[i]} " +
                     $"sourceVersion={snapshots[i].Version} triangles={packets[i]?.TriangleCount ?? 0} " +
