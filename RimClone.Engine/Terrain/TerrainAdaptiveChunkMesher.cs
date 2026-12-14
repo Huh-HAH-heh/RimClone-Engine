@@ -39,11 +39,6 @@ internal static class TerrainAdaptiveChunkMesher
         if (hierarchy.IsStale || hierarchy.SourceVersion != source.Version)
             return null;
 
-        if (hierarchy.MinimumLevel < 1)
-            throw new ArgumentOutOfRangeException(
-                nameof(hierarchy),
-                "Adaptive meshing requires a minimum two-sample cell.");
-
         // A node-budget fallback must never silently discard an uncertain region.
         // Use the exact reference mesher for this tile until its source tree fits.
         if (hierarchy.Statistics.BudgetLimitedLeaves > 0)
