@@ -418,7 +418,7 @@ internal sealed class SettingsPanel
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
         ImGui.Text($"Обзорный меш: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м");
         ImGui.Text("Геометрия строится из адаптивных ячеек: размер зависит от ошибки поля и особенностей."u8);
-        ImGui.Text($"Минимальный шаг ячейки: {TerrainGrid.SampleSpacingMeters * 2f:0.00} м; гладкие участки схлопываются крупнее.");
+        ImGui.Text($"Ячейка 0,20 м используется только как нижний предел для деталей; гладкие области хранятся крупнее.");
         ImGui.Text("Источник плотности общий; тайлы — только производная геометрия."u8);
         ImGui.Separator();
         bool showTriangles = settings.ShowTriangleWireframe;
