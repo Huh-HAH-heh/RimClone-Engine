@@ -78,7 +78,7 @@ internal sealed class TerrainTileSnapshot
                 _baseDensityPages[blockIndex] = page;
             }
 
-            return page.Values[localIndex];
+            return page.GetDensity(localIndex, x, y, z);
         }
 
         return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
