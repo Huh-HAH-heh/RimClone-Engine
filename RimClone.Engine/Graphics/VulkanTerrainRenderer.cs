@@ -58,6 +58,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private long _gpuVertexCount;
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
+    private long _gpuIndexBytes;
     private bool _disposed;
 
     public DeviceEx Device => _device;
@@ -70,7 +71,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _terrainChunks.Count,
         _gpuVertexCount,
         _gpuTriangleCount,
-        _gpuVertexBytes);
+        _gpuVertexBytes,
+        _gpuIndexBytes);
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
