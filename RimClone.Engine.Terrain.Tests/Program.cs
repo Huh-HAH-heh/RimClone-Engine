@@ -235,6 +235,10 @@ Check(adaptiveHierarchy.Statistics.StoredCornerValues <
     "Adaptive field stores fewer surface corner samples than a dense tile");
 Check(adaptivePacket is { TriangleCount: > 0 },
     "Adaptive density leaves produce a surface mesh");
+Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0,
+    "Smooth surface tile stays within the adaptive node budget");
+Check(adaptivePacket!.TriangleCount < surfacePacket!.TriangleCount,
+    "Adaptive field emits fewer triangles than the uniform reference");
 
 // The tile containing the centerline may be fully inside the air volume.
 TerrainChunkCoord caveTile = new(
