@@ -449,13 +449,16 @@ internal sealed class TerrainWorldScene
             Parallel.For(0, coordinates.Length, options, i =>
             {
                 long tileStarted = Stopwatch.GetTimestamp();
+                long sourceVersion = snapshots[i].Version;
                 packets[i] = TerrainChunkMesher.Build(snapshots[i], coordinates[i]);
+
                 // Release per-snapshot page references as soon as this tile
                 // completes; the shared bounded cache owns long-lived pages.
                 snapshots[i] = null!;
+
                 TerrainDiagnostics.Meshing(
                     $"TILE_BUILT tile={coordinates[i]} generation={generations[i]} " +
-                    $"sourceVersion={snapshots[i].Version} triangles={packets[i]?.TriangleCount ?? 0} " +
+                    $"sourceVersion={sourceVersion} triangles={packets[i]?.TriangleCount ?? 0} " +
                     $"elapsed={Stopwatch.GetElapsedTime(tileStarted).TotalMilliseconds:0.###}ms");
             });
 
