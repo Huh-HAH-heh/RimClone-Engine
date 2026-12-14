@@ -55,44 +55,31 @@ internal static class TerrainFieldBounds
         bool provenAir = !hasEditedData && maxDensity < 0f && !mayContainCliff;
 
         TerrainNodeClassification classification;
-        float conservativeMin;
-        float conservativeMax;
+        short uniformDensity = 0;
 
         if (provenSolid)
         {
             classification = TerrainNodeClassification.ProvenSolid;
-            conservativeMin = minDensity;
-            conservativeMax = mayContainCliff
-                ? float.PositiveInfinity
-                : maxDensity;
+            uniformDensity = TerrainWorldData.QuantizeDensity(minDensity);
         }
         else if (provenAir)
         {
             classification = TerrainNodeClassification.ProvenAir;
-            conservativeMin = mayContainCave
-                ? float.NegativeInfinity
-                : minDensity;
-            conservativeMax = maxDensity;
+            uniformDensity = TerrainWorldData.QuantizeDensity(maxDensity);
         }
         else if (hasEditedData || mayContainCave || mayContainCliff)
         {
             classification = TerrainNodeClassification.Uncertain;
-            conservativeMin = float.NegativeInfinity;
-            conservativeMax = float.PositiveInfinity;
             reason |= TerrainNodeRefinementReason.NoLocalLandformBound;
         }
         else
         {
             classification = TerrainNodeClassification.SurfaceCandidate;
-            conservativeMin = minDensity;
-            conservativeMax = maxDensity;
             reason |= TerrainNodeRefinementReason.PotentialSurfaceBand |
                       TerrainNodeRefinementReason.NoLocalLandformBound;
         }
 
         return new TerrainNodeSummary(
-            key, bounds, classification, reason,
-            conservativeMin, conservativeMax, sourceVersion,
-            -1, 0f);
+            key, classification, reason, uniformDensity, -1);
     }
 }
