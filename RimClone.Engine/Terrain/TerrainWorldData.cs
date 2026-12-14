@@ -302,6 +302,18 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return false;
     }
 
+    float ITerrainDensityView.GetDensity(int x, int y, int z) =>
+        GetDensity(x, y, z);
+
+    ushort ITerrainDensityView.GetMaterialId(int x, int y, int z, bool knownSolid) =>
+        GetMaterialId(x, y, z, knownSolid);
+
+    ushort ITerrainDensityView.GetFlags(int x, int y, int z) =>
+        GetFlags(x, y, z);
+
+    bool ITerrainDensityView.IntersectsStoredBlocks(in TerrainSampleBounds bounds) =>
+        IntersectsStoredBlocks(bounds);
+
     private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
         _blocks.TryGetValue(global, out block);
 
