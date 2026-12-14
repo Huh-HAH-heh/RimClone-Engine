@@ -96,6 +96,7 @@ internal sealed class SettingsPanel
         CameraController camera,
         ref bool autoRotate,
         double framesPerSecond,
+        TerrainBaseDensityCacheStatistics densityCacheStats,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
         TerrainGpuStatistics gpuStats,
@@ -150,7 +151,7 @@ internal sealed class SettingsPanel
                         DrawInterface(settings);
                         break;
                     case Section.Performance:
-                        DrawPerformance(framesPerSecond, storageStats, meshStats, gpuStats);
+                        DrawPerformance(framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats);
                         break;
                 }
             }
@@ -462,6 +463,7 @@ internal sealed class SettingsPanel
 
     private static void DrawPerformance(
         double fps,
+        TerrainBaseDensityCacheStatistics densityCache,
         TerrainStorageStatistics storage,
         TerrainMeshStatistics cpuMesh,
         TerrainGpuStatistics gpuMesh)
@@ -476,10 +478,14 @@ internal sealed class SettingsPanel
         ImGui.Text(
             $"Сетка SDF: {storage.WidthSamples:N0} × {storage.HeightSamples:N0} × {storage.DepthSamples:N0} samples");
         ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг {TerrainGrid.SampleSpacingMeters:0.00} м");
-        ImGui.Text($"Полная SDF-поверхность: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
+        ImGui.Text($"Шаг источника: {TerrainGrid.SampleSpacingMeters:0.00} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
         ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
         ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
         ImGui.Text("Плотный массив не выделяется: отсутствующие sparse-блоки читаются из одной функции SDF."u8);
+        ImGui.Text(
+            $"Кэш базовой плотности: {densityCache.Pages}/{densityCache.Capacity} страниц | {FormatBytes(densityCache.Bytes)}");
+        ImGui.Text(
+            $"Cache hits: {densityCache.Hits:N0} | misses: {densityCache.Misses:N0} | evictions: {densityCache.Evictions:N0}");
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
@@ -501,9 +507,10 @@ internal sealed class SettingsPanel
         ImGui.Text("GPU: VRAM / VMA"u8);
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
-        ImGui.Text($"Общий объём GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes)}");
+        ImGui.Text($"Vertex payload: {FormatBytes(gpuMesh.VertexBytes)} | index payload: {FormatBytes(gpuMesh.IndexBytes)}");
+        ImGui.Text($"Общий payload GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes + gpuMesh.IndexBytes)}");
         ImGui.Text("Один источник поверхности мира; режим сечения меняет только fragment clipping."u8);
-        ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
+        ImGui.Text("Учитываются resident vertex и index buffers; служебные расходы Vulkan не включены."u8);
     }
 
     private static string FormatBytes(long bytes)
