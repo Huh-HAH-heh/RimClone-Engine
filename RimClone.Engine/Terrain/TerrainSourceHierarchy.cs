@@ -138,7 +138,8 @@ internal static class TerrainSourceHierarchy
             bool canCollapse =
                 !edited &&
                 !materialBoundary &&
-                !potentialFeature &&
+                (!potentialFeature ||
+                 key.IntervalSize <= FeatureProbeSpanSamples) &&
                 !analysis.HasMixedSigns &&
                 !analysis.SignMismatch &&
                 analysis.NearestSurfaceDistance >
