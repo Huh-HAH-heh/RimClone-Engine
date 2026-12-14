@@ -27,6 +27,7 @@ internal sealed class TerrainWorldScene
     private long _nextTileGeneration;
 
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
+    public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics => _world.BaseDensityCacheStatistics;
     internal TerrainWorldData WorldForRaycast => _world;
     public bool UseDetailedSurface => true;
     public bool IsBuildingDetail => _pendingDetailBuild is not null;
