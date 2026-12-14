@@ -79,8 +79,8 @@ static TerrainSurfacePacket? BuildReferenceMesh(
 
 var sourceResolutionScene = new TerrainWorldScene();
 Check(sourceResolutionScene.ActiveMeshStepMeters ==
-      TerrainGrid.SampleSpacingMeters * 2f,
-    "Adaptive mesher uses a coarser minimum geometry cell than source samples");
+      TerrainGrid.SampleSpacingMeters,
+    "Adaptive mesh keeps fine source cells available only as a local detail floor");
 Check(sourceResolutionScene.BuildInitial().Length == 0,
     "Scene does not create a coarse overview mesh");
 Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
