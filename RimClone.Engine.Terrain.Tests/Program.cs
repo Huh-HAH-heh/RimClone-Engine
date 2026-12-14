@@ -213,9 +213,9 @@ TerrainSampleBounds adaptiveCore =
     TerrainAdaptiveChunkMesher.GetCoreBounds(adaptiveSnapshot, surfaceTile);
 TerrainHierarchyBuildResult adaptiveHierarchy = TerrainSourceHierarchy.Build(
     adaptiveSnapshot,
-    adaptiveCore.Expand(TerrainGrid.RenderTileCells / 16),
+    adaptiveCore.Expand(1),
     maxNodeCount: 32_768,
-    minimumLevel: 1,
+    minimumLevel: 0,
     maximumInterpolationErrorMeters: 0.35f,
     forceFineTileBounds: adaptiveCore);
 TerrainSurfacePacket? adaptivePacket = TerrainAdaptiveChunkMesher.Build(
