@@ -140,3 +140,22 @@ internal readonly record struct TerrainMeshStatistics(
 
 internal readonly record struct TerrainGpuStatistics(
     int ChunkCount, long Vertices, long Triangles, long VertexBytes, long IndexBytes);
+
+
+internal readonly record struct TerrainAdaptiveBuildStatistics(
+    int Tiles,
+    long GeneratedNodes,
+    long LeafNodes,
+    long ProvenSolidLeaves,
+    long ProvenAirLeaves,
+    long SurfaceLeaves,
+    long StoredCornerValues,
+    long DenseEquivalentSamples,
+    int BudgetFallbackTiles,
+    float MaxInterpolationErrorMeters)
+{
+    public double StoredSampleRatio =>
+        DenseEquivalentSamples <= 0
+            ? 0d
+            : StoredCornerValues / (double)DenseEquivalentSamples;
+}
