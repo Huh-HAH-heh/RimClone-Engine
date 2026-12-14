@@ -30,6 +30,7 @@ internal static class TerrainSourceHierarchy
         {
             return new TerrainHierarchyBuildResult(
                 [],
+                [],
                 new TerrainHierarchyStatistics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0f),
                 source.Version,
                 false,
@@ -65,6 +66,7 @@ internal static class TerrainSourceHierarchy
         long sourceVersion = source.Version;
         var pending = new Stack<TerrainSourceNodeKey>(Math.Min(maxNodeCount, 256));
         var leaves = new List<TerrainNodeSummary>(Math.Min(maxNodeCount, 256));
+        var densityCornerData = new List<TerrainDensityCorners>(Math.Min(maxNodeCount, 256));
         pending.Push(root);
 
         int generatedNodes = 1;
@@ -103,7 +105,6 @@ internal static class TerrainSourceHierarchy
             maxObservedError = Math.Max(maxObservedError, analysis.MaxErrorMeters);
             summary = summary with
             {
-                DensityCorners = analysis.Corners,
                 MaxInterpolationErrorMeters = analysis.MaxErrorMeters,
                 RefinementReason = summary.RefinementReason |
                     (analysis.HasMaterialBoundary
@@ -218,8 +219,17 @@ internal static class TerrainSourceHierarchy
                 };
             }
 
+            if (summary.HasSurfaceData)
+            {
+                summary = summary with
+                {
+                    DensityCornerIndex = densityCornerData.Count
+                };
+                densityCornerData.Add(analysis.Corners);
+                storedCornerValues += 8;
+            }
+
             leaves.Add(summary);
-            storedCornerValues += 8;
             finestLevel = Math.Min(finestLevel, key.Level);
 
             if (summary.Classification == TerrainNodeClassification.SurfaceCandidate)
@@ -249,6 +259,7 @@ internal static class TerrainSourceHierarchy
 
         return new TerrainHierarchyBuildResult(
             leaves.ToArray(),
+            densityCornerData.ToArray(),
             statistics,
             sourceVersion,
             sourceVersion != completedVersion,
