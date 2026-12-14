@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
@@ -26,7 +27,11 @@ internal static class TerrainChunkMesher
         int originY = chunk.Y * Cells;
         int originZ = chunk.Z * Cells;
 
-        float[] density = new float[SampleSide * SampleSide * SampleSide];
+        float[] density = ArrayPool<float>.Shared.Rent(SampleSide * SampleSide * SampleSide);
+        int[] vertexMap = ArrayPool<int>.Shared.Rent(CellSide * CellSide * CellSide);
+
+        try
+        {
         for (int z = -SampleHalo; z <= Cells + SampleHalo - 1; z++)
         for (int y = -SampleHalo; y <= Cells + SampleHalo - 1; y++)
         for (int x = -SampleHalo; x <= Cells + SampleHalo - 1; x++)
@@ -39,8 +44,7 @@ internal static class TerrainChunkMesher
             density[index] = source.GetDensity(globalX, globalY, globalZ);
         }
 
-        int[] vertexMap = new int[CellSide * CellSide * CellSide];
-        Array.Fill(vertexMap, -1);
+        Array.Fill(vertexMap, -1, 0, CellSide * CellSide * CellSide);
 
         List<Vector3> positions = new(8192);
         List<Vector3> normals = new(8192);
@@ -222,7 +226,7 @@ internal static class TerrainChunkMesher
             }
 
             flags = source.GetFlags(sampleX, sampleY, sampleZ);
-            ushort material = source.GetMaterialId(sampleX, sampleY, sampleZ);
+            ushort material = source.GetMaterialId(sampleX, sampleY, sampleZ, knownSolid: true);
             return material == 0 ? (ushort)1 : material;
         }
 
@@ -257,6 +261,12 @@ internal static class TerrainChunkMesher
             indices.Add((uint)c);
             triangleMaterials.Add(material);
             triangleFlags.Add(flags);
+        }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(density);
+            ArrayPool<int>.Shared.Return(vertexMap);
         }
     }
 
