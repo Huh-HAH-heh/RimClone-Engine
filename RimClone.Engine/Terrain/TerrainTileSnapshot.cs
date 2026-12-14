@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
 
-internal sealed class TerrainTileSnapshot
+internal sealed class TerrainTileSnapshot : ITerrainDensityView
 {
     private readonly TerrainStorageBlock?[] _blocks;
     private readonly TerrainBaseDensityPage?[] _baseDensityPages;
@@ -17,6 +17,8 @@ internal sealed class TerrainTileSnapshot
     public int DepthSamples { get; }
     public Vector3 OriginMeters { get; }
     public long Version { get; }
+    public float WidthMeters => _widthMeters;
+    public float DepthMeters => _depthMeters;
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
@@ -117,6 +119,34 @@ internal sealed class TerrainTileSnapshot
             : (ushort)0;
 
         return flags;
+    }
+
+
+    public bool IntersectsStoredBlocks(in TerrainSampleBounds bounds)
+    {
+        if (bounds.IsEmpty)
+            return false;
+
+        int minBlockX = Math.Max(0, bounds.MinX / TerrainGrid.StorageBlockSize);
+        int minBlockY = Math.Max(0, bounds.MinY / TerrainGrid.StorageBlockSize);
+        int minBlockZ = Math.Max(0, bounds.MinZ / TerrainGrid.StorageBlockSize);
+        int maxBlockX = Math.Max(0, bounds.MaxX / TerrainGrid.StorageBlockSize);
+        int maxBlockY = Math.Max(0, bounds.MaxY / TerrainGrid.StorageBlockSize);
+        int maxBlockZ = Math.Max(0, bounds.MaxZ / TerrainGrid.StorageBlockSize);
+
+        for (int z = minBlockZ; z <= maxBlockZ; z++)
+        for (int y = minBlockY; y <= maxBlockY; y++)
+        for (int x = minBlockX; x <= maxBlockX; x++)
+        {
+            int index = GetBlockIndex(
+                x * TerrainGrid.StorageBlockSize,
+                y * TerrainGrid.StorageBlockSize,
+                z * TerrainGrid.StorageBlockSize);
+            if (index >= 0 && _blocks[index] is not null)
+                return true;
+        }
+
+        return false;
     }
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)
