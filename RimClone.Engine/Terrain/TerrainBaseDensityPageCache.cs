@@ -3,9 +3,9 @@ using System.Collections.Concurrent;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Bounded cache of exact procedural base-density samples. Edited values stay
-/// in TerrainStorageBlock and never enter this cache. Pages are immutable once
-/// published; snapshots may safely retain a page after it is evicted.
+/// Bounded cache of immutable 16³ pages. Values are computed lazily per sample
+/// and published with CAS, so overlapping workers never wait on a page lock.
+/// Edited values remain in TerrainStorageBlock and never enter this cache.
 /// </summary>
 internal sealed class TerrainBaseDensityPageCache
 {
@@ -21,6 +21,8 @@ internal sealed class TerrainBaseDensityPageCache
     private long _hits;
     private long _misses;
     private long _evictions;
+    private long _sampleHits;
+    private long _samplesComputed;
 
     private readonly record struct CacheEntry(
         TerrainStorageCoord Coordinate,
@@ -45,7 +47,7 @@ internal sealed class TerrainBaseDensityPageCache
         }
 
         Interlocked.Increment(ref _misses);
-        TerrainBaseDensityPage created = Build(coordinate);
+        TerrainBaseDensityPage created = new(_world, this);
 
         if (!_pages.TryAdd(coordinate, created))
         {
@@ -56,7 +58,7 @@ internal sealed class TerrainBaseDensityPageCache
             }
 
             // A concurrent eviction may remove the winner before this lookup.
-            // The local immutable page is still valid for the current snapshot.
+            // The local page remains valid for the active immutable snapshot.
             return created;
         }
 
@@ -66,37 +68,24 @@ internal sealed class TerrainBaseDensityPageCache
         return created;
     }
 
+    internal void RecordSampleHit() =>
+        Interlocked.Increment(ref _sampleHits);
+
+    internal void RecordSampleComputed() =>
+        Interlocked.Increment(ref _samplesComputed);
+
     public TerrainBaseDensityCacheStatistics GetStatistics()
     {
         int pages = Math.Max(0, Volatile.Read(ref _pageCount));
         return new TerrainBaseDensityCacheStatistics(
             pages,
             _capacity,
-            (long)pages * SampleCount * sizeof(float),
+            (long)pages * SampleCount * sizeof(int),
             Interlocked.Read(ref _hits),
             Interlocked.Read(ref _misses),
-            Interlocked.Read(ref _evictions));
-    }
-
-    private TerrainBaseDensityPage Build(TerrainStorageCoord coordinate)
-    {
-        var values = new float[SampleCount];
-        int originX = coordinate.X * PageSide;
-        int originY = coordinate.Y * PageSide;
-        int originZ = coordinate.Z * PageSide;
-
-        for (int z = 0; z < PageSide; z++)
-        for (int y = 0; y < PageSide; y++)
-        for (int x = 0; x < PageSide; x++)
-        {
-            int worldX = originX + x;
-            int worldY = originY + y;
-            int worldZ = originZ + z;
-            int index = x + y * PageSide + z * PageSide * PageSide;
-            values[index] = _world.GetBaseDensity(worldX, worldY, worldZ);
-        }
-
-        return new TerrainBaseDensityPage(values);
+            Interlocked.Read(ref _evictions),
+            Interlocked.Read(ref _sampleHits),
+            Interlocked.Read(ref _samplesComputed));
     }
 
     private void Trim()
@@ -104,7 +93,7 @@ internal sealed class TerrainBaseDensityPageCache
         while (Volatile.Read(ref _pageCount) > _capacity &&
                _evictionOrder.TryDequeue(out CacheEntry oldest))
         {
-            // Conditional removal prevents stale queue entries from evicting
+            // Conditional removal prevents a stale queue entry from evicting
             // a newer page installed under the same coordinate.
             var pair = new KeyValuePair<TerrainStorageCoord, TerrainBaseDensityPage>(
                 oldest.Coordinate, oldest.Page);
@@ -121,11 +110,50 @@ internal sealed class TerrainBaseDensityPageCache
 
 internal sealed class TerrainBaseDensityPage
 {
-    public float[] Values { get; }
+    private const int Uninitialized = int.MinValue;
 
-    public TerrainBaseDensityPage(float[] values)
+    private readonly int[] _densityBits = new int[
+        TerrainGrid.StorageBlockSize *
+        TerrainGrid.StorageBlockSize *
+        TerrainGrid.StorageBlockSize];
+
+    private readonly TerrainWorldData _world;
+    private readonly TerrainBaseDensityPageCache _owner;
+
+    public TerrainBaseDensityPage(
+        TerrainWorldData world,
+        TerrainBaseDensityPageCache owner)
     {
-        Values = values;
+        _world = world;
+        _owner = owner;
+        Array.Fill(_densityBits, Uninitialized);
+    }
+
+    public float GetDensity(int localIndex, int x, int y, int z)
+    {
+        int cachedBits = Volatile.Read(ref _densityBits[localIndex]);
+        if (cachedBits != Uninitialized)
+        {
+            _owner.RecordSampleHit();
+            return BitConverter.Int32BitsToSingle(cachedBits);
+        }
+
+        float value = _world.GetBaseDensity(x, y, z);
+        int valueBits = BitConverter.SingleToInt32Bits(value);
+        int previousBits = Interlocked.CompareExchange(
+            ref _densityBits[localIndex],
+            valueBits,
+            Uninitialized);
+
+        if (previousBits == Uninitialized)
+        {
+            _owner.RecordSampleComputed();
+            return value;
+        }
+
+        // Another worker published this exact source sample first.
+        _owner.RecordSampleHit();
+        return BitConverter.Int32BitsToSingle(previousBits);
     }
 }
 
@@ -135,4 +163,6 @@ internal readonly record struct TerrainBaseDensityCacheStatistics(
     long Bytes,
     long Hits,
     long Misses,
-    long Evictions);
+    long Evictions,
+    long SampleHits,
+    long SamplesComputed);
