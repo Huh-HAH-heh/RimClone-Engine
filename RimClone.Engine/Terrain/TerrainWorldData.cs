@@ -200,7 +200,7 @@ internal sealed partial class TerrainWorldData
             return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
                 TerrainGrid.DensityQuantization;
 
-        return GetBaseDensity(x, y, z);
+        return GetCachedBaseDensity(x, y, z);
     }
 
     internal ushort GetMaterialId(int x, int y, int z)
@@ -242,9 +242,16 @@ internal sealed partial class TerrainWorldData
     }
 
     internal ushort GetBaseMaterialId(int x, int y, int z) =>
-        GetBaseDensity(x, y, z) > 0f
+        GetCachedBaseDensity(x, y, z) > 0f
             ? TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters)
             : (ushort)0;
+
+    private float GetCachedBaseDensity(int x, int y, int z)
+    {
+        TerrainStorageCoord coordinate = GetStorageCoord(x, y, z);
+        TerrainBaseDensityPage page = _baseDensityCache.Get(coordinate);
+        return page.Values[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+    }
 
     private void GetBrushBounds(
         Vector3 centerMeters, float radiusMeters,
