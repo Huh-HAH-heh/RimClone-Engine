@@ -315,7 +315,7 @@ internal static class TerrainSourceHierarchy
             cornerFlags[i] = source.GetFlags(cornerX[i], cornerY[i], cornerZ[i]);
         }
 
-        short referenceMaterial = 0;
+        ushort referenceMaterial = 0;
         ushort referenceFlags = 0;
         bool hasReference = false;
         for (int i = 0; i < 8; i++)
