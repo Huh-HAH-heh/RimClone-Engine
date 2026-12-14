@@ -49,7 +49,7 @@ internal readonly record struct TerrainSourceNodeKey(
 /// <summary>
 /// Eight quantized density samples in cube-corner order:
 /// 000, 100, 110, 010, 001, 101, 111, 011.
-/// Stored in a separate compact array only for surface leaves.
+/// Exists only for active surface leaves.
 /// </summary>
 internal readonly record struct TerrainDensityCorners(
     short D000,
@@ -100,16 +100,16 @@ internal readonly record struct TerrainDensityCorners(
         a + (b - a) * t;
 }
 
+/// <summary>
+/// Compact leaf metadata. Uniform solid/air leaves store one density value;
+/// only active surface leaves reference eight corner values in a separate array.
+/// </summary>
 internal readonly record struct TerrainNodeSummary(
     TerrainSourceNodeKey Key,
-    TerrainSampleBounds Samples,
     TerrainNodeClassification Classification,
     TerrainNodeRefinementReason RefinementReason,
-    float MinDensity,
-    float MaxDensity,
-    long SourceVersion,
-    int DensityCornerIndex,
-    float MaxInterpolationErrorMeters)
+    short UniformDensity,
+    int DensityCornerIndex)
 {
     public bool HasSurfaceData =>
         Classification is TerrainNodeClassification.SurfaceCandidate or
@@ -137,7 +137,7 @@ internal readonly record struct TerrainHierarchyStatistics(
 
 internal sealed class TerrainHierarchyBuildResult
 {
-    private readonly Dictionary<TerrainSourceNodeKey, TerrainNodeSummary> _leafLookup;
+    private readonly Dictionary<TerrainSourceNodeKey, int> _leafLookup;
 
     public TerrainNodeSummary[] Leaves { get; }
     public TerrainDensityCorners[] DensityCorners { get; }
@@ -163,10 +163,10 @@ internal sealed class TerrainHierarchyBuildResult
         IsStale = isStale;
         RootKey = rootKey;
         MinimumLevel = minimumLevel;
-        _leafLookup = new Dictionary<TerrainSourceNodeKey, TerrainNodeSummary>(leaves.Length);
+        _leafLookup = new Dictionary<TerrainSourceNodeKey, int>(leaves.Length);
 
-        foreach (TerrainNodeSummary leaf in leaves)
-            _leafLookup.Add(leaf.Key, leaf);
+        for (int i = 0; i < leaves.Length; i++)
+            _leafLookup.Add(leaves[i].Key, i);
     }
 
     public TerrainDensityCorners GetDensityCorners(in TerrainNodeSummary leaf)
@@ -203,8 +203,11 @@ internal sealed class TerrainHierarchyBuildResult
 
             if (_leafLookup.TryGetValue(
                     new TerrainSourceNodeKey(nodeX, nodeY, nodeZ, (byte)level),
-                    out leaf))
+                    out int index))
+            {
+                leaf = Leaves[index];
                 return true;
+            }
         }
 
         leaf = default;
@@ -219,15 +222,9 @@ internal sealed class TerrainHierarchyBuildResult
             return false;
         }
 
-        if (leaf.Classification == TerrainNodeClassification.ProvenSolid)
+        if (!leaf.HasSurfaceData)
         {
-            density = leaf.MinDensity;
-            return true;
-        }
-
-        if (leaf.Classification == TerrainNodeClassification.ProvenAir)
-        {
-            density = leaf.MaxDensity;
+            density = leaf.UniformDensity / TerrainGrid.DensityQuantization;
             return true;
         }
 
