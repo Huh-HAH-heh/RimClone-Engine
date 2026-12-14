@@ -2,7 +2,7 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainSourceHierarchy
 {
-    private const int FeatureProbeSpanSamples = 4;
+    private const int FeatureProbeSpanSamples = 16;
     private const int SurfaceProbeSpanSamples = 16;
 
     public static TerrainHierarchyBuildResult Build(
