@@ -248,6 +248,13 @@ internal sealed partial class TerrainWorldData
 
     private float GetCachedBaseDensity(int x, int y, int z)
     {
+        if ((uint)x >= (uint)WidthSamples || (uint)z >= (uint)DepthSamples)
+            return -1f;
+        if (y < 0)
+            return 8f;
+        if (y >= HeightSamples)
+            return -1f;
+
         TerrainStorageCoord coordinate = GetStorageCoord(x, y, z);
         TerrainBaseDensityPage page = _baseDensityCache.Get(coordinate);
         return page.Values[TerrainStorageBlock.GetLocalIndex(x, y, z)];
