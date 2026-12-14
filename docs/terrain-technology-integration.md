@@ -1,4 +1,4 @@
-> **Current decision (supersedes this document's earlier adaptive-mesh target):** follow [Uniform source-resolution terrain rendering](terrain-uniform-source-rendering.md). First render the canonical 0.20 m source lattice without the 6 m overview or camera-distance mesh substitution. Optimize storage, source evaluation, caching and streaming without changing the surface reconstruction. Adaptive geometry/variable cell widths are not the current objective.
+> **Current decision:** follow [Adaptive terrain representation and meshing](terrain-adaptive-representation.md). The earlier integration plan below is research background; its uniform-only interim decision is superseded.
 
 # Integration plan: sparse adaptive 3D terrain
 
