@@ -8,7 +8,9 @@ The authoritative world remains one procedural 3D density field with sparse edit
 
 The pipeline is now:
 
-`TerrainWorldData` → immutable tile snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
+`TerrainWorldData` → immutable full-height X/Z column snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
+
+The renderer schedules every horizontal tile covered by a conservative camera footprint, not a fixed square around the editor cursor. Each X/Z tile produces one packet across the complete 100 m Y range, so caves and detached solids are not omitted by selecting only the surface layer.
 
 The adaptive tree compresses the field **before mesh generation**:
 
@@ -80,7 +82,11 @@ Do not treat the current prototype as proof that caves, thin walls and arbitrary
 The previous startup path could submit up to 400 tiles as one indivisible batch (5×5 horizontal tiles × the full vertical range). No packet was applied until the entire batch completed.
 
 The scene now:
-- schedules at most four tiles per build batch;
+- schedules at most eight full-height horizontal columns per build batch;
+- derives the active X/Z window from camera distance and pitch, with a quantized radius;
+- keeps editor-hit position out of terrain residency selection;
+- invalidates one complete column packet for edits at any Y;
+
 - prioritizes the camera-centred column near its actual top surface, then expands to neighbouring columns and remaining vertical layers;
 - applies completed batches before scheduling the next missing/dirty tiles;
 - keeps the existing generation checks, immutable worker snapshots and geometry-hash GPU upload skip.

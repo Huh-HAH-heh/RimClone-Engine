@@ -488,16 +488,10 @@ internal static class Program
                 showHorizontalSlice,
                 settings.HorizontalSliceHeightMeters);
 
-            Vector3 detailTarget =
-                settings.ShowTerrainEditor &&
-                settings.TerrainEditingEnabled &&
-                terrainEditor.HasHit
-                    ? terrainEditor.HitPosition
-                    : camera.State.Target;
-
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
-                detailTarget,
+                camera.State.Target,
                 camera.State.Distance,
+                camera.State.Pitch,
                 forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
                 editingActive: terrainEditor.IsPainting);
             renderer.RemoveTerrainChunks(detailChanges.Removed);

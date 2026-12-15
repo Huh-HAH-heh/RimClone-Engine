@@ -155,6 +155,13 @@ var world = new TerrainWorldData(
     originMeters: new Vector3(-1_000f, 0f, -1_000f));
 
 var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 0, 0));
+var firstColumn = world.CaptureColumn(0, 0);
+TerrainSampleBounds firstColumnBounds =
+    TerrainAdaptiveChunkMesher.GetColumnCoreBounds(firstColumn, new TerrainChunkCoord(0, 0, 0));
+Check(firstColumnBounds.MinY == 0 &&
+      firstColumnBounds.MaxY == world.HeightSamples - 1 &&
+      firstColumn.HeightSamples == world.HeightSamples,
+    "One horizontal render tile snapshot covers the complete vertical world");
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
 Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==

@@ -7,9 +7,10 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    // Mesh density is chosen by the adaptive source hierarchy, not camera distance.
-    private const int DetailRadiusTiles = 2;
-    private const int MaxTilesPerBuildBatch = 4;
+    // A horizontal tile owns a full-height density column. The window follows
+    // camera coverage, never the editor cursor; batches stay bounded.
+    private const int MaxTilesPerBuildBatch = 8;
+    private const int ViewRadiusQuantizationTiles = 4;
     private const int AdaptiveMinimumLevel = 2;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
@@ -27,6 +28,7 @@ internal sealed class TerrainWorldScene
     private Task<TerrainDetailBatch>? _pendingDetailBuild;
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
+    private int _detailRadiusTiles = int.MinValue;
     private long _nextTileGeneration;
     private TerrainAdaptiveBuildStatistics _lastAdaptiveStatistics;
 
@@ -93,29 +95,11 @@ internal sealed class TerrainWorldScene
         }
     }
 
-    public Vector2 DetailYBounds
-    {
-        get
-        {
-            if (_detailCoordinates.Length == 0)
-                return Vector2.Zero;
-
-            int minTileY = int.MaxValue;
-            int maxTileY = int.MinValue;
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-            {
-                minTileY = Math.Min(minTileY, coordinate.Y);
-                maxTileY = Math.Max(maxTileY, coordinate.Y);
-            }
-
-            float spacing = TerrainGrid.SampleSpacingMeters;
-            return new Vector2(
-                _world.OriginMeters.Y +
-                (minTileY * TerrainGrid.RenderTileCells - 1) * spacing,
-                _world.OriginMeters.Y +
-                Math.Min((maxTileY + 1) * TerrainGrid.RenderTileCells, _world.HeightCells) * spacing);
-        }
-    }
+    public Vector2 DetailYBounds => _detailCoordinates.Length == 0
+        ? Vector2.Zero
+        : new Vector2(
+            _world.OriginMeters.Y,
+            _world.OriginMeters.Y + _world.HeightCells * TerrainGrid.SampleSpacingMeters);
 
     public bool ContainsDetailPosition(Vector3 position)
     {
@@ -203,14 +187,12 @@ internal sealed class TerrainWorldScene
     }
 
     public TerrainSurfaceChangeSet UpdateDetail(
-        Vector3 target,
+        Vector3 cameraTarget,
         float cameraDistance,
+        float cameraPitch,
         bool forceDetail = false,
         bool editingActive = false)
     {
-        // Distance never selects a different geometry representation. Keep
-        // the old parameters for compatibility with current call sites.
-        _ = cameraDistance;
         _ = forceDetail;
         _ = editingActive;
 
@@ -268,13 +250,16 @@ internal sealed class TerrainWorldScene
             }
         }
 
-        int targetTileX = GetTargetTile(target.X, _world.OriginMeters.X, _world.WidthCells);
-        int targetTileZ = GetTargetTile(target.Z, _world.OriginMeters.Z, _world.DepthCells);
+        int targetTileX = GetTargetTile(cameraTarget.X, _world.OriginMeters.X, _world.WidthCells);
+        int targetTileZ = GetTargetTile(cameraTarget.Z, _world.OriginMeters.Z, _world.DepthCells);
+        int targetRadiusTiles = GetViewRadiusTiles(cameraDistance, cameraPitch);
 
-        if (targetTileX != _detailCenterTileX || targetTileZ != _detailCenterTileZ)
+        if (targetTileX != _detailCenterTileX ||
+            targetTileZ != _detailCenterTileZ ||
+            targetRadiusTiles != _detailRadiusTiles)
         {
             TerrainChunkCoord[] nextCoordinates =
-                BuildDetailCoordinates(targetTileX, targetTileZ);
+                BuildDetailCoordinates(targetTileX, targetTileZ, targetRadiusTiles);
             var nextSet = new HashSet<TerrainChunkCoord>(nextCoordinates);
 
             // Do not upload packets for tiles that leave the requested window.
@@ -283,9 +268,9 @@ internal sealed class TerrainWorldScene
                     updated.RemoveAt(i);
 
             TerrainDiagnostics.Meshing(
-                $"SOURCE_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileZ}) " +
-                $"to=({targetTileX},{targetTileZ}) tiles={nextCoordinates.Length} " +
-                $"pitch={TerrainGrid.SampleSpacingMeters:0.00}m");
+                $"CAMERA_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileZ})/{_detailRadiusTiles} " +
+                $"to=({targetTileX},{targetTileZ})/{targetRadiusTiles} " +
+                $"columns={nextCoordinates.Length} cameraDistance={cameraDistance:0.0}m pitch={cameraPitch:0.00}");
 
             foreach (TerrainChunkCoord coordinate in _detailCoordinates)
             {
@@ -304,6 +289,7 @@ internal sealed class TerrainWorldScene
             _desiredDetailTiles = nextSet;
             _detailCenterTileX = targetTileX;
             _detailCenterTileZ = targetTileZ;
+            _detailRadiusTiles = targetRadiusTiles;
         }
 
         ScheduleMissingDetailTiles();
@@ -314,17 +300,16 @@ internal sealed class TerrainWorldScene
     {
         TerrainSampleBounds bounds = changed.Expand(TerrainGrid.MesherHalo);
         int minTileX = Math.Clamp(bounds.MinX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
-        int minTileY = Math.Clamp(bounds.MinY, 0, _world.HeightCells - 1) / TerrainGrid.RenderTileCells;
         int minTileZ = Math.Clamp(bounds.MinZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
-        int maxTileY = Math.Clamp(bounds.MaxY, 0, _world.HeightCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileZ = Math.Clamp(bounds.MaxZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
 
+        // Each packet owns the complete vertical column, so edits at any Y
+        // invalidate the same horizontal tile key.
         for (int z = minTileZ; z <= maxTileZ; z++)
-        for (int y = minTileY; y <= maxTileY; y++)
         for (int x = minTileX; x <= maxTileX; x++)
         {
-            var coordinate = new TerrainChunkCoord(x, y, z);
+            var coordinate = new TerrainChunkCoord(x, 0, z);
             if (!_desiredDetailTiles.Contains(coordinate))
                 continue;
 
@@ -367,7 +352,7 @@ internal sealed class TerrainWorldScene
                 _tileGenerations.Add(coordinate, ++_nextTileGeneration);
 
             generations[i] = GetTileGeneration(coordinate);
-            snapshots[i] = _world.CaptureTile(coordinate);
+            snapshots[i] = _world.CaptureColumn(coordinate.X, coordinate.Z);
             _dirtyDetailTiles.Remove(coordinate);
         }
 
@@ -397,69 +382,66 @@ internal sealed class TerrainWorldScene
         _desiredDetailTiles.Clear();
         _detailCenterTileX = int.MinValue;
         _detailCenterTileZ = int.MinValue;
+        _detailRadiusTiles = int.MinValue;
+    }
+
+    private int GetViewRadiusTiles(float cameraDistance, float cameraPitch)
+    {
+        float distance = float.IsFinite(cameraDistance)
+            ? Math.Clamp(cameraDistance, 18f, 9_000f)
+            : 100f;
+        float pitch = float.IsFinite(cameraPitch)
+            ? Math.Clamp(cameraPitch, 0.35f, 1.48f)
+            : 0.9f;
+
+        // Conservative ground footprint for the renderer's 2.25 focal scale.
+        // Quantizing the radius avoids reallocating the tile window on every
+        // tiny camera interpolation step.
+        float radiusMeters = distance * 0.90f / MathF.Max(0.35f, MathF.Sin(pitch));
+        int rawRadius = (int)MathF.Ceiling(
+            radiusMeters / (TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters));
+        int quantized = ((Math.Max(2, rawRadius) + ViewRadiusQuantizationTiles - 1) /
+            ViewRadiusQuantizationTiles) * ViewRadiusQuantizationTiles;
+        int maximumRadius = Math.Max(
+            (_world.WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells,
+            (_world.DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells);
+
+        return Math.Min(quantized, maximumRadius);
     }
 
     private TerrainChunkCoord[] BuildDetailCoordinates(
         int centerTileX,
-        int centerTileZ)
+        int centerTileZ,
+        int radiusTiles)
     {
         int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
-            TerrainGrid.RenderTileCells;
-        int tileCountY = (_world.HeightCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
         int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
 
-        int minTileX = Math.Max(0, centerTileX - DetailRadiusTiles);
-        int maxTileX = Math.Min(tileCountX - 1, centerTileX + DetailRadiusTiles);
-        int minTileZ = Math.Max(0, centerTileZ - DetailRadiusTiles);
-        int maxTileZ = Math.Min(tileCountZ - 1, centerTileZ + DetailRadiusTiles);
+        int minTileX = Math.Max(0, centerTileX - radiusTiles);
+        int maxTileX = Math.Min(tileCountX - 1, centerTileX + radiusTiles);
+        int minTileZ = Math.Max(0, centerTileZ - radiusTiles);
+        int maxTileZ = Math.Min(tileCountZ - 1, centerTileZ + radiusTiles);
 
         var coordinates = new List<TerrainChunkCoord>(
-            (maxTileX - minTileX + 1) *
-            (maxTileZ - minTileZ + 1) *
-            tileCountY);
+            (maxTileX - minTileX + 1) * (maxTileZ - minTileZ + 1));
 
-        // Prioritize the center column around its actual top surface. The full
-        // vertical range is still requested; this only changes build order so
-        // the visible surface does not wait behind dozens of empty lower tiles.
-        int sampleX = Math.Clamp(
-            centerTileX * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
-            0, _world.WidthSamples - 1);
-        int sampleZ = Math.Clamp(
-            centerTileZ * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
-            0, _world.DepthSamples - 1);
-
-        int surfaceSampleY = _world.HeightSamples - 1;
-        while (surfaceSampleY > 0 &&
-               _world.GetDensity(sampleX, surfaceSampleY, sampleZ) <= 0f)
-            surfaceSampleY--;
-
-        int centerTileY = surfaceSampleY / TerrainGrid.RenderTileCells;
-
-        for (int radius = 0; radius <= DetailRadiusTiles; radius++)
-        for (int dz = -radius; dz <= radius; dz++)
-        for (int dx = -radius; dx <= radius; dx++)
+        // Center-first square rings keep the nearest screen tiles first in the
+        // bounded worker queue. Every horizontal tile owns its full Y column.
+        for (int ring = 0; ring <= radiusTiles; ring++)
+        for (int dz = -ring; dz <= ring; dz++)
+        for (int dx = -ring; dx <= ring; dx++)
         {
-            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != radius)
+            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != ring)
                 continue;
 
             int x = centerTileX + dx;
             int z = centerTileZ + dz;
-            if (x < minTileX || x > maxTileX ||
-                z < minTileZ || z > maxTileZ)
+            if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
                 continue;
 
-            for (int offset = 0; offset < tileCountY; offset++)
-            {
-                int below = centerTileY - offset;
-                if ((uint)below < (uint)tileCountY)
-                    coordinates.Add(new TerrainChunkCoord(x, below, z));
-
-                int above = centerTileY + offset;
-                if (offset != 0 && (uint)above < (uint)tileCountY)
-                    coordinates.Add(new TerrainChunkCoord(x, above, z));
-            }
+            coordinates.Add(new TerrainChunkCoord(x, 0, z));
         }
 
         return coordinates.ToArray();
@@ -497,20 +479,20 @@ internal sealed class TerrainWorldScene
                 TerrainTileSnapshot snapshot = snapshots[i];
                 long sourceVersion = snapshot.Version;
                 TerrainSampleBounds coreBounds =
-                    TerrainAdaptiveChunkMesher.GetCoreBounds(snapshot, coordinates[i]);
+                    TerrainAdaptiveChunkMesher.GetColumnCoreBounds(snapshot, coordinates[i]);
                 TerrainSampleBounds sourceBounds =
                     coreBounds.Expand(1 << AdaptiveMinimumLevel);
 
                 TerrainHierarchyBuildResult adaptiveData = TerrainSourceHierarchy.Build(
                     snapshot,
                     sourceBounds,
-                    maxNodeCount: 32_768,
+                    maxNodeCount: 65_536,
                     minimumLevel: AdaptiveMinimumLevel,
                     maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters);
 
                 adaptiveStats[i] = adaptiveData.Statistics;
                 packets[i] = TerrainAdaptiveChunkMesher.Build(
-                    snapshot, adaptiveData, coordinates[i]);
+                    snapshot, adaptiveData, coordinates[i], coreBounds);
 
                 // Release per-snapshot page references as soon as this tile
                 // completes; adaptive leaves own only their compact corner data.
