@@ -35,7 +35,7 @@ internal static class TerrainFieldBounds
         float centerX = world.WidthMeters * 0.5f;
         float centerZ = world.DepthMeters * 0.5f;
 
-        bool hasEditedData = world.IntersectsStoredBlocks(bounds);
+        bool hasEditedData = world.IntersectsStoredBlocks(key);
         bool mayContainCave = TerrainCaveField.IntersectsPotentialCave(
             minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ);
         bool mayContainCliff = TerrainDensitySource.IntersectsPotentialCliff(

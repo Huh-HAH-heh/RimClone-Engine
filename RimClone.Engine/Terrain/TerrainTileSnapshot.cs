@@ -7,6 +7,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     private readonly TerrainStorageBlock?[] _blocks;
     private readonly TerrainBaseDensityPage?[] _baseDensityPages;
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
+    private readonly HashSet<TerrainSourceNodeKey> _storedNodeIndex;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
     private readonly int _blocksX, _blocksY, _blocksZ;
     private readonly float _widthMeters, _depthMeters;
@@ -29,7 +30,8 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         float widthMeters,
         float depthMeters,
         TerrainVolumeClip? clip,
-        TerrainBaseDensityPageCache baseDensityCache)
+        TerrainBaseDensityPageCache baseDensityCache,
+        HashSet<TerrainSourceNodeKey> storedNodeIndex)
     {
         WidthSamples = widthSamples;
         HeightSamples = heightSamples;
@@ -45,6 +47,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         _blocks = blocks;
         _baseDensityPages = new TerrainBaseDensityPage?[blocks.Length];
         _baseDensityCache = baseDensityCache;
+        _storedNodeIndex = storedNodeIndex;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
         _clip = clip;
@@ -122,31 +125,16 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     }
 
 
-    public bool IntersectsStoredBlocks(in TerrainSampleBounds bounds)
+    public bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
     {
-        if (bounds.IsEmpty)
-            return false;
-
-        int minBlockX = Math.Max(0, bounds.MinX / TerrainGrid.StorageBlockSize);
-        int minBlockY = Math.Max(0, bounds.MinY / TerrainGrid.StorageBlockSize);
-        int minBlockZ = Math.Max(0, bounds.MinZ / TerrainGrid.StorageBlockSize);
-        int maxBlockX = Math.Max(0, bounds.MaxX / TerrainGrid.StorageBlockSize);
-        int maxBlockY = Math.Max(0, bounds.MaxY / TerrainGrid.StorageBlockSize);
-        int maxBlockZ = Math.Max(0, bounds.MaxZ / TerrainGrid.StorageBlockSize);
-
-        for (int z = minBlockZ; z <= maxBlockZ; z++)
-        for (int y = minBlockY; y <= maxBlockY; y++)
-        for (int x = minBlockX; x <= maxBlockX; x++)
-        {
-            int index = GetBlockIndex(
-                x * TerrainGrid.StorageBlockSize,
-                y * TerrainGrid.StorageBlockSize,
-                z * TerrainGrid.StorageBlockSize);
-            if (index >= 0 && _blocks[index] is not null)
-                return true;
-        }
-
-        return false;
+        int indexLevel = Math.Max(key.Level, 4);
+        int indexSize = 1 << indexLevel;
+        var indexKey = new TerrainSourceNodeKey(
+            key.X / indexSize * indexSize,
+            key.Y / indexSize * indexSize,
+            key.Z / indexSize * indexSize,
+            (byte)indexLevel);
+        return _storedNodeIndex.Contains(indexKey);
     }
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)

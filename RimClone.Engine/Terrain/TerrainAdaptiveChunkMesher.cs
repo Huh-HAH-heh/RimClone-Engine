@@ -329,9 +329,12 @@ internal static class TerrainAdaptiveChunkMesher
             !vertexByLeaf.TryGetValue(leaf.Key, out int vertex))
             return count;
 
-        if (count == 0 || ring[count - 1] != vertex)
-            ring[count++] = vertex;
+        // Keep one occurrence of each dual vertex, preserving cyclic ring order.
+        for (int i = 0; i < count; i++)
+            if (ring[i] == vertex)
+                return count;
 
+        ring[count++] = vertex;
         return count;
     }
 

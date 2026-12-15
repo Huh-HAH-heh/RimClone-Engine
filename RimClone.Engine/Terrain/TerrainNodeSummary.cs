@@ -12,7 +12,7 @@ internal interface ITerrainDensityView
     float GetDensity(int x, int y, int z);
     ushort GetMaterialId(int x, int y, int z, bool knownSolid);
     ushort GetFlags(int x, int y, int z);
-    bool IntersectsStoredBlocks(in TerrainSampleBounds bounds);
+    bool IntersectsStoredBlocks(in TerrainSourceNodeKey key);
 }
 
 internal enum TerrainNodeClassification : byte

@@ -139,9 +139,10 @@ static TerrainSurfacePacket? BuildReferenceMesh(
 }
 
 var sourceResolutionScene = new TerrainWorldScene();
-Check(sourceResolutionScene.ActiveMeshStepMeters ==
-      TerrainGrid.SampleSpacingMeters,
-    "Adaptive mesh keeps fine source cells available only as a local detail floor");
+const int adaptiveMinimumLevel = 2;
+const int adaptiveMinimumCellSamples = 1 << adaptiveMinimumLevel;
+Check(MathF.Abs(sourceResolutionScene.ActiveMeshStepMeters - 0.8f) < 1e-6f,
+    "Adaptive mesh uses a 0.8 m geometry floor over the unchanged 0.2 m source lattice");
 Check(sourceResolutionScene.BuildInitial().Length == 0,
     "Scene does not create a coarse overview mesh");
 Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
@@ -272,15 +273,72 @@ Check(surfacePacket is { TriangleCount: > 0 },
 TerrainTileSnapshot adaptiveSnapshot = world.CaptureTile(surfaceTile);
 TerrainSampleBounds adaptiveCore =
     TerrainAdaptiveChunkMesher.GetCoreBounds(adaptiveSnapshot, surfaceTile);
+TerrainSampleBounds adaptiveQuery = adaptiveCore.Expand(adaptiveMinimumCellSamples);
 TerrainHierarchyBuildResult adaptiveHierarchy = TerrainSourceHierarchy.Build(
     adaptiveSnapshot,
-    adaptiveCore.Expand(1),
+    adaptiveQuery,
     maxNodeCount: 32_768,
-    minimumLevel: 0,
-    maximumInterpolationErrorMeters: 0.35f,
-    forceFineTileBounds: adaptiveCore);
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
 TerrainSurfacePacket? adaptivePacket = TerrainAdaptiveChunkMesher.Build(
     adaptiveSnapshot, adaptiveHierarchy, surfaceTile);
+
+
+TerrainChunkCoord adjacentSurfaceTile = new(
+    surfaceTile.X + 1, surfaceTile.Y, surfaceTile.Z);
+TerrainTileSnapshot adjacentSnapshot = world.CaptureTile(adjacentSurfaceTile);
+TerrainSampleBounds adjacentCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(adjacentSnapshot, adjacentSurfaceTile);
+TerrainSampleBounds adjacentQuery = adjacentCore.Expand(adaptiveMinimumCellSamples);
+TerrainHierarchyBuildResult adjacentHierarchy = TerrainSourceHierarchy.Build(
+    adjacentSnapshot, adjacentQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+
+TerrainSampleBounds sharedQuery = new(
+    Math.Max(adaptiveQuery.MinX, adjacentQuery.MinX),
+    Math.Max(adaptiveQuery.MinY, adjacentQuery.MinY),
+    Math.Max(adaptiveQuery.MinZ, adjacentQuery.MinZ),
+    Math.Min(adaptiveQuery.MaxX, adjacentQuery.MaxX),
+    Math.Min(adaptiveQuery.MaxY, adjacentQuery.MaxY),
+    Math.Min(adaptiveQuery.MaxZ, adjacentQuery.MaxZ));
+
+static TerrainSourceNodeKey[] GetSeamLeaves(
+    TerrainHierarchyBuildResult hierarchy, int seamX, in TerrainSampleBounds overlap)
+{
+    var keys = new List<TerrainSourceNodeKey>();
+    foreach (TerrainNodeSummary leaf in hierarchy.Leaves)
+    {
+        int size = leaf.Key.IntervalSize;
+        if (leaf.Key.X > seamX || leaf.Key.X + size < seamX ||
+            leaf.Key.Y >= overlap.MaxY || leaf.Key.Y + size <= overlap.MinY ||
+            leaf.Key.Z >= overlap.MaxZ || leaf.Key.Z + size <= overlap.MinZ)
+            continue;
+        keys.Add(leaf.Key);
+    }
+
+    keys.Sort(static (a, b) =>
+    {
+        int c = a.X.CompareTo(b.X);
+        if (c != 0) return c;
+        c = a.Y.CompareTo(b.Y);
+        if (c != 0) return c;
+        c = a.Z.CompareTo(b.Z);
+        return c != 0 ? c : a.Level.CompareTo(b.Level);
+    });
+    return keys.ToArray();
+}
+
+TerrainSourceNodeKey[] leftSeamLeaves =
+    GetSeamLeaves(adaptiveHierarchy, adaptiveCore.MaxX, sharedQuery);
+TerrainSourceNodeKey[] rightSeamLeaves =
+    GetSeamLeaves(adjacentHierarchy, adaptiveCore.MaxX, sharedQuery);
+Check(leftSeamLeaves.SequenceEqual(rightSeamLeaves),
+    "Adjacent tiles use identical adaptive leaves throughout their shared seam window");
+Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0 &&
+      adjacentHierarchy.Statistics.BudgetLimitedLeaves == 0,
+    "Both sides of the seam stay on the adaptive path without uniform-tile fallback");
 
 Console.WriteLine(
     $"ADAPTIVE tile={surfaceTile} nodes={adaptiveHierarchy.Statistics.GeneratedNodes} " +
@@ -300,6 +358,20 @@ Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0,
     "Smooth surface tile stays within the adaptive node budget");
 Check(adaptivePacket!.TriangleCount < surfacePacket!.TriangleCount,
     "Adaptive field emits fewer triangles than the uniform reference");
+bool repeatedTriangleIndex = false;
+for (int i = 0; i < adaptivePacket.Indices.Length; i += 3)
+{
+    uint a = adaptivePacket.Indices[i];
+    uint b = adaptivePacket.Indices[i + 1];
+    uint c = adaptivePacket.Indices[i + 2];
+    if (a == b || b == c || c == a)
+    {
+        repeatedTriangleIndex = true;
+        break;
+    }
+}
+Check(!repeatedTriangleIndex,
+    "Adaptive transition polygons do not emit triangles with repeated vertex indices");
 
 // The tile containing the centerline may be fully inside the air volume.
 TerrainChunkCoord caveTile = new(

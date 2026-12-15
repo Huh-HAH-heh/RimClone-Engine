@@ -16,6 +16,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
+    private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
     private long _version;
 
     public int WidthSamples { get; }
@@ -133,7 +134,8 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return new TerrainTileSnapshot(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
             minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
-            blocks, WidthMeters, DepthMeters, clip, _baseDensityCache);
+            blocks, WidthMeters, DepthMeters, clip, _baseDensityCache,
+            GetStoredNodeIndex());
     }
 
     public TerrainSampleBounds LoadBlock(
@@ -311,14 +313,54 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     ushort ITerrainDensityView.GetFlags(int x, int y, int z) =>
         GetFlags(x, y, z);
 
-    bool ITerrainDensityView.IntersectsStoredBlocks(in TerrainSampleBounds bounds) =>
-        IntersectsStoredBlocks(bounds);
+    bool ITerrainDensityView.IntersectsStoredBlocks(in TerrainSourceNodeKey key) =>
+        IntersectsStoredBlocks(key);
+
+    private bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
+    {
+        int indexLevel = Math.Max(key.Level, 4);
+        int indexSize = 1 << indexLevel;
+        var indexKey = new TerrainSourceNodeKey(
+            key.X / indexSize * indexSize,
+            key.Y / indexSize * indexSize,
+            key.Z / indexSize * indexSize,
+            (byte)indexLevel);
+        return GetStoredNodeIndex().Contains(indexKey);
+    }
+
+    // Immutable after publication; snapshots for one world revision share it.
+    private HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
+    {
+        if (_storedNodeIndex is not null)
+            return _storedNodeIndex;
+
+        var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 8);
+        foreach (TerrainStorageCoord block in _blocks.Keys)
+        {
+            int x = block.X * TerrainGrid.StorageBlockSize;
+            int y = block.Y * TerrainGrid.StorageBlockSize;
+            int z = block.Z * TerrainGrid.StorageBlockSize;
+
+            for (byte level = 4; level <= 30; level++)
+            {
+                int size = 1 << level;
+                index.Add(new TerrainSourceNodeKey(
+                    x / size * size, y / size * size, z / size * size, level));
+            }
+        }
+
+        _storedNodeIndex = index;
+        return index;
+    }
 
     private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
         _blocks.TryGetValue(global, out block);
 
-    private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block) =>
+    private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block)
+    {
         _blocks[global] = block;
+        _storedNodeIndex = null;
+    }
 
     private static TerrainStorageCoord GetStorageCoord(int x, int y, int z) =>
         new(

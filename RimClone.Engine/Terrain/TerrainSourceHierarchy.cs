@@ -38,30 +38,13 @@ internal static class TerrainSourceHierarchy
                 minimumLevel);
         }
 
-        int span = Math.Max(
-            query.MaxX - query.MinX,
-            Math.Max(query.MaxY - query.MinY, query.MaxZ - query.MinZ));
-        int rootLevel = CeilingLog2(span);
-        int rootX, rootY, rootZ, rootSize;
-
-        // Globally aligned node addresses make overlapping tile snapshots agree.
-        while (true)
-        {
-            rootSize = 1 << rootLevel;
-            rootX = query.MinX / rootSize * rootSize;
-            rootY = query.MinY / rootSize * rootSize;
-            rootZ = query.MinZ / rootSize * rootSize;
-
-            if ((long)rootX + rootSize >= query.MaxX &&
-                (long)rootY + rootSize >= query.MaxY &&
-                (long)rootZ + rootSize >= query.MaxZ)
-                break;
-
-            rootLevel++;
-        }
-
-        TerrainSourceNodeKey root = new(
-            rootX, rootY, rootZ, (byte)rootLevel);
+        // Every tile traverses the same dyadic root for the entire world.
+        // Query bounds only limit traversal; they never change node identity.
+        int worldSpan = Math.Max(
+            source.WidthSamples - 1,
+            Math.Max(source.HeightSamples - 1, source.DepthSamples - 1));
+        int rootLevel = CeilingLog2(worldSpan);
+        TerrainSourceNodeKey root = new(0, 0, 0, (byte)rootLevel);
 
         long sourceVersion = source.Version;
         var pending = new Stack<TerrainSourceNodeKey>(Math.Min(maxNodeCount, 256));
@@ -83,9 +66,11 @@ internal static class TerrainSourceHierarchy
         while (pending.Count > 0)
         {
             TerrainSourceNodeKey key = pending.Pop();
-            if (!TryGetNodeBounds(source, query, key, out TerrainSampleBounds nodeBounds))
+            if (!TryGetNodeBounds(source, query, key, out _))
                 continue;
 
+            // Classification uses complete global node bounds, not the clipped tile query.
+            TerrainSampleBounds nodeBounds = GetWorldNodeBounds(source, key);
             TerrainNodeSummary summary = TerrainFieldBounds.Classify(
                 source, key, nodeBounds, sourceVersion);
 
@@ -473,6 +458,18 @@ internal static class TerrainSourceHierarchy
             Math.Clamp(requested.MaxX, 0, source.WidthSamples - 1),
             Math.Clamp(requested.MaxY, 0, source.HeightSamples - 1),
             Math.Clamp(requested.MaxZ, 0, source.DepthSamples - 1));
+    }
+
+    private static TerrainSampleBounds GetWorldNodeBounds(
+        ITerrainDensityView source,
+        in TerrainSourceNodeKey key)
+    {
+        int size = key.IntervalSize;
+        return new TerrainSampleBounds(
+            key.X, key.Y, key.Z,
+            (int)Math.Min((long)key.X + size, source.WidthSamples - 1),
+            (int)Math.Min((long)key.Y + size, source.HeightSamples - 1),
+            (int)Math.Min((long)key.Z + size, source.DepthSamples - 1));
     }
 
     private static bool TryGetNodeBounds(

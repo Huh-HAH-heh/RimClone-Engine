@@ -16,7 +16,7 @@ The adaptive tree compresses the field **before mesh generation**:
 - only active surface leaves keep eight quantized corner samples;
 - smooth surface cells may remain large when the measured interpolation error is below the configured limit;
 - curvature, density sign changes, material/flag boundaries, cave/cliff feature bounds and edited storage blocks request local refinement;
-- the minimum source interval remains available locally, but is no longer applied uniformly to every geometry cell.
+- the source remains sampled at 0.20 m, while the minimum generated surface cell is four source intervals (0.80 m), reducing triangle density without downsampling the authoritative field.
 
 This is not camera-distance LOD and not triangle decimation after mesh construction. The renderer receives fewer triangles because the intermediate field contains fewer active surface cells.
 
@@ -29,11 +29,11 @@ This is not camera-distance LOD and not triangle decimation after mesh construct
 - the world has one coordinate system and one global origin;
 - absent data is evaluated procedurally; no full dense world array is allocated.
 
-The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 0.20 m`. That value is a source-query interval and local detail floor, **not a mandate to produce one mesh cell every 0.20 m**. Adaptive leaves use dyadic intervals that are multiples of this source interval.
+The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 0.20 m`. Adaptive geometry currently has a minimum interval of four source samples (`AdaptiveMinimumLevel = 2`), or 0.80 m. Source samples are not resampled or discarded; adaptive leaves group them before meshing.
 
 ## Adaptive leaf data
 
-`TerrainSourceHierarchy.Build` now runs for each requested render tile. Node addresses are globally aligned in source-sample coordinates.
+`TerrainSourceHierarchy.Build` traverses the same fixed world-root for every tile. Node addresses and classification bounds are global and independent of the tile query. Sparse edited-block occupancy is shared by immutable snapshots through a cached ancestor index, so an edit outside one tile's local page window cannot make its neighbour choose a different refinement path. Each tile only limits which global nodes it visits.
 
 Each leaf has compact metadata:
 
@@ -47,7 +47,7 @@ Uniform leaves do not allocate eight dummy corners. The corner array contains pa
 The current estimator samples the eight corners and the interior points of a 3×3×3 probe lattice. It compares the procedural density against trilinear interpolation, measures maximum probe error, and detects sign and material/flag changes. Current runtime parameters are:
 
 - maximum interpolation error: 0.35 density units/metres as presently named in the code;
-- adaptive minimum level: 0, allowing one source interval only where refinement reaches the detail floor;
+- adaptive minimum level: 2, allowing four source intervals (0.80 m) at the detail floor;
 - cave/cliff probe span: 16 source intervals before a node can be collapsed after feature probing;
 - per-tile node budget: 32,768.
 
@@ -65,7 +65,7 @@ A future pass should replace the broad cave/cliff gates with exact per-feature b
 
 `TerrainAdaptiveChunkMesher` now consumes the adaptive leaf set instead of running the uniform Surface Nets mesher for every ordinary tile.
 
-It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries force a common fine band; a tile owns only its lower-origin edge segments to avoid duplicate faces. If the node budget is exceeded, the tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry.
+It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries no longer force a strip of minimum-size leaves: neighbouring tiles traverse the same globally aligned hierarchy in their shared query halo, while each tile owns only its lower-origin edge segments. Repeated dual vertices in mixed-size edge rings are collapsed before triangulation. If the node budget is exceeded, the tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry.
 
 This is an **experimental adaptive dual-vertex mesher**, not yet a complete Manifold Dual Contouring implementation:
 - it currently averages edge crossings rather than solving a QEF;
@@ -87,7 +87,7 @@ The scene now:
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 
-The adaptive hierarchy is currently built transiently per tile and discarded after packet extraction. It is not yet a persistent global octree/cache. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
+The adaptive hierarchy is still traversed transiently per tile and discarded after packet extraction; it is not yet a persistent global octree/cache. However, all traversals share the same world-root, node classification and sparse-edit ancestor index, so overlapping tiles make the same refinement decisions when they remain within the node budget. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
 
 ## Diagnostics
 
@@ -112,7 +112,7 @@ The code has been connected on the feature branch, but a local .NET build and te
 3. Caves whose parent-node corners have the same sign: the interior probes and feature bounds must preserve the opening.
 4. Thin walls and detached solids fully enclosed in coarse nodes.
 5. Material and flag boundaries: no averaging or losing surface attributes.
-6. Adjacent tiles at mixed resolutions: no cracks, T-junctions, duplicate faces or inverted transition polygons.
+6. Adjacent tiles at mixed resolutions: identical shared-window leaf keys, no cracks, T-junctions, duplicate faces or inverted transition polygons. A seam-key regression is now in the harness; full manifold validation is still pending.
 7. Connected-component count and boundary-edge/manifold checks against the uniform reference on bounded crops.
 8. Small edits: only affected tiles rebuild; unchanged geometry hashes do not trigger GPU upload.
 9. Actual counts and timings: compare triangle count, build time, source evaluations, node payload, CPU packet bytes, GPU vertex/index bytes and fallback count.
