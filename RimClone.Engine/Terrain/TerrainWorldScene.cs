@@ -7,9 +7,8 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    // Each work item is one bounded 3D tile. All vertical layers in the
-    // camera window are scheduled; no 100 m column becomes one mesh job.
-    private const int MaxTilesPerBuildBatch = 16;
+    // A camera window is built as one atomic set and published together.
+    // Parallelism remains bounded so density-page working memory stays bounded.
     private const int MaxConcurrentTileBuilds = 7;
     private const int ViewRadiusQuantizationTiles = 4;
     private const int VerticalSelectionCacheCapacity = 32_768;
@@ -209,10 +208,10 @@ internal sealed class TerrainWorldScene
             _lastAdaptiveStatistics = batch.AdaptiveStatistics;
 
             TerrainDiagnostics.Meshing(
-                $"SOURCE_BATCH_APPLY tiles={batch.Coordinates.Length} " +
+                $"WORLD_WINDOW_BUILD_APPLY tiles={batch.Coordinates.Length} " +
                 $"packets={batch.Packets.Count(packet => packet is not null)} " +
                 $"triangles={batch.Packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
-                $"dirtyBefore={_dirtyDetailTiles.Count}");
+                $"residentBefore={_detailPackets.Count} dirtyBefore={_dirtyDetailTiles.Count}");
 
             for (int i = 0; i < batch.Coordinates.Length; i++)
             {
@@ -339,17 +338,13 @@ internal sealed class TerrainWorldScene
              _dirtyDetailTiles.Count == 0))
             return;
 
-        var coordinates = new List<TerrainChunkCoord>(MaxTilesPerBuildBatch);
-        int scanned = 0;
-        while (scanned < _detailCoordinates.Length &&
-               coordinates.Count < MaxTilesPerBuildBatch)
+        // Capture every missing tile in the active camera window before the
+        // worker pass starts. The result is committed as one set, so users do
+        // not watch the map appear as a sequence of isolated 6.4 m patches.
+        var coordinates = new List<TerrainChunkCoord>(_detailCoordinates.Length);
+        for (int i = 0; i < _detailCoordinates.Length; i++)
         {
-            TerrainChunkCoord coordinate = _detailCoordinates[_nextDetailScheduleIndex];
-            _nextDetailScheduleIndex++;
-            if (_nextDetailScheduleIndex == _detailCoordinates.Length)
-                _nextDetailScheduleIndex = 0;
-            scanned++;
-
+            TerrainChunkCoord coordinate = _detailCoordinates[i];
             if (!_knownDetailTiles.Contains(coordinate) ||
                 _dirtyDetailTiles.Contains(coordinate))
                 coordinates.Add(coordinate);
@@ -377,14 +372,16 @@ internal sealed class TerrainWorldScene
             _dirtyDetailTiles.Remove(coordinate);
         }
 
+        _nextDetailScheduleIndex = 0;
         double captureTotalMs = captureTimesMs.Sum();
         TerrainDiagnostics.Meshing(
-            $"BATCH_START tiles={tileCoordinates.Length} " +
-            $"queue={_detailCoordinates.Length} cursor={_nextDetailScheduleIndex} " +
-            $"capture={captureTotalMs:0.###}ms workers={Math.Clamp(Environment.ProcessorCount - 1, 1, MaxConcurrentTileBuilds)} " +
-            $"cachePages={cacheBefore.Pages}/{cacheBefore.Capacity} " +
+            $"WORLD_WINDOW_BUILD_START tiles={tileCoordinates.Length} " +
+            $"windowTiles={_detailCoordinates.Length} " +
+            $"workers={Math.Clamp(Environment.ProcessorCount - 1, 1, MaxConcurrentTileBuilds)} " +
+            $"capture={captureTotalMs:0.###}ms cachePages={cacheBefore.Pages}/{cacheBefore.Capacity} " +
             $"worldVersion={_world.Version} " +
-            $"coords={string.Join(",", tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
+            $"firstTiles={string.Join(",", tileCoordinates.Take(8))} " +
+            $"omitted={Math.Max(0, tileCoordinates.Length - 8)}");
 
         _pendingDetailBuild = BuildDetailBatchAsync(
             tileCoordinates,
@@ -665,7 +662,8 @@ internal sealed class TerrainWorldScene
                 $"bytes={cacheAfter.Bytes}");
 
             TerrainDiagnostics.Meshing(
-                $"BATCH_BUILT tiles={coordinates.Length} workers={workerCount} " +
+                $"WORLD_WINDOW_BUILD_READY tiles={coordinates.Length} workers={workerCount} " +
+                $"packets={packets.Count(packet => packet is not null)} " +
                 $"triangles={packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
                 $"nodes={batchStatistics.GeneratedNodes} leaves={batchStatistics.LeafNodes} " +
                 $"storedCorners={batchStatistics.StoredCornerValues}/{batchStatistics.DenseEquivalentSamples} " +

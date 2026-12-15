@@ -82,7 +82,8 @@ Do not treat the current prototype as proof that caves, thin walls and arbitrary
 The previous startup path could submit up to 400 tiles as one indivisible batch (5×5 horizontal tiles × the full vertical range). No packet was applied until the entire batch completed.
 
 The scene now:
-- schedules at most sixteen bounded 3D tiles per build batch;
+- captures all selected 3D tiles in the active camera window as one build set;
+- meshes that complete set in parallel with a bounded worker count and publishes its packets together, rather than submitting one 16-tile batch at a time;
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
 - builds a per-column vertical mask instead of enqueueing every Y layer;
@@ -92,7 +93,7 @@ The scene now:
 - caches procedural column selections in a bounded 32,768-entry FIFO cache;
 - prioritizes the local surface layer, then visits other selected feature/edit layers;
 - invalidates only 3D tiles intersecting the edit halo;
-- records vertical candidate reduction, snapshot-capture, hierarchy-build, mesh-build and density-cache timings;
+- records vertical candidate reduction, whole-window capture, hierarchy-build, mesh-build and density-cache timings;
 - keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
 
 The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It probes the base height field at 0.8 m intervals and retains one complete 6.4 m vertical tile of padding. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
