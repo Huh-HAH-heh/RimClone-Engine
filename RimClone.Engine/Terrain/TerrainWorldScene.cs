@@ -7,9 +7,9 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainWorldScene
 {
-    // A horizontal tile owns a full-height density column. The window follows
-    // camera coverage, never the editor cursor; batches stay bounded.
-    private const int MaxTilesPerBuildBatch = 8;
+    // Each work item is one bounded 3D tile. All vertical layers in the
+    // camera window are scheduled; no 100 m column becomes one mesh job.
+    private const int MaxTilesPerBuildBatch = 16;
     private const int ViewRadiusQuantizationTiles = 4;
     private const int AdaptiveMinimumLevel = 2;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
@@ -269,7 +269,7 @@ internal sealed class TerrainWorldScene
             TerrainDiagnostics.Meshing(
                 $"CAMERA_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileZ})/{_detailRadiusTiles} " +
                 $"to=({targetTileX},{targetTileZ})/{targetRadiusTiles} " +
-                $"columns={nextCoordinates.Length} cameraDistance={cameraDistance:0.0}m pitch={cameraPitch:0.00}");
+                $"tiles={nextCoordinates.Length} cameraDistance={cameraDistance:0.0}m pitch={cameraPitch:0.00}");
 
             foreach (TerrainChunkCoord coordinate in _detailCoordinates)
             {
@@ -304,12 +304,16 @@ internal sealed class TerrainWorldScene
         int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileZ = Math.Clamp(bounds.MaxZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
 
-        // Each packet owns the complete vertical column, so edits at any Y
-        // invalidate the same horizontal tile key.
+        int minTileY = Math.Clamp(bounds.MinY, 0, _world.HeightCells - 1) /
+            TerrainGrid.RenderTileCells;
+        int maxTileY = Math.Clamp(bounds.MaxY, 0, _world.HeightCells - 1) /
+            TerrainGrid.RenderTileCells;
+
         for (int z = minTileZ; z <= maxTileZ; z++)
+        for (int y = minTileY; y <= maxTileY; y++)
         for (int x = minTileX; x <= maxTileX; x++)
         {
-            var coordinate = new TerrainChunkCoord(x, 0, z);
+            var coordinate = new TerrainChunkCoord(x, y, z);
             if (!_desiredDetailTiles.Contains(coordinate))
                 continue;
 
@@ -352,7 +356,9 @@ internal sealed class TerrainWorldScene
 
         var tileCoordinates = coordinates.ToArray();
         var generations = new long[tileCoordinates.Length];
+        var captureTimesMs = new double[tileCoordinates.Length];
         var snapshots = new TerrainTileSnapshot[tileCoordinates.Length];
+        TerrainBaseDensityCacheStatistics cacheBefore = _world.BaseDensityCacheStatistics;
 
         for (int i = 0; i < tileCoordinates.Length; i++)
         {
@@ -361,18 +367,28 @@ internal sealed class TerrainWorldScene
                 _tileGenerations.Add(coordinate, ++_nextTileGeneration);
 
             generations[i] = GetTileGeneration(coordinate);
-            snapshots[i] = _world.CaptureColumn(coordinate.X, coordinate.Z);
+            long captureStarted = Stopwatch.GetTimestamp();
+            snapshots[i] = _world.CaptureTile(coordinate);
+            captureTimesMs[i] = Stopwatch.GetElapsedTime(captureStarted).TotalMilliseconds;
             _dirtyDetailTiles.Remove(coordinate);
         }
 
+        double captureTotalMs = captureTimesMs.Sum();
         TerrainDiagnostics.Meshing(
-            $"BATCH_START tiles={tileCoordinates.Length} worldVersion={_world.Version} " +
+            $"BATCH_START tiles={tileCoordinates.Length} " +
+            $"queue={_detailCoordinates.Length} cursor={_nextDetailScheduleIndex} " +
+            $"capture={captureTotalMs:0.###}ms workers={Math.Max(1, Environment.ProcessorCount - 1)} " +
+            $"cachePages={cacheBefore.Pages}/{cacheBefore.Capacity} " +
+            $"worldVersion={_world.Version} " +
             $"coords={string.Join(",", tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
 
         _pendingDetailBuild = BuildDetailBatchAsync(
             tileCoordinates,
             generations,
-            snapshots);
+            snapshots,
+            captureTimesMs,
+            _world,
+            cacheBefore);
     }
 
     private void RemoveAllDetailTiles(List<TerrainChunkCoord> removed)
@@ -426,6 +442,8 @@ internal sealed class TerrainWorldScene
     {
         int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
+        int tileCountY = (_world.HeightCells + TerrainGrid.RenderTileCells - 1) /
+            TerrainGrid.RenderTileCells;
         int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
             TerrainGrid.RenderTileCells;
 
@@ -435,10 +453,24 @@ internal sealed class TerrainWorldScene
         int maxTileZ = Math.Min(tileCountZ - 1, centerTileZ + radiusTiles);
 
         var coordinates = new List<TerrainChunkCoord>(
-            (maxTileX - minTileX + 1) * (maxTileZ - minTileZ + 1));
+            checked((maxTileX - minTileX + 1) *
+                    (maxTileZ - minTileZ + 1) * tileCountY));
 
-        // Center-first square rings keep the nearest screen tiles first in the
-        // bounded worker queue. Every horizontal tile owns its full Y column.
+        int sampleX = Math.Clamp(
+            centerTileX * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
+            0, _world.WidthSamples - 1);
+        int sampleZ = Math.Clamp(
+            centerTileZ * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
+            0, _world.DepthSamples - 1);
+
+        int surfaceSampleY = _world.HeightSamples - 1;
+        while (surfaceSampleY > 0 &&
+               _world.GetDensity(sampleX, surfaceSampleY, sampleZ) <= 0f)
+            surfaceSampleY--;
+        int centerTileY = surfaceSampleY / TerrainGrid.RenderTileCells;
+
+        // Centre-first horizontal rings; within each column, process the
+        // surface layer first and then move down/up through every Y tile.
         for (int ring = 0; ring <= radiusTiles; ring++)
         for (int dz = -ring; dz <= ring; dz++)
         for (int dx = -ring; dx <= ring; dx++)
@@ -451,7 +483,16 @@ internal sealed class TerrainWorldScene
             if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
                 continue;
 
-            coordinates.Add(new TerrainChunkCoord(x, 0, z));
+            for (int offset = 0; offset < tileCountY; offset++)
+            {
+                int below = centerTileY - offset;
+                if ((uint)below < (uint)tileCountY)
+                    coordinates.Add(new TerrainChunkCoord(x, below, z));
+
+                int above = centerTileY + offset;
+                if (offset != 0 && (uint)above < (uint)tileCountY)
+                    coordinates.Add(new TerrainChunkCoord(x, above, z));
+            }
         }
 
         return coordinates.ToArray();
@@ -471,53 +512,61 @@ internal sealed class TerrainWorldScene
     private static Task<TerrainDetailBatch> BuildDetailBatchAsync(
         TerrainChunkCoord[] coordinates,
         long[] generations,
-        TerrainTileSnapshot[] snapshots)
+        TerrainTileSnapshot[] snapshots,
+        double[] captureTimesMs,
+        TerrainWorldData world,
+        TerrainBaseDensityCacheStatistics cacheBefore)
     {
         return Task.Run(() =>
         {
             long started = Stopwatch.GetTimestamp();
             var packets = new TerrainSurfacePacket?[coordinates.Length];
             var adaptiveStats = new TerrainHierarchyStatistics[coordinates.Length];
+            var hierarchyTimesMs = new double[coordinates.Length];
+            var meshTimesMs = new double[coordinates.Length];
+            int workerCount = Math.Max(1, Environment.ProcessorCount - 1);
             var options = new ParallelOptions
             {
-                MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
+                MaxDegreeOfParallelism = workerCount
             };
 
             Parallel.For(0, coordinates.Length, options, i =>
             {
-                long tileStarted = Stopwatch.GetTimestamp();
                 TerrainTileSnapshot snapshot = snapshots[i];
                 long sourceVersion = snapshot.Version;
                 TerrainSampleBounds coreBounds =
-                    TerrainAdaptiveChunkMesher.GetColumnCoreBounds(snapshot, coordinates[i]);
+                    TerrainAdaptiveChunkMesher.GetCoreBounds(snapshot, coordinates[i]);
                 TerrainSampleBounds sourceBounds =
                     coreBounds.Expand(1 << AdaptiveMinimumLevel);
 
+                long hierarchyStarted = Stopwatch.GetTimestamp();
                 TerrainHierarchyBuildResult adaptiveData = TerrainSourceHierarchy.Build(
                     snapshot,
                     sourceBounds,
-                    maxNodeCount: 65_536,
+                    maxNodeCount: 32_768,
                     minimumLevel: AdaptiveMinimumLevel,
                     maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters);
+                hierarchyTimesMs[i] =
+                    Stopwatch.GetElapsedTime(hierarchyStarted).TotalMilliseconds;
 
-                adaptiveStats[i] = adaptiveData.Statistics;
+                long meshStarted = Stopwatch.GetTimestamp();
                 packets[i] = TerrainAdaptiveChunkMesher.Build(
-                    snapshot, adaptiveData, coordinates[i], coreBounds);
-
-                // Release per-snapshot page references as soon as this tile
-                // completes; adaptive leaves own only their compact corner data.
-                snapshots[i] = null!;
+                    snapshot, adaptiveData, coordinates[i]);
+                meshTimesMs[i] =
+                    Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+                adaptiveStats[i] = adaptiveData.Statistics;
 
                 TerrainDiagnostics.Meshing(
-                    $"TILE_BUILT tile={coordinates[i]} generation={generations[i]} " +
-                    $"sourceVersion={sourceVersion} nodes={adaptiveData.Statistics.GeneratedNodes} " +
+                    $"TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
+                    $"hierarchy={hierarchyTimesMs[i]:0.###}ms mesh={meshTimesMs[i]:0.###}ms " +
+                    $"nodes={adaptiveData.Statistics.GeneratedNodes} " +
                     $"leaves={adaptiveData.Statistics.LeafNodes} " +
-                    $"surfaceLeaves={adaptiveData.Statistics.SurfaceCandidateLeaves + adaptiveData.Statistics.UncertainLeaves} " +
-                    $"storedCorners={adaptiveData.Statistics.StoredCornerValues} " +
-                    $"denseEquivalent={adaptiveData.Statistics.DenseEquivalentSamples} " +
-                    $"maxError={adaptiveData.Statistics.MaxInterpolationErrorMeters:0.###}m " +
+                    $"budgetLeaves={adaptiveData.Statistics.BudgetLimitedLeaves} " +
                     $"triangles={packets[i]?.TriangleCount ?? 0} " +
-                    $"elapsed={Stopwatch.GetElapsedTime(tileStarted).TotalMilliseconds:0.###}ms");
+                    $"sourceVersion={sourceVersion}");
+
+                // A single snapshot is only read by its assigned worker.
+                snapshots[i] = null!;
             });
 
             long generatedNodes = 0;
@@ -529,6 +578,9 @@ internal sealed class TerrainWorldScene
             long denseSamples = 0;
             int fallbackTiles = 0;
             float maxInterpolationError = 0f;
+            double totalHierarchyMs = 0d;
+            double totalMeshMs = 0d;
+            double maxTileMs = 0d;
 
             for (int i = 0; i < adaptiveStats.Length; i++)
             {
@@ -544,6 +596,12 @@ internal sealed class TerrainWorldScene
                     maxInterpolationError, stats.MaxInterpolationErrorMeters);
                 if (stats.BudgetLimitedLeaves > 0)
                     fallbackTiles++;
+
+                totalHierarchyMs += hierarchyTimesMs[i];
+                totalMeshMs += meshTimesMs[i];
+                maxTileMs = Math.Max(
+                    maxTileMs,
+                    captureTimesMs[i] + hierarchyTimesMs[i] + meshTimesMs[i]);
             }
 
             var batchStatistics = new TerrainAdaptiveBuildStatistics(
@@ -558,12 +616,25 @@ internal sealed class TerrainWorldScene
                 fallbackTiles,
                 maxInterpolationError);
 
+            TerrainBaseDensityCacheStatistics cacheAfter = world.BaseDensityCacheStatistics;
             TerrainDiagnostics.Meshing(
-                $"BATCH_BUILT tiles={coordinates.Length} triangles={packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
+                $"CACHE_BATCH pages={cacheAfter.Pages}/{cacheAfter.Capacity} " +
+                $"misses=+{cacheAfter.Misses - cacheBefore.Misses} " +
+                $"evictions=+{cacheAfter.Evictions - cacheBefore.Evictions} " +
+                $"sampleHits=+{cacheAfter.SampleHits - cacheBefore.SampleHits} " +
+                $"samplesComputed=+{cacheAfter.SamplesComputed - cacheBefore.SamplesComputed} " +
+                $"bytes={cacheAfter.Bytes}");
+
+            TerrainDiagnostics.Meshing(
+                $"BATCH_BUILT tiles={coordinates.Length} workers={workerCount} " +
+                $"triangles={packets.Sum(packet => (long)(packet?.TriangleCount ?? 0))} " +
                 $"nodes={batchStatistics.GeneratedNodes} leaves={batchStatistics.LeafNodes} " +
                 $"storedCorners={batchStatistics.StoredCornerValues}/{batchStatistics.DenseEquivalentSamples} " +
                 $"fallbackTiles={batchStatistics.BudgetFallbackTiles} " +
-                $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+                $"capture={captureTimesMs.Sum():0.###}ms hierarchy={totalHierarchyMs:0.###}ms " +
+                $"mesh={totalMeshMs:0.###}ms maxTile={maxTileMs:0.###}ms " +
+                $"wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+
             return new TerrainDetailBatch(coordinates, generations, packets, batchStatistics);
         });
     }
@@ -573,4 +644,4 @@ internal sealed class TerrainWorldScene
         long[] Generations,
         TerrainSurfacePacket?[] Packets,
         TerrainAdaptiveBuildStatistics AdaptiveStatistics);
-}
+}}

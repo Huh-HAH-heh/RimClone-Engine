@@ -154,14 +154,13 @@ var world = new TerrainWorldData(
     depthSamples: 10_001,
     originMeters: new Vector3(-1_000f, 0f, -1_000f));
 
-var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 0, 0));
-var firstColumn = world.CaptureColumn(0, 0);
-TerrainSampleBounds firstColumnBounds =
-    TerrainAdaptiveChunkMesher.GetColumnCoreBounds(firstColumn, new TerrainChunkCoord(0, 0, 0));
-Check(firstColumnBounds.MinY == 0 &&
-      firstColumnBounds.MaxY == world.HeightSamples - 1 &&
-      firstColumn.HeightSamples == world.HeightSamples,
-    "One horizontal render tile snapshot covers the complete vertical world");
+var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 5, 0));
+TerrainSampleBounds firstTileBounds =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(firstSourceTile, new TerrainChunkCoord(0, 5, 0));
+Check(firstTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
+      firstTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
+      firstTileBounds.MaxY - firstTileBounds.MinY == TerrainGrid.RenderTileCells,
+    "One mesh job is bounded to a single 6.4 m vertical tile");
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
 Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==

@@ -8,9 +8,9 @@ The authoritative world remains one procedural 3D density field with sparse edit
 
 The pipeline is now:
 
-`TerrainWorldData` → immutable full-height X/Z column snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
+`TerrainWorldData` → immutable bounded 3D tile snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
 
-The renderer schedules every horizontal tile covered by a conservative camera footprint, not a fixed square around the editor cursor. Each X/Z tile produces one packet across the complete 100 m Y range, so caves and detached solids are not omitted by selecting only the surface layer.
+The renderer schedules every horizontal tile covered by the conservative camera footprint and all vertical render-tile layers. Each work item is one 6.4 m cube, so caves and detached solids remain discoverable without making a 100 m vertical column one indivisible mesh job.
 
 The adaptive tree compresses the field **before mesh generation**:
 
@@ -67,7 +67,7 @@ A future pass should replace the broad cave/cliff gates with exact per-feature b
 
 `TerrainAdaptiveChunkMesher` now consumes the adaptive leaf set instead of running the uniform Surface Nets mesher for every ordinary tile.
 
-It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries no longer force a strip of minimum-size leaves: neighbouring tiles traverse the same globally aligned hierarchy in their shared query halo, while each tile owns only its lower-origin edge segments. Repeated dual vertices in mixed-size edge rings are collapsed before triangulation. If the node budget is exceeded, the tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry.
+It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries no longer force a strip of minimum-size leaves: neighbouring tiles traverse the same globally aligned hierarchy in their shared query halo, while each tile owns only its lower-origin edge segments. Repeated dual vertices in mixed-size edge rings are collapsed before triangulation. If the node budget is exceeded, only this bounded 6.4 m 3D tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry. It no longer rebuilds an entire 100 m vertical column.
 
 This is an **experimental adaptive dual-vertex mesher**, not yet a complete Manifold Dual Contouring implementation:
 - it currently averages edge crossings rather than solving a QEF;
@@ -82,14 +82,14 @@ Do not treat the current prototype as proof that caves, thin walls and arbitrary
 The previous startup path could submit up to 400 tiles as one indivisible batch (5×5 horizontal tiles × the full vertical range). No packet was applied until the entire batch completed.
 
 The scene now:
-- schedules at most eight full-height horizontal columns per build batch;
+- schedules at most sixteen bounded 3D tiles per build batch;
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
-- invalidates one complete column packet for edits at any Y;
-
-- prioritizes the camera-centred column near its actual top surface, then expands to neighbouring columns and remaining vertical layers;
-- applies completed batches before scheduling the next missing/dirty tiles;
-- keeps the existing generation checks, immutable worker snapshots and geometry-hash GPU upload skip.
+- includes every vertical tile layer in the requested camera window;
+- prioritizes tiles around the local surface, then visits all remaining vertical layers;
+- invalidates only 3D tiles intersecting the edit halo;
+- records snapshot-capture, hierarchy-build, mesh-build and density-cache timings;
+- keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 
@@ -107,7 +107,7 @@ The Performance panel now reports the last completed adaptive batch:
 
 The stored-corner ratio is a payload comparison only. It does not include node metadata, dictionaries, list capacities, object headers, temporary stacks, CPU mesh packets or GPU buffers. It must not be presented as total process-memory reduction.
 
-Per-tile meshing logs also include node, leaf, corner, source-sample, triangle and elapsed-time counts.
+Per-tile meshing logs include snapshot capture, hierarchy, mesh time, generated nodes, leaves, node-budget fallback count and triangle count. Batch logs include density-cache misses, evictions and computed samples. Vulkan logs record CPU terrain-command recording time separately from upload conversion and fence waits. These are CPU-side timings; GPU execution time still requires Vulkan timestamp queries.
 
 ## Validation still required
 

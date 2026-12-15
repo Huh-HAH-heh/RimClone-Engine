@@ -121,10 +121,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
+        long terrainCommandsStarted = Stopwatch.GetTimestamp();
+        int terrainDrawCalls = 0;
         foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
         {
-            if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
-                DrawTerrainChunk(coordinate);
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
+                continue;
+
+            DrawTerrainChunk(coordinate);
+            terrainDrawCalls++;
+        }
+
+        double terrainCommandMs =
+            Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
+        if (terrainCommandMs >= 2d)
+        {
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
+                $"residentChunks={_terrainChunks.Count} elapsed={terrainCommandMs:0.###}ms");
         }
 
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;

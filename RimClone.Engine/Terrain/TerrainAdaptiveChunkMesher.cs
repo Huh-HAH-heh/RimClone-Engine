@@ -4,28 +4,12 @@ namespace RimClone.Engine.Terrain;
 
 /// <summary>
 /// Dual-contouring style extraction over globally aligned adaptive source leaves.
-/// A horizontal render tile owns the complete vertical column; shared X/Z
-/// boundaries use the same hierarchy decisions and a single edge owner.
+/// Each packet owns one bounded 3D render tile; shared boundaries use the same
+/// hierarchy decisions and a single edge owner.
 /// </summary>
 internal static class TerrainAdaptiveChunkMesher
 {
     private readonly record struct EdgeKey(int X, int Y, int Z, byte Axis);
-
-    public static TerrainSampleBounds GetColumnCoreBounds(
-        ITerrainDensityView source,
-        TerrainChunkCoord tile)
-    {
-        int originX = tile.X * TerrainGrid.RenderTileCells;
-        int originZ = tile.Z * TerrainGrid.RenderTileCells;
-
-        return new TerrainSampleBounds(
-            originX,
-            0,
-            originZ,
-            Math.Min(originX + TerrainGrid.RenderTileCells, source.WidthSamples - 1),
-            source.HeightSamples - 1,
-            Math.Min(originZ + TerrainGrid.RenderTileCells, source.DepthSamples - 1));
-    }
 
     public static TerrainSampleBounds GetCoreBounds(
         ITerrainDensityView source,
@@ -47,8 +31,7 @@ internal static class TerrainAdaptiveChunkMesher
     public static TerrainSurfacePacket? Build(
         TerrainTileSnapshot source,
         TerrainHierarchyBuildResult hierarchy,
-        TerrainChunkCoord chunk,
-        TerrainSampleBounds? coreBounds = null)
+        TerrainChunkCoord chunk)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(hierarchy);
@@ -56,15 +39,13 @@ internal static class TerrainAdaptiveChunkMesher
         if (hierarchy.IsStale || hierarchy.SourceVersion != source.Version)
             return null;
 
-        // A node-budget fallback must never silently discard an uncertain region.
-        // Use the exact reference mesher for this tile until its source tree fits.
+        // Budget fallback is intentionally local to this bounded 3D tile.
+        // It must never rebuild neighbouring vertical layers or a whole column.
         if (hierarchy.Statistics.BudgetLimitedLeaves > 0)
-            return coreBounds.HasValue
-                ? BuildColumnReference(source, chunk)
-                : TerrainChunkMesher.Build(source, chunk);
+            return TerrainChunkMesher.Build(source, chunk);
 
         int minimumCellSamples = 1 << hierarchy.MinimumLevel;
-        TerrainSampleBounds core = coreBounds ?? GetCoreBounds(source, chunk);
+        TerrainSampleBounds core = GetCoreBounds(source, chunk);
         Vector3 worldOrigin = source.OriginMeters;
         float sampleSpacing = TerrainGrid.SampleSpacingMeters;
 
@@ -267,49 +248,6 @@ internal static class TerrainAdaptiveChunkMesher
         }
     }
 
-
-    private static TerrainSurfacePacket? BuildColumnReference(
-        TerrainTileSnapshot source,
-        TerrainChunkCoord column)
-    {
-        int tileCountY = (source.HeightSamples - 1 + TerrainGrid.RenderTileCells - 1) /
-            TerrainGrid.RenderTileCells;
-
-        var positions = new List<Vector3>(4096);
-        var normals = new List<Vector3>(4096);
-        var indices = new List<uint>(8192);
-        var materials = new List<ushort>(4096);
-        var flags = new List<ushort>(4096);
-
-        for (int y = 0; y < tileCountY; y++)
-        {
-            TerrainSurfacePacket? part = TerrainChunkMesher.Build(
-                source, new TerrainChunkCoord(column.X, y, column.Z));
-            if (part is null)
-                continue;
-
-            uint vertexOffset = (uint)positions.Count;
-            positions.AddRange(part.Positions);
-            normals.AddRange(part.Normals);
-
-            foreach (uint index in part.Indices)
-                indices.Add(index + vertexOffset);
-
-            materials.AddRange(part.MaterialIds);
-            flags.AddRange(part.Flags);
-        }
-
-        return indices.Count == 0
-            ? null
-            : new TerrainSurfacePacket(
-                new TerrainChunkCoord(column.X, 0, column.Z),
-                positions.ToArray(),
-                normals.ToArray(),
-                indices.ToArray(),
-                materials.ToArray(),
-                flags.ToArray(),
-                source.Version);
-    }
 
     private static bool OwnsEdge(
         int x,

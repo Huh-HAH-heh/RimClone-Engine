@@ -84,16 +84,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
 
     public TerrainTileSnapshot CaptureTile(
         TerrainChunkCoord tile,
-        TerrainVolumeClip? clip = null) =>
-        CaptureTileCore(tile, clip, fullHeight: false);
-
-    public TerrainTileSnapshot CaptureColumn(int tileX, int tileZ) =>
-        CaptureTileCore(new TerrainChunkCoord(tileX, 0, tileZ), null, fullHeight: true);
-
-    private TerrainTileSnapshot CaptureTileCore(
-        TerrainChunkCoord tile,
-        TerrainVolumeClip? clip,
-        bool fullHeight)
+        TerrainVolumeClip? clip = null)
     {
         int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
         int tileCountY = (HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
@@ -110,14 +101,10 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         int originZ = tile.Z * TerrainGrid.RenderTileCells;
 
         int minX = Math.Max(0, originX - TerrainGrid.MesherHalo);
-        int minY = fullHeight
-            ? 0
-            : Math.Max(0, originY - TerrainGrid.MesherHalo);
+        int minY = Math.Max(0, originY - TerrainGrid.MesherHalo);
         int minZ = Math.Max(0, originZ - TerrainGrid.MesherHalo);
         int maxX = Math.Min(WidthSamples - 1, originX + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
-        int maxY = fullHeight
-            ? HeightSamples - 1
-            : Math.Min(HeightSamples - 1, originY + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
+        int maxY = Math.Min(HeightSamples - 1, originY + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
         int maxZ = Math.Min(DepthSamples - 1, originZ + TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
 
         int minBlockX = minX / TerrainGrid.StorageBlockSize;
