@@ -32,7 +32,6 @@ internal sealed class TerrainWorldScene
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private int _detailRadiusTiles = int.MinValue;
-    private int _nextDetailScheduleIndex;
     private long _nextTileGeneration;
     private TerrainAdaptiveBuildStatistics _lastAdaptiveStatistics;
 
@@ -289,7 +288,6 @@ internal sealed class TerrainWorldScene
 
             _detailCoordinates = nextCoordinates;
             _desiredDetailTiles = nextSet;
-            _nextDetailScheduleIndex = 0;
             _detailCenterTileX = targetTileX;
             _detailCenterTileZ = targetTileZ;
             _detailRadiusTiles = targetRadiusTiles;
@@ -372,7 +370,6 @@ internal sealed class TerrainWorldScene
             _dirtyDetailTiles.Remove(coordinate);
         }
 
-        _nextDetailScheduleIndex = 0;
         double captureTotalMs = captureTimesMs.Sum();
         TerrainDiagnostics.Meshing(
             $"WORLD_WINDOW_BUILD_START tiles={tileCoordinates.Length} " +
@@ -406,7 +403,6 @@ internal sealed class TerrainWorldScene
 
         _detailCoordinates = [];
         _desiredDetailTiles.Clear();
-        _nextDetailScheduleIndex = 0;
         _detailCenterTileX = int.MinValue;
         _detailCenterTileZ = int.MinValue;
         _detailRadiusTiles = int.MinValue;
@@ -592,14 +588,22 @@ internal sealed class TerrainWorldScene
                     Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
                 adaptiveStats[i] = adaptiveData.Statistics;
 
-                TerrainDiagnostics.Meshing(
-                    $"TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
-                    $"hierarchy={hierarchyTimesMs[i]:0.###}ms mesh={meshTimesMs[i]:0.###}ms " +
-                    $"nodes={adaptiveData.Statistics.GeneratedNodes} " +
-                    $"leaves={adaptiveData.Statistics.LeafNodes} " +
-                    $"budgetLeaves={adaptiveData.Statistics.BudgetLimitedLeaves} " +
-                    $"triangles={packets[i]?.TriangleCount ?? 0} " +
-                    $"sourceVersion={sourceVersion}");
+                // Keep large world-window builds from generating one log line
+                // for every tiny/empty tile. Detailed records are reserved for
+                // slow or budget-limited work; the window summary covers totals.
+                if (hierarchyTimesMs[i] >= 3d ||
+                    meshTimesMs[i] >= 1d ||
+                    adaptiveData.Statistics.BudgetLimitedLeaves > 0)
+                {
+                    TerrainDiagnostics.Meshing(
+                        $"TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
+                        $"hierarchy={hierarchyTimesMs[i]:0.###}ms mesh={meshTimesMs[i]:0.###}ms " +
+                        $"nodes={adaptiveData.Statistics.GeneratedNodes} " +
+                        $"leaves={adaptiveData.Statistics.LeafNodes} " +
+                        $"budgetLeaves={adaptiveData.Statistics.BudgetLimitedLeaves} " +
+                        $"triangles={packets[i]?.TriangleCount ?? 0} " +
+                        $"sourceVersion={sourceVersion}");
+                }
 
                 // A single snapshot is only read by its assigned worker.
                 snapshots[i] = null!;
