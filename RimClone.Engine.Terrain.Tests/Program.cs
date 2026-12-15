@@ -418,8 +418,48 @@ Check(editedSummary.Classification == TerrainNodeClassification.Uncertain &&
     "Edited sparse pages cannot be pruned by procedural bounds");
 
 TerrainChunkCoord islandTile = new(0, 10, 1);
+
+// This edited page belongs to the neighbouring tile and is outside the left
+// snapshot's local block array. Its shared ancestors must still refine equally.
+short[] remotePage = CreateBaseBlock(
+    world, 3, 21, 2,
+    48, 52, islandMinY, islandMaxY, islandMinZ, islandMaxZ);
+world.LoadBlock(3, 21, 2, remotePage,
+    ReadOnlySpan<ushort>.Empty, ReadOnlySpan<ushort>.Empty);
+
 TerrainSurfacePacket? islandPacket = BuildReferenceMesh(
     world, islandTile, "detached-solid-across-pages");
+
+TerrainChunkCoord adjacentIslandTile = new(1, islandTile.Y, islandTile.Z);
+TerrainTileSnapshot editedLeftSnapshot = world.CaptureTile(islandTile);
+TerrainTileSnapshot editedRightSnapshot = world.CaptureTile(adjacentIslandTile);
+TerrainSampleBounds editedLeftCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(editedLeftSnapshot, islandTile);
+TerrainSampleBounds editedRightCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(editedRightSnapshot, adjacentIslandTile);
+TerrainSampleBounds editedLeftQuery = editedLeftCore.Expand(adaptiveMinimumCellSamples);
+TerrainSampleBounds editedRightQuery = editedRightCore.Expand(adaptiveMinimumCellSamples);
+TerrainHierarchyBuildResult editedLeftHierarchy = TerrainSourceHierarchy.Build(
+    editedLeftSnapshot, editedLeftQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+TerrainHierarchyBuildResult editedRightHierarchy = TerrainSourceHierarchy.Build(
+    editedRightSnapshot, editedRightQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+TerrainSampleBounds editedSharedQuery = new(
+    Math.Max(editedLeftQuery.MinX, editedRightQuery.MinX),
+    Math.Max(editedLeftQuery.MinY, editedRightQuery.MinY),
+    Math.Max(editedLeftQuery.MinZ, editedRightQuery.MinZ),
+    Math.Min(editedLeftQuery.MaxX, editedRightQuery.MaxX),
+    Math.Min(editedLeftQuery.MaxY, editedRightQuery.MaxY),
+    Math.Min(editedLeftQuery.MaxZ, editedRightQuery.MaxZ));
+Check(
+    GetSeamLeaves(editedLeftHierarchy, editedLeftCore.MaxX, editedSharedQuery)
+        .SequenceEqual(GetSeamLeaves(editedRightHierarchy, editedLeftCore.MaxX, editedSharedQuery)),
+    "A sparse edit in the neighbouring page keeps both tiles' shared hierarchy identical");
 Check(islandPacket is { TriangleCount: > 0 },
     "Reference mesher retains a detached edited solid");
 

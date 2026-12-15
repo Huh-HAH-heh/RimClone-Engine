@@ -334,18 +334,45 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         if (_storedNodeIndex is not null)
             return _storedNodeIndex;
 
-        var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 8);
+        int worldSpan = Math.Max(
+            WidthSamples - 1,
+            Math.Max(HeightSamples - 1, DepthSamples - 1));
+        int maxLevel = 0;
+        int rootSize = 1;
+        while (rootSize < worldSpan)
+        {
+            rootSize <<= 1;
+            maxLevel++;
+        }
+        maxLevel = Math.Max(maxLevel, 4);
+
+        var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 16);
         foreach (TerrainStorageCoord block in _blocks.Keys)
         {
             int x = block.X * TerrainGrid.StorageBlockSize;
             int y = block.Y * TerrainGrid.StorageBlockSize;
             int z = block.Z * TerrainGrid.StorageBlockSize;
 
-            for (byte level = 4; level <= 30; level++)
+            for (int level = 4; level <= maxLevel; level++)
             {
                 int size = 1 << level;
-                index.Add(new TerrainSourceNodeKey(
-                    x / size * size, y / size * size, z / size * size, level));
+                int baseX = x / size * size;
+                int baseY = y / size * size;
+                int baseZ = z / size * size;
+                int xVariants = x > 0 && x % size == 0 ? 2 : 1;
+                int yVariants = y > 0 && y % size == 0 ? 2 : 1;
+                int zVariants = z > 0 && z % size == 0 ? 2 : 1;
+
+                // Include nodes whose high corner lies on the first sample
+                // of this edited page. Their trilinear probes read that corner.
+                for (int zs = 0; zs < zVariants; zs++)
+                for (int ys = 0; ys < yVariants; ys++)
+                for (int xs = 0; xs < xVariants; xs++)
+                    index.Add(new TerrainSourceNodeKey(
+                        baseX - xs * size,
+                        baseY - ys * size,
+                        baseZ - zs * size,
+                        (byte)level));
             }
         }
 
