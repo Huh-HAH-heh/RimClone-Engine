@@ -14,6 +14,67 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+void CheckAdjacentRing(int axis, TerrainSourceNodeKey[] keys)
+{
+    var leaves = new TerrainNodeSummary[4];
+    var vertexByLeaf = new Dictionary<TerrainSourceNodeKey, int>(4);
+
+    for (int i = 0; i < 4; i++)
+    {
+        leaves[i] = new TerrainNodeSummary(
+            keys[i],
+            TerrainNodeClassification.SurfaceCandidate,
+            TerrainNodeRefinementReason.None,
+            0,
+            i);
+        vertexByLeaf.Add(keys[i], i);
+    }
+
+    var hierarchy = new TerrainHierarchyBuildResult(
+        leaves,
+        new TerrainDensityCorners[4],
+        new TerrainHierarchyStatistics(
+            1, 4, 0, 0, 4, 0, 0, 0, 32, 64, 0f),
+        sourceVersion: 0,
+        isStale: false,
+        rootKey: new TerrainSourceNodeKey(0, 0, 0, 2),
+        minimumLevel: 0);
+
+    Span<int> ring = stackalloc int[4];
+    int count = TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+        hierarchy, vertexByLeaf, axis, 2, 2, 2, 1, ring);
+
+    Check(
+        count == 4 &&
+        ring[0] == 0 &&
+        ring[1] == 1 &&
+        ring[2] == 2 &&
+        ring[3] == 3,
+        $"Adaptive {(axis == 0 ? "X" : axis == 1 ? "Y" : "Z")}-edge uses its four immediate adjacent leaves");
+}
+
+CheckAdjacentRing(0,
+[
+    new TerrainSourceNodeKey(2, 1, 1, 0),
+    new TerrainSourceNodeKey(2, 2, 1, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 1, 2, 0)
+]);
+CheckAdjacentRing(1,
+[
+    new TerrainSourceNodeKey(1, 2, 1, 0),
+    new TerrainSourceNodeKey(1, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 1, 0)
+]);
+CheckAdjacentRing(2,
+[
+    new TerrainSourceNodeKey(1, 1, 2, 0),
+    new TerrainSourceNodeKey(2, 1, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(1, 2, 2, 0)
+]);
+
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
 

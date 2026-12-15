@@ -257,7 +257,7 @@ internal static class TerrainAdaptiveChunkMesher
         y >= core.MinY && y < core.MaxY &&
         z >= core.MinZ && z < core.MaxZ;
 
-    private static int GetAdjacentVertices(
+    internal static int GetAdjacentVertices(
         TerrainHierarchyBuildResult hierarchy,
         Dictionary<TerrainSourceNodeKey, int> vertexByLeaf,
         int axis,
@@ -271,41 +271,43 @@ internal static class TerrainAdaptiveChunkMesher
         int midpointX = x + (axis == 0 ? half : 0);
         int midpointY = y + (axis == 1 ? half : 0);
         int midpointZ = z + (axis == 2 ? half : 0);
-        const int offset = 1;
         int count = 0;
 
+        // Match the four cells incident to the primal edge. Using +1 here
+        // skips the immediate positive-side cells and pulls unrelated leaves
+        // into the transition ring, creating stretched and duplicated faces.
         if (axis == 0)
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y - offset, z - offset, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y - 1, z - 1, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y + offset, z - offset, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y, z - 1, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y + offset, z + offset, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y, z, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y - offset, z + offset, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y - 1, z, ring, count);
         }
         else if (axis == 1)
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - offset, midpointY, z - offset, ring, count);
+                hierarchy, vertexByLeaf, x - 1, midpointY, z - 1, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - offset, midpointY, z + offset, ring, count);
+                hierarchy, vertexByLeaf, x - 1, midpointY, z, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x + offset, midpointY, z + offset, ring, count);
+                hierarchy, vertexByLeaf, x, midpointY, z, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x + offset, midpointY, z - offset, ring, count);
+                hierarchy, vertexByLeaf, x, midpointY, z - 1, ring, count);
         }
         else
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - offset, y - offset, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x - 1, y - 1, midpointZ, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x + offset, y - offset, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x, y - 1, midpointZ, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x + offset, y + offset, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x, y, midpointZ, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - offset, y + offset, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x - 1, y, midpointZ, ring, count);
         }
 
         if (count > 1 && ring[0] == ring[count - 1])
