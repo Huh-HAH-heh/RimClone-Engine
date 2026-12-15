@@ -3,9 +3,9 @@ using System.Numerics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Dual-contouring style extraction over adaptive source leaves. A surface leaf
-/// contributes one vertex; sign-changing primal edge segments connect the
-/// surrounding leaves. Tile borders are forced to the same minimum leaf size.
+/// Dual-contouring style extraction over globally aligned adaptive source leaves.
+/// A horizontal render tile owns the complete vertical column; shared X/Z
+/// boundaries use the same hierarchy decisions and a single edge owner.
 /// </summary>
 internal static class TerrainAdaptiveChunkMesher
 {

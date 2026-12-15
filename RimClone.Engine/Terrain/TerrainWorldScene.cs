@@ -298,7 +298,7 @@ internal sealed class TerrainWorldScene
 
     private void InvalidateVisibleTiles(TerrainSampleBounds changed)
     {
-        TerrainSampleBounds bounds = changed.Expand(TerrainGrid.MesherHalo);
+        TerrainSampleBounds bounds = changed.Expand(1 << AdaptiveMinimumLevel);
         int minTileX = Math.Clamp(bounds.MinX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
         int minTileZ = Math.Clamp(bounds.MinZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
