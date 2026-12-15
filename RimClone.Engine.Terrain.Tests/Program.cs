@@ -154,12 +154,13 @@ var world = new TerrainWorldData(
     depthSamples: 10_001,
     originMeters: new Vector3(-1_000f, 0f, -1_000f));
 
-var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 5, 0));
-TerrainSampleBounds firstTileBounds =
-    TerrainAdaptiveChunkMesher.GetCoreBounds(firstSourceTile, new TerrainChunkCoord(0, 5, 0));
-Check(firstTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
-      firstTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
-      firstTileBounds.MaxY - firstTileBounds.MinY == TerrainGrid.RenderTileCells,
+var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 0, 0));
+var fifthVerticalTile = world.CaptureTile(new TerrainChunkCoord(0, 5, 0));
+TerrainSampleBounds fifthTileBounds =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(fifthVerticalTile, new TerrainChunkCoord(0, 5, 0));
+Check(fifthTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
+      fifthTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
+      fifthTileBounds.MaxY - fifthTileBounds.MinY == TerrainGrid.RenderTileCells,
     "One mesh job is bounded to a single 6.4 m vertical tile");
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
