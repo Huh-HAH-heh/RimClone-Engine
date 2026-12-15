@@ -10,7 +10,7 @@ The pipeline is now:
 
 `TerrainWorldData` → immutable bounded 3D tile snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
 
-The renderer schedules every horizontal tile covered by the conservative camera footprint and all vertical render-tile layers. Each work item is one 6.4 m cube, so caves and detached solids remain discoverable without making a 100 m vertical column one indivisible mesh job.
+The renderer schedules horizontal tiles covered by the conservative camera footprint, then uses a per-column vertical mask to select the exterior surface band plus authored cave/cliff and sparse-edit intervals. Each work item is one 6.4 m cube, so caves and detached solids remain discoverable without making a 100 m vertical column one indivisible mesh job.
 
 The adaptive tree compresses the field **before mesh generation**:
 
