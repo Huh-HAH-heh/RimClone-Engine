@@ -85,11 +85,17 @@ The scene now:
 - schedules at most sixteen bounded 3D tiles per build batch;
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
-- includes every vertical tile layer in the requested camera window;
-- prioritizes tiles around the local surface, then visits all remaining vertical layers;
+- builds a per-column vertical mask instead of enqueueing every Y layer;
+- selects the exterior surface band from local base-height probes with a 6.4 m safety margin;
+- adds independent cave and cliff vertical intervals from their authored spatial bounds;
+- adds sparse-edit vertical occupancy, including neighbouring tile layers at storage-page seams;
+- caches procedural column selections in a bounded 32,768-entry FIFO cache;
+- prioritizes the local surface layer, then visits other selected feature/edit layers;
 - invalidates only 3D tiles intersecting the edit halo;
-- records snapshot-capture, hierarchy-build, mesh-build and density-cache timings;
+- records vertical candidate reduction, snapshot-capture, hierarchy-build, mesh-build and density-cache timings;
 - keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
+
+The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It probes the base height field at 0.8 m intervals and retains one complete 6.4 m vertical tile of padding. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 

@@ -30,6 +30,35 @@ internal static class TerrainCaveField
                    centerX + 48f, 100f, centerZ + 30f);
     }
 
+    internal static ulong AddPotentialVerticalTiles(
+        ulong mask, float minX, float minZ, float maxX, float maxZ,
+        float centerX, float centerZ, int tileCountY)
+    {
+        if (IntersectsHorizontal(minX, minZ, maxX, maxZ,
+                centerX - 745f, centerZ - 56f, centerX + 745f, centerZ + 56f))
+            mask = TerrainVerticalTileMask.AddRange(mask, 22f, 52f, tileCountY);
+
+        if (IntersectsHorizontal(minX, minZ, maxX, maxZ,
+                centerX - 155f, centerZ - 52f, centerX + 155f, centerZ + 52f))
+            mask = TerrainVerticalTileMask.AddRange(mask, 48f, 77f, tileCountY);
+
+        if (IntersectsHorizontal(minX, minZ, maxX, maxZ,
+                centerX - 120f, centerZ - 42f, centerX + 120f, centerZ + 42f))
+            mask = TerrainVerticalTileMask.AddRange(mask, 64f, 92f, tileCountY);
+
+        if (IntersectsHorizontal(minX, minZ, maxX, maxZ,
+                centerX - 48f, centerZ - 30f, centerX + 48f, centerZ + 30f))
+            mask = TerrainVerticalTileMask.AddRange(mask, 34f, 100f, tileCountY);
+
+        return mask;
+    }
+
+    private static bool IntersectsHorizontal(
+        float minX, float minZ, float maxX, float maxZ,
+        float featureMinX, float featureMinZ, float featureMaxX, float featureMaxZ) =>
+        maxX >= featureMinX && minX <= featureMaxX &&
+        maxZ >= featureMinZ && minZ <= featureMaxZ;
+
     private static bool IntersectsBounds(
         float minX, float minY, float minZ,
         float maxX, float maxY, float maxZ,

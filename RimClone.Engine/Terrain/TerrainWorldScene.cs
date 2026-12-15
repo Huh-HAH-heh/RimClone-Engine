@@ -12,6 +12,7 @@ internal sealed class TerrainWorldScene
     private const int MaxTilesPerBuildBatch = 16;
     private const int MaxConcurrentTileBuilds = 7;
     private const int ViewRadiusQuantizationTiles = 4;
+    private const int VerticalSelectionCacheCapacity = 32_768;
     private const int AdaptiveMinimumLevel = 2;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
@@ -20,6 +21,8 @@ internal sealed class TerrainWorldScene
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
     private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
     private readonly Dictionary<TerrainChunkCoord, long> _tileGenerations = new();
+    private readonly Dictionary<TerrainChunkColumnCoord, TerrainVerticalTileSelection> _verticalSelectionCache = new();
+    private readonly Queue<TerrainChunkColumnCoord> _verticalSelectionCacheOrder = new();
     private readonly List<TerrainEditMarker> _recentEditMarkers = new(12);
     private TerrainSurfacePacket? _editMarkerPacket;
     private long _editMarkerRevision;
@@ -452,26 +455,14 @@ internal sealed class TerrainWorldScene
         int maxTileX = Math.Min(tileCountX - 1, centerTileX + radiusTiles);
         int minTileZ = Math.Max(0, centerTileZ - radiusTiles);
         int maxTileZ = Math.Min(tileCountZ - 1, centerTileZ + radiusTiles);
+        int horizontalColumnCapacity = checked(
+            (maxTileX - minTileX + 1) * (maxTileZ - minTileZ + 1));
 
-        var coordinates = new List<TerrainChunkCoord>(
-            checked((maxTileX - minTileX + 1) *
-                    (maxTileZ - minTileZ + 1) * tileCountY));
+        var coordinates = new List<TerrainChunkCoord>(horizontalColumnCapacity * 3);
+        int selectedColumns = 0;
 
-        int sampleX = Math.Clamp(
-            centerTileX * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
-            0, _world.WidthSamples - 1);
-        int sampleZ = Math.Clamp(
-            centerTileZ * TerrainGrid.RenderTileCells + TerrainGrid.RenderTileCells / 2,
-            0, _world.DepthSamples - 1);
-
-        int surfaceSampleY = _world.HeightSamples - 1;
-        while (surfaceSampleY > 0 &&
-               _world.GetDensity(sampleX, surfaceSampleY, sampleZ) <= 0f)
-            surfaceSampleY--;
-        int centerTileY = surfaceSampleY / TerrainGrid.RenderTileCells;
-
-        // Centre-first horizontal rings; within each column, process the
-        // surface layer first and then move down/up through every Y tile.
+        // Centre-first X/Z rings; each column contributes only its local
+        // surface band plus authored cave/cliff and sparse-edit intervals.
         for (int ring = 0; ring <= radiusTiles; ring++)
         for (int dz = -ring; dz <= ring; dz++)
         for (int dx = -ring; dx <= ring; dx++)
@@ -484,19 +475,63 @@ internal sealed class TerrainWorldScene
             if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
                 continue;
 
+            TerrainVerticalTileSelection selection = GetCachedVerticalTileSelection(x, z, tileCountY);
+            ulong mask = selection.TileMask | _world.GetEditedVerticalTileMask(x, z);
+            if (mask == 0UL)
+                continue;
+
+            selectedColumns++;
+            int preferredY = Math.Clamp(selection.PreferredTileY, 0, tileCountY - 1);
+            if (tileCountY > 64)
+            {
+                for (int y = 0; y < tileCountY; y++)
+                    coordinates.Add(new TerrainChunkCoord(x, y, z));
+                continue;
+            }
+
             for (int offset = 0; offset < tileCountY; offset++)
             {
-                int below = centerTileY - offset;
-                if ((uint)below < (uint)tileCountY)
+                int below = preferredY - offset;
+                if ((uint)below < (uint)tileCountY && (mask & (1UL << below)) != 0)
                     coordinates.Add(new TerrainChunkCoord(x, below, z));
 
-                int above = centerTileY + offset;
-                if (offset != 0 && (uint)above < (uint)tileCountY)
+                int above = preferredY + offset;
+                if (offset != 0 && (uint)above < (uint)tileCountY &&
+                    (mask & (1UL << above)) != 0)
                     coordinates.Add(new TerrainChunkCoord(x, above, z));
             }
         }
 
+        int fullHeightTileCount = selectedColumns * tileCountY;
+        int skippedTiles = Math.Max(0, fullHeightTileCount - coordinates.Count);
+        double reductionPercent = fullHeightTileCount == 0
+            ? 0d
+            : skippedTiles * 100d / fullHeightTileCount;
+        TerrainDiagnostics.Meshing(
+            $"VERTICAL_SELECTION columns={selectedColumns} candidates={coordinates.Count} " +
+            $"fullHeightEquivalent={fullHeightTileCount} skipped={skippedTiles} " +
+            $"reduction={reductionPercent:0.0}% maskCache={_verticalSelectionCache.Count}/{VerticalSelectionCacheCapacity}");
+
         return coordinates.ToArray();
+    }
+
+    private TerrainVerticalTileSelection GetCachedVerticalTileSelection(
+        int tileX, int tileZ, int tileCountY)
+    {
+        TerrainChunkColumnCoord key = new(tileX, tileZ);
+        if (_verticalSelectionCache.TryGetValue(key, out TerrainVerticalTileSelection cached))
+            return cached;
+
+        TerrainVerticalTileSelection selection =
+            _world.GetProceduralVerticalTileSelection(tileX, tileZ, tileCountY);
+
+        if (_verticalSelectionCache.Count >= VerticalSelectionCacheCapacity &&
+            _verticalSelectionCacheOrder.TryDequeue(out TerrainChunkColumnCoord oldest))
+            _verticalSelectionCache.Remove(oldest);
+
+        _verticalSelectionCache.Add(key, selection);
+        _verticalSelectionCacheOrder.Enqueue(key);
+        return selection;
     }
 
     private static int GetTargetTile(float worldCoordinate, float worldOrigin, int worldCells)

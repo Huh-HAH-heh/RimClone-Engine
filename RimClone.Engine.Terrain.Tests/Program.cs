@@ -162,6 +162,33 @@ Check(fifthTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
       fifthTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
       fifthTileBounds.MaxY - fifthTileBounds.MinY == TerrainGrid.RenderTileCells,
     "One mesh job is bounded to a single 6.4 m vertical tile");
+static bool HasVerticalTile(ulong mask, int tileY) =>
+    tileY is >= 0 and < 64 && (mask & (1UL << tileY)) != 0;
+
+TerrainVerticalTileSelection exteriorSelection =
+    world.GetProceduralVerticalTileSelection(0, 0, 16);
+Check(exteriorSelection.TileMask != 0UL &&
+      BitOperations.PopCount(exteriorSelection.TileMask) < 16 &&
+      HasVerticalTile(exteriorSelection.TileMask, exteriorSelection.PreferredTileY),
+    "Vertical selection keeps the exterior surface band instead of all 16 height layers");
+
+float caveCenterX = world.WidthMeters * 0.5f;
+float caveCenterZ = world.DepthMeters * 0.5f;
+int lowerCaveTileX = ToSample(caveCenterX - 735f) / TerrainGrid.RenderTileCells;
+int lowerCaveTileZ = ToSample(caveCenterZ + 12f) / TerrainGrid.RenderTileCells;
+TerrainVerticalTileSelection caveSelection =
+    world.GetProceduralVerticalTileSelection(lowerCaveTileX, lowerCaveTileZ, 16);
+Check(HasVerticalTile(caveSelection.TileMask, 3) &&
+      HasVerticalTile(caveSelection.TileMask, 8),
+    "Vertical selection retains the complete lower through-gallery band");
+
+int cliffTileX = ToSample(caveCenterX) / TerrainGrid.RenderTileCells;
+int cliffTileZ = ToSample(caveCenterZ) / TerrainGrid.RenderTileCells;
+TerrainVerticalTileSelection cliffSelection =
+    world.GetProceduralVerticalTileSelection(cliffTileX, cliffTileZ, 16);
+Check(BitOperations.PopCount(cliffSelection.TileMask) == 16,
+    "Vertical selection keeps every height layer inside the tall cliff feature");
+
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
 Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==
@@ -412,6 +439,14 @@ world.LoadBlock(1, 21, 2, rightPage,
 Check(world.GetDensity(15, 346, 39) > 0f &&
       world.GetDensity(16, 346, 39) > 0f,
     "Detached solid crosses the 16-sample storage-page boundary");
+
+ulong editedColumnMask = world.GetEditedVerticalTileMask(0, 1);
+ulong adjacentEditedColumnMask = world.GetEditedVerticalTileMask(1, 1);
+Check(HasVerticalTile(editedColumnMask, 10) &&
+      HasVerticalTile(editedColumnMask, 11) &&
+      HasVerticalTile(adjacentEditedColumnMask, 10) &&
+      HasVerticalTile(adjacentEditedColumnMask, 11),
+    "Edited detached solids register their vertical layers and neighbouring tile halo");
 
 var editedBounds = new TerrainSampleBounds(
     islandMinX, islandMinY, islandMinZ,

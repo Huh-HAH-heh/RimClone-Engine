@@ -11,8 +11,32 @@ internal static class TerrainGrid
     public const int MesherHalo = 2;
 }
 
+internal static class TerrainVerticalTileMask
+{
+    public static ulong Full(int tileCount) =>
+        tileCount >= 64 ? ulong.MaxValue : tileCount <= 0 ? 0UL : (1UL << tileCount) - 1UL;
+
+    public static ulong AddRange(ulong mask, float minY, float maxY, int tileCount)
+    {
+        if (tileCount <= 0)
+            return mask;
+        if (tileCount > 64)
+            return ulong.MaxValue;
+
+        float tileHeight = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
+        float halo = TerrainGrid.MesherHalo * TerrainGrid.SampleSpacingMeters;
+        int first = Math.Clamp((int)MathF.Floor((minY - halo) / tileHeight), 0, tileCount - 1);
+        int last = Math.Clamp((int)MathF.Floor((maxY + halo) / tileHeight), 0, tileCount - 1);
+        for (int y = first; y <= last; y++)
+            mask |= 1UL << y;
+        return mask;
+    }
+}
+
 internal readonly record struct TerrainStorageCoord(int X, int Y, int Z);
+internal readonly record struct TerrainChunkColumnCoord(int X, int Z);
 internal readonly record struct TerrainChunkCoord(int X, int Y, int Z);
+internal readonly record struct TerrainVerticalTileSelection(ulong TileMask, int PreferredTileY);
 
 internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, int MaxZ)
 {

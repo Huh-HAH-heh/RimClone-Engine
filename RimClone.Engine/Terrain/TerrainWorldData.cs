@@ -15,6 +15,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+    private readonly Dictionary<TerrainChunkColumnCoord, ulong> _editedVerticalTileMasks = new();
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
     private long _version;
@@ -81,6 +82,80 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             heightSamples: (int)(WorldHeightMeters / TerrainGrid.SampleSpacingMeters) + 1,
             depthSamples: (int)(WorldSizeMeters / TerrainGrid.SampleSpacingMeters) + 1,
             originMeters: new Vector3(-WorldHalfSizeMeters, 0f, -WorldHalfSizeMeters));
+
+    internal TerrainVerticalTileSelection GetProceduralVerticalTileSelection(
+        int tileX, int tileZ, int tileCountY)
+    {
+        if (tileCountY <= 0)
+            return default;
+        if (tileCountY > 64)
+            return new TerrainVerticalTileSelection(ulong.MaxValue, 0);
+
+        int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        int tileCountZ = (DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        if ((uint)tileX >= (uint)tileCountX || (uint)tileZ >= (uint)tileCountZ)
+            return default;
+
+        int minSampleX = tileX * TerrainGrid.RenderTileCells;
+        int minSampleZ = tileZ * TerrainGrid.RenderTileCells;
+        int maxSampleX = Math.Min(minSampleX + TerrainGrid.RenderTileCells, WidthCells);
+        int maxSampleZ = Math.Min(minSampleZ + TerrainGrid.RenderTileCells, DepthCells);
+
+        // Probe the base height field at 0.8 m intervals and keep a complete
+        // 6.4 m tile of vertical safety margin. Authored voids/cliffs and edits
+        // are admitted by their own spatial bounds below.
+        float minHeight = float.PositiveInfinity;
+        float maxHeight = float.NegativeInfinity;
+        for (int iz = 0; iz <= 8; iz++)
+        {
+            int sampleZ = minSampleZ + (maxSampleZ - minSampleZ) * iz / 8;
+            float z = sampleZ * TerrainGrid.SampleSpacingMeters;
+            for (int ix = 0; ix <= 8; ix++)
+            {
+                int sampleX = minSampleX + (maxSampleX - minSampleX) * ix / 8;
+                float x = sampleX * TerrainGrid.SampleSpacingMeters;
+                float height = TerrainLandform.EvaluateBaseSolidDistance(x, 0f, z, WidthMeters, DepthMeters);
+                minHeight = Math.Min(minHeight, height);
+                maxHeight = Math.Max(maxHeight, height);
+            }
+        }
+
+        int centerSampleX = (minSampleX + maxSampleX) >> 1;
+        int centerSampleZ = (minSampleZ + maxSampleZ) >> 1;
+        float preferredHeight = TerrainLandform.EvaluateBaseSolidDistance(
+            centerSampleX * TerrainGrid.SampleSpacingMeters,
+            0f,
+            centerSampleZ * TerrainGrid.SampleSpacingMeters,
+            WidthMeters,
+            DepthMeters);
+
+        float tileHeightMeters = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
+        int preferredTileY = Math.Clamp(
+            (int)MathF.Floor(preferredHeight / tileHeightMeters), 0, tileCountY - 1);
+
+        ulong mask = TerrainVerticalTileMask.AddRange(
+            0UL, minHeight - tileHeightMeters, maxHeight + tileHeightMeters, tileCountY);
+
+        float horizontalHalo = TerrainGrid.MesherHalo * TerrainGrid.SampleSpacingMeters;
+        float minX = minSampleX * TerrainGrid.SampleSpacingMeters - horizontalHalo;
+        float minZ = minSampleZ * TerrainGrid.SampleSpacingMeters - horizontalHalo;
+        float maxX = maxSampleX * TerrainGrid.SampleSpacingMeters + horizontalHalo;
+        float maxZ = maxSampleZ * TerrainGrid.SampleSpacingMeters + horizontalHalo;
+        float centerX = WidthMeters * 0.5f;
+        float centerZ = DepthMeters * 0.5f;
+
+        mask = TerrainCaveField.AddPotentialVerticalTiles(
+            mask, minX, minZ, maxX, maxZ, centerX, centerZ, tileCountY);
+        mask = TerrainDensitySource.AddPotentialCliffVerticalTiles(
+            mask, minX, minZ, maxX, maxZ, centerX, centerZ, tileCountY);
+
+        return new TerrainVerticalTileSelection(mask, preferredTileY);
+    }
+
+    internal ulong GetEditedVerticalTileMask(int tileX, int tileZ) =>
+        _editedVerticalTileMasks.TryGetValue(new TerrainChunkColumnCoord(tileX, tileZ), out ulong mask)
+            ? mask
+            : 0UL;
 
     public TerrainTileSnapshot CaptureTile(
         TerrainChunkCoord tile,
@@ -387,6 +462,43 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     {
         _blocks[global] = block;
         _storedNodeIndex = null;
+        IndexEditedBlock(global);
+    }
+
+    private void IndexEditedBlock(TerrainStorageCoord block)
+    {
+        int blocksPerTile = TerrainGrid.RenderTileCells / TerrainGrid.StorageBlockSize;
+        int tileX = block.X / blocksPerTile;
+        int tileY = block.Y / blocksPerTile;
+        int tileZ = block.Z / blocksPerTile;
+
+        // A storage page on a render-tile boundary is also visible through its
+        // neighbour's mesher halo. Keep those adjacent columns/layers resident.
+        int minTileX = block.X % blocksPerTile == 0 ? tileX - 1 : tileX;
+        int maxTileX = block.X % blocksPerTile == blocksPerTile - 1 ? tileX + 1 : tileX;
+        int minTileY = block.Y % blocksPerTile == 0 ? tileY - 1 : tileY;
+        int maxTileY = block.Y % blocksPerTile == blocksPerTile - 1 ? tileY + 1 : tileY;
+        int minTileZ = block.Z % blocksPerTile == 0 ? tileZ - 1 : tileZ;
+        int maxTileZ = block.Z % blocksPerTile == blocksPerTile - 1 ? tileZ + 1 : tileZ;
+
+        int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        int tileCountY = (HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+        int tileCountZ = (DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+
+        for (int z = minTileZ; z <= maxTileZ; z++)
+        for (int x = minTileX; x <= maxTileX; x++)
+        {
+            if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
+                continue;
+
+            TerrainChunkColumnCoord column = new(x, z);
+            _editedVerticalTileMasks.TryGetValue(column, out ulong mask);
+            for (int y = minTileY; y <= maxTileY; y++)
+                if ((uint)y < (uint)tileCountY && y < 64)
+                    mask |= 1UL << y;
+
+            _editedVerticalTileMasks[column] = mask;
+        }
     }
 
     private static TerrainStorageCoord GetStorageCoord(int x, int y, int z) =>
