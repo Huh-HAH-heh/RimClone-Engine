@@ -10,6 +10,7 @@ internal sealed class TerrainWorldScene
     // Each work item is one bounded 3D tile. All vertical layers in the
     // camera window are scheduled; no 100 m column becomes one mesh job.
     private const int MaxTilesPerBuildBatch = 16;
+    private const int MaxConcurrentTileBuilds = 7;
     private const int ViewRadiusQuantizationTiles = 4;
     private const int AdaptiveMinimumLevel = 2;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
@@ -377,7 +378,7 @@ internal sealed class TerrainWorldScene
         TerrainDiagnostics.Meshing(
             $"BATCH_START tiles={tileCoordinates.Length} " +
             $"queue={_detailCoordinates.Length} cursor={_nextDetailScheduleIndex} " +
-            $"capture={captureTotalMs:0.###}ms workers={Math.Max(1, Environment.ProcessorCount - 1)} " +
+            $"capture={captureTotalMs:0.###}ms workers={Math.Clamp(Environment.ProcessorCount - 1, 1, MaxConcurrentTileBuilds)} " +
             $"cachePages={cacheBefore.Pages}/{cacheBefore.Capacity} " +
             $"worldVersion={_world.Version} " +
             $"coords={string.Join(",", tileCoordinates.Select((coordinate, index) => $"{coordinate}@{generations[index]}"))}");
@@ -524,7 +525,10 @@ internal sealed class TerrainWorldScene
             var adaptiveStats = new TerrainHierarchyStatistics[coordinates.Length];
             var hierarchyTimesMs = new double[coordinates.Length];
             var meshTimesMs = new double[coordinates.Length];
-            int workerCount = Math.Max(1, Environment.ProcessorCount - 1);
+            // A tile snapshot may touch up to 64 pages; seven concurrent
+            // snapshots fit inside the 512-page density cache working set.
+            int workerCount = Math.Clamp(
+                Environment.ProcessorCount - 1, 1, MaxConcurrentTileBuilds);
             var options = new ParallelOptions
             {
                 MaxDegreeOfParallelism = workerCount
