@@ -318,7 +318,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
 
     private bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
     {
-        int indexLevel = Math.Max(key.Level, 4);
+        int indexLevel = Math.Max((int)key.Level, 4);
         int indexSize = 1 << indexLevel;
         var indexKey = new TerrainSourceNodeKey(
             key.X / indexSize * indexSize,
