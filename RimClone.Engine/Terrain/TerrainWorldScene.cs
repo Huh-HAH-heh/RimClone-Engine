@@ -29,6 +29,7 @@ internal sealed class TerrainWorldScene
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private int _detailRadiusTiles = int.MinValue;
+    private int _nextDetailScheduleIndex;
     private long _nextTileGeneration;
     private TerrainAdaptiveBuildStatistics _lastAdaptiveStatistics;
 
@@ -70,16 +71,14 @@ internal sealed class TerrainWorldScene
             if (_detailCoordinates.Length == 0)
                 return Vector4.Zero;
 
-            int minTileX = int.MaxValue, minTileZ = int.MaxValue;
-            int maxTileX = int.MinValue, maxTileZ = int.MinValue;
-
-            foreach (TerrainChunkCoord coordinate in _detailCoordinates)
-            {
-                minTileX = Math.Min(minTileX, coordinate.X);
-                minTileZ = Math.Min(minTileZ, coordinate.Z);
-                maxTileX = Math.Max(maxTileX, coordinate.X);
-                maxTileZ = Math.Max(maxTileZ, coordinate.Z);
-            }
+            int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
+                TerrainGrid.RenderTileCells;
+            int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
+                TerrainGrid.RenderTileCells;
+            int minTileX = Math.Max(0, _detailCenterTileX - _detailRadiusTiles);
+            int minTileZ = Math.Max(0, _detailCenterTileZ - _detailRadiusTiles);
+            int maxTileX = Math.Min(tileCountX - 1, _detailCenterTileX + _detailRadiusTiles);
+            int maxTileZ = Math.Min(tileCountZ - 1, _detailCenterTileZ + _detailRadiusTiles);
 
             int minSampleX = minTileX * TerrainGrid.RenderTileCells;
             int minSampleZ = minTileZ * TerrainGrid.RenderTileCells;
@@ -287,6 +286,7 @@ internal sealed class TerrainWorldScene
 
             _detailCoordinates = nextCoordinates;
             _desiredDetailTiles = nextSet;
+            _nextDetailScheduleIndex = 0;
             _detailCenterTileX = targetTileX;
             _detailCenterTileZ = targetTileZ;
             _detailRadiusTiles = targetRadiusTiles;
@@ -326,16 +326,25 @@ internal sealed class TerrainWorldScene
         if (_pendingDetailBuild is not null)
             return;
 
+        if (_detailCoordinates.Length == 0 ||
+            (_knownDetailTiles.Count == _detailCoordinates.Length &&
+             _dirtyDetailTiles.Count == 0))
+            return;
+
         var coordinates = new List<TerrainChunkCoord>(MaxTilesPerBuildBatch);
-        foreach (TerrainChunkCoord coordinate in _detailCoordinates)
+        int scanned = 0;
+        while (scanned < _detailCoordinates.Length &&
+               coordinates.Count < MaxTilesPerBuildBatch)
         {
+            TerrainChunkCoord coordinate = _detailCoordinates[_nextDetailScheduleIndex];
+            _nextDetailScheduleIndex++;
+            if (_nextDetailScheduleIndex == _detailCoordinates.Length)
+                _nextDetailScheduleIndex = 0;
+            scanned++;
+
             if (!_knownDetailTiles.Contains(coordinate) ||
                 _dirtyDetailTiles.Contains(coordinate))
-            {
                 coordinates.Add(coordinate);
-                if (coordinates.Count == MaxTilesPerBuildBatch)
-                    break;
-            }
         }
 
         if (coordinates.Count == 0)
@@ -380,6 +389,7 @@ internal sealed class TerrainWorldScene
 
         _detailCoordinates = [];
         _desiredDetailTiles.Clear();
+        _nextDetailScheduleIndex = 0;
         _detailCenterTileX = int.MinValue;
         _detailCenterTileZ = int.MinValue;
         _detailRadiusTiles = int.MinValue;
