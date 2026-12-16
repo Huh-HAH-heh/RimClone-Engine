@@ -38,7 +38,8 @@ internal sealed class TerrainSectionPanel
 
             ImGui.Separator();
             ImGui.Text($"Единая поверхность SDF: {surfaceTriangleCount:N0} треугольников");
-            ImGui.Text("Ползунок меняет только высоту отсечения в шейдере."u8);
+            ImGui.Text("Оставляет видимым объём ниже выбранной высоты."u8);
+            ImGui.Text("Всё выше плоскости среза скрывается."u8);
             ImGui.Text("Меш не перестраивается и не загружается повторно."u8);
             ImGui.Text("Плоская крышка сечения не создаётся."u8);
             ImGui.Separator();
