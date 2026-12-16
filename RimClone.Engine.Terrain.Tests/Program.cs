@@ -235,6 +235,19 @@ Check(!TerrainWorldScene.IntersectsCameraFrustum(
         Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
     "Camera frustum rejects a tile behind the camera");
 
+Vector3 sliceCameraPosition = TerrainWorldScene.GetCameraPosition(
+    Vector3.Zero, 0f, 1.18f, 32f);
+Check(sliceCameraPosition.Y > 0f,
+    "Positive pitch places the camera above the horizontal slice plane");
+Check(TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, -21f, -21f), new Vector3(1f, -19f, -19f),
+        Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
+    "Above-ground camera frustum accepts geometry in its downward view");
+Check(!TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, 39f, 39f), new Vector3(1f, 41f, 41f),
+        Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
+    "Above-ground camera frustum rejects geometry behind the camera");
+
 
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
