@@ -50,8 +50,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
                         layout(location = 2) in vec3 inColor;
-                        layout(location = 0) out vec3 color;
+                        layout(location = 0) out vec3 baseColor;
                         layout(location = 1) out vec3 worldPosition;
+                        layout(location = 2) out vec3 surfaceNormal;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -106,9 +107,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 yawNormal.y * sp + yawNormal.z * cp
                             );
 
-                            vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
-                            float diffuse = max(dot(normalize(rotatedNormal), lightDirection), 0.0);
-                            color = scene.terrainColor.rgb * inColor.rgb * (0.70 + diffuse * 0.58);
+                            surfaceNormal = normalize(rotatedNormal);
+                            baseColor = scene.terrainColor.rgb * inColor.rgb;
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -117,8 +117,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         """
                         #version 450
 
-                        layout(location = 0) in vec3 color;
+                        layout(location = 0) in vec3 baseColor;
                         layout(location = 1) in vec3 worldPosition;
+                        layout(location = 2) in vec3 surfaceNormal;
                         layout(location = 0) out vec4 outColor;
 
                         layout(push_constant) uniform ScenePush
@@ -154,7 +155,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 worldPosition.y <= scene.detailYBounds.y)
                                 discard;
 
-                            vec3 shadedColor = color;
+                            // gl_FrontFacing is the authoritative Vulkan rasterizer
+                            // classification. Keep CullNone: back faces stay visible,
+                            // but their lighting normal is flipped toward the viewer.
+                            bool frontFace = gl_FrontFacing;
+                            vec3 facingNormal = normalize(surfaceNormal);
+                            if (!frontFace)
+                                facingNormal = -facingNormal;
+
+                            vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
+                            float diffuse = max(dot(facingNormal, lightDirection), 0.0);
+                            vec3 shadedColor = baseColor * (0.70 + diffuse * 0.58);
+                            if (!frontFace)
+                                shadedColor *= vec3(0.82, 0.88, 0.96);
+
                             float brushRadius = scene.brushPreview.w;
                             if ((renderFlags & 16) != 0 && brushRadius > 0.0)
                             {
@@ -247,6 +261,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Attachments = &blendAttachment
         };
 
+        VkPipelineRasterizationStateCreateInfo terrainRasterization =
+            Presets.Rasterization.Fill.CullNone;
+        terrainRasterization.FrontFace = VkFrontFace.Clockwise;
+
         return _device.CreateGraphicsPipeline(
             VkPipelineCache.NullHandle,
             new VkGraphicsPipelineCreateInfo
@@ -256,7 +274,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VertexInputState = vertexInput,
                 InputAssemblyState = Presets.InputAssembly.TriangleList,
                 ViewportState = &viewportState,
-                RasterizationState = Presets.Rasterization.Fill.CullNone,
+                RasterizationState = terrainRasterization,
                 MultisampleState = Presets.Multisample.None,
                 DepthStencilState = &depthStencilState,
                 ColorBlendState = &colorBlendState,

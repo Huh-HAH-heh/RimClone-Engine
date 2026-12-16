@@ -511,6 +511,36 @@ TerrainSurfacePacket? surfacePacket = BuildReferenceMesh(
 Check(surfacePacket is { TriangleCount: > 0 },
     "Uniform Surface Nets reference captures a surface crossing");
 
+TerrainSurfacePacket? runtimeUniformPacket = TerrainWorldScene.BuildUniformTile(
+    world.CaptureTile(surfaceTile), surfaceTile);
+Check(runtimeUniformPacket is { TriangleCount: > 0 } &&
+      runtimeUniformPacket.GeometryHash == surfacePacket!.GeometryHash,
+    "Runtime tile builds use the uniform 1 m Surface Nets mesher");
+
+int outwardTriangles = 0;
+int inwardTriangles = 0;
+for (int i = 0; i < runtimeUniformPacket!.Indices.Length; i += 3)
+{
+    Vector3 a = runtimeUniformPacket.Positions[(int)runtimeUniformPacket.Indices[i]];
+    Vector3 b = runtimeUniformPacket.Positions[(int)runtimeUniformPacket.Indices[i + 1]];
+    Vector3 c = runtimeUniformPacket.Positions[(int)runtimeUniformPacket.Indices[i + 2]];
+    Vector3 averageNormal =
+        runtimeUniformPacket.Normals[(int)runtimeUniformPacket.Indices[i]] +
+        runtimeUniformPacket.Normals[(int)runtimeUniformPacket.Indices[i + 1]] +
+        runtimeUniformPacket.Normals[(int)runtimeUniformPacket.Indices[i + 2]];
+    float orientation = Vector3.Dot(Vector3.Cross(b - a, c - a), averageNormal);
+    if (orientation > 1e-7f)
+        outwardTriangles++;
+    else if (orientation < -1e-7f)
+        inwardTriangles++;
+}
+Check(outwardTriangles > 0 && inwardTriangles == 0,
+    "Uniform Surface Nets triangle winding points from solid into air");
+
+Check(TerrainRaycaster.ClassifyFacing(Vector3.UnitZ, -Vector3.UnitZ) == TerrainTriangleSide.Front &&
+      TerrainRaycaster.ClassifyFacing(Vector3.UnitZ, Vector3.UnitZ) == TerrainTriangleSide.Back,
+    "Ray picking distinguishes front-facing and back-facing terrain surfaces");
+
 TerrainTileSnapshot adaptiveSnapshot = world.CaptureTile(surfaceTile);
 TerrainSampleBounds adaptiveCore =
     TerrainAdaptiveChunkMesher.GetCoreBounds(adaptiveSnapshot, surfaceTile);

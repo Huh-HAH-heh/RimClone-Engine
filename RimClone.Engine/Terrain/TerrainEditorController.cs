@@ -33,6 +33,8 @@ internal sealed class TerrainEditorController
     private string? _lastBlockReason;
 
     public Vector3 HitPosition { get; private set; }
+    public Vector3 HitNormal { get; private set; }
+    public TerrainTriangleSide HitSide { get; private set; }
     public bool HasHit { get; private set; }
     public bool IsPainting { get; private set; }
     public bool HasPendingClick => _pendingClick;
@@ -137,12 +139,23 @@ internal sealed class TerrainEditorController
                 out Vector3 position,
                 out Vector3 rayOrigin,
                 out Vector3 rayDirection,
+                out Vector3 hitNormal,
+                out TerrainTriangleSide hitSide,
                 out float hitDistance,
                 out int sampleCount);
 
             HasHit = hit;
             if (hit)
+            {
                 HitPosition = position;
+                HitNormal = hitNormal;
+                HitSide = hitSide;
+            }
+            else
+            {
+                HitNormal = default;
+                HitSide = TerrainTriangleSide.Front;
+            }
 
             _hasRaycast = true;
             _lastRayCursor = input.CursorPosition;
@@ -159,7 +172,9 @@ internal sealed class TerrainEditorController
                     $"hit={HasHit} click={primaryPressed} cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
                     $"viewport=({viewport.X:0},{viewport.Y:0}) origin={Format(rayOrigin)} " +
                     $"direction={Format(rayDirection)} distance={hitDistance:0.###}m " +
-                    $"position={(hit ? Format(position) : "none")} samples={sampleCount} " +
+                    $"position={(hit ? Format(position) : "none")} " +
+                    $"face={(hit ? hitSide.ToString().ToUpperInvariant() : "none")} " +
+                    $"normal={(hit ? Format(hitNormal) : "none")} samples={sampleCount} " +
                     $"elapsed={elapsedMs:0.###}ms cameraYaw={camera.Yaw:0.###} " +
                     $"pitch={camera.Pitch:0.###} zoom={camera.Distance:0.###} " +
                     $"slice={showHorizontalSlice} sliceY={sectionHeightMeters:0.###}");

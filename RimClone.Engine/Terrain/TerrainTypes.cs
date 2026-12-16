@@ -38,6 +38,12 @@ internal static class TerrainVerticalTileMask
 internal readonly record struct TerrainStorageCoord(int X, int Y, int Z);
 internal readonly record struct TerrainChunkColumnCoord(int X, int Z);
 internal readonly record struct TerrainChunkCoord(int X, int Y, int Z);
+
+internal enum TerrainTriangleSide : byte
+{
+    Front,
+    Back
+}
 internal readonly record struct TerrainVerticalTileSelection(ulong TileMask, int PreferredTileY);
 
 internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, int MaxZ)

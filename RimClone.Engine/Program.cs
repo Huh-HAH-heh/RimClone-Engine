@@ -461,6 +461,8 @@ internal static class Program
                 settings,
                 terrainEditor.HasHit,
                 terrainEditor.HitPosition,
+                terrainEditor.HitNormal,
+                terrainEditor.HitSide,
                 terrainEditor.HasHit && worldScene.ContainsDetailPosition(terrainEditor.HitPosition),
                 terrainEditor.IsPainting,
                 terrainEditor.HasPendingClick,

@@ -24,12 +24,16 @@ internal static class TerrainRaycaster
         out Vector3 hit,
         out Vector3 rayOrigin,
         out Vector3 rayDirection,
+        out Vector3 hitNormal,
+        out TerrainTriangleSide hitSide,
         out float hitDistance,
         out int sampleCount)
     {
         hit = default;
         rayOrigin = default;
         rayDirection = default;
+        hitNormal = default;
+        hitSide = TerrainTriangleSide.Front;
         hitDistance = 0f;
         sampleCount = 0;
 
@@ -105,6 +109,18 @@ internal static class TerrainRaycaster
                 Vector3 candidate = rayOrigin + rayDirection * candidateDistance;
                 if (!clipAboveHeight || IsVisibleAtSectionHeight(candidate.Y, maximumVisibleY))
                 {
+                    Vector3 gradient = new(
+                        Sample(world, candidate + Vector3.UnitX, ref sampleCount) -
+                        Sample(world, candidate - Vector3.UnitX, ref sampleCount),
+                        Sample(world, candidate + Vector3.UnitY, ref sampleCount) -
+                        Sample(world, candidate - Vector3.UnitY, ref sampleCount),
+                        Sample(world, candidate + Vector3.UnitZ, ref sampleCount) -
+                        Sample(world, candidate - Vector3.UnitZ, ref sampleCount));
+                    float gradientLengthSquared = gradient.LengthSquared();
+                    hitNormal = gradientLengthSquared > 1e-12f
+                        ? -gradient / MathF.Sqrt(gradientLengthSquared)
+                        : -rayDirection;
+                    hitSide = ClassifyFacing(hitNormal, rayDirection);
                     hitDistance = candidateDistance;
                     hit = candidate;
                     return true;
@@ -119,6 +135,13 @@ internal static class TerrainRaycaster
 
         return false;
     }
+
+    internal static TerrainTriangleSide ClassifyFacing(
+        Vector3 outwardNormal,
+        Vector3 rayDirection) =>
+        Vector3.Dot(outwardNormal, rayDirection) < 0f
+            ? TerrainTriangleSide.Front
+            : TerrainTriangleSide.Back;
 
     // Trilinear sampling avoids a one-metre staircase caused by rounding each ray
     // position to a single lattice point.
