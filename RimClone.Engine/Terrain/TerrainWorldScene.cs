@@ -689,7 +689,14 @@ internal sealed class TerrainWorldScene
 
         priorities.Sort(static (a, b) =>
         {
-            int comparison = a.DistanceSquared.CompareTo(b.DistanceSquared);
+            // Frustum is a scheduling hint, never a visibility gate.
+            // Keep the full camera-centered prefetch window resident so turns,
+            // high pitch and camera movement do not expose empty terrain.
+            int comparison = b.FrustumVisible.CompareTo(a.FrustumVisible);
+            if (comparison != 0)
+                return comparison;
+
+            comparison = a.DistanceSquared.CompareTo(b.DistanceSquared);
             if (comparison != 0)
                 return comparison;
 
@@ -708,14 +715,15 @@ internal sealed class TerrainWorldScene
 
         TerrainDiagnostics.Meshing(
             $"VERTICAL_SELECTION columns={selectedColumns} candidates={priorities.Count} " +
-            $"frustumRejected={frustumRejected} windowColumns={horizontalColumnCapacity} " +
+            $"frustumPreferred={priorities.Count - frustumRejected} prefetchOutsideFrustum={frustumRejected} " +
+            $"windowColumns={horizontalColumnCapacity} " +
             $"maskCache={_verticalSelectionCache.Count}/{VerticalSelectionCacheCapacity} " +
-            $"priority=distance");
+            $"priority=frustum-then-distance-prefetch-included");
 
         return coordinates;
     }
 
-    private static bool TryAddTilePriority(
+    internal static bool TryAddTilePriority(
         TerrainWorldData world,
         List<TerrainTilePriority> priorities,
         int tileX,
@@ -743,16 +751,18 @@ internal sealed class TerrainWorldScene
         Vector3 boundsMax = world.OriginMeters + new Vector3(
             maxSampleX * spacing, maxSampleY * spacing, maxSampleZ * spacing);
 
-        if (!IntersectsCameraFrustum(
-                boundsMin, boundsMax, cameraTarget,
-                cameraYaw, cameraPitch, cameraDistance, aspectRatio))
-            return false;
+        bool frustumVisible = IntersectsCameraFrustum(
+            boundsMin, boundsMax, cameraTarget,
+            cameraYaw, cameraPitch, cameraDistance, aspectRatio);
 
         Vector3 tileCenter = (boundsMin + boundsMax) * 0.5f;
         priorities.Add(new TerrainTilePriority(
+            frustumVisible,
             Vector3.DistanceSquared(cameraPosition, tileCenter),
             new TerrainChunkCoord(tileX, tileY, tileZ)));
-        return true;
+
+        // False means "prefetch after visible tiles", not "discard this tile".
+        return frustumVisible;
     }
 
     internal static Vector3 GetCameraPosition(
@@ -1025,7 +1035,8 @@ internal sealed class TerrainWorldScene
         });
     }
 
-    private readonly record struct TerrainTilePriority(
+    internal readonly record struct TerrainTilePriority(
+        bool FrustumVisible,
         float DistanceSquared,
         TerrainChunkCoord Coordinate);
 

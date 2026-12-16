@@ -279,7 +279,36 @@ Check(TerrainWorldScene.IntersectsCameraFrustum(
 Check(!TerrainWorldScene.IntersectsCameraFrustum(
         new Vector3(-1f, -1f, 99f), new Vector3(1f, 1f, 101f),
         Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
-    "Camera frustum rejects a tile behind the camera");
+    "Camera frustum identifies a tile behind the camera");
+
+var prefetchWorld = new TerrainWorldData(
+    widthSamples: 128,
+    heightSamples: 64,
+    depthSamples: 128,
+    originMeters: Vector3.Zero);
+var prefetchPriorities = new List<TerrainWorldScene.TerrainTilePriority>();
+bool behindCameraVisible = TerrainWorldScene.TryAddTilePriority(
+    prefetchWorld,
+    prefetchPriorities,
+    tileX: 0,
+    tileY: 0,
+    tileZ: 8,
+    minSampleX: 0,
+    maxSampleX: 8,
+    minSampleZ: 64,
+    maxSampleZ: 72,
+    cameraPosition: new Vector3(4f, 4f, 52f),
+    cameraTarget: new Vector3(4f, 4f, 20f),
+    cameraYaw: 0f,
+    cameraPitch: 0f,
+    cameraDistance: 32f,
+    aspectRatio: 16f / 9f,
+    spacing: 1f,
+    haloSamples: 2);
+Check(!behindCameraVisible &&
+      prefetchPriorities.Count == 1 &&
+      !prefetchPriorities[0].FrustumVisible,
+    "A tile outside the current frustum remains scheduled as a prefetch candidate");
 
 Vector3 worldCameraPosition = TerrainWorldScene.GetCameraPosition(
     new Vector3(0f, 55f, 0f), 0f, 0.92f, 64f);
