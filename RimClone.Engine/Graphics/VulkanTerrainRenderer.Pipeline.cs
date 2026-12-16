@@ -1,4 +1,5 @@
 using Brutal;
+using Brutal.Memory;
 using Brutal.ShaderCApi;
 using Brutal.Strings;
 using Brutal.VulkanApi;
@@ -260,9 +261,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Attachments = &blendAttachment
         };
 
-        VkPipelineRasterizationStateCreateInfo terrainRasterization =
-            Presets.Rasterization.Fill.CullNone;
-        terrainRasterization.FrontFace = VkFrontFace.Clockwise;
+        using var terrainRasterization = new PtrOwner<VkPipelineRasterizationStateCreateInfo>(
+            new VkPipelineRasterizationStateCreateInfo
+            {
+                CullMode = VkCullModeFlags.None,
+                LineWidth = 1.0f,
+                FrontFace = VkFrontFace.Clockwise
+            });
 
         return _device.CreateGraphicsPipeline(
             VkPipelineCache.NullHandle,

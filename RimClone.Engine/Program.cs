@@ -371,7 +371,6 @@ internal static class Program
                     ref autoRotate,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
                     worldScene.BaseDensityCacheStatistics,
-                    worldScene.AdaptiveStatistics,
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,

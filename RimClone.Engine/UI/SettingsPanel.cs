@@ -97,7 +97,6 @@ internal sealed class SettingsPanel
         ref bool autoRotate,
         double framesPerSecond,
         TerrainBaseDensityCacheStatistics densityCacheStats,
-        TerrainAdaptiveBuildStatistics adaptiveStats,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
         TerrainGpuStatistics gpuStats,
@@ -152,7 +151,7 @@ internal sealed class SettingsPanel
                         DrawInterface(settings);
                         break;
                     case Section.Performance:
-                        DrawPerformance(framesPerSecond, densityCacheStats, adaptiveStats, storageStats, meshStats, gpuStats);
+                        DrawPerformance(framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats);
                         break;
                 }
             }
@@ -466,7 +465,6 @@ internal sealed class SettingsPanel
     private static void DrawPerformance(
         double fps,
         TerrainBaseDensityCacheStatistics densityCache,
-        TerrainAdaptiveBuildStatistics adaptive,
         TerrainStorageStatistics storage,
         TerrainMeshStatistics cpuMesh,
         TerrainGpuStatistics gpuMesh)
@@ -493,17 +491,10 @@ internal sealed class SettingsPanel
             $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
 
         ImGui.Separator();
-        ImGui.Text("АДАПТИВНОЕ СЖАТИЕ ПОЛЯ"u8);
-        ImGui.Text(
-            $"Последний батч: {adaptive.Tiles} тайла | узлы: {adaptive.GeneratedNodes:N0} | листья: {adaptive.LeafNodes:N0}");
-        ImGui.Text(
-            $"Однородные: solid {adaptive.ProvenSolidLeaves:N0} / air {adaptive.ProvenAirLeaves:N0} | поверхность: {adaptive.SurfaceLeaves:N0}");
-        ImGui.Text(
-            $"Хранимые углы: {adaptive.StoredCornerValues:N0} / dense samples: {adaptive.DenseEquivalentSamples:N0}");
-        if (adaptive.DenseEquivalentSamples > 0)
-            ImGui.Text($"Отношение углов к dense samples: {adaptive.StoredSampleRatio:P2}");
-        ImGui.Text(
-            $"Макс. ошибка проб: {adaptive.MaxInterpolationErrorMeters:0.###} м | uniform fallback: {adaptive.BudgetFallbackTiles}");
+        ImGui.Text("ПОСТРОЕНИЕ ПОВЕРХНОСТИ"u8);
+        ImGui.Text($"Мешер: Surface Nets | шаг геометрии: {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text($"Размер задания: {TerrainGrid.RenderTileCells}³ ячеек");
+        ImGui.Text("Адаптивное укрупнение ячеек отключено; сетка поверхности равномерная."u8);
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
