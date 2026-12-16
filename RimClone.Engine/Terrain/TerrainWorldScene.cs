@@ -914,6 +914,7 @@ internal sealed class TerrainWorldScene
                     maxNodeCount: 32_768,
                     minimumLevel: AdaptiveMinimumLevel,
                     maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters,
+                    forceFineTileBounds: coreBounds,
                     sharedNodeCache: sharedNodeCache);
                 hierarchyTimesMs[i] =
                     Stopwatch.GetElapsedTime(hierarchyStarted).TotalMilliseconds;

@@ -482,7 +482,8 @@ TerrainHierarchyBuildResult adaptiveHierarchy = TerrainSourceHierarchy.Build(
     adaptiveQuery,
     maxNodeCount: 32_768,
     minimumLevel: adaptiveMinimumLevel,
-    maximumInterpolationErrorMeters: 0.35f);
+    maximumInterpolationErrorMeters: 0.35f,
+    forceFineTileBounds: adaptiveCore);
 TerrainSurfacePacket? adaptivePacket = TerrainAdaptiveChunkMesher.Build(
     adaptiveSnapshot, adaptiveHierarchy, surfaceTile);
 
@@ -497,7 +498,8 @@ TerrainHierarchyBuildResult adjacentHierarchy = TerrainSourceHierarchy.Build(
     adjacentSnapshot, adjacentQuery,
     maxNodeCount: 32_768,
     minimumLevel: adaptiveMinimumLevel,
-    maximumInterpolationErrorMeters: 0.35f);
+    maximumInterpolationErrorMeters: 0.35f,
+    forceFineTileBounds: adjacentCore);
 
 TerrainSampleBounds sharedQuery = new(
     Math.Max(adaptiveQuery.MinX, adjacentQuery.MinX),
@@ -539,6 +541,48 @@ TerrainSourceNodeKey[] rightSeamLeaves =
     GetSeamLeaves(adjacentHierarchy, adaptiveCore.MaxX, sharedQuery);
 Check(leftSeamLeaves.SequenceEqual(rightSeamLeaves),
     "Adjacent tiles use identical adaptive leaves throughout their shared seam window");
+
+static TerrainSourceNodeKey[] GetSurfaceSeamLeaves(
+    TerrainHierarchyBuildResult hierarchy,
+    int seamX,
+    in TerrainSampleBounds overlap)
+{
+    var keys = new List<TerrainSourceNodeKey>();
+    foreach (TerrainNodeSummary leaf in hierarchy.Leaves)
+    {
+        if (!leaf.HasSurfaceData)
+            continue;
+
+        int size = leaf.Key.IntervalSize;
+        if (leaf.Key.X > seamX || leaf.Key.X + size < seamX ||
+            leaf.Key.Y >= overlap.MaxY || leaf.Key.Y + size <= overlap.MinY ||
+            leaf.Key.Z >= overlap.MaxZ || leaf.Key.Z + size <= overlap.MinZ)
+            continue;
+
+        keys.Add(leaf.Key);
+    }
+
+    keys.Sort(static (a, b) =>
+    {
+        int c = a.X.CompareTo(b.X);
+        if (c != 0) return c;
+        c = a.Y.CompareTo(b.Y);
+        if (c != 0) return c;
+        c = a.Z.CompareTo(b.Z);
+        return c != 0 ? c : a.Level.CompareTo(b.Level);
+    });
+    return keys.ToArray();
+}
+
+TerrainSourceNodeKey[] leftSurfaceSeamLeaves =
+    GetSurfaceSeamLeaves(adaptiveHierarchy, adaptiveCore.MaxX, sharedQuery);
+TerrainSourceNodeKey[] rightSurfaceSeamLeaves =
+    GetSurfaceSeamLeaves(adjacentHierarchy, adaptiveCore.MaxX, sharedQuery);
+Check(leftSurfaceSeamLeaves.Length > 0 &&
+      leftSurfaceSeamLeaves.SequenceEqual(rightSurfaceSeamLeaves) &&
+      leftSurfaceSeamLeaves.All(key =>
+          key.IntervalSize == adaptiveMinimumCellSamples),
+    "Both sides of a render-tile seam use the same 1 m surface leaves");
 Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0 &&
       adjacentHierarchy.Statistics.BudgetLimitedLeaves == 0,
     "Both sides of the seam stay on the adaptive path without uniform-tile fallback");
@@ -654,12 +698,14 @@ TerrainHierarchyBuildResult editedLeftHierarchy = TerrainSourceHierarchy.Build(
     editedLeftSnapshot, editedLeftQuery,
     maxNodeCount: 32_768,
     minimumLevel: adaptiveMinimumLevel,
-    maximumInterpolationErrorMeters: 0.35f);
+    maximumInterpolationErrorMeters: 0.35f,
+    forceFineTileBounds: editedLeftCore);
 TerrainHierarchyBuildResult editedRightHierarchy = TerrainSourceHierarchy.Build(
     editedRightSnapshot, editedRightQuery,
     maxNodeCount: 32_768,
     minimumLevel: adaptiveMinimumLevel,
-    maximumInterpolationErrorMeters: 0.35f);
+    maximumInterpolationErrorMeters: 0.35f,
+    forceFineTileBounds: editedRightCore);
 TerrainSampleBounds editedSharedQuery = new(
     Math.Max(editedLeftQuery.MinX, editedRightQuery.MinX),
     Math.Max(editedLeftQuery.MinY, editedRightQuery.MinY),
