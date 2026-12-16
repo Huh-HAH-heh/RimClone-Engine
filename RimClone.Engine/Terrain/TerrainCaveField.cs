@@ -111,17 +111,91 @@ internal static class TerrainCaveField
         if (tileCountY > 64)
             return ulong.MaxValue;
 
+        Vector3 offset = new(centerX, 0f, centerZ);
+        ulong candidates = 0UL;
+
+        // Build a conservative Y mask only from cave shapes whose horizontal
+        // bounds overlap this X/Z column. Exact capsule/ellipsoid tests below
+        // preserve the previous selection result without scanning every layer.
+        candidates = AddShapeVerticalCandidates(
+            candidates, minX, minZ, maxX, maxZ, offset,
+            LowerCapsules, LowerEllipsoids, tileCountY);
+        candidates = AddShapeVerticalCandidates(
+            candidates, minX, minZ, maxX, maxZ, offset,
+            MiddleCapsules, MiddleEllipsoids, tileCountY);
+        candidates = AddShapeVerticalCandidates(
+            candidates, minX, minZ, maxX, maxZ, offset,
+            UpperCapsules, UpperEllipsoids, tileCountY);
+        candidates = AddShapeVerticalCandidates(
+            candidates, minX, minZ, maxX, maxZ, offset,
+            ShaftCapsules, ReadOnlySpan<CaveEllipsoid>.Empty, tileCountY);
+
         float tileHeight = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
         float halo = TerrainGrid.AdaptiveHierarchyHaloSamples * TerrainGrid.SampleSpacingMeters;
-
-        for (int tileY = 0; tileY < tileCountY; tileY++)
+        while (candidates != 0UL)
         {
-            float minY = tileY * tileHeight - halo;
-            float maxY = (tileY + 1) * tileHeight + halo;
+            int tileY = System.Numerics.BitOperations.TrailingZeroCount(candidates);
+            candidates &= candidates - 1UL;
+
+            float tileMinY = tileY * tileHeight - halo;
+            float tileMaxY = (tileY + 1) * tileHeight + halo;
             if (IntersectsPotentialCave(
-                    minX, minY, minZ, maxX, maxY, maxZ,
+                    minX, tileMinY, minZ, maxX, tileMaxY, maxZ,
                     centerX, centerZ))
                 mask |= 1UL << tileY;
+        }
+
+        return mask;
+    }
+
+    private static ulong AddShapeVerticalCandidates(
+        ulong mask,
+        float minX,
+        float minZ,
+        float maxX,
+        float maxZ,
+        Vector3 offset,
+        ReadOnlySpan<CaveCapsule> capsules,
+        ReadOnlySpan<CaveEllipsoid> ellipsoids,
+        int tileCountY)
+    {
+        for (int i = 0; i < capsules.Length; i++)
+        {
+            CaveCapsule capsule = capsules[i];
+            Vector3 start = capsule.Start + offset;
+            Vector3 end = capsule.End + offset;
+            float radius = capsule.Radius;
+
+            if (maxX < Math.Min(start.X, end.X) - radius ||
+                minX > Math.Max(start.X, end.X) + radius ||
+                maxZ < Math.Min(start.Z, end.Z) - radius ||
+                minZ > Math.Max(start.Z, end.Z) + radius)
+                continue;
+
+            mask = TerrainVerticalTileMask.AddRange(
+                mask,
+                Math.Min(start.Y, end.Y) - radius,
+                Math.Max(start.Y, end.Y) + radius,
+                tileCountY);
+        }
+
+        for (int i = 0; i < ellipsoids.Length; i++)
+        {
+            CaveEllipsoid ellipsoid = ellipsoids[i];
+            Vector3 center = ellipsoid.Center + offset;
+            Vector3 radii = ellipsoid.Radii;
+
+            if (maxX < center.X - radii.X ||
+                minX > center.X + radii.X ||
+                maxZ < center.Z - radii.Z ||
+                minZ > center.Z + radii.Z)
+                continue;
+
+            mask = TerrainVerticalTileMask.AddRange(
+                mask,
+                center.Y - radii.Y,
+                center.Y + radii.Y,
+                tileCountY);
         }
 
         return mask;
