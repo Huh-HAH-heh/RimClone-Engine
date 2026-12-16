@@ -138,9 +138,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         void main()
                         {
                             // terrainColor.w is a bit field: bit 0 enables the
-                            // horizontal section discards fragments above its Y plane; bit 1 replaces the overview only
-                            // inside the active 20 cm detail volume; bit 4 enables
-                            // the live brush preview.
+                            // horizontal section discards fragments above its Y plane; bit 1 replaces
+                            // geometry inside the active detailed tile volume; bit 4 enables the brush preview.
                             int renderFlags = int(scene.terrainColor.w + 0.5);
                             if ((renderFlags & 1) != 0 &&
                                 worldPosition.y > scene.cameraTarget.w)
