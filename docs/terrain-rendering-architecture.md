@@ -105,7 +105,7 @@ The current branch has moved beyond the earlier overview/detail transition:
 - the authoritative source lattice is 1.00 m on X/Y/Z;
 - the active scene does not submit a separate 6 m overview mesh;
 - render work is split into 8 × 8 × 8-cell cubes (8 m per side) across all three axes;
-- `TerrainWorldScene` performs camera-frustum filtering, distance prioritization and per-tile asynchronous publication;
+- `TerrainWorldScene` schedules potential surface tiles across the entire world; camera frustum and distance affect build order only, while the Vulkan renderer submits every resident terrain tile;
 - `TerrainSourceHierarchy` compresses homogeneous source volumes before extraction, with a 1 m minimum leaf interval;
 - `TerrainAdaptiveChunkMesher` is still experimental and has not yet passed full watertight/manifold validation;
 - `TerrainChunkMesher` remains the uniform 1 m reference/fallback for one bounded tile.
