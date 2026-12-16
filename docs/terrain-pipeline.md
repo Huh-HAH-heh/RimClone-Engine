@@ -2,9 +2,9 @@
 
 **Implementation:** `RimClone.Engine/Terrain` + `RimClone.Engine/Graphics`  
 **Renderer:** BRUTAL Vulkan 1.3  
-**Logical source pitch:** 0.20 m on X/Y/Z  
+**Logical source pitch:** 1.00 m on X/Y/Z  
 **Far-world overview pitch:** 6 m  
-**Near-camera tile pitch:** 0.20 m
+**Near-camera tile pitch:** 1.00 m
 
 ## 1. One authoritative world field
 
@@ -18,13 +18,13 @@ There is no regional heightmap, no per-region surface-height array and no second
 
 The field's explicit data is stored in one sparse dictionary keyed by global `TerrainStorageCoord(X,Y,Z)`. A 16³ block is only a storage page for samples that have been imported or edited; it is not a separate region or world. `TerrainWorldData.GetDensity` resolves an explicit sample when its block exists and otherwise evaluates the same default scalar field. Materials and gameplay flags are channels attached to those same global sample addresses.
 
-The full 23,041 × 501 × 23,041 lattice is not allocated densely. At a 0.20 m pitch it represents 265,974,728,181 logical samples; a dense short array would require roughly 495.4 GiB. Sparse pages and procedural evaluation avoid allocating that volume up front.
+The full 4,609 × 101 × 4,609 lattice is not allocated densely. At a 1.00 m pitch it represents 2,145,530,981 logical samples; a dense short array would require roughly 4.0 GiB. Sparse pages and procedural evaluation avoid allocating that volume up front.
 
 ## 2. Geometry is derived, never authoritative
 
 `TerrainWorldSurfaceBuilder` reads the single field and extracts the boundary wherever solid meets air. That includes the exterior surface, vertical cliffs, overhangs, cave walls, chambers and openings. Render packets are derived caches; they do not own or redefine terrain data.
 
-The far-world overview uses a 6 m Surface Nets sampling pitch so the 4.6 km map remains bounded. When the camera distance falls below 120 m, the renderer asynchronously builds a 3 × 3 X/Z window of 32³-cell render tiles through `TerrainChunkMesher`. Every sample in those tiles is queried at the authoritative 0.20 m spacing on X/Y/Z. The overview is hidden only after the complete detailed window is ready. Camera movement by one tile keeps overlapping packets resident and builds only missing tiles.
+The far-world overview uses a 6 m Surface Nets sampling pitch so the 4.6 km map remains bounded. When the camera distance falls below 120 m, the renderer asynchronously builds a 3 × 3 X/Z window of 8³-cell render tiles through `TerrainChunkMesher`. Every sample in those tiles is queried at the authoritative 1.00 m spacing on X/Y/Z. The overview is hidden only after the complete detailed window is ready. Camera movement by one tile keeps overlapping packets resident and builds only missing tiles.
 
 ## 3. Horizontal section is clipping, not geometry generation
 
@@ -47,9 +47,9 @@ The optional **triangle wireframe** debug mode uses a cached line-list buffer de
 
 ## 5. Storage and edits
 
-- Global sample pitch: 0.20 m.
-- Sparse storage page: 16³ samples (3.2 m).
-- Render-tile mesher: 32³ cells with a two-sample halo.
+- Global sample pitch: 1.00 m.
+- Sparse storage page: 16³ samples (16 m).
+- Render-tile mesher: 8³ cells with a two-sample halo.
 - Density: signed short quantized at 256 units per density metre.
 - MaterialId: ushort.
 - Flags: ushort.
@@ -62,13 +62,13 @@ Implemented:
 - one global world field and one global X/Y/Z sparse block directory;
 - one deterministic 3D density function for terrain, overhang forms, escarpment, caves and shafts;
 - no stored regional height pages;
-- one derived 6 m full-world overview packet;\n- streamed 20 cm Surface Nets packets in a 3 × 3 X/Z window across the full 3D height;
+- one derived 6 m full-world overview packet;\n- streamed 1 m Surface Nets packets in a 3 × 3 X/Z window across the full 3D height;
 - F1/F2 selection over the same mesh and persistent GPU allocation;
 - immediate shader clipping from the section-height slider;
 - sparse 16³ channels for imported and edited samples.
 
 Still pending:
-- camera-frustum streaming of arbitrary 20 cm 3D surface tiles;
+- camera-frustum streaming of arbitrary 1 m 3D surface tiles;
 - fine surface refinement near the camera without rebuilding unrelated tiles;
 - local incremental mesh updates after edits;
 - cancellation and backpressure for obsolete detail builds;
