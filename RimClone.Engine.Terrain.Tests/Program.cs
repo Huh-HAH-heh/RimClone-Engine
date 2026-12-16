@@ -332,14 +332,8 @@ Check(!behindCameraVisible &&
       !prefetchPriorities[0].FrustumVisible,
     "A tile outside the current frustum remains scheduled as a prefetch candidate");
 
-Check(!TerrainWorldScene.IsDetailWindowChanged(
-        targetTileX: 4, targetTileZ: 7, targetRadiusTiles: 12,
-        currentTileX: 4, currentTileZ: 7, currentRadiusTiles: 12),
-    "Rotating the camera does not invalidate the spatial tile window or restart its pending build");
-Check(TerrainWorldScene.IsDetailWindowChanged(
-        targetTileX: 5, targetTileZ: 7, targetRadiusTiles: 12,
-        currentTileX: 4, currentTileZ: 7, currentRadiusTiles: 12),
-    "Moving the camera target to another tile still changes the spatial window");
+Check(TerrainWorldScene.GetFullWorldRadiusTiles(prefetchWorld) == 16,
+    "Terrain residency covers the entire world independently of camera distance and target");
 
 Vector3 worldCameraPosition = TerrainWorldScene.GetCameraPosition(
     new Vector3(0f, 55f, 0f), 0f, 0.92f, 64f);
