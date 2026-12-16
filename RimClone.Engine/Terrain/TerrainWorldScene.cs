@@ -244,8 +244,7 @@ internal sealed class TerrainWorldScene
                     updated.RemoveAt(i);
 
             TerrainDiagnostics.Meshing(
-                $"CAMERA_WINDOW_MOVE from=({_detailCenterTileX},{_detailCenterTileZ})/{_detailRadiusTiles} " +
-                $"to=({targetTileX},{targetTileZ})/{targetRadiusTiles} " +
+                $"WORLD_COVERAGE_INIT tiles={nextCoordinates.Length} tileExtent={targetRadiusTiles} " +
                 $"tiles={nextCoordinates.Length} yaw={cameraYaw:0.00} pitch={cameraPitch:0.00} " +
                 $"distance={cameraDistance:0.0}m aspect={safeAspect:0.###}");
 
@@ -600,8 +599,7 @@ internal sealed class TerrainWorldScene
         priorities.Sort(static (a, b) =>
         {
             // Frustum is a scheduling hint, never a visibility gate.
-            // Keep the full camera-centered prefetch window resident so turns,
-            // high pitch and camera movement do not expose empty terrain.
+            // Keep every candidate tile in the full-world set; frustum only changes build order.
             int comparison = b.FrustumVisible.CompareTo(a.FrustumVisible);
             if (comparison != 0)
                 return comparison;
