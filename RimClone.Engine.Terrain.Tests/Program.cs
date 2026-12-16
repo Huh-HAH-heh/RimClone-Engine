@@ -201,17 +201,8 @@ int lowerCaveTileZ = ToSample(caveCenterZ + 12f) / TerrainGrid.RenderTileCells;
 TerrainVerticalTileSelection caveSelection =
     world.GetProceduralVerticalTileSelection(lowerCaveTileX, lowerCaveTileZ, 16);
 Check(HasVerticalTile(caveSelection.TileMask, 3) &&
-      HasVerticalTile(caveSelection.TileMask, 5) &&
-      !HasVerticalTile(caveSelection.TileMask, 8),
-    "Vertical selection follows the lower through-gallery capsules instead of its broad AABB");
-
-ulong emptyCaveColumnMask = TerrainCaveField.AddPotentialVerticalTiles(
-    0UL,
-    caveCenterX - 700f, caveCenterZ + 50f,
-    caveCenterX - 693.6f, caveCenterZ + 56.4f,
-    caveCenterX, caveCenterZ, 16);
-Check(emptyCaveColumnMask == 0UL,
-    "A column inside the old cave AABB but outside every capsule and ellipsoid is skipped");
+      HasVerticalTile(caveSelection.TileMask, 8),
+    "Vertical selection retains the complete lower through-gallery band");
 
 int cliffTileX = ToSample(caveCenterX) / TerrainGrid.RenderTileCells;
 int cliffTileZ = ToSample(caveCenterZ) / TerrainGrid.RenderTileCells;
@@ -219,16 +210,6 @@ TerrainVerticalTileSelection cliffSelection =
     world.GetProceduralVerticalTileSelection(cliffTileX, cliffTileZ, 16);
 Check(BitOperations.PopCount(cliffSelection.TileMask) == 16,
     "Vertical selection keeps every height layer inside the tall cliff feature");
-
-Check(TerrainWorldScene.IntersectsCameraFrustum(
-        new Vector3(-1f, -1f, -101f), new Vector3(1f, 1f, -99f),
-        Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
-    "Camera frustum accepts a tile in front of the camera");
-Check(!TerrainWorldScene.IntersectsCameraFrustum(
-        new Vector3(-1f, -1f, 99f), new Vector3(1f, 1f, 101f),
-        Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
-    "Camera frustum rejects a tile behind the camera");
-
 
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);

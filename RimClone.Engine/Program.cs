@@ -488,15 +488,10 @@ internal static class Program
                 showHorizontalSlice,
                 settings.HorizontalSliceHeightMeters);
 
-            float aspectRatio =
-                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
-
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
                 camera.State.Target,
                 camera.State.Distance,
                 camera.State.Pitch,
-                cameraYaw: camera.State.Yaw,
-                aspectRatio: aspectRatio,
                 forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
                 editingActive: terrainEditor.IsPainting);
             renderer.RemoveTerrainChunks(detailChanges.Removed);
@@ -532,6 +527,9 @@ internal static class Program
 
             UiTheme.Pop();
             ImGui.Render();
+
+            float aspectRatio =
+                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
             Vector4 brushPreview =
                 settings.ShowTerrainEditor &&

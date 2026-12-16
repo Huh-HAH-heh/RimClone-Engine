@@ -292,7 +292,12 @@ internal sealed class TerrainWorldScene
 
             _pendingCaptureBatch = null;
             _nextDetailCoordinateIndex = 0;
-            _sharedNodeCache = new TerrainSourceHierarchy.SharedNodeCache();
+            bool spatialWindowChanged =
+                targetTileX != _detailCenterTileX ||
+                targetTileZ != _detailCenterTileZ ||
+                targetRadiusTiles != _detailRadiusTiles;
+            if (spatialWindowChanged || _sharedNodeCache is null)
+                _sharedNodeCache = new TerrainSourceHierarchy.SharedNodeCache();
             _lastAdaptiveStatistics = default;
             _detailCoordinates = nextCoordinates;
             _desiredDetailTiles = nextSet;
@@ -617,10 +622,13 @@ internal sealed class TerrainWorldScene
         float cosYaw = MathF.Cos(cameraYaw);
         float sinPitch = MathF.Sin(cameraPitch);
         float cosPitch = MathF.Cos(cameraPitch);
-        Vector3 cameraPosition = cameraTarget + new Vector3(
-            -sinYaw * cosPitch * cameraDistance,
-            sinPitch * cameraDistance,
-            cosYaw * cosPitch * cameraDistance);
+        Vector3 depthNormal = new(
+            sinYaw * cosPitch,
+            sinPitch,
+            -cosYaw * cosPitch);
+        // This is the exact eye position implied by the vertex shader's
+        // view-space transform: viewZ(cameraPosition) == cameraDistance.
+        Vector3 cameraPosition = cameraTarget - depthNormal * cameraDistance;
 
         for (int ring = 0; ring <= radiusTiles; ring++)
         for (int dz = -ring; dz <= ring; dz++)
