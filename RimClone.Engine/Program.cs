@@ -169,7 +169,7 @@ internal static class Program
             camera.Target = target with
             {
                 Pitch = 0.92f,
-                Target = Vector3.Zero,
+                Target = new Vector3(0f, 55f, 0f),
                 Distance = TerrainWorldData.WorldSizeMeters * 1.65f
             };
         }
