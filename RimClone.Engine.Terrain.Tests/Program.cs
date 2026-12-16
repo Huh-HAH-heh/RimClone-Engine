@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 
+using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
 
 int passed = 0;
@@ -77,6 +78,26 @@ CheckAdjacentRing(2,
 
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
+
+static ulong BuildBruteCaveMask(
+    float minX, float minZ, float maxX, float maxZ,
+    float centerX, float centerZ, int tileCountY)
+{
+    float tileHeight = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
+    float halo = TerrainGrid.AdaptiveHierarchyHaloSamples * TerrainGrid.SampleSpacingMeters;
+    ulong mask = 0UL;
+
+    for (int y = 0; y < tileCountY; y++)
+    {
+        float minY = y * tileHeight - halo;
+        float maxY = (y + 1) * tileHeight + halo;
+        if (TerrainCaveField.IntersectsPotentialCave(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ))
+            mask |= 1UL << y;
+    }
+
+    return mask;
+}
 
 static short[] CreateBaseBlock(
     TerrainWorldData world,
@@ -219,6 +240,31 @@ ulong emptyCaveColumnMask = TerrainCaveField.AddPotentialVerticalTiles(
 Check(emptyCaveColumnMask == 0UL,
     "A column inside the old cave AABB but outside every capsule and ellipsoid is skipped");
 
+int[] caveProbeOffsetsX = [-735, -420, -120, 0, 160, 480, 735, 900];
+int[] caveProbeOffsetsZ = [12, -8, 0, 39, 5, -10, -12, 80];
+for (int i = 0; i < caveProbeOffsetsX.Length; i++)
+{
+    int tileX = Math.Clamp(
+        ToSample(caveCenterX + caveProbeOffsetsX[i]) / TerrainGrid.RenderTileCells,
+        0, (world.WidthCells - 1) / TerrainGrid.RenderTileCells);
+    int tileZ = Math.Clamp(
+        ToSample(caveCenterZ + caveProbeOffsetsZ[i]) / TerrainGrid.RenderTileCells,
+        0, (world.DepthCells - 1) / TerrainGrid.RenderTileCells);
+    float minX = tileX * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo;
+    float minZ = tileZ * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo;
+    float maxX = (tileX + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo;
+    float maxZ = (tileZ + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo;
+
+    ulong sparseMask = TerrainCaveField.AddPotentialVerticalTiles(
+        0UL, minX, minZ, maxX, maxZ,
+        caveCenterX, caveCenterZ, worldTileCountY);
+    ulong referenceMask = BuildBruteCaveMask(
+        minX, minZ, maxX, maxZ,
+        caveCenterX, caveCenterZ, worldTileCountY);
+    Check(sparseMask == referenceMask,
+        $"Sparse cave Y candidate mask matches full scan for probe {i}");
+}
+
 int cliffTileX = ToSample(caveCenterX) / TerrainGrid.RenderTileCells;
 int cliffTileZ = ToSample(caveCenterZ) / TerrainGrid.RenderTileCells;
 TerrainVerticalTileSelection cliffSelection =
@@ -252,6 +298,25 @@ Check(!TerrainWorldScene.IntersectsCameraFrustum(
         new Vector3(-1f, 39f, 39f), new Vector3(1f, 41f, 41f),
         Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
     "Above-ground camera frustum rejects geometry behind the camera");
+
+var movementCamera = new CameraController(
+    new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, -1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z < 0f,
+    "W moves toward negative Z at yaw zero");
+
+movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, 1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z > 0f,
+    "S moves toward positive Z at yaw zero");
 
 
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
