@@ -630,17 +630,11 @@ internal sealed class TerrainWorldScene
         // view-space transform: viewZ(cameraPosition) == cameraDistance.
         Vector3 cameraPosition = cameraTarget - depthNormal * cameraDistance;
 
-        for (int ring = 0; ring <= radiusTiles; ring++)
-        for (int dz = -ring; dz <= ring; dz++)
-        for (int dx = -ring; dx <= ring; dx++)
+        // Frustum visibility is evaluated once per column. Final ordering is
+        // distance-based, so repeatedly walking the same square rings is wasted work.
+        for (int z = minTileZ; z <= maxTileZ; z++)
+        for (int x = minTileX; x <= maxTileX; x++)
         {
-            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != ring)
-                continue;
-
-            int x = centerTileX + dx;
-            int z = centerTileZ + dz;
-            if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
-                continue;
 
             TerrainVerticalTileSelection selection = GetCachedVerticalTileSelection(x, z, tileCountY);
             ulong mask = selection.TileMask | _world.GetEditedVerticalTileMask(x, z);
