@@ -16,7 +16,7 @@ internal sealed class TerrainWorldScene
     private const double SnapshotCaptureBudgetMs = 1.5d;
     private const int ViewRadiusQuantizationTiles = 4;
     private const int VerticalSelectionCacheCapacity = 65_536;
-    private const int AdaptiveMinimumLevel = 2;
+    private const int AdaptiveMinimumLevel = TerrainGrid.AdaptiveMinimumLevel;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
     private readonly TerrainWorldData _world;
@@ -397,7 +397,7 @@ internal sealed class TerrainWorldScene
 
     private void InvalidateVisibleTiles(TerrainSampleBounds changed)
     {
-        TerrainSampleBounds bounds = changed.Expand(1 << AdaptiveMinimumLevel);
+        TerrainSampleBounds bounds = changed.Expand(TerrainGrid.AdaptiveHierarchyHaloSamples);
         int minTileX = Math.Clamp(bounds.MinX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
         int minTileZ = Math.Clamp(bounds.MinZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
@@ -626,7 +626,7 @@ internal sealed class TerrainWorldScene
         int selectedColumns = 0;
         int frustumRejected = 0;
         float spacing = TerrainGrid.SampleSpacingMeters;
-        float halo = TerrainGrid.MesherHalo * spacing;
+        int haloSamples = TerrainGrid.AdaptiveHierarchyHaloSamples;
         float sinYaw = MathF.Sin(cameraYaw);
         float cosYaw = MathF.Cos(cameraYaw);
         float sinPitch = MathF.Sin(cameraPitch);
@@ -651,14 +651,14 @@ internal sealed class TerrainWorldScene
                 continue;
 
             selectedColumns++;
-            int minSampleX = Math.Max(0, x * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo);
+            int minSampleX = Math.Max(0, x * TerrainGrid.RenderTileCells - haloSamples);
             int maxSampleX = Math.Min(
                 _world.WidthSamples - 1,
-                (x + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
-            int minSampleZ = Math.Max(0, z * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo);
+                (x + 1) * TerrainGrid.RenderTileCells + haloSamples);
+            int minSampleZ = Math.Max(0, z * TerrainGrid.RenderTileCells - haloSamples);
             int maxSampleZ = Math.Min(
                 _world.DepthSamples - 1,
-                (z + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
+                (z + 1) * TerrainGrid.RenderTileCells + haloSamples);
 
             for (int y = 0; y < tileCountY; y++)
             {
@@ -666,10 +666,10 @@ internal sealed class TerrainWorldScene
                 if (!selected)
                     continue;
 
-                int minSampleY = Math.Max(0, y * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo);
+                int minSampleY = Math.Max(0, y * TerrainGrid.RenderTileCells - haloSamples);
                 int maxSampleY = Math.Min(
                     _world.HeightSamples - 1,
-                    (y + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo);
+                    (y + 1) * TerrainGrid.RenderTileCells + haloSamples);
                 Vector3 boundsMin = _world.OriginMeters + new Vector3(
                     minSampleX * spacing, minSampleY * spacing, minSampleZ * spacing);
                 Vector3 boundsMax = _world.OriginMeters + new Vector3(
@@ -827,7 +827,7 @@ internal sealed class TerrainWorldScene
                 TerrainSampleBounds coreBounds =
                     TerrainAdaptiveChunkMesher.GetCoreBounds(snapshot, coordinates[i]);
                 TerrainSampleBounds sourceBounds =
-                    coreBounds.Expand(1 << AdaptiveMinimumLevel);
+                    coreBounds.Expand(TerrainGrid.AdaptiveHierarchyHaloSamples);
 
                 long hierarchyStarted = Stopwatch.GetTimestamp();
                 TerrainHierarchyBuildResult adaptiveData = TerrainSourceHierarchy.Build(

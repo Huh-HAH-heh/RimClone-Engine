@@ -9,6 +9,8 @@ internal static class TerrainGrid
     public const int StorageBlockSize = 16;
     public const int RenderTileCells = 32;
     public const int MesherHalo = 2;
+    public const int AdaptiveMinimumLevel = 2;
+    public const int AdaptiveHierarchyHaloSamples = 1 << AdaptiveMinimumLevel;
 }
 
 internal static class TerrainVerticalTileMask
