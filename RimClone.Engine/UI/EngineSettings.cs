@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 12;
+    private const int CurrentSchemaVersion = 13;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -193,6 +193,19 @@ internal sealed class EngineSettings
             CameraTargetY = 55f;
             CameraTargetZ = 0f;
             SchemaVersion = 12;
+        }
+
+        if (SchemaVersion < 13)
+        {
+            // Positive pitch now places the orbit camera above the target.
+            // Reset the old below-ground camera distance after the convention change.
+            CameraRotation = 0.45f;
+            CameraPitch = 0.92f;
+            CameraDistance = ShowHorizontalSlice ? 128f : 64f;
+            CameraTargetX = 0f;
+            CameraTargetY = 55f;
+            CameraTargetZ = 0f;
+            SchemaVersion = 13;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
