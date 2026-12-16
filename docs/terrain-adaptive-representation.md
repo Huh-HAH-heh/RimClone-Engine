@@ -31,7 +31,7 @@ This is not camera-distance LOD and not triangle decimation after mesh construct
 - the world has one coordinate system and one global origin;
 - absent data is evaluated procedurally; no full dense world array is allocated.
 
-The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 1.00 m`. Adaptive geometry currently has a minimum interval of four source samples (`AdaptiveMinimumLevel = 0`), or 1.00 m. Source samples are not resampled or discarded; adaptive leaves group them before meshing.
+The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 1.00 m`. Adaptive geometry currently has a minimum interval of one source sample (`AdaptiveMinimumLevel = 0`), or 1.00 m. Source samples are not resampled or discarded; adaptive leaves group them before meshing.
 
 ## Adaptive leaf data
 
@@ -87,16 +87,16 @@ The scene now:
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
 - builds a per-column vertical mask instead of enqueueing every Y layer;
-- selects the exterior surface band from a 5×5 grid of base-height probes at 1.6 m spacing with a 1.6 m safety margin; the mesher's 0.4 m halo is added independently;
+- selects the exterior surface band from a 5×5 grid of base-height probes at 2 m spacing with a 1.6 m safety margin; the mesher's two-sample (2 m) halo is added independently;
 - adds independent cave and cliff vertical intervals from their authored spatial bounds;
 - adds sparse-edit vertical occupancy, including neighbouring tile layers at storage-page seams;
 - caches procedural column selections in a bounded 65,536-entry FIFO cache, large enough for the reported 54,289-column window;
-- prioritizes the local surface layer, then visits other selected feature/edit layers;
+- sorts visible 8 m cubic tiles by distance to the reconstructed camera eye;
 - invalidates only 3D tiles intersecting the edit halo;
 - records vertical candidate reduction, per-frame capture progress and capture span, hierarchy-build, mesh-build and density-cache timings;
 - keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
 
-The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It samples the base height field on a 5×5 grid across each 8 m column, keeps a 1.6 m interpolation-safety margin, and adds the 2 m mesher halo when converting the range to vertical tiles. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
+The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It samples the base height field on a 5×5 grid across each 8 m column, keeps a 1.6 m interpolation-safety margin and adds the two-sample (2 m) mesher halo. Cave candidate tests use authored capsules and ellipsoids; cliff bounds and sparse-edit occupancy are handled separately.
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 
