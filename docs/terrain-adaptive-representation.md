@@ -10,7 +10,7 @@ The pipeline is now:
 
 `TerrainWorldData` → immutable bounded 3D tile snapshot → adaptive density leaves → adaptive surface extraction → indexed CPU packet → persistent Vulkan mesh cache.
 
-The renderer schedules horizontal tiles covered by the conservative camera footprint, then uses a per-column vertical mask to select the exterior surface band plus authored cave/cliff and sparse-edit intervals. Each work item is one 6.4 m cube, so caves and detached solids remain discoverable without making a 100 m vertical column one indivisible mesh job.
+The renderer schedules horizontal tiles covered by the conservative camera footprint, then uses a per-column vertical mask to select the exterior surface band plus authored cave/cliff and sparse-edit intervals. Each work item is one 8 m cube, so caves and detached solids remain discoverable without making a 100 m vertical column one indivisible mesh job.
 
 The adaptive tree compresses the field **before mesh generation**:
 
@@ -18,7 +18,7 @@ The adaptive tree compresses the field **before mesh generation**:
 - only active surface leaves keep eight quantized corner samples;
 - smooth surface cells may remain large when the measured interpolation error is below the configured limit;
 - curvature, density sign changes, material/flag boundaries, cave/cliff feature bounds and edited storage blocks request local refinement;
-- the source remains sampled at 0.20 m, while the minimum generated surface cell is four source intervals (0.80 m), reducing triangle density without downsampling the authoritative field.
+- the source remains sampled at 1.00 m, while the minimum generated surface cell is one source interval (1.00 m), reducing triangle density without downsampling the authoritative field.
 
 This is not camera-distance LOD and not triangle decimation after mesh construction. The renderer receives fewer triangles because the intermediate field contains fewer active surface cells.
 
@@ -31,7 +31,7 @@ This is not camera-distance LOD and not triangle decimation after mesh construct
 - the world has one coordinate system and one global origin;
 - absent data is evaluated procedurally; no full dense world array is allocated.
 
-The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 0.20 m`. Adaptive geometry currently has a minimum interval of four source samples (`AdaptiveMinimumLevel = 2`), or 0.80 m. Source samples are not resampled or discarded; adaptive leaves group them before meshing.
+The scalar generator still evaluates its canonical lattice at `TerrainGrid.SampleSpacingMeters = 1.00 m`. Adaptive geometry currently has a minimum interval of four source samples (`AdaptiveMinimumLevel = 0`), or 1.00 m. Source samples are not resampled or discarded; adaptive leaves group them before meshing.
 
 ## Adaptive leaf data
 
@@ -49,8 +49,8 @@ Uniform leaves do not allocate eight dummy corners. The corner array contains pa
 The current estimator samples the eight corners and the interior points of a 3×3×3 probe lattice. It compares the procedural density against trilinear interpolation, measures maximum probe error, and detects sign and material/flag changes. Current runtime parameters are:
 
 - maximum interpolation error: 0.35 density units/metres as presently named in the code;
-- adaptive minimum level: 2, allowing four source intervals (0.80 m) at the detail floor;
-- cave/cliff probe span: 16 source intervals before a node can be collapsed after feature probing;
+- adaptive minimum level: 0, allowing one source interval (1.00 m) at the detail floor;
+- cave/cliff probe span: 4 source intervals before a node can be collapsed after feature probing;
 - per-tile node budget: 32,768.
 
 These are starting values, not benchmark-tuned constants. The reported maximum error is the maximum of the sampled probe differences, **not a mathematically proven error bound over every point inside the node**.
@@ -59,7 +59,7 @@ These are starting values, not benchmark-tuned constants. The reported maximum e
 
 The broad global bounds can immediately reject clearly uniform lower-solid and upper-air regions. Nodes near caves, the authored cliff, edited blocks or the potential surface band are treated conservatively.
 
-The cave/cliff activation regions are currently broad bounds, not exact capsule/ellipsoid intersection tests. The builder probes those areas before collapsing them. Edited storage blocks force refinement because an imported/edited detail must not be inferred away from the procedural source.
+The cave/cliff activation regions are currently capsule/ellipsoid intersection tests against tile and node bounds. The builder probes those areas before collapsing them. Edited storage blocks force refinement because an imported/edited detail must not be inferred away from the procedural source.
 
 A future pass should replace the broad cave/cliff gates with exact per-feature bounds and add adversarial tests for thin walls and fully enclosed detached solids. The current 3×3×3 probe lattice is a practical estimator, not a formal proof against arbitrary sub-probe features.
 
@@ -67,7 +67,7 @@ A future pass should replace the broad cave/cliff gates with exact per-feature b
 
 `TerrainAdaptiveChunkMesher` now consumes the adaptive leaf set instead of running the uniform Surface Nets mesher for every ordinary tile.
 
-It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries no longer force a strip of minimum-size leaves: neighbouring tiles traverse the same globally aligned hierarchy in their shared query halo, while each tile owns only its lower-origin edge segments. Repeated dual vertices in mixed-size edge rings are collapsed before triangulation. If the node budget is exceeded, only this bounded 6.4 m 3D tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry. It no longer rebuilds an entire 100 m vertical column.
+It creates one dual-style vertex for each leaf whose eight corners cross the zero surface. Sign-changing primal edge segments connect adjacent surface leaves into triangles/quads. Tile boundaries no longer force a strip of minimum-size leaves: neighbouring tiles traverse the same globally aligned hierarchy in their shared query halo, while each tile owns only its lower-origin edge segments. Repeated dual vertices in mixed-size edge rings are collapsed before triangulation. If the node budget is exceeded, only this bounded 8 m 3D tile falls back to the uniform reference mesher rather than silently dropping uncertain geometry. It no longer rebuilds an entire 100 m vertical column.
 
 This is an **experimental adaptive dual-vertex mesher**, not yet a complete Manifold Dual Contouring implementation:
 - it currently averages edge crossings rather than solving a QEF;
@@ -83,7 +83,7 @@ The previous startup path could submit up to 400 tiles as one indivisible batch 
 
 The scene now:
 - captures selected 3D tile snapshots in bounded per-frame slices (up to 512 captures / 1.5 ms per frame), restarting the capture if the world revision changes;
-- meshes the completed set in parallel with a bounded worker count and publishes its packets together, rather than submitting one 16-tile batch at a time;
+- meshes the completed set in parallel with a bounded worker count and publishes each completed tile independently, with at most eight results applied per frame;
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
 - builds a per-column vertical mask instead of enqueueing every Y layer;
@@ -96,11 +96,11 @@ The scene now:
 - records vertical candidate reduction, per-frame capture progress and capture span, hierarchy-build, mesh-build and density-cache timings;
 - keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
 
-The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It samples the base height field on a 5×5 grid across each 6.4 m column, keeps a 1.6 m interpolation-safety margin, and adds the 0.4 m mesher halo when converting the range to vertical tiles. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
+The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It samples the base height field on a 5×5 grid across each 8 m column, keeps a 1.6 m interpolation-safety margin, and adds the 2 m mesher halo when converting the range to vertical tiles. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 
-The adaptive hierarchy is still traversed transiently per tile and discarded after packet extraction; it is not yet a persistent global octree. During one window build, a thread-safe single-evaluation cache shares classification and probe results for unedited global nodes at least 12.8 m wide, avoiding repeated evaluation of ancestors traversed by neighbouring tiles. Fine nodes and per-tile leaves are still rebuilt locally. Procedural samples outside a tile's local block window also use the shared immutable base-density page cache. Source version is part of the cache key, so edits cannot reuse an old node evaluation. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
+The adaptive hierarchy is still traversed transiently per tile and discarded after packet extraction; it is not yet a persistent global octree. During one window build, a thread-safe single-evaluation cache shares classification and probe results for unedited global nodes at least 64 m wide, avoiding repeated evaluation of ancestors traversed by neighbouring tiles. Fine nodes and per-tile leaves are still rebuilt locally. Procedural samples outside a tile's local block window also use the shared immutable base-density page cache. Source version is part of the cache key, so edits cannot reuse an old node evaluation. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
 
 ## Diagnostics
 
