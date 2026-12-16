@@ -317,7 +317,7 @@ internal static class Program
             Vector3 panRight = new(
                 MathF.Cos(panBasis.Yaw), 0f, MathF.Sin(panBasis.Yaw));
             Vector3 panScreenUp = new(
-                -MathF.Sin(panBasis.Yaw), 0f, MathF.Cos(panBasis.Yaw));
+                MathF.Sin(panBasis.Yaw), 0f, -MathF.Cos(panBasis.Yaw));
             Vector3 expectedPan = -panRight * (cameraInput.PanDeltaPixels.X * panWorldPerPixel) +
                 panScreenUp * (
                     cameraInput.PanDeltaPixels.Y * panWorldPerPixel /
