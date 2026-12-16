@@ -52,15 +52,17 @@ internal static class TerrainRaycaster
         // Camera-space ray is (ndcX * aspect / focal, ndcY / focal, -1).
         rayOrigin = camera.Target + new Vector3(
             -camera.Distance * cosPitch * sinYaw,
-            -camera.Distance * sinPitch,
+            camera.Distance * sinPitch,
             camera.Distance * cosPitch * cosYaw);
 
         float viewX = ndcX * aspect / FocalLength;
-        float viewY = ndcY / FocalLength;
+        // The vertex shader negates view Y for Vulkan's positive-height viewport.
+        float viewY = -ndcY / FocalLength;
+        float pitchDepth = viewY * sinPitch + cosPitch;
         Vector3 unnormalizedDirection = new(
-            viewX * cosYaw - (viewY * sinPitch - cosPitch) * sinYaw,
-            viewY * cosPitch + sinPitch,
-            viewX * sinYaw + (viewY * sinPitch - cosPitch) * cosYaw);
+            viewX * cosYaw + pitchDepth * sinYaw,
+            viewY * cosPitch - sinPitch,
+            viewX * sinYaw - pitchDepth * cosYaw);
 
         float directionLengthSquared = unnormalizedDirection.LengthSquared();
         if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f)
