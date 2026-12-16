@@ -906,7 +906,7 @@ internal sealed class TerrainWorldScene
         TerrainChunkCoord coordinate) =>
         TerrainChunkMesher.Build(snapshot, coordinate);
 
-
+    internal readonly record struct TerrainTilePriority(
         bool FrustumVisible,
         float DistanceSquared,
         TerrainChunkCoord Coordinate);
