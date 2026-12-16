@@ -280,7 +280,7 @@ internal static class TerrainSourceHierarchy
     internal sealed class SharedNodeCache
     {
         private const byte MinimumSharedLevel = 6;
-        private readonly ConcurrentDictionary<NodeCacheKey, CachedNodeEvaluation> _nodes = new();
+        private readonly ConcurrentDictionary<NodeCacheKey, Lazy<CachedNodeEvaluation>> _nodes = new();
         private long _hits;
         private long _misses;
 
@@ -295,25 +295,27 @@ internal static class TerrainSourceHierarchy
         {
             // 12.8 m nodes span multiple 6.4 m render tiles; smaller nodes
             // are local to one tile and are cheaper to evaluate directly.
-            if (key.Level < MinimumSharedLevel)
+            if (key.Level < MinimumSharedLevel || source.IntersectsStoredBlocks(key))
                 return EvaluateNode(source, key, sourceVersion);
 
             var cacheKey = new NodeCacheKey(sourceVersion, key);
-            if (_nodes.TryGetValue(cacheKey, out CachedNodeEvaluation cached))
+            if (_nodes.TryGetValue(cacheKey, out Lazy<CachedNodeEvaluation>? cached))
             {
                 Interlocked.Increment(ref _hits);
-                return cached;
+                return cached.Value;
             }
 
-            CachedNodeEvaluation created = EvaluateNode(source, key, sourceVersion);
-            if (_nodes.TryAdd(cacheKey, created))
-            {
+            TerrainSourceNodeKey node = key;
+            var candidate = new Lazy<CachedNodeEvaluation>(
+                () => EvaluateNode(source, node, sourceVersion),
+                LazyThreadSafetyMode.ExecutionAndPublication);
+            Lazy<CachedNodeEvaluation> actual = _nodes.GetOrAdd(cacheKey, candidate);
+            if (ReferenceEquals(actual, candidate))
                 Interlocked.Increment(ref _misses);
-                return created;
-            }
+            else
+                Interlocked.Increment(ref _hits);
 
-            Interlocked.Increment(ref _hits);
-            return _nodes[cacheKey];
+            return actual.Value;
         }
 
         private readonly record struct NodeCacheKey(

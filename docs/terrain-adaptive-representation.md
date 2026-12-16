@@ -82,8 +82,8 @@ Do not treat the current prototype as proof that caves, thin walls and arbitrary
 The previous startup path could submit up to 400 tiles as one indivisible batch (5×5 horizontal tiles × the full vertical range). No packet was applied until the entire batch completed.
 
 The scene now:
-- captures all selected 3D tiles in the active camera window as one build set;
-- meshes that complete set in parallel with a bounded worker count and publishes its packets together, rather than submitting one 16-tile batch at a time;
+- captures selected 3D tile snapshots in bounded per-frame slices (up to 512 captures / 1.5 ms per frame), restarting the capture if the world revision changes;
+- meshes the completed set in parallel with a bounded worker count and publishes its packets together, rather than submitting one 16-tile batch at a time;
 - derives the active X/Z window from camera distance and pitch, with a quantized radius;
 - keeps editor-hit position out of terrain residency selection;
 - builds a per-column vertical mask instead of enqueueing every Y layer;
@@ -93,14 +93,14 @@ The scene now:
 - caches procedural column selections in a bounded 65,536-entry FIFO cache, large enough for the reported 54,289-column window;
 - prioritizes the local surface layer, then visits other selected feature/edit layers;
 - invalidates only 3D tiles intersecting the edit halo;
-- records vertical candidate reduction, whole-window capture, hierarchy-build, mesh-build and density-cache timings;
+- records vertical candidate reduction, per-frame capture progress and capture span, hierarchy-build, mesh-build and density-cache timings;
 - keeps generation checks, immutable worker snapshots and the geometry-hash GPU upload skip.
 
 The vertical selector is a broad phase for the current authored field, not a replacement for density classification. It samples the base height field on a 5×5 grid across each 6.4 m column, keeps a 1.6 m interpolation-safety margin, and adds the 0.4 m mesher halo when converting the range to vertical tiles. Cave, cliff and sparse-edit ranges are admitted independently. Any new procedural feature outside those authored bounds must extend the selector before it can be safely culled.
 
 The bounded procedural base-density page cache remains 512 pages (16³ samples/page, approximately 8 MiB of integer payload). It is a reuse cache, not the adaptive field itself. Eviction may cause procedural samples to be computed again; it must not change density results.
 
-The adaptive hierarchy is still traversed transiently per tile and discarded after packet extraction; it is not yet a persistent global octree. During one window build, a thread-safe cache shares classification and probe results for global nodes at least 12.8 m wide, avoiding repeated evaluation of ancestors traversed by neighbouring tiles. Fine nodes and per-tile leaves are still rebuilt locally. Source version is part of the cache key, so edits cannot reuse an old node evaluation. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
+The adaptive hierarchy is still traversed transiently per tile and discarded after packet extraction; it is not yet a persistent global octree. During one window build, a thread-safe single-evaluation cache shares classification and probe results for unedited global nodes at least 12.8 m wide, avoiding repeated evaluation of ancestors traversed by neighbouring tiles. Fine nodes and per-tile leaves are still rebuilt locally. Procedural samples outside a tile's local block window also use the shared immutable base-density page cache. Source version is part of the cache key, so edits cannot reuse an old node evaluation. GPU buffers remain persistent and are not re-uploaded when the geometry hash is unchanged.
 
 ## Diagnostics
 

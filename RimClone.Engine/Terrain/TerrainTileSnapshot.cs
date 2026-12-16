@@ -71,22 +71,27 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         if (block?.Density is not null)
             return block.Density.AsSpan()[localIndex] / TerrainGrid.DensityQuantization;
 
+        TerrainStorageCoord pageCoordinate = new(
+            x / TerrainGrid.StorageBlockSize,
+            y / TerrainGrid.StorageBlockSize,
+            z / TerrainGrid.StorageBlockSize);
+
         if (blockIndex >= 0)
         {
             TerrainBaseDensityPage? page = _baseDensityPages[blockIndex];
             if (page is null)
             {
-                page = _baseDensityCache.Get(new TerrainStorageCoord(
-                    x / TerrainGrid.StorageBlockSize,
-                    y / TerrainGrid.StorageBlockSize,
-                    z / TerrainGrid.StorageBlockSize));
+                page = _baseDensityCache.Get(pageCoordinate);
                 _baseDensityPages[blockIndex] = page;
             }
 
             return page.GetDensity(localIndex, x, y, z);
         }
 
-        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
+        // Global hierarchy ancestors probe outside the local tile snapshot.
+        // Reuse the same immutable base-density pages rather than rerunning
+        // procedural noise for every neighbouring tile traversal.
+        return _baseDensityCache.Get(pageCoordinate).GetDensity(localIndex, x, y, z);
     }
 
     public ushort GetMaterialId(int x, int y, int z) =>

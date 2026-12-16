@@ -213,6 +213,11 @@ Check(BitOperations.PopCount(cliffSelection.TileMask) == 16,
 
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
+float outOfTileBaseDensity = world.GetBaseDensity(32, 30, 400);
+float outOfTileCachedDensity = firstSourceTile.GetDensity(32, 30, 400);
+Check(BitConverter.SingleToInt32Bits(outOfTileCachedDensity) ==
+      BitConverter.SingleToInt32Bits(outOfTileBaseDensity),
+    "Global hierarchy probes reuse exact base-density pages outside the local tile snapshot");
 Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==
       BitConverter.SingleToInt32Bits(firstBaseDensity),
     "Base-density page cache preserves exact procedural float samples");

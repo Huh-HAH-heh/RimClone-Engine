@@ -59,6 +59,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
     private long _gpuIndexBytes;
+    private long _frameFenceWaitTicks;
+    private long _frameFenceWaitMaxTicks;
+    private int _frameFenceWaitFrames;
     private bool _disposed;
 
     public DeviceEx Device => _device;

@@ -33,9 +33,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
-        double fenceWaitMs = Stopwatch.GetElapsedTime(fenceStarted).TotalMilliseconds;
-        if (fenceWaitMs >= 1d)
-            TerrainDiagnostics.Gpu($"FRAME_FENCE_WAIT elapsed={fenceWaitMs:0.###}ms");
+        long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
+        _frameFenceWaitTicks += fenceWaitTicks;
+        _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
+        if (++_frameFenceWaitFrames >= 120)
+        {
+            TerrainDiagnostics.Gpu(
+                $"FRAME_FENCE_WINDOW frames={_frameFenceWaitFrames} " +
+                $"avg={_frameFenceWaitTicks * 1000d / Stopwatch.Frequency / _frameFenceWaitFrames:0.###}ms " +
+                $"max={_frameFenceWaitMaxTicks * 1000d / Stopwatch.Frequency:0.###}ms " +
+                $"present=FIFO");
+            _frameFenceWaitTicks = 0;
+            _frameFenceWaitMaxTicks = 0;
+            _frameFenceWaitFrames = 0;
+        }
+        else if (fenceWaitTicks * 1000d / Stopwatch.Frequency >= 16.7d)
+        {
+            TerrainDiagnostics.Gpu(
+                $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
+        }
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(useDetailedSurface);
         _device.ResetFences([_frameFence]);
