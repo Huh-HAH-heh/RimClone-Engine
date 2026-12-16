@@ -318,6 +318,17 @@ movementCamera.Update(
 Check(movementCamera.Target.Target.Z > 0f,
     "S moves toward positive Z at yaw zero");
 
+Check(TerrainRaycaster.IsVisibleAtSectionHeight(0f, 35f) &&
+      TerrainRaycaster.IsVisibleAtSectionHeight(35f, 35f) &&
+      !TerrainRaycaster.IsVisibleAtSectionHeight(35.01f, 35f),
+    "Horizontal section keeps the lower volume and discards geometry above the Y plane");
+
+Vector3 cameraTarget = new(0f, 35f, 0f);
+Vector3 cameraPosition = TerrainWorldScene.GetCameraPosition(
+    cameraTarget, yaw: 0f, pitch: 0.92f, cameraDistance: 32f);
+Check(cameraPosition.Y > cameraTarget.Y,
+    "Positive camera pitch keeps the orbit camera above the world Y-up target");
+
 
 float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
 float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
