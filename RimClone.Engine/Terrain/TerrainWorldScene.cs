@@ -652,33 +652,38 @@ internal sealed class TerrainWorldScene
                 _world.DepthSamples - 1,
                 (z + 1) * TerrainGrid.RenderTileCells + haloSamples);
 
-            for (int y = 0; y < tileCountY; y++)
+            if (tileCountY <= 64)
             {
-                bool selected = tileCountY > 64 || (mask & (1UL << y)) != 0;
-                if (!selected)
-                    continue;
-
-                int minSampleY = Math.Max(0, y * TerrainGrid.RenderTileCells - haloSamples);
-                int maxSampleY = Math.Min(
-                    _world.HeightSamples - 1,
-                    (y + 1) * TerrainGrid.RenderTileCells + haloSamples);
-                Vector3 boundsMin = _world.OriginMeters + new Vector3(
-                    minSampleX * spacing, minSampleY * spacing, minSampleZ * spacing);
-                Vector3 boundsMax = _world.OriginMeters + new Vector3(
-                    maxSampleX * spacing, maxSampleY * spacing, maxSampleZ * spacing);
-
-                if (!IntersectsCameraFrustum(
-                        boundsMin, boundsMax, cameraTarget,
-                        cameraYaw, cameraPitch, cameraDistance, aspectRatio))
+                // Visit only vertical layers present in the column mask.
+                // This avoids a full Y scan before distance sorting.
+                mask &= TerrainVerticalTileMask.Full(tileCountY);
+                while (mask != 0UL)
                 {
-                    frustumRejected++;
-                    continue;
-                }
+                    int y = BitOperations.TrailingZeroCount(mask);
+                    mask &= mask - 1UL;
 
-                Vector3 tileCenter = (boundsMin + boundsMax) * 0.5f;
-                priorities.Add(new TerrainTilePriority(
-                    Vector3.DistanceSquared(cameraPosition, tileCenter),
-                    new TerrainChunkCoord(x, y, z)));
+                    if (!TryAddTilePriority(
+                            _world, priorities, x, y, z,
+                            minSampleX, maxSampleX, minSampleZ, maxSampleZ,
+                            cameraPosition, cameraTarget,
+                            cameraYaw, cameraPitch, cameraDistance, aspectRatio,
+                            spacing, haloSamples))
+                        frustumRejected++;
+                }
+            }
+            else
+            {
+                // The 64-bit mask cannot represent taller worlds.
+                for (int y = 0; y < tileCountY; y++)
+                {
+                    if (!TryAddTilePriority(
+                            _world, priorities, x, y, z,
+                            minSampleX, maxSampleX, minSampleZ, maxSampleZ,
+                            cameraPosition, cameraTarget,
+                            cameraYaw, cameraPitch, cameraDistance, aspectRatio,
+                            spacing, haloSamples))
+                        frustumRejected++;
+                }
             }
         }
 
@@ -708,6 +713,46 @@ internal sealed class TerrainWorldScene
             $"priority=distance");
 
         return coordinates;
+    }
+
+    private static bool TryAddTilePriority(
+        TerrainWorldData world,
+        List<TerrainTilePriority> priorities,
+        int tileX,
+        int tileY,
+        int tileZ,
+        int minSampleX,
+        int maxSampleX,
+        int minSampleZ,
+        int maxSampleZ,
+        Vector3 cameraPosition,
+        Vector3 cameraTarget,
+        float cameraYaw,
+        float cameraPitch,
+        float cameraDistance,
+        float aspectRatio,
+        float spacing,
+        int haloSamples)
+    {
+        int minSampleY = Math.Max(0, tileY * TerrainGrid.RenderTileCells - haloSamples);
+        int maxSampleY = Math.Min(
+            world.HeightSamples - 1,
+            (tileY + 1) * TerrainGrid.RenderTileCells + haloSamples);
+        Vector3 boundsMin = world.OriginMeters + new Vector3(
+            minSampleX * spacing, minSampleY * spacing, minSampleZ * spacing);
+        Vector3 boundsMax = world.OriginMeters + new Vector3(
+            maxSampleX * spacing, maxSampleY * spacing, maxSampleZ * spacing);
+
+        if (!IntersectsCameraFrustum(
+                boundsMin, boundsMax, cameraTarget,
+                cameraYaw, cameraPitch, cameraDistance, aspectRatio))
+            return false;
+
+        Vector3 tileCenter = (boundsMin + boundsMax) * 0.5f;
+        priorities.Add(new TerrainTilePriority(
+            Vector3.DistanceSquared(cameraPosition, tileCenter),
+            new TerrainChunkCoord(tileX, tileY, tileZ)));
+        return true;
     }
 
     internal static Vector3 GetCameraPosition(
