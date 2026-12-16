@@ -80,8 +80,10 @@ public sealed class CameraController
             Vector3 screenUp = new(MathF.Sin(target.Yaw), 0f, -MathF.Cos(target.Yaw));
             target = target with
             {
+                // Input Y is negative for W/forward. Keep keyboard travel
+                // independent from the screen-up vector used by mouse panning.
                 Target = target.Target +
-                         (right * movement.X + screenUp * movement.Y) *
+                         (right * movement.X - screenUp * movement.Y) *
                          (Math.Clamp(MoveSpeed, 1f, 2000f) * dt)
             };
         }
