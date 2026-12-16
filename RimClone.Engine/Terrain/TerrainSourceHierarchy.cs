@@ -5,14 +5,14 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainSourceHierarchy
 {
-    private const int FeatureProbeSpanSamples = 16;
-    private const int SurfaceProbeSpanSamples = 16;
+    private const int FeatureProbeSpanSamples = 4;
+    private const int SurfaceProbeSpanSamples = 4;
 
     public static TerrainHierarchyBuildResult Build(
         ITerrainDensityView source,
         in TerrainSampleBounds requestedBounds,
         int maxNodeCount = 32_768,
-        int minimumLevel = 1,
+        int minimumLevel = TerrainGrid.AdaptiveMinimumLevel,
         float maximumInterpolationErrorMeters = 0.35f,
         TerrainSampleBounds? forceFineTileBounds = null,
         SharedNodeCache? sharedNodeCache = null)
