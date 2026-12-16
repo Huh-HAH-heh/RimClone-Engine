@@ -77,11 +77,12 @@ public sealed class CameraController
         if (movement != Vector2.Zero)
         {
             Vector3 right = new(MathF.Cos(target.Yaw), 0f, MathF.Sin(target.Yaw));
-            Vector3 screenUp = new(-MathF.Sin(target.Yaw), 0f, MathF.Cos(target.Yaw));
+            Vector3 screenUp = new(MathF.Sin(target.Yaw), 0f, -MathF.Cos(target.Yaw));
             target = target with
             {
+                // W is negative Y input and must move along camera-forward on the ground plane.
                 Target = target.Target +
-                         (right * movement.X + screenUp * movement.Y) *
+                         (right * movement.X - screenUp * movement.Y) *
                          (Math.Clamp(MoveSpeed, 1f, 2000f) * dt)
             };
         }
@@ -101,7 +102,7 @@ public sealed class CameraController
         {
             float worldPerPixel = 2f * target.Distance / (2.25f * input.ViewportHeight);
             Vector3 right = new(MathF.Cos(target.Yaw), 0f, MathF.Sin(target.Yaw));
-            Vector3 screenUp = new(-MathF.Sin(target.Yaw), 0f, MathF.Cos(target.Yaw));
+            Vector3 screenUp = new(MathF.Sin(target.Yaw), 0f, -MathF.Cos(target.Yaw));
             float pitchFactor = Math.Max(0.35f, MathF.Sin(target.Pitch));
 
             target = target with
