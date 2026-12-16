@@ -22,7 +22,7 @@ Render tiles and tile snapshots are address ranges and read caches only. They do
 
 ## Surface extraction
 
-`TerrainWorldSurfaceBuilder` extracts the visible boundary wherever the scalar field changes between solid and air. The same field contains exterior terrain, cliffs, overhangs, caves and openings. The present global overview samples the field at adaptive extraction from 8 m cubic render tiles while preserving the 1 m logical source pitch. Narrow features smaller than the overview sampling interval may not appear until fine tile streaming/refinement is implemented.
+`TerrainWorldSurfaceBuilder` extracts the visible boundary wherever the scalar field changes between solid and air. The same field contains exterior terrain, cliffs, overhangs, caves and openings. The active renderer uses the 1 m source lattice and adaptively extracts selected 8 m cubic tiles. There is no active 6 m overview mesh; features narrower than one source interval cannot be represented reliably.
 
 The GPU stores this derived surface in a persistent VMA vertex buffer. Changing the horizontal section does not rebuild the CPU mesh or upload another buffer.
 
