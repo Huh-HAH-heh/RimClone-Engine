@@ -168,9 +168,31 @@ static bool HasVerticalTile(ulong mask, int tileY) =>
 TerrainVerticalTileSelection exteriorSelection =
     world.GetProceduralVerticalTileSelection(0, 0, 16);
 Check(exteriorSelection.TileMask != 0UL &&
-      BitOperations.PopCount(exteriorSelection.TileMask) < 16 &&
+      BitOperations.PopCount(exteriorSelection.TileMask) <= 3 &&
       HasVerticalTile(exteriorSelection.TileMask, exteriorSelection.PreferredTileY),
-    "Vertical selection keeps the exterior surface band instead of all 16 height layers");
+    "Vertical selection keeps a tight exterior band instead of a full tile of extra padding");
+
+int coveredExteriorSamples = 0;
+for (int iz = 0; iz <= 8; iz++)
+for (int ix = 0; ix <= 8; ix++)
+{
+    int sampleX = ix * TerrainGrid.RenderTileCells / 8;
+    int sampleZ = iz * TerrainGrid.RenderTileCells / 8;
+    float height = TerrainLandform.EvaluateBaseSolidDistance(
+        sampleX * TerrainGrid.SampleSpacingMeters,
+        0f,
+        sampleZ * TerrainGrid.SampleSpacingMeters,
+        world.WidthMeters,
+        world.DepthMeters);
+    int surfaceTileY = Math.Clamp(
+        (int)MathF.Floor(height /
+            (TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters)),
+        0, 15);
+    if (HasVerticalTile(exteriorSelection.TileMask, surfaceTileY))
+        coveredExteriorSamples++;
+}
+Check(coveredExteriorSamples == 81,
+    "Tight vertical mask still covers all 0.8 m exterior surface probes in the tile");
 
 float caveCenterX = world.WidthMeters * 0.5f;
 float caveCenterZ = world.DepthMeters * 0.5f;
@@ -245,6 +267,20 @@ Check(surfaceTree.Leaves.Length > 1 &&
     "Unbounded landform band refines instead of being discarded");
 Check(!surfaceTree.IsStale,
     "Hierarchy build reports a stable source revision");
+
+var sharedHierarchyCache = new TerrainSourceHierarchy.SharedNodeCache();
+var firstCachedTree = TerrainSourceHierarchy.Build(
+    world, surfaceBounds, maxNodeCount: 4_096, minimumLevel: 4,
+    sharedNodeCache: sharedHierarchyCache);
+var adjacentSurfaceBounds = new TerrainSampleBounds(32, 150, 32, 96, 220, 96);
+var secondCachedTree = TerrainSourceHierarchy.Build(
+    world, adjacentSurfaceBounds, maxNodeCount: 4_096, minimumLevel: 4,
+    sharedNodeCache: sharedHierarchyCache);
+Check(sharedHierarchyCache.Count > 0 &&
+      sharedHierarchyCache.Hits > 0 &&
+      firstCachedTree.Leaves.Length > 0 &&
+      secondCachedTree.Leaves.Length > 0,
+    "Overlapping tile hierarchies reuse shared global ancestor evaluations");
 Check(surfaceTree.Leaves.All(node =>
           node.Key.X % node.Key.IntervalSize == 0 &&
           node.Key.Y % node.Key.IntervalSize == 0 &&

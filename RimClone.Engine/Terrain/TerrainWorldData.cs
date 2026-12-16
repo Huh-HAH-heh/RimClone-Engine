@@ -101,40 +101,40 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         int maxSampleX = Math.Min(minSampleX + TerrainGrid.RenderTileCells, WidthCells);
         int maxSampleZ = Math.Min(minSampleZ + TerrainGrid.RenderTileCells, DepthCells);
 
-        // Probe the base height field at 0.8 m intervals and keep a complete
-        // 6.4 m tile of vertical safety margin. Authored voids/cliffs and edits
-        // are admitted by their own spatial bounds below.
+        // The landform is smooth at this scale: 1.6 m probes retain the
+        // sub-tile height envelope without evaluating 81 expensive noise samples.
+        // The 1.6 m safety margin covers interpolation between probes; AddRange
+        // adds the independent 0.4 m mesher halo at vertical tile boundaries.
+        const int ProbeIntervals = 4;
+        const float SurfaceSafetyMarginMeters = 1.6f;
         float minHeight = float.PositiveInfinity;
         float maxHeight = float.NegativeInfinity;
-        for (int iz = 0; iz <= 8; iz++)
+        float preferredHeight = 0f;
+        for (int iz = 0; iz <= ProbeIntervals; iz++)
         {
-            int sampleZ = minSampleZ + (maxSampleZ - minSampleZ) * iz / 8;
+            int sampleZ = minSampleZ + (maxSampleZ - minSampleZ) * iz / ProbeIntervals;
             float z = sampleZ * TerrainGrid.SampleSpacingMeters;
-            for (int ix = 0; ix <= 8; ix++)
+            for (int ix = 0; ix <= ProbeIntervals; ix++)
             {
-                int sampleX = minSampleX + (maxSampleX - minSampleX) * ix / 8;
+                int sampleX = minSampleX + (maxSampleX - minSampleX) * ix / ProbeIntervals;
                 float x = sampleX * TerrainGrid.SampleSpacingMeters;
                 float height = TerrainLandform.EvaluateBaseSolidDistance(x, 0f, z, WidthMeters, DepthMeters);
                 minHeight = Math.Min(minHeight, height);
                 maxHeight = Math.Max(maxHeight, height);
+                if (ix == ProbeIntervals / 2 && iz == ProbeIntervals / 2)
+                    preferredHeight = height;
             }
         }
-
-        int centerSampleX = (minSampleX + maxSampleX) >> 1;
-        int centerSampleZ = (minSampleZ + maxSampleZ) >> 1;
-        float preferredHeight = TerrainLandform.EvaluateBaseSolidDistance(
-            centerSampleX * TerrainGrid.SampleSpacingMeters,
-            0f,
-            centerSampleZ * TerrainGrid.SampleSpacingMeters,
-            WidthMeters,
-            DepthMeters);
 
         float tileHeightMeters = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
         int preferredTileY = Math.Clamp(
             (int)MathF.Floor(preferredHeight / tileHeightMeters), 0, tileCountY - 1);
 
         ulong mask = TerrainVerticalTileMask.AddRange(
-            0UL, minHeight - tileHeightMeters, maxHeight + tileHeightMeters, tileCountY);
+            0UL,
+            minHeight - SurfaceSafetyMarginMeters,
+            maxHeight + SurfaceSafetyMarginMeters,
+            tileCountY);
 
         float horizontalHalo = TerrainGrid.MesherHalo * TerrainGrid.SampleSpacingMeters;
         float minX = minSampleX * TerrainGrid.SampleSpacingMeters - horizontalHalo;

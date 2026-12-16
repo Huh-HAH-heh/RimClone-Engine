@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Threading;
+
 namespace RimClone.Engine.Terrain;
 
 internal static class TerrainSourceHierarchy
@@ -11,7 +14,8 @@ internal static class TerrainSourceHierarchy
         int maxNodeCount = 32_768,
         int minimumLevel = 1,
         float maximumInterpolationErrorMeters = 0.35f,
-        TerrainSampleBounds? forceFineTileBounds = null)
+        TerrainSampleBounds? forceFineTileBounds = null,
+        SharedNodeCache? sharedNodeCache = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (maxNodeCount < 1)
@@ -69,10 +73,12 @@ internal static class TerrainSourceHierarchy
             if (!TryGetNodeBounds(source, query, key, out _))
                 continue;
 
-            // Classification uses complete global node bounds, not the clipped tile query.
-            TerrainSampleBounds nodeBounds = GetWorldNodeBounds(source, key);
-            TerrainNodeSummary summary = TerrainFieldBounds.Classify(
-                source, key, nodeBounds, sourceVersion);
+            // Large global ancestors are evaluated once per build window and
+            // reused by all overlapping tile queries. Fine nodes remain local.
+            CachedNodeEvaluation evaluation = sharedNodeCache is null
+                ? EvaluateNode(source, key, sourceVersion)
+                : sharedNodeCache.GetOrAdd(source, key, sourceVersion);
+            TerrainNodeSummary summary = evaluation.Summary;
 
             if (summary.Classification is TerrainNodeClassification.ProvenSolid or
                 TerrainNodeClassification.ProvenAir)
@@ -86,15 +92,8 @@ internal static class TerrainSourceHierarchy
                 continue;
             }
 
-            TerrainAdaptiveSampleAnalysis analysis = AnalyzeNode(source, key);
+            TerrainAdaptiveSampleAnalysis analysis = evaluation.Analysis;
             maxObservedError = Math.Max(maxObservedError, analysis.MaxErrorMeters);
-            summary = summary with
-            {
-                RefinementReason = summary.RefinementReason |
-                    (analysis.HasMaterialBoundary
-                        ? TerrainNodeRefinementReason.MaterialBoundary
-                        : TerrainNodeRefinementReason.None)
-            };
 
             bool edited = (summary.RefinementReason &
                            TerrainNodeRefinementReason.EditedData) != 0;
@@ -252,6 +251,89 @@ internal static class TerrainSourceHierarchy
             root,
             minimumLevel);
     }
+
+    private static CachedNodeEvaluation EvaluateNode(
+        ITerrainDensityView source,
+        in TerrainSourceNodeKey key,
+        long sourceVersion)
+    {
+        // Classification uses complete global node bounds, not the clipped tile query.
+        TerrainSampleBounds nodeBounds = GetWorldNodeBounds(source, key);
+        TerrainNodeSummary summary = TerrainFieldBounds.Classify(
+            source, key, nodeBounds, sourceVersion);
+
+        if (summary.Classification is TerrainNodeClassification.ProvenSolid or
+            TerrainNodeClassification.ProvenAir)
+            return new CachedNodeEvaluation(summary, default);
+
+        TerrainAdaptiveSampleAnalysis analysis = AnalyzeNode(source, key);
+        summary = summary with
+        {
+            RefinementReason = summary.RefinementReason |
+                (analysis.HasMaterialBoundary
+                    ? TerrainNodeRefinementReason.MaterialBoundary
+                    : TerrainNodeRefinementReason.None)
+        };
+        return new CachedNodeEvaluation(summary, analysis);
+    }
+
+    internal sealed class SharedNodeCache
+    {
+        private const byte MinimumSharedLevel = 6;
+        private readonly ConcurrentDictionary<NodeCacheKey, CachedNodeEvaluation> _nodes = new();
+        private long _hits;
+        private long _misses;
+
+        internal int Count => _nodes.Count;
+        internal long Hits => Interlocked.Read(ref _hits);
+        internal long Misses => Interlocked.Read(ref _misses);
+
+        internal CachedNodeEvaluation GetOrAdd(
+            ITerrainDensityView source,
+            in TerrainSourceNodeKey key,
+            long sourceVersion)
+        {
+            // 12.8 m nodes span multiple 6.4 m render tiles; smaller nodes
+            // are local to one tile and are cheaper to evaluate directly.
+            if (key.Level < MinimumSharedLevel)
+                return EvaluateNode(source, key, sourceVersion);
+
+            var cacheKey = new NodeCacheKey(sourceVersion, key);
+            if (_nodes.TryGetValue(cacheKey, out CachedNodeEvaluation cached))
+            {
+                Interlocked.Increment(ref _hits);
+                return cached;
+            }
+
+            CachedNodeEvaluation created = EvaluateNode(source, key, sourceVersion);
+            if (_nodes.TryAdd(cacheKey, created))
+            {
+                Interlocked.Increment(ref _misses);
+                return created;
+            }
+
+            Interlocked.Increment(ref _hits);
+            return _nodes[cacheKey];
+        }
+
+        private readonly record struct NodeCacheKey(
+            long SourceVersion,
+            TerrainSourceNodeKey Node);
+    }
+
+    internal readonly record struct CachedNodeEvaluation(
+        TerrainNodeSummary Summary,
+        TerrainAdaptiveSampleAnalysis Analysis);
+
+    internal readonly record struct TerrainAdaptiveSampleAnalysis(
+        TerrainDensityCorners Corners,
+        float MaxErrorMeters,
+        bool SignMismatch,
+        bool HasMaterialBoundary,
+        float MinDensity,
+        float MaxDensity,
+        bool HasMixedSigns,
+        float NearestSurfaceDistance);
 
     private static TerrainAdaptiveSampleAnalysis AnalyzeNode(
         ITerrainDensityView source,
@@ -542,13 +624,4 @@ internal static class TerrainSourceHierarchy
         }
     }
 
-    private readonly record struct TerrainAdaptiveSampleAnalysis(
-        TerrainDensityCorners Corners,
-        float MaxErrorMeters,
-        bool SignMismatch,
-        bool HasMaterialBoundary,
-        float MinDensity,
-        float MaxDensity,
-        bool HasMixedSigns,
-        float NearestSurfaceDistance);
 }

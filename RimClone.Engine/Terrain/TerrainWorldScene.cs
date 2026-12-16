@@ -11,7 +11,7 @@ internal sealed class TerrainWorldScene
     // Parallelism remains bounded so density-page working memory stays bounded.
     private const int MaxConcurrentTileBuilds = 7;
     private const int ViewRadiusQuantizationTiles = 4;
-    private const int VerticalSelectionCacheCapacity = 32_768;
+    private const int VerticalSelectionCacheCapacity = 65_536;
     private const int AdaptiveMinimumLevel = 2;
     private const float AdaptiveMaximumErrorMeters = 0.35f;
 
@@ -380,13 +380,15 @@ internal sealed class TerrainWorldScene
             $"firstTiles={string.Join(",", tileCoordinates.Take(8))} " +
             $"omitted={Math.Max(0, tileCoordinates.Length - 8)}");
 
+        var sharedNodeCache = new TerrainSourceHierarchy.SharedNodeCache();
         _pendingDetailBuild = BuildDetailBatchAsync(
             tileCoordinates,
             generations,
             snapshots,
             captureTimesMs,
             _world,
-            cacheBefore);
+            cacheBefore,
+            sharedNodeCache);
     }
 
     private void RemoveAllDetailTiles(List<TerrainChunkCoord> removed)
@@ -544,7 +546,8 @@ internal sealed class TerrainWorldScene
         TerrainTileSnapshot[] snapshots,
         double[] captureTimesMs,
         TerrainWorldData world,
-        TerrainBaseDensityCacheStatistics cacheBefore)
+        TerrainBaseDensityCacheStatistics cacheBefore,
+        TerrainSourceHierarchy.SharedNodeCache sharedNodeCache)
     {
         return Task.Run(() =>
         {
@@ -577,7 +580,8 @@ internal sealed class TerrainWorldScene
                     sourceBounds,
                     maxNodeCount: 32_768,
                     minimumLevel: AdaptiveMinimumLevel,
-                    maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters);
+                    maximumInterpolationErrorMeters: AdaptiveMaximumErrorMeters,
+                    sharedNodeCache: sharedNodeCache);
                 hierarchyTimesMs[i] =
                     Stopwatch.GetElapsedTime(hierarchyStarted).TotalMilliseconds;
 
@@ -674,6 +678,8 @@ internal sealed class TerrainWorldScene
                 $"fallbackTiles={batchStatistics.BudgetFallbackTiles} " +
                 $"capture={captureTimesMs.Sum():0.###}ms hierarchy={totalHierarchyMs:0.###}ms " +
                 $"mesh={totalMeshMs:0.###}ms maxTile={maxTileMs:0.###}ms " +
+                $"sharedNodes={sharedNodeCache.Count} sharedHits={sharedNodeCache.Hits} " +
+                $"sharedMisses={sharedNodeCache.Misses} " +
                 $"wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
 
             return new TerrainDetailBatch(coordinates, generations, packets, batchStatistics);
