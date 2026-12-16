@@ -101,10 +101,10 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         int maxSampleX = Math.Min(minSampleX + TerrainGrid.RenderTileCells, WidthCells);
         int maxSampleZ = Math.Min(minSampleZ + TerrainGrid.RenderTileCells, DepthCells);
 
-        // The landform is smooth at this scale: 1.6 m probes retain the
-        // sub-tile height envelope without evaluating 81 expensive noise samples.
-        // The 1.6 m safety margin covers interpolation between probes; AddRange
-        // adds the independent 0.4 m mesher halo at vertical tile boundaries.
+        // The 2 m probe spacing estimates the local surface envelope without
+        // evaluating every sample in an 8 m horizontal tile.
+        // The safety margin covers interpolation between probes; AddRange adds
+        // the independent two-sample (2 m) mesher halo at vertical tile boundaries.
         const int ProbeIntervals = 4;
         const float SurfaceSafetyMarginMeters = 1.6f;
         float minHeight = float.PositiveInfinity;
@@ -467,35 +467,35 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
 
     private void IndexEditedBlock(TerrainStorageCoord block)
     {
-        int blocksPerTile = TerrainGrid.RenderTileCells / TerrainGrid.StorageBlockSize;
-        int tileX = block.X / blocksPerTile;
-        int tileY = block.Y / blocksPerTile;
-        int tileZ = block.Z / blocksPerTile;
-
-        // A storage page on a render-tile boundary is also visible through its
-        // neighbour's mesher halo. Keep those adjacent columns/layers resident.
-        int minTileX = block.X % blocksPerTile == 0 ? tileX - 1 : tileX;
-        int maxTileX = block.X % blocksPerTile == blocksPerTile - 1 ? tileX + 1 : tileX;
-        int minTileY = block.Y % blocksPerTile == 0 ? tileY - 1 : tileY;
-        int maxTileY = block.Y % blocksPerTile == blocksPerTile - 1 ? tileY + 1 : tileY;
-        int minTileZ = block.Z % blocksPerTile == 0 ? tileZ - 1 : tileZ;
-        int maxTileZ = block.Z % blocksPerTile == blocksPerTile - 1 ? tileZ + 1 : tileZ;
-
         int tileCountX = (WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
         int tileCountY = (HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
         int tileCountZ = (DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
 
+        int pageMinX = block.X * TerrainGrid.StorageBlockSize;
+        int pageMinY = block.Y * TerrainGrid.StorageBlockSize;
+        int pageMinZ = block.Z * TerrainGrid.StorageBlockSize;
+        int pageMaxX = Math.Min(pageMinX + TerrainGrid.StorageBlockSize - 1, WidthCells);
+        int pageMaxY = Math.Min(pageMinY + TerrainGrid.StorageBlockSize - 1, HeightCells);
+        int pageMaxZ = Math.Min(pageMinZ + TerrainGrid.StorageBlockSize - 1, DepthCells);
+        int halo = TerrainGrid.MesherHalo;
+        int tileCells = TerrainGrid.RenderTileCells;
+
+        // One 16 m storage page can overlap multiple 8 m render tiles.
+        // Include every tile whose core plus mesher halo can read this page.
+        int minTileX = Math.Max(0, pageMinX - halo) / tileCells;
+        int minTileY = Math.Max(0, pageMinY - halo) / tileCells;
+        int minTileZ = Math.Max(0, pageMinZ - halo) / tileCells;
+        int maxTileX = Math.Min(tileCountX - 1, (pageMaxX + halo) / tileCells);
+        int maxTileY = Math.Min(tileCountY - 1, (pageMaxY + halo) / tileCells);
+        int maxTileZ = Math.Min(tileCountZ - 1, (pageMaxZ + halo) / tileCells);
+
         for (int z = minTileZ; z <= maxTileZ; z++)
         for (int x = minTileX; x <= maxTileX; x++)
         {
-            if ((uint)x >= (uint)tileCountX || (uint)z >= (uint)tileCountZ)
-                continue;
-
             TerrainChunkColumnCoord column = new(x, z);
             _editedVerticalTileMasks.TryGetValue(column, out ulong mask);
-            for (int y = minTileY; y <= maxTileY; y++)
-                if ((uint)y < (uint)tileCountY && y < 64)
-                    mask |= 1UL << y;
+            for (int y = minTileY; y <= maxTileY && y < 64; y++)
+                mask |= 1UL << y;
 
             _editedVerticalTileMasks[column] = mask;
         }
