@@ -583,6 +583,95 @@ Check(leftSurfaceSeamLeaves.Length > 0 &&
       leftSurfaceSeamLeaves.All(key =>
           key.IntervalSize == adaptiveMinimumCellSamples),
     "Both sides of a render-tile seam use the same 1 m surface leaves");
+
+var seamVertexMap = new Dictionary<TerrainSourceNodeKey, int>(
+    leftSurfaceSeamLeaves.Length + 16);
+foreach (TerrainNodeSummary leaf in adaptiveHierarchy.Leaves)
+{
+    if (!leaf.HasSurfaceData)
+        continue;
+
+    TerrainDensityCorners corners = adaptiveHierarchy.GetDensityCorners(leaf);
+    bool firstSolid = corners.Get(0) > 0f;
+    bool hasCrossing = false;
+    for (int corner = 1; corner < 8; corner++)
+        hasCrossing |= (corners.Get(corner) > 0f) != firstSolid;
+
+    if (hasCrossing)
+        seamVertexMap.Add(leaf.Key, seamVertexMap.Count);
+}
+
+static (int Tested, int Missing) CountIncompleteSeamRings(
+    TerrainTileSnapshot source,
+    TerrainHierarchyBuildResult hierarchy,
+    Dictionary<TerrainSourceNodeKey, int> vertexMap,
+    int seamX,
+    in TerrainSampleBounds overlap)
+{
+    int tested = 0;
+    int missing = 0;
+    int minY = Math.Max(overlap.MinY + 1, 1);
+    int maxY = Math.Min(overlap.MaxY, source.HeightSamples - 1);
+    int minZ = Math.Max(overlap.MinZ + 1, 1);
+    int maxZ = Math.Min(overlap.MaxZ, source.DepthSamples - 1);
+    Span<int> ring = stackalloc int[4];
+
+    for (int edgeX = seamX - 1; edgeX <= seamX; edgeX++)
+    {
+        if (edgeX < 0 || edgeX + 1 >= source.WidthSamples)
+            continue;
+
+        for (int y = minY; y < maxY; y++)
+        for (int z = minZ; z < maxZ; z++)
+        {
+            if ((source.GetDensity(edgeX, y, z) > 0f) ==
+                (source.GetDensity(edgeX + 1, y, z) > 0f))
+                continue;
+
+            tested++;
+            if (TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+                    hierarchy, vertexMap, 0, edgeX, y, z, 1, ring) != 4)
+                missing++;
+        }
+    }
+
+    if (seamX > 0 && seamX + 1 < source.WidthSamples)
+    {
+        for (int y = overlap.MinY; y < overlap.MaxY; y++)
+        for (int z = minZ; z < maxZ; z++)
+        {
+            if ((source.GetDensity(seamX, y, z) > 0f) ==
+                (source.GetDensity(seamX, y + 1, z) > 0f))
+                continue;
+
+            tested++;
+            if (TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+                    hierarchy, vertexMap, 1, seamX, y, z, 1, ring) != 4)
+                missing++;
+        }
+
+        for (int y = minY; y < maxY; y++)
+        for (int z = overlap.MinZ; z < overlap.MaxZ; z++)
+        {
+            if ((source.GetDensity(seamX, y, z) > 0f) ==
+                (source.GetDensity(seamX, y, z + 1) > 0f))
+                continue;
+
+            tested++;
+            if (TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+                    hierarchy, vertexMap, 2, seamX, y, z, 1, ring) != 4)
+                missing++;
+        }
+    }
+
+    return (tested, missing);
+}
+
+var seamRings = CountIncompleteSeamRings(
+    adaptiveSnapshot, adaptiveHierarchy, seamVertexMap,
+    adaptiveCore.MaxX, sharedQuery);
+Check(seamRings.Tested > 0 && seamRings.Missing == 0,
+    $"All {seamRings.Tested} sign-changing 1 m edges at the tile seam have four incident surface vertices");
 Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0 &&
       adjacentHierarchy.Statistics.BudgetLimitedLeaves == 0,
     "Both sides of the seam stay on the adaptive path without uniform-tile fallback");
