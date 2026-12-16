@@ -102,8 +102,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             );
                             vec3 rotatedNormal = vec3(
                                 yawNormal.x,
-                                yawNormal.y * cp + yawNormal.z * sp,
-                                -yawNormal.y * sp + yawNormal.z * cp
+                                yawNormal.y * cp - yawNormal.z * sp,
+                                yawNormal.y * sp + yawNormal.z * cp
                             );
 
                             vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
