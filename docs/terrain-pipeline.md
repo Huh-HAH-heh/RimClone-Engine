@@ -5,6 +5,7 @@
 **Logical source pitch:** 0.20 m on X/Y/Z  
 **Far-world overview pitch:** 6 m  
 **Near-camera tile pitch:** 0.20 m
+**World up axis:** +Y
 
 ## 1. One authoritative world field
 
@@ -31,9 +32,9 @@ The far-world overview uses a 6 m Surface Nets sampling pitch so the 4.6 km map 
 F1 and F2 draw the same world mesh and use the same GPU buffer:
 
 - **F1:** fragment clipping disabled;
-- **F2:** fragments below the chosen world Y are discarded in the fragment shader.
+- **F2:** fragments above the chosen world Y are discarded; the volume at and below the plane remains visible.
 
-The section slider changes only the height push constant. It does not start a terrain build, allocate a CPU packet, compute a geometry hash, create a VMA buffer or upload a replacement mesh. No horizontal cap mesh is generated. The view exposes the pre-existing surfaces that border air inside the volume.
+The section slider changes only the height push constant. It does not start a terrain build, allocate a CPU packet, compute a geometry hash, create a VMA buffer or upload a replacement mesh. No horizontal cap mesh is generated. The view exposes the pre-existing surfaces that border air inside the remaining lower volume.
 
 F3 opens the floating section panel. The slider applies immediately; there is no Apply/Rebuild action. The camera may follow the selected height, but the mesh remains unchanged.
 
