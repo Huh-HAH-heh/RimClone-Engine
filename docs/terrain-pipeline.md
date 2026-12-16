@@ -24,7 +24,7 @@ The full 4,609 × 101 × 4,609 lattice is not allocated densely. At a 1.00 m pit
 
 `TerrainWorldSurfaceBuilder` reads the single field and extracts the boundary wherever solid meets air. That includes the exterior surface, vertical cliffs, overhangs, cave walls, chambers and openings. Render packets are derived caches; they do not own or redefine terrain data.
 
-The active renderer has no separate far-world overview. `TerrainWorldScene` selects 8 m cubic X/Y/Z tiles against the actual camera frustum, orders them by distance, and builds small batches. A 16-tile batch is captured and meshed by bounded workers; each completed tile is published independently, with at most eight results applied per frame. Source samples remain on the same global 1 m lattice in every tile.
+The active renderer has no separate far-world overview. Render tiles are split horizontally into 8 × 8 m X/Z columns and vertically into 8 m Y layers. `TerrainWorldScene` reads each column's vertical bitmask and, for worlds up to 64 layers, visits only its set bits via trailing-zero enumeration before distance sorting; it does not scan every Y layer in every column. Cave selection first rejects shapes by their horizontal bounds, builds a conservative candidate Y mask from the intersecting capsules/ellipsoids, then runs the exact 3D intersection only for those candidate layers. Worlds taller than 64 layers retain a full-Y fallback because the current column mask is 64-bit. The selected tiles are frustum-tested, ordered by distance and built in small batches. A 16-tile batch is captured and meshed by bounded workers; each completed tile is published independently, with at most eight results applied per frame. Source samples remain on the same global 1 m lattice in every tile.
 
 ## 3. Horizontal section is clipping, not geometry generation
 
@@ -62,7 +62,8 @@ Implemented:
 - one global 1 m source lattice and one X/Y/Z sparse block directory;
 - adaptive hierarchy and adaptive surface extraction from the same source;
 - 8 × 8 × 8-cell render tiles across X, Y and Z;
-- camera-frustum candidate filtering and distance-prioritized tile scheduling;
+- camera-frustum filtering and distance-prioritized scheduling over set vertical-mask bits;
+- cave Y candidates pruned by horizontal capsule/ellipsoid bounds before exact 3D tests;
 - per-tile completion queue with bounded per-frame publication;
 - capsule/ellipsoid cave candidate tests and sparse edit occupancy;
 - persistent Vulkan buffers with geometry-hash upload suppression.
