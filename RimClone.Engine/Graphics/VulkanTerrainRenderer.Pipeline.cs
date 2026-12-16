@@ -80,8 +80,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
-                            float viewY = yawPosition.y * cp + yawPosition.z * sp;
-                            float viewZ = -yawPosition.y * sp + yawPosition.z * cp;
+                            float viewY = yawPosition.y * cp - yawPosition.z * sp;
+                            float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
@@ -90,7 +90,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             gl_Position = vec4(
                                 yawPosition.x * focal / scene.aspectRatio,
-                                viewY * focal,
+                                -viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
                             );
@@ -321,8 +321,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
-                            float viewY = yawPosition.y * cp + yawPosition.z * sp;
-                            float viewZ = -yawPosition.y * sp + yawPosition.z * cp;
+                            float viewY = yawPosition.y * cp - yawPosition.z * sp;
+                            float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
@@ -331,7 +331,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             gl_Position = vec4(
                                 yawPosition.x * focal / scene.aspectRatio,
-                                viewY * focal,
+                                -viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
                             );
