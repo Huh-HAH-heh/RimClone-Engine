@@ -11,6 +11,7 @@ internal sealed class TerrainWorldScene
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
     private const int MaxTilesPerBuildBatch = 16;
+    private const int MaxPublishedTilesPerFrame = 8;
     private const int MaxSnapshotsPerFrame = 512;
     private const double SnapshotCaptureBudgetMs = 1.5d;
     private const int ViewRadiusQuantizationTiles = 4;
@@ -57,6 +58,7 @@ internal sealed class TerrainWorldScene
     public bool IsBuildingDetail =>
         _pendingCaptureBatch is not null ||
         _pendingDetailBuild is not null ||
+        !_completedDetailTiles.IsEmpty ||
         _nextDetailCoordinateIndex < _detailCoordinates.Length ||
         _dirtyDetailTiles.Count > 0;
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
@@ -187,6 +189,7 @@ internal sealed class TerrainWorldScene
         }
 
         InvalidateVisibleTiles(changedBounds);
+        _sharedNodeCache = null;
         _recentEditMarkers.Add(new TerrainEditMarker(
             stroke.Center,
             stroke.RadiusMeters,
@@ -324,9 +327,12 @@ internal sealed class TerrainWorldScene
         int published = 0;
         int packets = 0;
         int stale = 0;
+        int dequeued = 0;
 
-        while (_completedDetailTiles.TryDequeue(out TerrainTileBuildResult result))
+        while (dequeued < MaxPublishedTilesPerFrame &&
+               _completedDetailTiles.TryDequeue(out TerrainTileBuildResult result))
         {
+            dequeued++;
             if (!_desiredDetailTiles.Contains(result.Coordinate))
                 continue;
 
@@ -368,8 +374,9 @@ internal sealed class TerrainWorldScene
         if (published > 0 || stale > 0)
         {
             TerrainDiagnostics.Meshing(
-                $"WORLD_TILE_PUBLISH completed={published} packets={packets} stale={stale} " +
-                $"resident={_detailPackets.Count} known={_knownDetailTiles.Count}/{_detailCoordinates.Length}");
+                $"WORLD_TILE_PUBLISH dequeued={dequeued} completed={published} " +
+                $"packets={packets} stale={stale} resident={_detailPackets.Count} " +
+                $"known={_knownDetailTiles.Count}/{_detailCoordinates.Length}");
         }
     }
 
@@ -425,7 +432,9 @@ internal sealed class TerrainWorldScene
 
     private void ScheduleMissingDetailTiles()
     {
-        if (_pendingDetailBuild is not null || _detailCoordinates.Length == 0)
+        if (_pendingDetailBuild is not null ||
+            !_completedDetailTiles.IsEmpty ||
+            _detailCoordinates.Length == 0)
             return;
 
         if (_pendingCaptureBatch is null)
