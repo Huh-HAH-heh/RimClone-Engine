@@ -78,7 +78,7 @@ internal static class Program
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | surface=uniform 0.20m | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | source={TerrainGrid.SampleSpacingMeters:0.00}m | " +
                 $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
 
             try
