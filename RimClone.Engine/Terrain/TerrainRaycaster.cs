@@ -11,13 +11,16 @@ internal static class TerrainRaycaster
     private const float MaximumStep = 1.5f;
     private const int RefinementIterations = 8;
 
+    internal static bool IsVisibleAtSectionHeight(float worldY, float sectionHeight) =>
+        worldY <= sectionHeight;
+
     public static bool TryGetSurfaceHit(
         TerrainWorldData world,
         in CameraState camera,
         Vector2 cursor,
         Vector2 viewport,
-        bool clipBelowHeight,
-        float minimumVisibleY,
+        bool clipAboveHeight,
+        float maximumVisibleY,
         out Vector3 hit,
         out Vector3 rayOrigin,
         out Vector3 rayDirection,
@@ -39,7 +42,7 @@ internal static class TerrainRaycaster
             return false;
 
         float ndcX = cursor.X / viewport.X * 2f - 1f;
-        // The Vulkan viewport has a positive height: screen top maps to NDC -1.
+        // With a positive Vulkan viewport, screen top maps to NDC -1.
         float ndcY = cursor.Y / viewport.Y * 2f - 1f;
         float aspect = viewport.X / viewport.Y;
 
@@ -49,18 +52,20 @@ internal static class TerrainRaycaster
         float cosYaw = MathF.Cos(camera.Yaw);
 
         // Inverse of the exact yaw/pitch transform used by the terrain vertex shader.
-        // Camera-space ray is (ndcX * aspect / focal, ndcY / focal, -1).
+        // Camera-space ray is (ndcX * aspect / focal, -ndcY / focal, -1).
         rayOrigin = camera.Target + new Vector3(
             -camera.Distance * cosPitch * sinYaw,
-            -camera.Distance * sinPitch,
+            camera.Distance * sinPitch,
             camera.Distance * cosPitch * cosYaw);
 
         float viewX = ndcX * aspect / FocalLength;
-        float viewY = ndcY / FocalLength;
+        // The vertex shader negates view Y for Vulkan's positive-height viewport.
+        float viewY = -ndcY / FocalLength;
+        float pitchDepth = viewY * sinPitch + cosPitch;
         Vector3 unnormalizedDirection = new(
-            viewX * cosYaw - (viewY * sinPitch - cosPitch) * sinYaw,
-            viewY * cosPitch + sinPitch,
-            viewX * sinYaw + (viewY * sinPitch - cosPitch) * cosYaw);
+            viewX * cosYaw + pitchDepth * sinYaw,
+            viewY * cosPitch - sinPitch,
+            viewX * sinYaw - pitchDepth * cosYaw);
 
         float directionLengthSquared = unnormalizedDirection.LengthSquared();
         if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f)
@@ -98,7 +103,7 @@ internal static class TerrainRaycaster
 
                 float candidateDistance = (low + high) * 0.5f;
                 Vector3 candidate = rayOrigin + rayDirection * candidateDistance;
-                if (!clipBelowHeight || candidate.Y >= minimumVisibleY)
+                if (!clipAboveHeight || IsVisibleAtSectionHeight(candidate.Y, maximumVisibleY))
                 {
                     hitDistance = candidateDistance;
                     hit = candidate;
