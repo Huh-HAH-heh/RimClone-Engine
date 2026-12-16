@@ -11,13 +11,16 @@ internal static class TerrainRaycaster
     private const float MaximumStep = 1.5f;
     private const int RefinementIterations = 8;
 
+    internal static bool IsVisibleAtSectionHeight(float worldY, float sectionHeight) =>
+        worldY <= sectionHeight;
+
     public static bool TryGetSurfaceHit(
         TerrainWorldData world,
         in CameraState camera,
         Vector2 cursor,
         Vector2 viewport,
-        bool clipBelowHeight,
-        float minimumVisibleY,
+        bool clipAboveHeight,
+        float maximumVisibleY,
         out Vector3 hit,
         out Vector3 rayOrigin,
         out Vector3 rayDirection,
@@ -100,7 +103,7 @@ internal static class TerrainRaycaster
 
                 float candidateDistance = (low + high) * 0.5f;
                 Vector3 candidate = rayOrigin + rayDirection * candidateDistance;
-                if (!clipBelowHeight || candidate.Y >= minimumVisibleY)
+                if (!clipAboveHeight || IsVisibleAtSectionHeight(candidate.Y, maximumVisibleY))
                 {
                     hitDistance = candidateDistance;
                     hit = candidate;
