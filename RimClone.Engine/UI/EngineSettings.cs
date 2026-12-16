@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 11;
+    private const int CurrentSchemaVersion = 12;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -180,6 +180,19 @@ internal sealed class EngineSettings
         {
             ShowTerrainEditMarkers = true;
             SchemaVersion = 11;
+        }
+
+        if (SchemaVersion < 12)
+        {
+            // Positive pitch now places the orbit camera above the Y-up world target.
+            // Discard saved camera values from the previous below-target convention.
+            CameraRotation = 0.45f;
+            CameraPitch = 0.92f;
+            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraTargetX = 0f;
+            CameraTargetY = 55f;
+            CameraTargetZ = 0f;
+            SchemaVersion = 12;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
