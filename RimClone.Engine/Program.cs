@@ -73,11 +73,12 @@ internal static class Program
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
-                $"sourceStep=0.20m overviewStep=6m initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
+                $"surface=uniform-source-step-{worldScene.ActiveMeshStepMeters:0.00}m " +
+                $"initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | source=0.20m | overview=6m | local=0.20m | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | source={TerrainGrid.SampleSpacingMeters:0.00}m | " +
                 $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
 
             try
@@ -170,7 +171,7 @@ internal static class Program
             {
                 Pitch = 0.92f,
                 Target = new Vector3(0f, 55f, 0f),
-                Distance = TerrainWorldData.WorldSizeMeters * 1.65f
+                Distance = 64f
             };
         }
 
@@ -185,7 +186,7 @@ internal static class Program
             {
                 Pitch = 1.18f,
                 Target = new Vector3(0f, settings.HorizontalSliceHeightMeters, 0f),
-                Distance = TerrainWorldData.WorldSizeMeters * 1.65f
+                Distance = 128f
             };
 
 
@@ -369,6 +370,8 @@ internal static class Program
                     camera,
                     ref autoRotate,
                     deltaTime > 0f ? 1.0 / deltaTime : 0.0,
+                    worldScene.BaseDensityCacheStatistics,
+                    worldScene.AdaptiveStatistics,
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
@@ -425,7 +428,7 @@ internal static class Program
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
             ImGui.Text(
-                $"Геометрия: {(worldScene.UseDetailedSurface ? "локальная 0,20 м" : "обзорная 6 м")} | " +
+                $"Геометрия: единая исходная сетка {worldScene.ActiveMeshStepMeters:0.00} м | " +
                 $"тайлы: {worldScene.MeshStatistics.LoadedTiles} | " +
                 $"треугольники: {worldScene.SurfaceTriangleCount:N0}" +
                 (worldScene.IsBuildingDetail ? " | построение..." : string.Empty));
@@ -485,16 +488,15 @@ internal static class Program
                 showHorizontalSlice,
                 settings.HorizontalSliceHeightMeters);
 
-            Vector3 detailTarget =
-                settings.ShowTerrainEditor &&
-                settings.TerrainEditingEnabled &&
-                terrainEditor.HasHit
-                    ? terrainEditor.HitPosition
-                    : camera.State.Target;
+            float aspectRatio =
+                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
-                detailTarget,
+                camera.State.Target,
                 camera.State.Distance,
+                camera.State.Pitch,
+                cameraYaw: camera.State.Yaw,
+                aspectRatio: aspectRatio,
                 forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
                 editingActive: terrainEditor.IsPainting);
             renderer.RemoveTerrainChunks(detailChanges.Removed);
@@ -530,9 +532,6 @@ internal static class Program
 
             UiTheme.Pop();
             ImGui.Render();
-
-            float aspectRatio =
-                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
             Vector4 brushPreview =
                 settings.ShowTerrainEditor &&

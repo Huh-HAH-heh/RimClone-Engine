@@ -1,3 +1,5 @@
+> **Current decision:** follow [Adaptive terrain representation and meshing](terrain-adaptive-representation.md). This document is background architecture; where it conflicts with the current decision, the linked document is authoritative.
+
 # Adaptive terrain data and rendering architecture
 
 ## Decision
@@ -5,7 +7,7 @@
 **Use one authoritative 3D terrain field and one adaptive representation of that field.**
 Every visible surface feature receives only as much spatial detail as it needs to preserve its shape at its current projected size. Flat, homogeneous areas are stored and processed compactly; ridges, cliffs, caves, tunnels, overhangs and small visible features are refined automatically.
 
-This is neither a fixed 0.20 m grid across the entire world nor a separate 6 m far-world mesh. Resolution varies locally inside one hierarchy and one connected surface. The camera affects the required precision, but camera distance alone must never decide whether an actual terrain feature exists.
+This is neither a fixed 1.00 m grid across the entire world nor a separate 6 m far-world mesh. Resolution varies locally inside one hierarchy and one connected surface. The camera affects the required precision, but camera distance alone must never decide whether an actual terrain feature exists.
 
 ## 1. Authoritative source field
 
@@ -13,14 +15,14 @@ There is exactly one authoritative world field:
 
 `TerrainWorldData.GetDensity(x, y, z)`
 
-- Current finest supported lattice pitch is 0.20 m on X/Y/Z.
+- Current finest supported lattice pitch is 1.00 m on X/Y/Z.
 - `TerrainDensitySource`, `TerrainLandform`, `TerrainNoise` and `TerrainCaveField` compose the deterministic base density.
 - Sparse 16³ storage blocks contain edited/imported channel overrides on the same global coordinates.
 - Density, MaterialId and Flags describe the same world locations.
 - Editing, raycasting, hierarchy construction and surface extraction must resolve through the same source API and origin.
 - The source field is the authority. A hierarchy node, cached sample, density range or render packet is derived data and can always be rebuilt.
 
-The current 0.20 m pitch is the finest source/edit resolution supported by this implementation, not a requirement to sample every cubic metre of the entire world at that density. Features smaller than the source can represent cannot be guaranteed; this is a known resolution limit.
+The current 1.00 m pitch is the finest source/edit resolution supported by this implementation, not a requirement to sample every cubic metre of the entire world at that density. Features smaller than the source can represent cannot be guaranteed; this is a known resolution limit.
 
 ## 2. Hierarchical source representation
 
@@ -94,26 +96,28 @@ The main optimization target is the cost of discovering, evaluating and retainin
 7. **Persistent GPU cache.** Re-upload only when a patch's geometry hash/revision changes. Camera movement alone must not rebuild or upload unchanged geometry.
 8. **Bounded asynchronous builds.** Workers consume immutable source snapshots, use generation IDs, and publish completed results without blocking the render thread. A stale result may be used only as a valid same-region fallback until its replacement is ready.
 
-A 0.20 m full-world dense density array would require roughly 532 GB for 16-bit density alone. Do not allocate it. Preserve procedural base evaluation and sparse edits; use hierarchy summaries and demand-driven source pages.
+A 1.00 m full-world dense density array would require roughly 4.0 GiB for 16-bit density alone. Do not allocate it. Preserve procedural base evaluation and sparse edits; use hierarchy summaries and demand-driven source pages.
 
-## 6. Current implementation mismatch
+## 6. Current implementation status
 
-The current code is a transitional prototype and does not yet implement the target:
+The current branch has moved beyond the earlier overview/detail transition:
 
-- `TerrainWorldSurfaceBuilder.OverviewStepMeters = 6` creates a separate coarse full-world mesh.
-- `TerrainChunkMesher` creates uniform 0.20 m detail tiles.
-- `TerrainWorldScene` switches between those paths and clips one inside the other's footprint.
-- The current 20 cm uniform mesher does not support mixed cell widths or transition stitching.
-- The current source API is a fixed 0.20 m integer lattice; arbitrary sub-20 cm features are not representable.
+- the authoritative source lattice is 1.00 m on X/Y/Z;
+- the active scene does not submit a separate 6 m overview mesh;
+- render work is split into 8 × 8 × 8-cell cubes (8 m per side) across all three axes;
+- `TerrainWorldScene` performs camera-frustum filtering, distance prioritization and per-tile asynchronous publication;
+- `TerrainSourceHierarchy` compresses homogeneous source volumes before extraction, with a 1 m minimum leaf interval;
+- `TerrainAdaptiveChunkMesher` is still experimental and has not yet passed full watertight/manifold validation;
+- `TerrainChunkMesher` remains the uniform 1 m reference/fallback for one bounded tile.
 
-Both existing builders query the same SDF, but different sampling pitches create different surfaces. Fixing clipping does not solve this architectural mismatch.
+The source API is a fixed 1.00 m integer lattice; arbitrary sub-1 m features cannot be represented. The adaptive tree can use larger cells in smooth areas but must retain that source limit for narrow geometry.
 
 ## 7. Migration plan
 
 1. Define node metadata and conservative density/feature bounds for the existing procedural field and sparse edit pages.
 2. Build a hierarchy classifier that can safely prove a volume empty/smooth or request subdivision. Validate it against caves, narrow passages, cliffs and detached solids; uncertain nodes must refine.
 3. Implement a 3D adaptive hierarchy with a 2:1 balance rule and explicit neighbour/transition ownership.
-4. Implement adaptive surface extraction and transition faces. Compare its output against the existing finest 0.20 m uniform mesher on bounded test volumes.
+4. Implement adaptive surface extraction and transition faces. Compare its output against the existing finest 1.00 m uniform mesher on bounded test volumes.
 5. Add projected-error selection using the actual Vulkan camera projection. Keep feature/topology constraints independent from camera distance.
 6. Integrate asynchronous patch builds, generation tracking, persistent CPU/GPU caches and sparse edit invalidation.
 7. Switch the renderer to the single adaptive tree. Remove the 6 m overview/detail replacement path only after the adaptive tree can cover all visible surfaces.

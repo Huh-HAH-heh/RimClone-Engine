@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 12;
+    private const int CurrentSchemaVersion = 13;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -24,11 +24,11 @@ internal sealed class EngineSettings
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
-    public float CameraDistance { get; set; } = TerrainWorldData.WorldSizeMeters * 1.65f;
+    public float CameraDistance { get; set; } = 32f;
     public float CameraMoveSpeed { get; set; } = 60f;
     public CameraBindings CameraBindings { get; set; } = new();
     public float CameraTargetX { get; set; }
-    public float CameraTargetY { get; set; } = 22f;
+    public float CameraTargetY { get; set; } = 55f;
     public float CameraTargetZ { get; set; }
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
@@ -126,7 +126,7 @@ internal sealed class EngineSettings
             CameraPitch = 0.92f;
             CameraDistance = 280f;
             CameraTargetX = 0f;
-            CameraTargetY = 22f;
+            CameraTargetY = 55f;
             CameraTargetZ = 0f;
             AutoRotate = false;
             ShowHorizontalSlice = false;
@@ -137,7 +137,7 @@ internal sealed class EngineSettings
         {
             CameraRotation = 0.45f;
             CameraPitch = 0.92f;
-            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraDistance = 32f;
             CameraTargetX = 0f;
             CameraTargetY = 22f;
             CameraTargetZ = 0f;
@@ -184,15 +184,28 @@ internal sealed class EngineSettings
 
         if (SchemaVersion < 12)
         {
-            // Positive pitch now places the orbit camera above the Y-up world target.
-            // Discard saved camera values from the previous below-target convention.
+            // The renderer now shows only the canonical 0.20 m source tiles.
+            // Start inside the local source window instead of the old 4.6 km overview zoom.
             CameraRotation = 0.45f;
             CameraPitch = 0.92f;
-            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraDistance = 32f;
             CameraTargetX = 0f;
             CameraTargetY = 55f;
             CameraTargetZ = 0f;
             SchemaVersion = 12;
+        }
+
+        if (SchemaVersion < 13)
+        {
+            // Positive pitch now places the orbit camera above the target.
+            // Reset the old below-ground camera distance after the convention change.
+            CameraRotation = 0.45f;
+            CameraPitch = 0.92f;
+            CameraDistance = ShowHorizontalSlice ? 128f : 64f;
+            CameraTargetX = 0f;
+            CameraTargetY = 55f;
+            CameraTargetZ = 0f;
+            SchemaVersion = 13;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
@@ -203,7 +216,7 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraPitch))
             CameraPitch = 0.92f;
         if (!float.IsFinite(CameraDistance))
-            CameraDistance = TerrainWorldData.WorldSizeMeters * 1.65f;
+            CameraDistance = 32f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
 

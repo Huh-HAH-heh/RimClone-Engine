@@ -33,9 +33,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
-        double fenceWaitMs = Stopwatch.GetElapsedTime(fenceStarted).TotalMilliseconds;
-        if (fenceWaitMs >= 1d)
-            TerrainDiagnostics.Gpu($"FRAME_FENCE_WAIT elapsed={fenceWaitMs:0.###}ms");
+        long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
+        _frameFenceWaitTicks += fenceWaitTicks;
+        _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
+        if (++_frameFenceWaitFrames >= 120)
+        {
+            TerrainDiagnostics.Gpu(
+                $"FRAME_FENCE_WINDOW frames={_frameFenceWaitFrames} " +
+                $"avg={_frameFenceWaitTicks * 1000d / Stopwatch.Frequency / _frameFenceWaitFrames:0.###}ms " +
+                $"max={_frameFenceWaitMaxTicks * 1000d / Stopwatch.Frequency:0.###}ms " +
+                $"present=FIFO");
+            _frameFenceWaitTicks = 0;
+            _frameFenceWaitMaxTicks = 0;
+            _frameFenceWaitFrames = 0;
+        }
+        else if (fenceWaitTicks * 1000d / Stopwatch.Frequency >= 16.7d)
+        {
+            TerrainDiagnostics.Gpu(
+                $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
+        }
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(useDetailedSurface);
         _device.ResetFences([_frameFence]);
@@ -89,7 +105,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             terrainColor.Y,
             terrainColor.Z,
             (showHorizontalSlice ? 1f : 0f) +
-                (useDetailedSurface ? 2f : 0f) +
                 (brushPreview.W > 0f ? 16f : 0f),
             detailBounds.X,
             detailBounds.Y,
@@ -111,35 +126,41 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // The overview remains visible outside the locally refined 3D volume.
-        DrawTerrainChunk(new TerrainChunkCoord(-1, -1, -1));
+        // Only canonical 0.20 m source tiles are rendered. There is no
+        // overview surface and no shader clip that substitutes a coarse mesh.
+        scenePushConstants[11] =
+            (showHorizontalSlice ? 1f : 0f) +
+            (brushPreview.W > 0f ? 16f : 0f);
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            MemoryMarshal.AsBytes(scenePushConstants));
 
-        if (useDetailedSurface)
+        long terrainCommandsStarted = Stopwatch.GetTimestamp();
+        int terrainDrawCalls = 0;
+        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
         {
-            // Bit 1 clips the coarse overview only. Clear it before drawing
-            // the fine tiles; otherwise the fragment shader rejects both
-            // meshes and leaves a rectangular hole after the detail build.
-            scenePushConstants[11] =
-                (showHorizontalSlice ? 1f : 0f) +
-                (brushPreview.W > 0f ? 16f : 0f);
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
+                continue;
 
-            foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
-            {
-                if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
-                    DrawTerrainChunk(coordinate);
-            }
+            DrawTerrainChunk(coordinate);
+            terrainDrawCalls++;
+        }
+
+        double terrainCommandMs =
+            Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
+        if (terrainCommandMs >= 2d)
+        {
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
+                $"residentChunks={_terrainChunks.Count} elapsed={terrainCommandMs:0.###}ms");
         }
 
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
         if (_terrainChunks.ContainsKey(markerCoordinate))
         {
-            // Markers are independent overlay geometry and must not be hidden
-            // by the overview/detail replacement clip. Keep horizontal section.
+            // Markers are independent overlay geometry. Keep horizontal section.
             float terrainFlags = scenePushConstants[11];
             scenePushConstants[11] = showHorizontalSlice ? 1f : 0f;
             _commandBuffer.PushConstants(
@@ -160,17 +181,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (showTriangleWireframe)
         {
             float baseFlags = scenePushConstants[11];
-            float overviewClip = useDetailedSurface ? 2f : 0f;
-
-            // Overview wireframe keeps the detail-window clip; fine wireframe
-            // must not inherit it.
-            scenePushConstants[11] = baseFlags + overviewClip + 4f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeOverview(_terrainWireHiddenPipeline);
 
             scenePushConstants[11] = baseFlags + 4f;
             _commandBuffer.PushConstants(
@@ -179,14 +189,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
-
-            scenePushConstants[11] = baseFlags + overviewClip + 12f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeOverview(_terrainWireVisiblePipeline);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(

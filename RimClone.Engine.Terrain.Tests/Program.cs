@@ -15,41 +15,89 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
-var movementCamera = new CameraController(
-    new CameraState(0f, 0.92f, 32f, Vector3.Zero));
-movementCamera.Update(
-    new CameraInput(
-        new Vector2(0f, -1f), Vector2.Zero, Vector2.Zero,
-        0f, 0f, 900f, false),
-    1f / 60f);
-Check(movementCamera.Target.Target.Z < 0f,
-    "W moves toward negative Z at yaw zero");
+void CheckAdjacentRing(int axis, TerrainSourceNodeKey[] keys)
+{
+    var leaves = new TerrainNodeSummary[4];
+    var vertexByLeaf = new Dictionary<TerrainSourceNodeKey, int>(4);
 
-movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
-movementCamera.Update(
-    new CameraInput(
-        new Vector2(0f, 1f), Vector2.Zero, Vector2.Zero,
-        0f, 0f, 900f, false),
-    1f / 60f);
-Check(movementCamera.Target.Target.Z > 0f,
-    "S moves toward positive Z at yaw zero");
+    for (int i = 0; i < 4; i++)
+    {
+        leaves[i] = new TerrainNodeSummary(
+            keys[i],
+            TerrainNodeClassification.SurfaceCandidate,
+            TerrainNodeRefinementReason.None,
+            0,
+            i);
+        vertexByLeaf.Add(keys[i], i);
+    }
 
-movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
-movementCamera.Update(
-    new CameraInput(
-        Vector2.Zero, Vector2.Zero, new Vector2(0f, 10f),
-        0f, 0f, 900f, false),
-    1f / 60f);
-Check(movementCamera.Target.Target.Z < 0f,
-    "Camera pan follows the projected screen-up direction");
+    var hierarchy = new TerrainHierarchyBuildResult(
+        leaves,
+        new TerrainDensityCorners[4],
+        new TerrainHierarchyStatistics(
+            1, 4, 0, 0, 4, 0, 0, 0, 32, 64, 0f),
+        sourceVersion: 0,
+        isStale: false,
+        rootKey: new TerrainSourceNodeKey(0, 0, 0, 2),
+        minimumLevel: 0);
 
-Check(TerrainRaycaster.IsVisibleAtSectionHeight(0f, 35f) &&
-      TerrainRaycaster.IsVisibleAtSectionHeight(35f, 35f) &&
-      !TerrainRaycaster.IsVisibleAtSectionHeight(35.01f, 35f),
-    "Horizontal section keeps the lower volume and discards geometry above the Y plane");
+    Span<int> ring = stackalloc int[4];
+    int count = TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+        hierarchy, vertexByLeaf, axis, 2, 2, 2, 1, ring);
+
+    Check(
+        count == 4 &&
+        ring[0] == 0 &&
+        ring[1] == 1 &&
+        ring[2] == 2 &&
+        ring[3] == 3,
+        $"Adaptive {(axis == 0 ? "X" : axis == 1 ? "Y" : "Z")}-edge uses its four immediate adjacent leaves");
+}
+
+CheckAdjacentRing(0,
+[
+    new TerrainSourceNodeKey(2, 1, 1, 0),
+    new TerrainSourceNodeKey(2, 2, 1, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 1, 2, 0)
+]);
+CheckAdjacentRing(1,
+[
+    new TerrainSourceNodeKey(1, 2, 1, 0),
+    new TerrainSourceNodeKey(1, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 1, 0)
+]);
+CheckAdjacentRing(2,
+[
+    new TerrainSourceNodeKey(1, 1, 2, 0),
+    new TerrainSourceNodeKey(2, 1, 2, 0),
+    new TerrainSourceNodeKey(2, 2, 2, 0),
+    new TerrainSourceNodeKey(1, 2, 2, 0)
+]);
 
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
+
+static ulong BuildBruteCaveMask(
+    float minX, float minZ, float maxX, float maxZ,
+    float centerX, float centerZ, int tileCountY)
+{
+    float tileHeight = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
+    float halo = TerrainGrid.AdaptiveHierarchyHaloSamples * TerrainGrid.SampleSpacingMeters;
+    ulong mask = 0UL;
+
+    for (int y = 0; y < tileCountY; y++)
+    {
+        float minY = y * tileHeight - halo;
+        float maxY = (y + 1) * tileHeight + halo;
+        if (TerrainCaveField.IntersectsPotentialCave(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ))
+            mask |= 1UL << y;
+    }
+
+    return mask;
+}
 
 static short[] CreateBaseBlock(
     TerrainWorldData world,
@@ -111,11 +159,216 @@ static TerrainSurfacePacket? BuildReferenceMesh(
     return packet;
 }
 
+var sourceResolutionScene = new TerrainWorldScene();
+const int adaptiveMinimumLevel = TerrainGrid.AdaptiveMinimumLevel;
+const int adaptiveMinimumCellSamples = 1 << adaptiveMinimumLevel;
+Check(MathF.Abs(TerrainGrid.SampleSpacingMeters - 1f) < 1e-6f &&
+      MathF.Abs(sourceResolutionScene.ActiveMeshStepMeters - 1f) < 1e-6f,
+    "The authoritative source lattice and minimum adaptive geometry step are both 1 m");
+Check(TerrainGrid.RenderTileCells == 8 &&
+      MathF.Abs(TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters - 8f) < 1e-6f,
+    "Render work is split into 8 m tiles along X, Y and Z");
+Check(sourceResolutionScene.BuildInitial().Length == 0,
+    "Scene does not create a coarse overview mesh");
+Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
+    "Scene never switches to an overview representation");
+
 var world = new TerrainWorldData(
     widthSamples: 10_001,
     heightSamples: 501,
     depthSamples: 10_001,
     originMeters: new Vector3(-1_000f, 0f, -1_000f));
+
+var firstSourceTile = world.CaptureTile(new TerrainChunkCoord(0, 0, 0));
+var fifthVerticalTile = world.CaptureTile(new TerrainChunkCoord(0, 5, 0));
+TerrainSampleBounds fifthTileBounds =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(fifthVerticalTile, new TerrainChunkCoord(0, 5, 0));
+Check(fifthTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
+      fifthTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
+      fifthTileBounds.MaxY - fifthTileBounds.MinY == TerrainGrid.RenderTileCells,
+    "One mesh job is bounded to an 8 m cube on every axis");
+static bool HasVerticalTile(ulong mask, int tileY) =>
+    tileY is >= 0 and < 64 && (mask & (1UL << tileY)) != 0;
+
+int worldTileCountY =
+    (world.HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
+TerrainVerticalTileSelection exteriorSelection =
+    world.GetProceduralVerticalTileSelection(0, 0, worldTileCountY);
+Check(exteriorSelection.TileMask != 0UL &&
+      BitOperations.PopCount(exteriorSelection.TileMask) <= 3 &&
+      HasVerticalTile(exteriorSelection.TileMask, exteriorSelection.PreferredTileY),
+    "Vertical selection keeps a tight exterior band instead of a full tile of extra padding");
+
+int coveredExteriorSamples = 0;
+for (int iz = 0; iz <= 8; iz++)
+for (int ix = 0; ix <= 8; ix++)
+{
+    int sampleX = ix * TerrainGrid.RenderTileCells / 8;
+    int sampleZ = iz * TerrainGrid.RenderTileCells / 8;
+    float height = TerrainLandform.EvaluateBaseSolidDistance(
+        sampleX * TerrainGrid.SampleSpacingMeters,
+        0f,
+        sampleZ * TerrainGrid.SampleSpacingMeters,
+        world.WidthMeters,
+        world.DepthMeters);
+    int surfaceTileY = Math.Clamp(
+        (int)MathF.Floor(height /
+            (TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters)),
+        0, 15);
+    if (HasVerticalTile(exteriorSelection.TileMask, surfaceTileY))
+        coveredExteriorSamples++;
+}
+Check(coveredExteriorSamples == 81,
+    "Vertical mask covers all 1 m source samples along the tested tile footprint");
+
+float caveCenterX = world.WidthMeters * 0.5f;
+float caveCenterZ = world.DepthMeters * 0.5f;
+int lowerCaveTileX = ToSample(caveCenterX - 735f) / TerrainGrid.RenderTileCells;
+int lowerCaveTileZ = ToSample(caveCenterZ + 12f) / TerrainGrid.RenderTileCells;
+TerrainVerticalTileSelection caveSelection =
+    world.GetProceduralVerticalTileSelection(lowerCaveTileX, lowerCaveTileZ, worldTileCountY);
+Check(HasVerticalTile(caveSelection.TileMask, 3) &&
+      HasVerticalTile(caveSelection.TileMask, 5) &&
+      !HasVerticalTile(caveSelection.TileMask, 8),
+    "Vertical selection follows the lower through-gallery capsules instead of its broad AABB");
+
+ulong emptyCaveColumnMask = TerrainCaveField.AddPotentialVerticalTiles(
+    0UL,
+    caveCenterX - 700f, caveCenterZ + 50f,
+    caveCenterX - 693.6f, caveCenterZ + 56.4f,
+    caveCenterX, caveCenterZ, worldTileCountY);
+Check(emptyCaveColumnMask == 0UL,
+    "A column inside the old cave AABB but outside every capsule and ellipsoid is skipped");
+
+int[] caveProbeOffsetsX = [-735, -420, -120, 0, 160, 480, 735, 900];
+int[] caveProbeOffsetsZ = [12, -8, 0, 39, 5, -10, -12, 80];
+for (int i = 0; i < caveProbeOffsetsX.Length; i++)
+{
+    int tileX = Math.Clamp(
+        ToSample(caveCenterX + caveProbeOffsetsX[i]) / TerrainGrid.RenderTileCells,
+        0, (world.WidthCells - 1) / TerrainGrid.RenderTileCells);
+    int tileZ = Math.Clamp(
+        ToSample(caveCenterZ + caveProbeOffsetsZ[i]) / TerrainGrid.RenderTileCells,
+        0, (world.DepthCells - 1) / TerrainGrid.RenderTileCells);
+    float minX = tileX * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo;
+    float minZ = tileZ * TerrainGrid.RenderTileCells - TerrainGrid.MesherHalo;
+    float maxX = (tileX + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo;
+    float maxZ = (tileZ + 1) * TerrainGrid.RenderTileCells + TerrainGrid.MesherHalo;
+
+    ulong sparseMask = TerrainCaveField.AddPotentialVerticalTiles(
+        0UL, minX, minZ, maxX, maxZ,
+        caveCenterX, caveCenterZ, worldTileCountY);
+    ulong referenceMask = BuildBruteCaveMask(
+        minX, minZ, maxX, maxZ,
+        caveCenterX, caveCenterZ, worldTileCountY);
+    Check(sparseMask == referenceMask,
+        $"Sparse cave Y candidate mask matches full scan for probe {i}");
+}
+
+int cliffTileX = ToSample(caveCenterX) / TerrainGrid.RenderTileCells;
+int cliffTileZ = ToSample(caveCenterZ) / TerrainGrid.RenderTileCells;
+TerrainVerticalTileSelection cliffSelection =
+    world.GetProceduralVerticalTileSelection(cliffTileX, cliffTileZ, worldTileCountY);
+Check(BitOperations.PopCount(cliffSelection.TileMask) == 13,
+    "Vertical selection keeps every height layer inside the tall cliff feature");
+
+Check(TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, -1f, -101f), new Vector3(1f, 1f, -99f),
+        Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
+    "Camera frustum accepts a tile in front of the camera");
+Check(!TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, -1f, 99f), new Vector3(1f, 1f, 101f),
+        Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
+    "Camera frustum rejects a tile behind the camera");
+
+Vector3 worldCameraPosition = TerrainWorldScene.GetCameraPosition(
+    new Vector3(0f, 55f, 0f), 0f, 0.92f, 64f);
+Check(worldCameraPosition.Y > TerrainWorldData.WorldHeightMeters,
+    "Default world camera starts above the full terrain height");
+
+Vector3 sliceCameraPosition = TerrainWorldScene.GetCameraPosition(
+    Vector3.Zero, 0f, 1.18f, 128f);
+Check(sliceCameraPosition.Y > TerrainWorldData.WorldHeightMeters,
+    "Horizontal-slice camera stays above the full terrain height at Y=0");
+Check(TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, -21f, -21f), new Vector3(1f, -19f, -19f),
+        Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
+    "Above-ground camera frustum accepts geometry in its downward view");
+Check(!TerrainWorldScene.IntersectsCameraFrustum(
+        new Vector3(-1f, 39f, 39f), new Vector3(1f, 41f, 41f),
+        Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
+    "Above-ground camera frustum rejects geometry behind the camera");
+
+var movementCamera = new CameraController(
+    new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, -1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z < 0f,
+    "W moves toward negative Z at yaw zero");
+
+movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, 1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z > 0f,
+    "S moves toward positive Z at yaw zero");
+
+movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        Vector2.Zero, Vector2.Zero, new Vector2(0f, 10f),
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z < 0f,
+    "Camera pan follows the projected screen-up direction");
+
+Check(TerrainRaycaster.IsVisibleAtSectionHeight(0f, 35f) &&
+      TerrainRaycaster.IsVisibleAtSectionHeight(35f, 35f) &&
+      !TerrainRaycaster.IsVisibleAtSectionHeight(35.01f, 35f),
+    "Horizontal section keeps the lower volume and discards geometry above the Y plane");
+
+Vector3 cameraTarget = new(0f, 35f, 0f);
+Vector3 cameraPosition = TerrainWorldScene.GetCameraPosition(
+    cameraTarget, yaw: 0f, pitch: 0.92f, cameraDistance: 32f);
+Check(cameraPosition.Y > cameraTarget.Y,
+    "Positive camera pitch keeps the orbit camera above the world Y-up target");
+
+
+float firstBaseDensity = world.GetBaseDensity(32, 30, 8);
+float firstCachedDensity = firstSourceTile.GetDensity(32, 30, 8);
+float outOfTileBaseDensity = world.GetBaseDensity(32, 30, 400);
+float outOfTileCachedDensity = firstSourceTile.GetDensity(32, 30, 400);
+Check(BitConverter.SingleToInt32Bits(outOfTileCachedDensity) ==
+      BitConverter.SingleToInt32Bits(outOfTileBaseDensity),
+    "Global hierarchy probes reuse exact base-density pages outside the local tile snapshot");
+Check(BitConverter.SingleToInt32Bits(firstCachedDensity) ==
+      BitConverter.SingleToInt32Bits(firstBaseDensity),
+    "Base-density page cache preserves exact procedural float samples");
+
+var cacheBeforeNeighbor = world.BaseDensityCacheStatistics;
+var neighborSourceTile = world.CaptureTile(new TerrainChunkCoord(1, 0, 0));
+float neighborBaseDensity = world.GetBaseDensity(32, 30, 8);
+float neighborCachedDensity = neighborSourceTile.GetDensity(32, 30, 8);
+var cacheAfterNeighbor = world.BaseDensityCacheStatistics;
+Check(BitConverter.SingleToInt32Bits(neighborCachedDensity) ==
+      BitConverter.SingleToInt32Bits(neighborBaseDensity),
+    "Adjacent tile reuses the exact shared boundary sample");
+Check(cacheAfterNeighbor.Hits > cacheBeforeNeighbor.Hits &&
+      cacheAfterNeighbor.SampleHits > cacheBeforeNeighbor.SampleHits &&
+      cacheAfterNeighbor.Bytes <= (long)cacheAfterNeighbor.Capacity * 16 * 16 * 16 * sizeof(float),
+    "Overlapping tile snapshots reuse bounded density pages without locking");
+
+float worldQueryDensity = world.GetDensity(32, 30, 8);
+var cacheAfterWorldQuery = world.BaseDensityCacheStatistics;
+Check(BitConverter.SingleToInt32Bits(worldQueryDensity) ==
+      BitConverter.SingleToInt32Bits(firstBaseDensity) &&
+      cacheAfterWorldQuery.SampleHits > cacheAfterNeighbor.SampleHits,
+    "World density queries share the same cached samples");
 
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
@@ -147,6 +400,20 @@ Check(surfaceTree.Leaves.Length > 1 &&
     "Unbounded landform band refines instead of being discarded");
 Check(!surfaceTree.IsStale,
     "Hierarchy build reports a stable source revision");
+
+var sharedHierarchyCache = new TerrainSourceHierarchy.SharedNodeCache();
+var firstCachedTree = TerrainSourceHierarchy.Build(
+    world, surfaceBounds, maxNodeCount: 4_096, minimumLevel: 4,
+    sharedNodeCache: sharedHierarchyCache);
+var adjacentSurfaceBounds = new TerrainSampleBounds(32, 150, 32, 96, 220, 96);
+var secondCachedTree = TerrainSourceHierarchy.Build(
+    world, adjacentSurfaceBounds, maxNodeCount: 4_096, minimumLevel: 4,
+    sharedNodeCache: sharedHierarchyCache);
+Check(sharedHierarchyCache.Count > 0 &&
+      sharedHierarchyCache.Hits > 0 &&
+      firstCachedTree.Leaves.Length > 0 &&
+      secondCachedTree.Leaves.Length > 0,
+    "Overlapping tile hierarchies reuse shared global ancestor evaluations");
 Check(surfaceTree.Leaves.All(node =>
           node.Key.X % node.Key.IntervalSize == 0 &&
           node.Key.Y % node.Key.IntervalSize == 0 &&
@@ -206,6 +473,109 @@ TerrainSurfacePacket? surfacePacket = BuildReferenceMesh(
 Check(surfacePacket is { TriangleCount: > 0 },
     "Uniform Surface Nets reference captures a surface crossing");
 
+TerrainTileSnapshot adaptiveSnapshot = world.CaptureTile(surfaceTile);
+TerrainSampleBounds adaptiveCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(adaptiveSnapshot, surfaceTile);
+TerrainSampleBounds adaptiveQuery = adaptiveCore.Expand(adaptiveMinimumCellSamples);
+TerrainHierarchyBuildResult adaptiveHierarchy = TerrainSourceHierarchy.Build(
+    adaptiveSnapshot,
+    adaptiveQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+TerrainSurfacePacket? adaptivePacket = TerrainAdaptiveChunkMesher.Build(
+    adaptiveSnapshot, adaptiveHierarchy, surfaceTile);
+
+
+TerrainChunkCoord adjacentSurfaceTile = new(
+    surfaceTile.X + 1, surfaceTile.Y, surfaceTile.Z);
+TerrainTileSnapshot adjacentSnapshot = world.CaptureTile(adjacentSurfaceTile);
+TerrainSampleBounds adjacentCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(adjacentSnapshot, adjacentSurfaceTile);
+TerrainSampleBounds adjacentQuery = adjacentCore.Expand(adaptiveMinimumCellSamples);
+TerrainHierarchyBuildResult adjacentHierarchy = TerrainSourceHierarchy.Build(
+    adjacentSnapshot, adjacentQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+
+TerrainSampleBounds sharedQuery = new(
+    Math.Max(adaptiveQuery.MinX, adjacentQuery.MinX),
+    Math.Max(adaptiveQuery.MinY, adjacentQuery.MinY),
+    Math.Max(adaptiveQuery.MinZ, adjacentQuery.MinZ),
+    Math.Min(adaptiveQuery.MaxX, adjacentQuery.MaxX),
+    Math.Min(adaptiveQuery.MaxY, adjacentQuery.MaxY),
+    Math.Min(adaptiveQuery.MaxZ, adjacentQuery.MaxZ));
+
+static TerrainSourceNodeKey[] GetSeamLeaves(
+    TerrainHierarchyBuildResult hierarchy, int seamX, in TerrainSampleBounds overlap)
+{
+    var keys = new List<TerrainSourceNodeKey>();
+    foreach (TerrainNodeSummary leaf in hierarchy.Leaves)
+    {
+        int size = leaf.Key.IntervalSize;
+        if (leaf.Key.X > seamX || leaf.Key.X + size < seamX ||
+            leaf.Key.Y >= overlap.MaxY || leaf.Key.Y + size <= overlap.MinY ||
+            leaf.Key.Z >= overlap.MaxZ || leaf.Key.Z + size <= overlap.MinZ)
+            continue;
+        keys.Add(leaf.Key);
+    }
+
+    keys.Sort(static (a, b) =>
+    {
+        int c = a.X.CompareTo(b.X);
+        if (c != 0) return c;
+        c = a.Y.CompareTo(b.Y);
+        if (c != 0) return c;
+        c = a.Z.CompareTo(b.Z);
+        return c != 0 ? c : a.Level.CompareTo(b.Level);
+    });
+    return keys.ToArray();
+}
+
+TerrainSourceNodeKey[] leftSeamLeaves =
+    GetSeamLeaves(adaptiveHierarchy, adaptiveCore.MaxX, sharedQuery);
+TerrainSourceNodeKey[] rightSeamLeaves =
+    GetSeamLeaves(adjacentHierarchy, adaptiveCore.MaxX, sharedQuery);
+Check(leftSeamLeaves.SequenceEqual(rightSeamLeaves),
+    "Adjacent tiles use identical adaptive leaves throughout their shared seam window");
+Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0 &&
+      adjacentHierarchy.Statistics.BudgetLimitedLeaves == 0,
+    "Both sides of the seam stay on the adaptive path without uniform-tile fallback");
+
+Console.WriteLine(
+    $"ADAPTIVE tile={surfaceTile} nodes={adaptiveHierarchy.Statistics.GeneratedNodes} " +
+    $"leaves={adaptiveHierarchy.Statistics.LeafNodes} " +
+    $"surfaceLeaves={adaptiveHierarchy.Statistics.SurfaceCandidateLeaves + adaptiveHierarchy.Statistics.UncertainLeaves} " +
+    $"corners={adaptiveHierarchy.Statistics.StoredCornerValues} " +
+    $"denseSamples={adaptiveHierarchy.Statistics.DenseEquivalentSamples} " +
+    $"triangles={adaptivePacket?.TriangleCount ?? 0} " +
+    $"uniformTriangles={surfacePacket?.TriangleCount ?? 0} " +
+    $"fallback={adaptiveHierarchy.Statistics.BudgetLimitedLeaves}");
+Check(adaptiveHierarchy.Statistics.StoredCornerValues <
+      adaptiveHierarchy.Statistics.DenseEquivalentSamples,
+    "Adaptive field stores fewer surface corner samples than a dense tile");
+Check(adaptivePacket is { TriangleCount: > 0 },
+    "Adaptive density leaves produce a surface mesh");
+Check(adaptiveHierarchy.Statistics.BudgetLimitedLeaves == 0,
+    "Smooth surface tile stays within the adaptive node budget");
+Check(adaptivePacket!.TriangleCount < surfacePacket!.TriangleCount,
+    "Adaptive field emits fewer triangles than the uniform reference");
+bool repeatedTriangleIndex = false;
+for (int i = 0; i < adaptivePacket.Indices.Length; i += 3)
+{
+    uint a = adaptivePacket.Indices[i];
+    uint b = adaptivePacket.Indices[i + 1];
+    uint c = adaptivePacket.Indices[i + 2];
+    if (a == b || b == c || c == a)
+    {
+        repeatedTriangleIndex = true;
+        break;
+    }
+}
+Check(!repeatedTriangleIndex,
+    "Adaptive transition polygons do not emit triangles with repeated vertex indices");
+
 // The tile containing the centerline may be fully inside the air volume.
 TerrainChunkCoord caveTile = new(
     caveX / TerrainGrid.RenderTileCells,
@@ -239,6 +609,14 @@ Check(world.GetDensity(15, 346, 39) > 0f &&
       world.GetDensity(16, 346, 39) > 0f,
     "Detached solid crosses the 16-sample storage-page boundary");
 
+ulong editedColumnMask = world.GetEditedVerticalTileMask(1, 4);
+ulong adjacentEditedColumnMask = world.GetEditedVerticalTileMask(2, 4);
+Check(HasVerticalTile(editedColumnMask, 43) &&
+      HasVerticalTile(editedColumnMask, 44) &&
+      HasVerticalTile(adjacentEditedColumnMask, 43) &&
+      HasVerticalTile(adjacentEditedColumnMask, 44),
+    "A 16 m edited storage page registers all overlapping 8 m render tiles and halo layers");
+
 var editedBounds = new TerrainSampleBounds(
     islandMinX, islandMinY, islandMinZ,
     islandMaxX, islandMaxY, islandMaxZ);
@@ -251,8 +629,48 @@ Check(editedSummary.Classification == TerrainNodeClassification.Uncertain &&
     "Edited sparse pages cannot be pruned by procedural bounds");
 
 TerrainChunkCoord islandTile = new(0, 10, 1);
+
+// This edited page belongs to the neighbouring tile and is outside the left
+// snapshot's local block array. Its shared ancestors must still refine equally.
+short[] remotePage = CreateBaseBlock(
+    world, 3, 21, 2,
+    48, 52, islandMinY, islandMaxY, islandMinZ, islandMaxZ);
+world.LoadBlock(3, 21, 2, remotePage,
+    ReadOnlySpan<ushort>.Empty, ReadOnlySpan<ushort>.Empty);
+
 TerrainSurfacePacket? islandPacket = BuildReferenceMesh(
     world, islandTile, "detached-solid-across-pages");
+
+TerrainChunkCoord adjacentIslandTile = new(1, islandTile.Y, islandTile.Z);
+TerrainTileSnapshot editedLeftSnapshot = world.CaptureTile(islandTile);
+TerrainTileSnapshot editedRightSnapshot = world.CaptureTile(adjacentIslandTile);
+TerrainSampleBounds editedLeftCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(editedLeftSnapshot, islandTile);
+TerrainSampleBounds editedRightCore =
+    TerrainAdaptiveChunkMesher.GetCoreBounds(editedRightSnapshot, adjacentIslandTile);
+TerrainSampleBounds editedLeftQuery = editedLeftCore.Expand(adaptiveMinimumCellSamples);
+TerrainSampleBounds editedRightQuery = editedRightCore.Expand(adaptiveMinimumCellSamples);
+TerrainHierarchyBuildResult editedLeftHierarchy = TerrainSourceHierarchy.Build(
+    editedLeftSnapshot, editedLeftQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+TerrainHierarchyBuildResult editedRightHierarchy = TerrainSourceHierarchy.Build(
+    editedRightSnapshot, editedRightQuery,
+    maxNodeCount: 32_768,
+    minimumLevel: adaptiveMinimumLevel,
+    maximumInterpolationErrorMeters: 0.35f);
+TerrainSampleBounds editedSharedQuery = new(
+    Math.Max(editedLeftQuery.MinX, editedRightQuery.MinX),
+    Math.Max(editedLeftQuery.MinY, editedRightQuery.MinY),
+    Math.Max(editedLeftQuery.MinZ, editedRightQuery.MinZ),
+    Math.Min(editedLeftQuery.MaxX, editedRightQuery.MaxX),
+    Math.Min(editedLeftQuery.MaxY, editedRightQuery.MaxY),
+    Math.Min(editedLeftQuery.MaxZ, editedRightQuery.MaxZ));
+Check(
+    GetSeamLeaves(editedLeftHierarchy, editedLeftCore.MaxX, editedSharedQuery)
+        .SequenceEqual(GetSeamLeaves(editedRightHierarchy, editedLeftCore.MaxX, editedSharedQuery)),
+    "A sparse edit in the neighbouring page keeps both tiles' shared hierarchy identical");
 Check(islandPacket is { TriangleCount: > 0 },
     "Reference mesher retains a detached edited solid");
 

@@ -6,7 +6,7 @@
 - Enable **Активировать кисть**.
 - Choose a brush and set radius / strength.
 - A short **LMB click** applies one complete stroke immediately; holding LMB continues at 30 strokes per second. Clicks made while the local detail tiles are still building are queued for up to 15 seconds instead of being lost. A click with no ray hit expires quickly and reports the reason in the editor panel/log.
-- The ray uses the inverse of the same yaw/pitch projection as the terrain shader and trilinearly samples the 20 cm SDF.
+- The ray uses the inverse of the same yaw/pitch projection as the terrain shader and trilinearly samples the 1 m SDF.
 - The editor can be collapsed while retaining the active brush.
 
 ## Polymorphic brush model
@@ -27,19 +27,17 @@ Density operations are small value types implementing `ITerrainDensityOperation`
 
 A brush returns the exact changed sample bounds. `TerrainWorldScene` expands them by the mesher halo and invalidates only intersecting active render tiles.
 
-Each in-flight tile build carries a generation. If an edit touches that tile before the build finishes, its completed mesh is accepted as a temporary preview instead of being thrown away; the tile remains dirty and is queued immediately for the newest SDF revision. This keeps geometry visibly moving during a long stroke. Unchanged tiles and their VMA buffers remain resident. While LMB is held, the detail footprint stays pinned. If the hit moves outside it, the panel asks the user to release LMB; the overview is refreshed only when the detail window actually moves or is evicted.
+Each in-flight tile build carries a generation. If an edit touches that tile before the build finishes, the stale result is discarded and the tile remains dirty for rebuilding at the newest SDF revision. Unchanged tiles and their VMA buffers remain resident. Workers read immutable snapshots and never traverse the mutable block dictionary.
 
-The overview packet is marked dirty after an edit. Releasing LMB does not trigger a full-world rebuild while the pointer remains in the same detail window; the fine tiles keep accepting edits. When the detail window moves or the camera zooms out, a new overview is built asynchronously and the detailed window remains active until the replacement packet is uploaded. Editing pauses during that full overview build so the worker never reads the mutable block dictionary while it is being changed.
-
-The local high-resolution footprint is 3 × 3 × up to 3 tiles (X/Y/Z), centered on the current camera target or brush hit. Each tile is 32³ cells at 20 cm, so a full active window is at most 27 tiles rather than the previous full-height stack of up to 144. The overview shader is clipped only inside this exact X/Z rectangle and Y interval; terrain above and below remains visible from the overview mesh.
+The active surface uses 8 × 8 × 8 source-cell cubes (8 m per side) across all three axes. Horizontal X/Z subdivision is equal to vertical Y subdivision, so camera-frustum filtering can reject small horizontal regions without forcing an entire column to build. Edited 16 m storage pages are mapped to every overlapping render tile plus the two-sample mesher halo.
 
 ## Current limits
 
-- Brush sampling is on the source 20 cm lattice; the adaptive non-uniform sampling system is not implemented yet.
-- The local 3 × 3 × up to 3 tile detail volume is the editable high-resolution surface. The far overview remains 6 m.
+- Brush sampling is on the source 1 m lattice.
+- The adaptive hierarchy can group smooth cells, but its minimum supported cell width is 1 m.
+- The active renderer does not use a separate far-world overview mesh.
 - Edits currently modify the in-memory sparse world. World serialization / save-game persistence is not yet implemented.
 - The paint tool writes and renders material IDs 1–3 with distinct tints. It does not yet support texture layers or material blending.
-
 
 ## Diagnostics
 
@@ -48,7 +46,7 @@ Every launch creates a separate session folder under `RimClone.Engine/logs/<UTC 
 - `terrain-editor.log`: tool selection, activation, stroke begin/end, hit coordinates and applied stroke bounds.
 - `terrain-raycast.log`: cursor/viewport, camera origin, normalized ray direction, hit distance, sample count and raycast time.
 - `terrain-world.log`: SDF/material sample counts, changed samples, modified blocks and edit time.
-- `terrain-meshing.log`: tile generations, stale preview acceptance, per-tile/batch build times and overview rebuilds.
+- `terrain-meshing.log`: tile generations, stale result rejection, per-tile/batch build times and queue publication.
 - `terrain-gpu.log`: unchanged-buffer skips, uploads/removals, bytes, replacement fence waits and frame fence stalls.
 - `camera-input.log`: MMB down/up/capture state, raw pan pixel vector, projected world-space pan vector and resulting camera target movement.
 - `engine.log`: startup and shutdown.

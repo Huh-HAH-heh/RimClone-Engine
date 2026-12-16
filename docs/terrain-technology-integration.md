@@ -1,3 +1,5 @@
+> **Current decision:** follow [Adaptive terrain representation and meshing](terrain-adaptive-representation.md). The earlier integration plan below is research background; its uniform-only interim decision is superseded.
+
 # Integration plan: sparse adaptive 3D terrain
 
 This document maps the relevant research/production techniques to the existing RimClone C# terrain pipeline. It is an implementation plan, not a statement that these systems already exist.

@@ -13,8 +13,22 @@ internal static class TerrainDensitySource
         float minX, float minY, float minZ,
         float maxX, float maxY, float maxZ,
         float centerX, float centerZ) =>
+        IntersectsPotentialCliffHorizontal(minX, minZ, maxX, maxZ, centerX, centerZ) &&
+        maxY >= 0f && minY <= 99f;
+
+    internal static ulong AddPotentialCliffVerticalTiles(
+        ulong mask, float minX, float minZ, float maxX, float maxZ,
+        float centerX, float centerZ, int tileCountY)
+    {
+        if (!IntersectsPotentialCliffHorizontal(minX, minZ, maxX, maxZ, centerX, centerZ))
+            return mask;
+
+        return TerrainVerticalTileMask.AddRange(mask, 0f, 99f, tileCountY);
+    }
+
+    private static bool IntersectsPotentialCliffHorizontal(
+        float minX, float minZ, float maxX, float maxZ, float centerX, float centerZ) =>
         maxX >= centerX - 62f && minX <= centerX + 62f &&
-        maxY >= 0f && minY <= 99f &&
         maxZ >= centerZ - 10f && minZ <= centerZ + 10f;
 
     public static float GetDensity(

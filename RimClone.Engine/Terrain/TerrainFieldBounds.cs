@@ -7,13 +7,13 @@ internal static class TerrainFieldBounds
     private const float SurfaceNoiseAmplitude = 0.12f;
 
     public static TerrainNodeSummary Classify(
-        TerrainWorldData world,
+        ITerrainDensityView world,
         TerrainSourceNodeKey key,
         in TerrainSampleBounds bounds) =>
         Classify(world, key, bounds, world.Version);
 
     internal static TerrainNodeSummary Classify(
-        TerrainWorldData world,
+        ITerrainDensityView world,
         TerrainSourceNodeKey key,
         in TerrainSampleBounds bounds,
         long sourceVersion)
@@ -35,7 +35,7 @@ internal static class TerrainFieldBounds
         float centerX = world.WidthMeters * 0.5f;
         float centerZ = world.DepthMeters * 0.5f;
 
-        bool hasEditedData = world.IntersectsStoredBlocks(bounds);
+        bool hasEditedData = world.IntersectsStoredBlocks(key);
         bool mayContainCave = TerrainCaveField.IntersectsPotentialCave(
             minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ);
         bool mayContainCliff = TerrainDensitySource.IntersectsPotentialCliff(
@@ -55,43 +55,31 @@ internal static class TerrainFieldBounds
         bool provenAir = !hasEditedData && maxDensity < 0f && !mayContainCliff;
 
         TerrainNodeClassification classification;
-        float conservativeMin;
-        float conservativeMax;
+        short uniformDensity = 0;
 
         if (provenSolid)
         {
             classification = TerrainNodeClassification.ProvenSolid;
-            conservativeMin = minDensity;
-            conservativeMax = mayContainCliff
-                ? float.PositiveInfinity
-                : maxDensity;
+            uniformDensity = TerrainWorldData.QuantizeDensity(minDensity);
         }
         else if (provenAir)
         {
             classification = TerrainNodeClassification.ProvenAir;
-            conservativeMin = mayContainCave
-                ? float.NegativeInfinity
-                : minDensity;
-            conservativeMax = maxDensity;
+            uniformDensity = TerrainWorldData.QuantizeDensity(maxDensity);
         }
         else if (hasEditedData || mayContainCave || mayContainCliff)
         {
             classification = TerrainNodeClassification.Uncertain;
-            conservativeMin = float.NegativeInfinity;
-            conservativeMax = float.PositiveInfinity;
             reason |= TerrainNodeRefinementReason.NoLocalLandformBound;
         }
         else
         {
             classification = TerrainNodeClassification.SurfaceCandidate;
-            conservativeMin = minDensity;
-            conservativeMax = maxDensity;
             reason |= TerrainNodeRefinementReason.PotentialSurfaceBand |
                       TerrainNodeRefinementReason.NoLocalLandformBound;
         }
 
         return new TerrainNodeSummary(
-            key, bounds, classification, reason,
-            conservativeMin, conservativeMax, sourceVersion);
+            key, classification, reason, uniformDensity, -1);
     }
 }

@@ -28,14 +28,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         TerrainGpuMeshData mesh = TerrainGpuMeshAdapter.Build(packet);
         double convertMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (mesh.Vertices.Length == 0)
+        if (mesh.Vertices.Length == 0 || mesh.Indices.Length == 0)
         {
             RemoveTerrainChunk(packet.Chunk);
             return;
         }
 
         ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
-        VkResult result = _allocator.CreateBuffer(
+        VkResult vertexResult = _allocator.CreateBuffer(
             new VkBufferCreateInfo
             {
                 Size = vertexSize,
@@ -50,25 +50,54 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             out VkBuffer newBuffer,
             out VmaAllocation newAllocation,
-            out VmaAllocationInfo allocationInfo);
+            out VmaAllocationInfo vertexInfo);
 
-        if (result != VkResult.Success)
-            throw new InvalidOperationException($"VMA terrain vertex allocation failed: {result}.");
+        if (vertexResult != VkResult.Success)
+            throw new InvalidOperationException($"VMA terrain vertex allocation failed: {vertexResult}.");
+
+        ByteSize indexSize = ByteSize.Of(mesh.Indices);
+        VkResult indexResult = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = indexSize,
+                Usage = VkBufferUsageFlags.IndexBufferBit
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags =
+                    VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                    VmaAllocationCreateFlags.MappedBit
+            },
+            out VkBuffer newIndexBuffer,
+            out VmaAllocation newIndexAllocation,
+            out VmaAllocationInfo indexInfo);
+
+        if (indexResult != VkResult.Success)
+        {
+            _allocator.DestroyBuffer(newBuffer, newAllocation);
+            throw new InvalidOperationException($"VMA terrain index allocation failed: {indexResult}.");
+        }
 
         mesh.Vertices.AsSpan().CopyTo(
-            new Span<TerrainGpuVertex>((void*)allocationInfo.PMappedData, mesh.Vertices.Length));
+            new Span<TerrainGpuVertex>((void*)vertexInfo.PMappedData, mesh.Vertices.Length));
+        mesh.Indices.AsSpan().CopyTo(
+            new Span<int>((void*)indexInfo.PMappedData, mesh.Indices.Length));
 
         _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
+        _allocator.FlushAllocation(newIndexAllocation, ByteSize.Zero, indexSize);
 
-        // A new buffer is not referenced by an in-flight frame. Wait only
-        // when replacing a buffer that the previous frame may still use.
+        // Upload new buffers first. Retire old buffers only after the frame
+        // fence confirms that the previous mesh is no longer in use.
         double waitMs = 0d;
         if (previous is not null)
         {
             long waitStarted = Stopwatch.GetTimestamp();
             _device.WaitForFence(_frameFence, -1);
             waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
+
             _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
+            _allocator.DestroyBuffer(previous.IndexBuffer, previous.IndexAllocation);
             if (previous.HasWireBuffer)
             {
                 _allocator.DestroyBuffer(previous.WireBuffer, previous.WireAllocation);
@@ -78,26 +107,33 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _gpuVertexCount -= previous.VertexCount;
             _gpuTriangleCount -= previous.TriangleCount;
             _gpuVertexBytes -= previous.VertexBytes;
+            _gpuIndexBytes -= previous.IndexBytes;
         }
 
         long newVertexBytes = (long)vertexSize.Bytes;
+        long newIndexBytes = (long)indexSize.Bytes;
         _terrainChunks[packet.Chunk] = new GpuChunk(
             newBuffer,
             newAllocation,
+            newIndexBuffer,
+            newIndexAllocation,
             mesh.DrawRanges,
             packet.GeometryHash,
             mesh.Vertices.Length,
             newVertexBytes,
+            newIndexBytes,
             packet.TriangleCount,
             packet);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
         _gpuVertexBytes += newVertexBytes;
+        _gpuIndexBytes += newIndexBytes;
 
         TerrainDiagnostics.Gpu(
-            $"UPLOAD tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
-            $"vertices={mesh.Vertices.Length} triangles={packet.TriangleCount} bytes={newVertexBytes} " +
+            $"UPLOAD_INDEXED tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
+            $"vertices={mesh.Vertices.Length} indices={mesh.Indices.Length} triangles={packet.TriangleCount} " +
+            $"vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"fenceWait={waitMs:0.###}ms total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
@@ -136,6 +172,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 continue;
 
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+            _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
             if (chunk.HasWireBuffer)
             {
                 _allocator.DestroyBuffer(chunk.WireBuffer, chunk.WireAllocation);
@@ -145,6 +182,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _gpuVertexCount -= chunk.VertexCount;
             _gpuTriangleCount -= chunk.TriangleCount;
             _gpuVertexBytes -= chunk.VertexBytes;
+            _gpuIndexBytes -= chunk.IndexBytes;
             TerrainDiagnostics.Gpu(
                 $"REMOVE tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
         }
@@ -153,9 +191,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void EnsureTerrainWireBuffers(bool useDetailedSurface)
     {
-        if (_terrainChunks.TryGetValue(new TerrainChunkCoord(-1, -1, -1), out GpuChunk? overview))
-            EnsureWireBuffer(overview);
-
         if (!useDetailedSurface)
             return;
 
@@ -215,12 +250,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuVertexBytes += chunk.WireVertexBytes;
     }
 
-    private void DrawTerrainWireframeOverview(VkPipeline pipeline)
-    {
-        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        DrawWireChunk(new TerrainChunkCoord(-1, -1, -1));
-    }
-
     private void DrawTerrainWireframeDetails(VkPipeline pipeline, bool useDetailedSurface)
     {
         if (!useDetailedSurface)
@@ -260,9 +289,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             [chunk.Buffer],
             [new ByteSize64(0)]);
+        _commandBuffer.BindIndexBuffer(
+            chunk.IndexBuffer,
+            ByteSize.Zero,
+            VkIndexType.UInt32);
 
         foreach (TerrainDrawRange range in chunk.DrawRanges)
-            _commandBuffer.Draw(range.VertexCount, 1, range.FirstVertex, 0);
+        {
+            _commandBuffer.DrawIndexed(
+                range.IndexCount,
+                instanceCount: 1,
+                firstIndex: range.FirstIndex,
+                vertexOffset: 0,
+                firstInstance: 0);
+        }
     }
 
 
@@ -270,10 +310,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         public VkBuffer Buffer { get; }
         public VmaAllocation Allocation { get; }
+        public VkBuffer IndexBuffer { get; }
+        public VmaAllocation IndexAllocation { get; }
         public TerrainDrawRange[] DrawRanges { get; }
         public ulong GeometryHash { get; }
         public int VertexCount { get; }
         public long VertexBytes { get; }
+        public long IndexBytes { get; }
         public int TriangleCount { get; }
         public TerrainSurfacePacket Packet { get; }
 
@@ -286,19 +329,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public GpuChunk(
             VkBuffer buffer,
             VmaAllocation allocation,
+            VkBuffer indexBuffer,
+            VmaAllocation indexAllocation,
             TerrainDrawRange[] drawRanges,
             ulong geometryHash,
             int vertexCount,
             long vertexBytes,
+            long indexBytes,
             int triangleCount,
             TerrainSurfacePacket packet)
         {
             Buffer = buffer;
             Allocation = allocation;
+            IndexBuffer = indexBuffer;
+            IndexAllocation = indexAllocation;
             DrawRanges = drawRanges;
             GeometryHash = geometryHash;
             VertexCount = vertexCount;
             VertexBytes = vertexBytes;
+            IndexBytes = indexBytes;
             TriangleCount = triangleCount;
             Packet = packet;
         }

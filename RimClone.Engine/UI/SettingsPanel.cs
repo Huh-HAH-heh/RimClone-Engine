@@ -96,6 +96,8 @@ internal sealed class SettingsPanel
         CameraController camera,
         ref bool autoRotate,
         double framesPerSecond,
+        TerrainBaseDensityCacheStatistics densityCacheStats,
+        TerrainAdaptiveBuildStatistics adaptiveStats,
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
         TerrainGpuStatistics gpuStats,
@@ -150,7 +152,7 @@ internal sealed class SettingsPanel
                         DrawInterface(settings);
                         break;
                     case Section.Performance:
-                        DrawPerformance(framesPerSecond, storageStats, meshStats, gpuStats);
+                        DrawPerformance(framesPerSecond, densityCacheStats, adaptiveStats, storageStats, meshStats, gpuStats);
                         break;
                 }
             }
@@ -415,7 +417,8 @@ internal sealed class SettingsPanel
         ImGui.Text("Высота сечения настраивается в отдельной панели."u8);
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
         ImGui.Text($"Обзорный меш: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м");
-        ImGui.Text("При приближении локальные 3D-тайлы строятся с шагом 20 см."u8);
+        ImGui.Text("Геометрия строится из адаптивных ячеек: размер зависит от ошибки поля и особенностей."u8);
+        ImGui.Text($"Ячейка 0,20 м используется только как нижний предел для деталей; гладкие области хранятся крупнее.");
         ImGui.Text("Источник плотности общий; тайлы — только производная геометрия."u8);
         ImGui.Separator();
         bool showTriangles = settings.ShowTriangleWireframe;
@@ -462,6 +465,8 @@ internal sealed class SettingsPanel
 
     private static void DrawPerformance(
         double fps,
+        TerrainBaseDensityCacheStatistics densityCache,
+        TerrainAdaptiveBuildStatistics adaptive,
         TerrainStorageStatistics storage,
         TerrainMeshStatistics cpuMesh,
         TerrainGpuStatistics gpuMesh)
@@ -476,10 +481,29 @@ internal sealed class SettingsPanel
         ImGui.Text(
             $"Сетка SDF: {storage.WidthSamples:N0} × {storage.HeightSamples:N0} × {storage.DepthSamples:N0} samples");
         ImGui.Text($"3D SDF: {storage.VolumeSamples:N0} виртуальных узлов | шаг {TerrainGrid.SampleSpacingMeters:0.00} м");
-        ImGui.Text($"Полная SDF-поверхность: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
+        ImGui.Text($"Шаг источника: {TerrainGrid.SampleSpacingMeters:0.00} м | Render tile: {TerrainGrid.RenderTileCells}³ ячеек");
         ImGui.Text($"Плотный эквивалент Density: {FormatBytes(storage.DenseDensityBytes)}");
         ImGui.Text($"Плотный эквивалент Density + Material + Flags: {FormatBytes(storage.DenseChannelBytes)}");
         ImGui.Text("Плотный массив не выделяется: отсутствующие sparse-блоки читаются из одной функции SDF."u8);
+        ImGui.Text(
+            $"Кэш базовой плотности: {densityCache.Pages}/{densityCache.Capacity} страниц | {FormatBytes(densityCache.Bytes)}");
+        ImGui.Text(
+            $"Cache hits: {densityCache.Hits:N0} | misses: {densityCache.Misses:N0} | evictions: {densityCache.Evictions:N0}");
+        ImGui.Text(
+            $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
+
+        ImGui.Separator();
+        ImGui.Text("АДАПТИВНОЕ СЖАТИЕ ПОЛЯ"u8);
+        ImGui.Text(
+            $"Последний батч: {adaptive.Tiles} тайла | узлы: {adaptive.GeneratedNodes:N0} | листья: {adaptive.LeafNodes:N0}");
+        ImGui.Text(
+            $"Однородные: solid {adaptive.ProvenSolidLeaves:N0} / air {adaptive.ProvenAirLeaves:N0} | поверхность: {adaptive.SurfaceLeaves:N0}");
+        ImGui.Text(
+            $"Хранимые углы: {adaptive.StoredCornerValues:N0} / dense samples: {adaptive.DenseEquivalentSamples:N0}");
+        if (adaptive.DenseEquivalentSamples > 0)
+            ImGui.Text($"Отношение углов к dense samples: {adaptive.StoredSampleRatio:P2}");
+        ImGui.Text(
+            $"Макс. ошибка проб: {adaptive.MaxInterpolationErrorMeters:0.###} м | uniform fallback: {adaptive.BudgetFallbackTiles}");
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
@@ -501,9 +525,10 @@ internal sealed class SettingsPanel
         ImGui.Text("GPU: VRAM / VMA"u8);
         ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
-        ImGui.Text($"Общий объём GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes)}");
+        ImGui.Text($"Vertex payload: {FormatBytes(gpuMesh.VertexBytes)} | index payload: {FormatBytes(gpuMesh.IndexBytes)}");
+        ImGui.Text($"Общий payload GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes + gpuMesh.IndexBytes)}");
         ImGui.Text("Один источник поверхности мира; режим сечения меняет только fragment clipping."u8);
-        ImGui.Text("VRAM показывает resident vertex payload; служебные расходы Vulkan не включены."u8);
+        ImGui.Text("Учитываются resident vertex и index buffers; служебные расходы Vulkan не включены."u8);
     }
 
     private static string FormatBytes(long bytes)

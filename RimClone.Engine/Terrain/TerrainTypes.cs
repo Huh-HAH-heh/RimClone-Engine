@@ -4,15 +4,41 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainGrid
 {
-    public const float SampleSpacingMeters = 0.20f;
+    public const float SampleSpacingMeters = 1.0f;
     public const float DensityQuantization = 256.0f;
     public const int StorageBlockSize = 16;
-    public const int RenderTileCells = 32;
+    public const int RenderTileCells = 8;
     public const int MesherHalo = 2;
+    public const int AdaptiveMinimumLevel = 0;
+    public const int AdaptiveHierarchyHaloSamples = 1 << AdaptiveMinimumLevel;
+}
+
+internal static class TerrainVerticalTileMask
+{
+    public static ulong Full(int tileCount) =>
+        tileCount >= 64 ? ulong.MaxValue : tileCount <= 0 ? 0UL : (1UL << tileCount) - 1UL;
+
+    public static ulong AddRange(ulong mask, float minY, float maxY, int tileCount)
+    {
+        if (tileCount <= 0)
+            return mask;
+        if (tileCount > 64)
+            return ulong.MaxValue;
+
+        float tileHeight = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
+        float halo = TerrainGrid.MesherHalo * TerrainGrid.SampleSpacingMeters;
+        int first = Math.Clamp((int)MathF.Floor((minY - halo) / tileHeight), 0, tileCount - 1);
+        int last = Math.Clamp((int)MathF.Floor((maxY + halo) / tileHeight), 0, tileCount - 1);
+        for (int y = first; y <= last; y++)
+            mask |= 1UL << y;
+        return mask;
+    }
 }
 
 internal readonly record struct TerrainStorageCoord(int X, int Y, int Z);
+internal readonly record struct TerrainChunkColumnCoord(int X, int Z);
 internal readonly record struct TerrainChunkCoord(int X, int Y, int Z);
+internal readonly record struct TerrainVerticalTileSelection(ulong TileMask, int PreferredTileY);
 
 internal readonly record struct TerrainVolumeClip(int MinX, int MaxX, int MinZ, int MaxZ)
 {
@@ -139,4 +165,23 @@ internal readonly record struct TerrainMeshStatistics(
     int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
 
 internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles, long VertexBytes);
+    int ChunkCount, long Vertices, long Triangles, long VertexBytes, long IndexBytes);
+
+
+internal readonly record struct TerrainAdaptiveBuildStatistics(
+    int Tiles,
+    long GeneratedNodes,
+    long LeafNodes,
+    long ProvenSolidLeaves,
+    long ProvenAirLeaves,
+    long SurfaceLeaves,
+    long StoredCornerValues,
+    long DenseEquivalentSamples,
+    int BudgetFallbackTiles,
+    float MaxInterpolationErrorMeters)
+{
+    public double StoredSampleRatio =>
+        DenseEquivalentSamples <= 0
+            ? 0d
+            : StoredCornerValues / (double)DenseEquivalentSamples;
+}

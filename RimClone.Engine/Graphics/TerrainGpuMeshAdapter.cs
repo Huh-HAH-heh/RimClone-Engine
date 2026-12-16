@@ -1,3 +1,4 @@
+using Brutal.MeshOptimizer;
 using Brutal.Numerics;
 using RimClone.Engine.Terrain;
 
@@ -5,21 +6,24 @@ namespace RimClone.Engine.Graphics;
 
 internal readonly record struct TerrainDrawRange(
     int MaterialKey,
-    int FirstVertex,
-    int VertexCount);
+    int FirstIndex,
+    int IndexCount);
 
 internal sealed class TerrainGpuMeshData
 {
     public TerrainGpuVertex[] Vertices { get; }
+    public int[] Indices { get; }
     public TerrainDrawRange[] DrawRanges { get; }
     public ulong GeometryHash { get; }
 
     public TerrainGpuMeshData(
         TerrainGpuVertex[] vertices,
+        int[] indices,
         TerrainDrawRange[] drawRanges,
         ulong geometryHash = 0)
     {
         Vertices = vertices;
+        Indices = indices;
         DrawRanges = drawRanges;
         GeometryHash = geometryHash;
     }
@@ -42,52 +46,93 @@ internal struct TerrainGpuVertex
 
 internal static class TerrainGpuMeshAdapter
 {
-    public static TerrainGpuMeshData Build(TerrainSurfacePacket packet)
+    public static unsafe TerrainGpuMeshData Build(TerrainSurfacePacket packet)
     {
-        SortedDictionary<int, List<TerrainGpuVertex>> groups = new();
+        ArgumentNullException.ThrowIfNull(packet);
+
+        // Keep a separate indexed vertex only when material/flags differ.
+        // Adjacent triangles of the same material now share the source vertex.
+        var remap = new Dictionary<ulong, int>(packet.Positions.Length);
+        var vertices = new List<TerrainGpuVertex>(packet.Positions.Length);
+        var groups = new SortedDictionary<int, List<int>>();
 
         for (int triangle = 0; triangle < packet.TriangleCount; triangle++)
         {
             ushort materialId = packet.MaterialIds[triangle];
             ushort flags = packet.Flags[triangle];
-            int key = (materialId << 16) | flags;
-            float3 materialColor = GetMaterialColor(materialId);
+            int materialKey = unchecked((int)(((uint)materialId << 16) | flags));
 
-            if (!groups.TryGetValue(key, out List<TerrainGpuVertex>? vertices))
+            if (!groups.TryGetValue(materialKey, out List<int>? indices))
             {
-                vertices = new List<TerrainGpuVertex>();
-                groups.Add(key, vertices);
+                indices = new List<int>();
+                groups.Add(materialKey, indices);
             }
 
+            float3 materialColor = GetMaterialColor(materialId);
             int indexOffset = triangle * 3;
 
             for (int corner = 0; corner < 3; corner++)
             {
-                int index = checked((int)packet.Indices[indexOffset + corner]);
-                System.Numerics.Vector3 position = packet.Positions[index];
-                System.Numerics.Vector3 normal = packet.Normals[index];
+                uint sourceIndex = packet.Indices[indexOffset + corner];
+                ulong remapKey = ((ulong)(uint)materialKey << 32) | sourceIndex;
 
-                vertices.Add(new TerrainGpuVertex(
-                    new float3(position.X, position.Y, position.Z),
-                    new float3(normal.X, normal.Y, normal.Z),
-                    materialColor));
+                if (!remap.TryGetValue(remapKey, out int outputIndex))
+                {
+                    int source = checked((int)sourceIndex);
+                    System.Numerics.Vector3 position = packet.Positions[source];
+                    System.Numerics.Vector3 normal = packet.Normals[source];
+
+                    outputIndex = vertices.Count;
+                    vertices.Add(new TerrainGpuVertex(
+                        new float3(position.X, position.Y, position.Z),
+                        new float3(normal.X, normal.Y, normal.Z),
+                        materialColor));
+                    remap.Add(remapKey, outputIndex);
+                }
+
+                indices.Add(outputIndex);
             }
         }
 
-        int totalVertices = groups.Values.Sum(group => group.Count);
-        TerrainGpuVertex[] output = new TerrainGpuVertex[totalVertices];
-        TerrainDrawRange[] ranges = new TerrainDrawRange[groups.Count];
+        int totalIndices = 0;
+        foreach (List<int> group in groups.Values)
+            totalIndices += group.Count;
 
-        int firstVertex = 0;
+        int[] outputIndices = new int[totalIndices];
+        TerrainDrawRange[] ranges = new TerrainDrawRange[groups.Count];
+        int firstIndex = 0;
         int rangeIndex = 0;
-        foreach ((int key, List<TerrainGpuVertex> group) in groups)
+
+        foreach ((int key, List<int> group) in groups)
         {
-            group.CopyTo(output, firstVertex);
-            ranges[rangeIndex++] = new TerrainDrawRange(key, firstVertex, group.Count);
-            firstVertex += group.Count;
+            group.CopyTo(outputIndices, firstIndex);
+            ranges[rangeIndex++] = new TerrainDrawRange(key, firstIndex, group.Count);
+            firstIndex += group.Count;
         }
 
-        return new TerrainGpuMeshData(output, ranges, packet.GeometryHash);
+        // BRUTAL's meshoptimizer binding reorders each material draw range for
+        // the GPU post-transform vertex cache. It never changes the geometry.
+        if (outputIndices.Length > 0 && vertices.Count > 0)
+        {
+            fixed (int* indexBase = outputIndices)
+            {
+                foreach (TerrainDrawRange range in ranges)
+                {
+                    int* rangeIndices = indexBase + range.FirstIndex;
+                    MeshOptimizer.OptimizeVertexCache(
+                        rangeIndices,
+                        rangeIndices,
+                        range.IndexCount,
+                        vertices.Count);
+                }
+            }
+        }
+
+        return new TerrainGpuMeshData(
+            vertices.ToArray(),
+            outputIndices,
+            ranges,
+            packet.GeometryHash);
     }
 
     private static float3 GetMaterialColor(ushort materialId) => materialId switch

@@ -41,6 +41,11 @@ The adapters depend on the core contract. The core never references adapters.
 
 The Settings → Camera and controls panel supports press-to-rebind for the four movement keys, separately configurable primary and alternate orbit chords, pan button/modifier, and the speed modifier button. Duplicate movement keys are swapped. Escape cancels capture; the engine reserves E, F1 and F2 for its own shortcuts. Values are saved as enum names in the regular engine settings JSON.
 
+## Coordinate convention
+
+The world uses positive Y as height (up). Positive pitch means the orbit camera is elevated above its target and looks down toward it. At yaw 0 the camera is on the +Z side and looks toward -Z. The horizontal projection of screen-up is (sin(yaw), 0, -cos(yaw)); WASD and panning use this same convention.
+
+A renderer adapter must preserve this world-space convention when building its clip transform. Vulkan's positive-height viewport requires a clip-space Y inversion; the matching screen ray must apply the inverse sign as well. This conversion belongs in the renderer/raycaster adapter, not in terrain data.
 ## Reuse in another project
 
 Reference `Camera.Core/Camera.Core.csproj`, translate platform events to `CameraInput`, call `CameraController.Update(input, deltaTime)`, then convert `CameraState` into that renderer's view/projection representation. No terrain or GPU package is required by the core.

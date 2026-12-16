@@ -42,7 +42,7 @@ internal static class TerrainRaycaster
             return false;
 
         float ndcX = cursor.X / viewport.X * 2f - 1f;
-        // With a positive Vulkan viewport, screen top maps to NDC -1.
+        // The Vulkan viewport has a positive height: screen top maps to NDC -1.
         float ndcY = cursor.Y / viewport.Y * 2f - 1f;
         float aspect = viewport.X / viewport.Y;
 
@@ -120,7 +120,7 @@ internal static class TerrainRaycaster
         return false;
     }
 
-    // Trilinear sampling avoids the 20 cm staircase caused by rounding each ray
+    // Trilinear sampling avoids a one-metre staircase caused by rounding each ray
     // position to a single lattice point.
     private static float Sample(
         TerrainWorldData world,

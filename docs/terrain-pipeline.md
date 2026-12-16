@@ -2,9 +2,9 @@
 
 **Implementation:** `RimClone.Engine/Terrain` + `RimClone.Engine/Graphics`  
 **Renderer:** BRUTAL Vulkan 1.3  
-**Logical source pitch:** 0.20 m on X/Y/Z  
-**Far-world overview pitch:** 6 m  
-**Near-camera tile pitch:** 0.20 m
+**Logical source pitch:** 1.00 m on X/Y/Z  
+**Far-world overview pitch:** inactive / not used by the current renderer  
+**Near-camera tile pitch:** 1.00 m
 **World up axis:** +Y
 
 ## 1. One authoritative world field
@@ -19,13 +19,13 @@ There is no regional heightmap, no per-region surface-height array and no second
 
 The field's explicit data is stored in one sparse dictionary keyed by global `TerrainStorageCoord(X,Y,Z)`. A 16³ block is only a storage page for samples that have been imported or edited; it is not a separate region or world. `TerrainWorldData.GetDensity` resolves an explicit sample when its block exists and otherwise evaluates the same default scalar field. Materials and gameplay flags are channels attached to those same global sample addresses.
 
-The full 23,041 × 501 × 23,041 lattice is not allocated densely. At a 0.20 m pitch it represents 265,974,728,181 logical samples; a dense short array would require roughly 495.4 GiB. Sparse pages and procedural evaluation avoid allocating that volume up front.
+The full 4,609 × 101 × 4,609 lattice is not allocated densely. At a 1.00 m pitch it represents 2,145,530,981 logical samples; a dense short array would require roughly 4.0 GiB. Sparse pages and procedural evaluation avoid allocating that volume up front.
 
 ## 2. Geometry is derived, never authoritative
 
 `TerrainWorldSurfaceBuilder` reads the single field and extracts the boundary wherever solid meets air. That includes the exterior surface, vertical cliffs, overhangs, cave walls, chambers and openings. Render packets are derived caches; they do not own or redefine terrain data.
 
-The far-world overview uses a 6 m Surface Nets sampling pitch so the 4.6 km map remains bounded. When the camera distance falls below 120 m, the renderer asynchronously builds a 3 × 3 X/Z window of 32³-cell render tiles through `TerrainChunkMesher`. Every sample in those tiles is queried at the authoritative 0.20 m spacing on X/Y/Z. The overview is hidden only after the complete detailed window is ready. Camera movement by one tile keeps overlapping packets resident and builds only missing tiles.
+The active renderer has no separate far-world overview. Render tiles are split horizontally into 8 × 8 m X/Z columns and vertically into 8 m Y layers. `TerrainWorldScene` reads each column's vertical bitmask and, for worlds up to 64 layers, visits only its set bits via trailing-zero enumeration before distance sorting; it does not scan every Y layer in every column. Cave selection first rejects shapes by their horizontal bounds, builds a conservative candidate Y mask from the intersecting capsules/ellipsoids, then runs the exact 3D intersection only for those candidate layers. Worlds taller than 64 layers retain a full-Y fallback because the current column mask is 64-bit. The selected tiles are frustum-tested, ordered by distance and built in small batches. A 16-tile batch is captured and meshed by bounded workers; each completed tile is published independently, with at most eight results applied per frame. Source samples remain on the same global 1 m lattice in every tile.
 
 ## 3. Horizontal section is clipping, not geometry generation
 
@@ -48,9 +48,9 @@ The optional **triangle wireframe** debug mode uses a cached line-list buffer de
 
 ## 5. Storage and edits
 
-- Global sample pitch: 0.20 m.
-- Sparse storage page: 16³ samples (3.2 m).
-- Render-tile mesher: 32³ cells with a two-sample halo.
+- Global sample pitch: 1.00 m.
+- Sparse storage page: 16³ samples (16 m).
+- Render-tile mesher: 8³ cells with a two-sample halo.
 - Density: signed short quantized at 256 units per density metre.
 - MaterialId: ushort.
 - Flags: ushort.
@@ -60,26 +60,26 @@ Edits clone only affected sparse pages and publish them under their global 3D ke
 ## 6. Current limits
 
 Implemented:
-- one global world field and one global X/Y/Z sparse block directory;
-- one deterministic 3D density function for terrain, overhang forms, escarpment, caves and shafts;
-- no stored regional height pages;
-- one derived 6 m full-world overview packet;\n- streamed 20 cm Surface Nets packets in a 3 × 3 X/Z window across the full 3D height;
-- F1/F2 selection over the same mesh and persistent GPU allocation;
-- immediate shader clipping from the section-height slider;
-- sparse 16³ channels for imported and edited samples.
+- one global 1 m source lattice and one X/Y/Z sparse block directory;
+- adaptive hierarchy and adaptive surface extraction from the same source;
+- 8 × 8 × 8-cell render tiles across X, Y and Z;
+- camera-frustum filtering and distance-prioritized scheduling over set vertical-mask bits;
+- cave Y candidates pruned by horizontal capsule/ellipsoid bounds before exact 3D tests;
+- per-tile completion queue with bounded per-frame publication;
+- capsule/ellipsoid cave candidate tests and sparse edit occupancy;
+- persistent Vulkan buffers with geometry-hash upload suppression.
 
 Still pending:
-- camera-frustum streaming of arbitrary 20 cm 3D surface tiles;
-- fine surface refinement near the camera without rebuilding unrelated tiles;
-- local incremental mesh updates after edits;
-- cancellation and backpressure for obsolete detail builds;
-- byte-bounded CPU/GPU cache and LRU eviction;
-- save/load streaming for the global sparse edit pages;
-- regression tests for cave topology, overhangs, boundary closure and mesh stability;
-- target-PC performance and edit-to-visible latency measurements.
+- local .NET build and regression-harness execution;
+- full watertight/manifold validation of mixed-size adaptive seams;
+- target-PC timings for source evaluations, hierarchy build, triangles, CPU packets and GPU uploads;
+- save/load streaming for global sparse edit pages;
+- edit-to-visible latency measurements under continuous brush strokes.
+
+`TerrainWorldSurfaceBuilder` remains old code, but `BuildInitial()` returns no overview packet and the active scene does not use a separate overview mesh.
 
 ## 7. Camera contract
 
-The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraInputAdapter` translates platform events into camera input; the renderer receives only camera state.
+The reusable camera implementation lives in `Camera.Core`, a standalone `net10.0` project referenced by the engine. The core has no GLFW, Vulkan, ImGui, terrain or window dependency. `GlfwCameraInputAdapter` translates platform events into camera input; the renderer receives only camera state. World Y is up: positive pitch places the orbit camera above its target, the Vulkan projection flips view Y for the positive-height viewport, and the terrain raycaster uses the inverse transform.
 
 F1 toggles the full world view, F2 enables the horizontal shader clip, and F3 opens or hides the section-height panel. The section slider does not rebuild geometry.

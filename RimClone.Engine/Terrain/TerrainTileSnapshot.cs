@@ -2,9 +2,12 @@ using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
 
-internal sealed class TerrainTileSnapshot
+internal sealed class TerrainTileSnapshot : ITerrainDensityView
 {
     private readonly TerrainStorageBlock?[] _blocks;
+    private readonly TerrainBaseDensityPage?[] _baseDensityPages;
+    private readonly TerrainBaseDensityPageCache _baseDensityCache;
+    private readonly HashSet<TerrainSourceNodeKey> _storedNodeIndex;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
     private readonly int _blocksX, _blocksY, _blocksZ;
     private readonly float _widthMeters, _depthMeters;
@@ -15,6 +18,8 @@ internal sealed class TerrainTileSnapshot
     public int DepthSamples { get; }
     public Vector3 OriginMeters { get; }
     public long Version { get; }
+    public float WidthMeters => _widthMeters;
+    public float DepthMeters => _depthMeters;
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
@@ -24,7 +29,9 @@ internal sealed class TerrainTileSnapshot
         TerrainStorageBlock?[] blocks,
         float widthMeters,
         float depthMeters,
-        TerrainVolumeClip? clip)
+        TerrainVolumeClip? clip,
+        TerrainBaseDensityPageCache baseDensityCache,
+        HashSet<TerrainSourceNodeKey> storedNodeIndex)
     {
         WidthSamples = widthSamples;
         HeightSamples = heightSamples;
@@ -38,6 +45,9 @@ internal sealed class TerrainTileSnapshot
         _blocksY = blocksY;
         _blocksZ = blocksZ;
         _blocks = blocks;
+        _baseDensityPages = new TerrainBaseDensityPage?[blocks.Length];
+        _baseDensityCache = baseDensityCache;
+        _storedNodeIndex = storedNodeIndex;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
         _clip = clip;
@@ -54,18 +64,47 @@ internal sealed class TerrainTileSnapshot
         if (_clip is TerrainVolumeClip clip && !clip.Contains(x, z))
             return -1f;
 
-        TerrainStorageBlock? block = GetBlock(x, y, z);
-        if (block?.Density is not null)
-            return block.Density.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)] /
-                TerrainGrid.DensityQuantization;
+        int blockIndex = GetBlockIndex(x, y, z);
+        TerrainStorageBlock? block = blockIndex >= 0 ? _blocks[blockIndex] : null;
+        int localIndex = TerrainStorageBlock.GetLocalIndex(x, y, z);
 
-        return TerrainDensitySource.GetDensity(x, y, z, OriginMeters, _widthMeters, _depthMeters);
+        if (block?.Density is not null)
+            return block.Density.AsSpan()[localIndex] / TerrainGrid.DensityQuantization;
+
+        TerrainStorageCoord pageCoordinate = new(
+            x / TerrainGrid.StorageBlockSize,
+            y / TerrainGrid.StorageBlockSize,
+            z / TerrainGrid.StorageBlockSize);
+
+        if (blockIndex >= 0)
+        {
+            TerrainBaseDensityPage? page = _baseDensityPages[blockIndex];
+            if (page is null)
+            {
+                page = _baseDensityCache.Get(pageCoordinate);
+                _baseDensityPages[blockIndex] = page;
+            }
+
+            return page.GetDensity(localIndex, x, y, z);
+        }
+
+        // Global hierarchy ancestors probe outside the local tile snapshot.
+        // Reuse the same immutable base-density pages rather than rerunning
+        // procedural noise for every neighbouring tile traversal.
+        return _baseDensityCache.Get(pageCoordinate).GetDensity(localIndex, x, y, z);
     }
 
-    public ushort GetMaterialId(int x, int y, int z)
+    public ushort GetMaterialId(int x, int y, int z) =>
+        GetMaterialId(x, y, z, GetDensity(x, y, z) > 0f);
+
+    // The mesher already knows which edge endpoint is solid. Avoid evaluating
+    // the expensive procedural density function a second time just to confirm it.
+    public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
-        if ((uint)x >= (uint)WidthSamples || (uint)z >= (uint)DepthSamples ||
-            y < 0 || y >= HeightSamples || GetDensity(x, y, z) <= 0f)
+        if (!knownSolid ||
+            (uint)x >= (uint)WidthSamples ||
+            (uint)z >= (uint)DepthSamples ||
+            (uint)y >= (uint)HeightSamples)
             return 0;
 
         TerrainStorageBlock? block = GetBlock(x, y, z);
@@ -90,20 +129,36 @@ internal sealed class TerrainTileSnapshot
         return flags;
     }
 
+
+    public bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
+    {
+        int indexLevel = Math.Max((int)key.Level, 4);
+        int indexSize = 1 << indexLevel;
+        var indexKey = new TerrainSourceNodeKey(
+            key.X / indexSize * indexSize,
+            key.Y / indexSize * indexSize,
+            key.Z / indexSize * indexSize,
+            (byte)indexLevel);
+        return _storedNodeIndex.Contains(indexKey);
+    }
+
     private TerrainStorageBlock? GetBlock(int x, int y, int z)
     {
-        int blockX = x / TerrainGrid.StorageBlockSize;
-        int blockY = y / TerrainGrid.StorageBlockSize;
-        int blockZ = z / TerrainGrid.StorageBlockSize;
-        int localX = blockX - _minBlockX;
-        int localY = blockY - _minBlockY;
-        int localZ = blockZ - _minBlockZ;
+        int index = GetBlockIndex(x, y, z);
+        return index >= 0 ? _blocks[index] : null;
+    }
+
+    private int GetBlockIndex(int x, int y, int z)
+    {
+        int localX = x / TerrainGrid.StorageBlockSize - _minBlockX;
+        int localY = y / TerrainGrid.StorageBlockSize - _minBlockY;
+        int localZ = z / TerrainGrid.StorageBlockSize - _minBlockZ;
 
         if ((uint)localX >= (uint)_blocksX ||
             (uint)localY >= (uint)_blocksY ||
             (uint)localZ >= (uint)_blocksZ)
-            return null;
+            return -1;
 
-        return _blocks[localX + localY * _blocksX + localZ * _blocksX * _blocksY];
+        return localX + localY * _blocksX + localZ * _blocksX * _blocksY;
     }
 }
