@@ -4,7 +4,7 @@ using System.Numerics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Surface Nets extraction over one 32^3 render tile. One read-only two-sample
+/// Surface Nets extraction over one cubic render tile. One read-only two-sample
 /// halo supplies neighbouring cell vertices and central-difference context;
 /// each grid edge is emitted by exactly one tile.
 /// </summary>
@@ -46,11 +46,12 @@ internal static class TerrainChunkMesher
 
             Array.Fill(vertexMap, -1, 0, CellSide * CellSide * CellSide);
 
-            List<Vector3> positions = new(8192);
-            List<Vector3> normals = new(8192);
-            List<uint> indices = new(16384);
-            List<ushort> triangleMaterials = new(8192);
-            List<ushort> triangleFlags = new(8192);
+            int cellCount = Cells * Cells * Cells;
+            List<Vector3> positions = new(cellCount);
+            List<Vector3> normals = new(cellCount);
+            List<uint> indices = new(cellCount * 18);
+            List<ushort> triangleMaterials = new(cellCount * 6);
+            List<ushort> triangleFlags = new(cellCount * 6);
 
             Vector3 worldOrigin = source.OriginMeters;
             float spacing = TerrainGrid.SampleSpacingMeters;
