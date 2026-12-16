@@ -4,12 +4,12 @@ namespace RimClone.Engine.Terrain;
 
 internal static class TerrainGrid
 {
-    public const float SampleSpacingMeters = 0.20f;
+    public const float SampleSpacingMeters = 1.0f;
     public const float DensityQuantization = 256.0f;
     public const int StorageBlockSize = 16;
-    public const int RenderTileCells = 32;
+    public const int RenderTileCells = 8;
     public const int MesherHalo = 2;
-    public const int AdaptiveMinimumLevel = 2;
+    public const int AdaptiveMinimumLevel = 0;
     public const int AdaptiveHierarchyHaloSamples = 1 << AdaptiveMinimumLevel;
 }
 
