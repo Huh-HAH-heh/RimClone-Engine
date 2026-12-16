@@ -226,7 +226,7 @@ internal sealed class TerrainWorldScene
         // the terrain coverage window. Camera state affects only build priority.
         const int targetTileX = 0;
         const int targetTileZ = 0;
-        int targetRadiusTiles = GetFullWorldRadiusTiles();
+        int targetRadiusTiles = GetFullWorldRadiusTiles(_world);
 
         // Residency is spatial, not directional. Camera rotation and small
         // target/pitch changes must not restart an in-flight tile capture.
@@ -506,10 +506,10 @@ internal sealed class TerrainWorldScene
         _detailRadiusTiles = int.MinValue;
     }
 
-    private int GetFullWorldRadiusTiles() =>
+    internal static int GetFullWorldRadiusTiles(TerrainWorldData world) =>
         Math.Max(
-            (_world.WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells,
-            (_world.DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells);
+            (world.WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells,
+            (world.DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells);
 
     private TerrainChunkCoord[] BuildDetailCoordinates(
         Vector3 cameraTarget,
@@ -728,28 +728,6 @@ internal sealed class TerrainWorldScene
         _verticalSelectionCache.Add(key, selection);
         _verticalSelectionCacheOrder.Enqueue(key);
         return selection;
-    }
-
-    internal static bool IsDetailWindowChanged(
-        int targetTileX,
-        int targetTileZ,
-        int targetRadiusTiles,
-        int currentTileX,
-        int currentTileZ,
-        int currentRadiusTiles) =>
-        targetTileX != currentTileX ||
-        targetTileZ != currentTileZ ||
-        targetRadiusTiles != currentRadiusTiles;
-
-    private static int GetTargetTile(float worldCoordinate, float worldOrigin, int worldCells)
-    {
-        float sample = (worldCoordinate - worldOrigin) / TerrainGrid.SampleSpacingMeters;
-        int sampleIndex = Math.Clamp(
-            float.IsFinite(sample) ? (int)MathF.Floor(sample) : 0,
-            0,
-            worldCells - 1);
-
-        return sampleIndex / TerrainGrid.RenderTileCells;
     }
 
     private static Task BuildDetailBatchAsync(
