@@ -98,17 +98,19 @@ The main optimization target is the cost of discovering, evaluating and retainin
 
 A 1.00 m full-world dense density array would require roughly 4.0 GiB for 16-bit density alone. Do not allocate it. Preserve procedural base evaluation and sparse edits; use hierarchy summaries and demand-driven source pages.
 
-## 6. Current implementation mismatch
+## 6. Current implementation status
 
-The current code is a transitional prototype and does not yet implement the target:
+The current branch has moved beyond the earlier overview/detail transition:
 
-- `TerrainWorldSurfaceBuilder.OverviewStepMeters = 6` creates a separate coarse full-world mesh.
-- `TerrainChunkMesher` creates uniform 1.00 m detail tiles.
-- `TerrainWorldScene` switches between those paths and clips one inside the other's footprint.
-- The current 1 m uniform mesher does not support mixed cell widths or transition stitching.
-- The current source API is a fixed 1.00 m integer lattice; arbitrary sub-1 m features are not representable.
+- the authoritative source lattice is 1.00 m on X/Y/Z;
+- the active scene does not submit a separate 6 m overview mesh;
+- render work is split into 8 × 8 × 8-cell cubes (8 m per side) across all three axes;
+- `TerrainWorldScene` performs camera-frustum filtering, distance prioritization and per-tile asynchronous publication;
+- `TerrainSourceHierarchy` compresses homogeneous source volumes before extraction, with a 1 m minimum leaf interval;
+- `TerrainAdaptiveChunkMesher` is still experimental and has not yet passed full watertight/manifold validation;
+- `TerrainChunkMesher` remains the uniform 1 m reference/fallback for one bounded tile.
 
-Both existing builders query the same SDF, but different sampling pitches create different surfaces. Fixing clipping does not solve this architectural mismatch.
+The source API is a fixed 1.00 m integer lattice; arbitrary sub-1 m features cannot be represented. The adaptive tree can use larger cells in smooth areas but must retain that source limit for narrow geometry.
 
 ## 7. Migration plan
 
