@@ -893,6 +893,269 @@ Check(
 Check(islandPacket is { TriangleCount: > 0 },
     "Reference mesher retains a detached edited solid");
 
+// Experimental camera-driven volumetric LOD regression checks.
+var lodWorld = new TerrainWorldData(
+    widthSamples: 128,
+    heightSamples: 128,
+    depthSamples: 128,
+    originMeters: Vector3.Zero);
+
+var lodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodCamera farLodCamera = new(
+    Position: new Vector3(-100_000f, 100_000f, -100_000f),
+    ViewportHeight: 1080,
+    VerticalFovRadians: MathF.PI / 3f,
+    TargetErrorPixels: 1.5f);
+TerrainLodSelectionResult farLodSelection =
+    lodSelector.Select(lodWorld, farLodCamera);
+
+bool AllRootVolumesCovered()
+{
+    for (int z = 0; z < 2; z++)
+    for (int y = 0; y < 2; y++)
+    for (int x = 0; x < 2; x++)
+    {
+        var root = new TerrainLodNodeKey(2, x, y, z);
+        bool covered = false;
+
+        foreach (TerrainLodDrawCommand command in farLodSelection.Chunks)
+        {
+            TerrainLodNodeKey ancestor = command.Node;
+            while (ancestor.Lod < 2)
+                ancestor = ancestor.Parent;
+
+            if (ancestor == root)
+            {
+                covered = true;
+                break;
+            }
+        }
+
+        if (!covered)
+            return false;
+    }
+
+    return true;
+}
+
+Check(farLodSelection.Statistics.RootCount == 8 &&
+      AllRootVolumesCovered(),
+    "Camera-driven LOD keeps every world root even when the camera is far outside the map");
+Check(TerrainLodSelector.IsBalanced(farLodSelection.Chunks, maximumLod: 2),
+    "Far-world LOD selection remains balanced to the 2:1 Transvoxel rule");
+
+TerrainLodCamera nearLodCamera = farLodCamera with
+{
+    Position = new Vector3(32f, 32f, 32f)
+};
+TerrainLodSelectionResult nearLodSelection =
+    lodSelector.Select(lodWorld, nearLodCamera);
+Check(nearLodSelection.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
+      TerrainLodSelector.IsBalanced(nearLodSelection.Chunks, maximumLod: 2),
+    "Moving the camera near the surface requests finer geometry without breaking 2:1 balance");
+
+Check(TerrainLodDataTables.RegularCellClass.Length == 256 &&
+      TerrainLodDataTables.RegularVertexData.Length == 256 &&
+      TerrainLodDataTables.RegularCellDataTable.Length == 16 &&
+      TerrainLodDataTables.TransitionCellClass.Length == 512 &&
+      TerrainLodDataTables.TransitionVertexData.Length == 512 &&
+      TerrainLodDataTables.TransitionCellDataTable.Length == 56 &&
+      TerrainLodDataTables.TransitionCornerData.Length == 13,
+    "All regular and transition Transvoxel lookup tables are present");
+
+// A synthetic plane crosses a 64 m coarse node and its four vertical side faces.
+// All source blocks are immutable snapshots; regular and transition cells read the
+// exact same 1 m field.
+var planeWorld = new TerrainWorldData(
+    widthSamples: 65,
+    heightSamples: 65,
+    depthSamples: 65,
+    originMeters: Vector3.Zero);
+const int sourceBlockSide = TerrainGrid.StorageBlockSize;
+for (int blockZ = 0; blockZ < 5; blockZ++)
+for (int blockY = 0; blockY < 5; blockY++)
+for (int blockX = 0; blockX < 5; blockX++)
+{
+    var density = new short[sourceBlockSide * sourceBlockSide * sourceBlockSide];
+    for (int z = 0; z < sourceBlockSide; z++)
+    for (int y = 0; y < sourceBlockSide; y++)
+    for (int x = 0; x < sourceBlockSide; x++)
+    {
+        int globalY = blockY * sourceBlockSide + y;
+        int index = x + y * sourceBlockSide +
+            z * sourceBlockSide * sourceBlockSide;
+        density[index] = TerrainWorldData.QuantizeDensity(16.25f - globalY);
+    }
+
+    planeWorld.LoadBlock(
+        blockX, blockY, blockZ,
+        density,
+        ReadOnlySpan<ushort>.Empty,
+        ReadOnlySpan<ushort>.Empty);
+}
+
+var coarsePlaneNode = new TerrainLodNodeKey(1, 0, 0, 0);
+const byte verticalFaceTransitions =
+    (byte)((1 << (int)TerrainCubeFace.NegativeX) |
+           (1 << (int)TerrainCubeFace.PositiveX) |
+           (1 << (int)TerrainCubeFace.NegativeZ) |
+           (1 << (int)TerrainCubeFace.PositiveZ));
+var planeCommand = new TerrainLodDrawCommand(
+    coarsePlaneNode,
+    verticalFaceTransitions);
+TerrainTileSnapshot planeSnapshot = planeWorld.CaptureLodChunk(
+    coarsePlaneNode,
+    chunkCells: 32);
+TerrainLodMeshPacket? planePacket = new TerrainLodTransvoxelMesher().Build(
+    planeSnapshot,
+    planeCommand,
+    chunkCells: 32);
+
+Check(planePacket is { TriangleCount: > 0 } &&
+      planePacket.Positions.Length == planePacket.Normals.Length &&
+      planePacket.MaterialIds.Length == planePacket.TriangleCount &&
+      planePacket.Flags.Length == planePacket.TriangleCount &&
+      planePacket.Indices.All(index => index >= 0 && index < planePacket.Positions.Length),
+    "Transvoxel regular and four transition faces produce a valid indexed plane packet");
+
+// Check an actual coarse-to-fine seam: one 64 m coarse node borders two
+// 32 m fine nodes on +X. The surface is an analytic plane at Y=16.25 m.
+var seamWorld = new TerrainWorldData(
+    widthSamples: 97,
+    heightSamples: 65,
+    depthSamples: 65,
+    originMeters: Vector3.Zero);
+for (int blockZ = 0; blockZ < 5; blockZ++)
+for (int blockY = 0; blockY < 5; blockY++)
+for (int blockX = 0; blockX < 7; blockX++)
+{
+    var density = new short[sourceBlockSide * sourceBlockSide * sourceBlockSide];
+    for (int z = 0; z < sourceBlockSide; z++)
+    for (int y = 0; y < sourceBlockSide; y++)
+    for (int x = 0; x < sourceBlockSide; x++)
+    {
+        int globalY = blockY * sourceBlockSide + y;
+        int index = x + y * sourceBlockSide +
+            z * sourceBlockSide * sourceBlockSide;
+        density[index] = TerrainWorldData.QuantizeDensity(16.25f - globalY);
+    }
+
+    seamWorld.LoadBlock(
+        blockX, blockY, blockZ, density,
+        ReadOnlySpan<ushort>.Empty, ReadOnlySpan<ushort>.Empty);
+}
+
+var seamMesher = new TerrainLodTransvoxelMesher();
+var coarseSeamNode = new TerrainLodNodeKey(1, 0, 0, 0);
+var coarseSeamPacket = seamMesher.Build(
+    seamWorld.CaptureLodChunk(coarseSeamNode, 32),
+    new TerrainLodDrawCommand(
+        coarseSeamNode,
+        (byte)(1 << (int)TerrainCubeFace.PositiveX)),
+    32);
+var fineSeamNodeA = new TerrainLodNodeKey(0, 2, 0, 0);
+var fineSeamNodeB = new TerrainLodNodeKey(0, 2, 0, 1);
+var fineSeamPacketA = seamMesher.Build(
+    seamWorld.CaptureLodChunk(fineSeamNodeA, 32),
+    new TerrainLodDrawCommand(fineSeamNodeA, 0),
+    32);
+var fineSeamPacketB = seamMesher.Build(
+    seamWorld.CaptureLodChunk(fineSeamNodeB, 32),
+    new TerrainLodDrawCommand(fineSeamNodeB, 0),
+    32);
+
+static (long X, long Y, long Z) QuantizeSeamPoint(Vector3 point) =>
+    ((long)Math.Round(point.X * 10_000d),
+     (long)Math.Round(point.Y * 10_000d),
+     (long)Math.Round(point.Z * 10_000d));
+
+var seamEdgeCounts = new Dictionary<(
+    (long X, long Y, long Z) A,
+    (long X, long Y, long Z) B), int>();
+
+void CountSeamEdges(TerrainLodMeshPacket packet)
+{
+    for (int i = 0; i < packet.Indices.Length; i += 3)
+    {
+        for (int edge = 0; edge < 3; edge++)
+        {
+            Vector3 a = packet.Positions[packet.Indices[i + edge]];
+            Vector3 b = packet.Positions[packet.Indices[i + ((edge + 1) % 3)]];
+
+            if (MathF.Abs(a.X - 64f) > 0.001f ||
+                MathF.Abs(b.X - 64f) > 0.001f ||
+                MathF.Abs(a.Y - 16.25f) > 0.001f ||
+                MathF.Abs(b.Y - 16.25f) > 0.001f ||
+                a.Z <= 0.001f || b.Z <= 0.001f ||
+                a.Z >= 63.999f || b.Z >= 63.999f)
+                continue;
+
+            var ka = QuantizeSeamPoint(a);
+            var kb = QuantizeSeamPoint(b);
+            if (ka.CompareTo(kb) > 0)
+                (ka, kb) = (kb, ka);
+
+            var key = (ka, kb);
+            seamEdgeCounts.TryGetValue(key, out int count);
+            seamEdgeCounts[key] = count + 1;
+        }
+    }
+}
+
+if (coarseSeamPacket is TerrainLodMeshPacket coarseSeam &&
+    fineSeamPacketA is TerrainLodMeshPacket fineSeamA &&
+    fineSeamPacketB is TerrainLodMeshPacket fineSeamB)
+{
+    CountSeamEdges(coarseSeam);
+    CountSeamEdges(fineSeamA);
+    CountSeamEdges(fineSeamB);
+}
+
+Check(coarseSeamPacket is { TriangleCount: > 0 } &&
+      fineSeamPacketA is { TriangleCount: > 0 } &&
+      fineSeamPacketB is { TriangleCount: > 0 } &&
+      seamEdgeCounts.Count > 0 &&
+      seamEdgeCounts.Values.All(count => count == 2),
+    "A 2:1 +X coarse/fine plane seam has two incident triangles per shared boundary edge");
+
+if (planePacket is TerrainLodMeshPacket validPlanePacket)
+{
+    TerrainSurfacePacket gpuReadyPlane =
+        TerrainLodPacketAdapter.ToSurfacePacket(validPlanePacket);
+    Check(gpuReadyPlane.GeometryHash == validPlanePacket.GeometryHash &&
+          gpuReadyPlane.TriangleCount == validPlanePacket.TriangleCount &&
+          gpuReadyPlane.Chunk.X >= 0,
+        "Transvoxel packets adapt to the existing persistent Vulkan mesh cache key");
+}
+
+// Edited sparse storage is never allowed to collapse to a coarser representation.
+var editProtectedWorld = new TerrainWorldData(
+    widthSamples: 128,
+    heightSamples: 128,
+    depthSamples: 128,
+    originMeters: Vector3.Zero);
+short[] editedLodBlock = new short[
+    TerrainGrid.StorageBlockSize *
+    TerrainGrid.StorageBlockSize *
+    TerrainGrid.StorageBlockSize];
+editProtectedWorld.LoadBlock(
+    0, 0, 0, editedLodBlock,
+    ReadOnlySpan<ushort>.Empty,
+    ReadOnlySpan<ushort>.Empty);
+Check(editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(0, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0 &&
+      editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(2, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0 &&
+      editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(3, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0,
+    "Camera LOD preserves edited source pages from fine leaves through coarse roots");
+
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
     $"caveLeaves={caveTree.Leaves.Length}; budgetFallbacks={budgetTree.Statistics.BudgetLimitedLeaves}");

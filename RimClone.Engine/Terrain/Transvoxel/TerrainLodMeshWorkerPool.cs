@@ -1,0 +1,165 @@
+using System.Threading.Channels;
+
+namespace RimClone.Engine.Terrain;
+
+internal readonly record struct TerrainLodBuildRequest(
+    long SelectionRevision,
+    TerrainLodDrawCommand Command,
+    TerrainTileSnapshot Snapshot,
+    int ChunkCells);
+
+internal readonly record struct TerrainLodBuildResult(
+    long SelectionRevision,
+    long SourceVersion,
+    TerrainLodDrawCommand Command,
+    TerrainLodMeshPacket? Packet,
+    Exception? Error);
+
+/// <summary>
+/// Persistent worker pool for whole LOD nodes. The caller captures immutable source
+/// snapshots on the world-owning thread, then submits one node per queue item.
+/// Each worker owns and reuses its own mesher instance.
+/// </summary>
+internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
+{
+    private readonly Channel<TerrainLodBuildRequest> _requests;
+    private readonly Channel<TerrainLodBuildResult> _completed;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Task[] _workers;
+    private readonly int _chunkCells;
+    private readonly int _queueCapacity;
+    private int _pendingRequests;
+    private long _activeSourceVersion = -1;
+    private HashSet<TerrainLodDrawCommand>? _activeCommands;
+
+    public int WorkerCount => _workers.Length;
+    public int PendingCount => Volatile.Read(ref _pendingRequests);
+    public bool CanAccept => PendingCount < _queueCapacity;
+
+    public TerrainLodMeshWorkerPool(int workerCount = 4, int queueCapacity = 128, int chunkCells = 32)
+    {
+        if (workerCount < 1 || workerCount > 16)
+            throw new ArgumentOutOfRangeException(nameof(workerCount));
+        if (queueCapacity < workerCount)
+            throw new ArgumentOutOfRangeException(nameof(queueCapacity));
+        if (chunkCells is < 4 or > 32 || (chunkCells & (chunkCells - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(chunkCells));
+
+        _chunkCells = chunkCells;
+        _queueCapacity = queueCapacity;
+        _requests = Channel.CreateBounded<TerrainLodBuildRequest>(
+            new BoundedChannelOptions(queueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleWriter = true,
+                SingleReader = false,
+                AllowSynchronousContinuations = false
+            });
+        _completed = Channel.CreateBounded<TerrainLodBuildResult>(
+            new BoundedChannelOptions(queueCapacity)
+            {
+                FullMode = BoundedChannelFullMode.Wait,
+                SingleWriter = false,
+                SingleReader = true,
+                AllowSynchronousContinuations = false
+            });
+
+        _workers = new Task[workerCount];
+        for (int i = 0; i < workerCount; i++)
+            _workers[i] = Task.Run(WorkerLoopAsync);
+    }
+
+    public void SetActiveGeneration(
+        long sourceVersion,
+        HashSet<TerrainLodDrawCommand> activeCommands)
+    {
+        ArgumentNullException.ThrowIfNull(activeCommands);
+        Interlocked.Exchange(ref _activeSourceVersion, sourceVersion);
+        Volatile.Write(ref _activeCommands, activeCommands);
+    }
+
+    public bool TryEnqueue(
+        long selectionRevision,
+        TerrainLodDrawCommand command,
+        TerrainTileSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        Interlocked.Increment(ref _pendingRequests);
+        if (_requests.Writer.TryWrite(new TerrainLodBuildRequest(
+                selectionRevision,
+                command,
+                snapshot,
+                _chunkCells)))
+            return true;
+
+        Interlocked.Decrement(ref _pendingRequests);
+        return false;
+    }
+
+    public bool TryDequeue(out TerrainLodBuildResult result) =>
+        _completed.Reader.TryRead(out result);
+
+    public void Complete() => _requests.Writer.TryComplete();
+
+    private async Task WorkerLoopAsync()
+    {
+        var mesher = new TerrainLodTransvoxelMesher();
+
+        try
+        {
+            await foreach (TerrainLodBuildRequest request in
+                _requests.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
+            {
+                Interlocked.Decrement(ref _pendingRequests);
+                HashSet<TerrainLodDrawCommand>? activeCommands =
+                    Volatile.Read(ref _activeCommands);
+                if (activeCommands is null ||
+                    !activeCommands.Contains(request.Command) ||
+                    request.Snapshot.Version != Volatile.Read(ref _activeSourceVersion))
+                    continue;
+
+                TerrainLodMeshPacket? packet = null;
+                Exception? error = null;
+
+                try
+                {
+                    packet = mesher.Build(
+                        request.Snapshot,
+                        request.Command,
+                        request.ChunkCells);
+                }
+                catch (Exception exception)
+                {
+                    error = exception;
+                }
+
+                await _completed.Writer.WriteAsync(
+                    new TerrainLodBuildResult(
+                        request.SelectionRevision,
+                        request.Snapshot.Version,
+                        request.Command,
+                        packet,
+                        error),
+                    _shutdown.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _requests.Writer.TryComplete();
+        _shutdown.Cancel();
+        try
+        {
+            await Task.WhenAll(_workers).ConfigureAwait(false);
+        }
+        finally
+        {
+            _completed.Writer.TryComplete();
+            _shutdown.Dispose();
+        }
+    }
+}

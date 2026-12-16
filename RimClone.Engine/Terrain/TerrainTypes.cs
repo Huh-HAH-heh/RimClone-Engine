@@ -79,7 +79,11 @@ internal sealed class TerrainSurfacePacket
 
     public TerrainSurfacePacket(
         TerrainChunkCoord chunk, Vector3[] positions, Vector3[] normals,
-        uint[] indices, ushort[] materialIds, ushort[] flags, long sourceVersion)
+        uint[] indices,
+        ushort[] materialIds,
+        ushort[] flags,
+        long sourceVersion,
+        ulong? geometryHash = null)
     {
         Chunk = chunk;
         Positions = positions;
@@ -89,7 +93,7 @@ internal sealed class TerrainSurfacePacket
         Flags = flags;
         SourceVersion = sourceVersion;
         Validate();
-        GeometryHash = CalculateGeometryHash();
+        GeometryHash = geometryHash ?? CalculateGeometryHash();
     }
 
     private void Validate()
