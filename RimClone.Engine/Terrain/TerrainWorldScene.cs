@@ -628,17 +628,8 @@ internal sealed class TerrainWorldScene
         int frustumRejected = 0;
         float spacing = TerrainGrid.SampleSpacingMeters;
         int haloSamples = Math.Max(TerrainGrid.AdaptiveHierarchyHaloSamples, TerrainGrid.MesherHalo);
-        float sinYaw = MathF.Sin(cameraYaw);
-        float cosYaw = MathF.Cos(cameraYaw);
-        float sinPitch = MathF.Sin(cameraPitch);
-        float cosPitch = MathF.Cos(cameraPitch);
-        Vector3 depthNormal = new(
-            sinYaw * cosPitch,
-            sinPitch,
-            -cosYaw * cosPitch);
-        // This is the exact eye position implied by the vertex shader's
-        // view-space transform: viewZ(cameraPosition) == cameraDistance.
-        Vector3 cameraPosition = cameraTarget - depthNormal * cameraDistance;
+        Vector3 cameraPosition = GetCameraPosition(
+            cameraTarget, cameraYaw, cameraPitch, cameraDistance);
 
         // Frustum visibility is evaluated once per column. Final ordering is
         // distance-based, so repeatedly walking the same square rings is wasted work.
@@ -719,6 +710,23 @@ internal sealed class TerrainWorldScene
         return coordinates;
     }
 
+    internal static Vector3 GetCameraPosition(
+        Vector3 cameraTarget,
+        float yaw,
+        float pitch,
+        float cameraDistance)
+    {
+        float sinYaw = MathF.Sin(yaw);
+        float cosYaw = MathF.Cos(yaw);
+        float sinPitch = MathF.Sin(pitch);
+        float cosPitch = MathF.Cos(pitch);
+
+        return cameraTarget + new Vector3(
+            -sinYaw * cosPitch,
+            sinPitch,
+            cosYaw * cosPitch) * cameraDistance;
+    }
+
     internal static bool IntersectsCameraFrustum(
         Vector3 boundsMin,
         Vector3 boundsMax,
@@ -740,9 +748,10 @@ internal sealed class TerrainWorldScene
         float cosYaw = MathF.Cos(yaw);
         float sinPitch = MathF.Sin(pitch);
         float cosPitch = MathF.Cos(pitch);
+        // Points from the camera toward the target.
         Vector3 depthNormal = new(
             sinYaw * cosPitch,
-            sinPitch,
+            -sinPitch,
             -cosYaw * cosPitch);
 
         const float FocalLength = 2.25f;
@@ -756,10 +765,11 @@ internal sealed class TerrainWorldScene
             return false;
 
         Vector3 viewX = new(cosYaw, 0f, sinYaw);
+        // Camera-up in world space; positive world Y is up.
         Vector3 viewY = new(
-            -sinYaw * sinPitch,
+            sinYaw * sinPitch,
             cosPitch,
-            cosYaw * sinPitch);
+            -cosYaw * sinPitch);
 
         Vector3 leftNormal = viewX + depthNormal * horizontalSlope;
         Vector3 rightNormal = -viewX + depthNormal * horizontalSlope;
