@@ -785,6 +785,28 @@ internal sealed class TerrainWorldScene
         return maximum < 0f;
     }
 
+    private TerrainVerticalTileSelection GetCachedVerticalTileSelection(
+        int tileX,
+        int tileZ,
+        int tileCountY)
+    {
+        TerrainChunkColumnCoord key = new(tileX, tileZ);
+        if (_verticalSelectionCache.TryGetValue(
+                key, out TerrainVerticalTileSelection cached))
+            return cached;
+
+        TerrainVerticalTileSelection selection =
+            _world.GetProceduralVerticalTileSelection(tileX, tileZ, tileCountY);
+
+        if (_verticalSelectionCache.Count >= VerticalSelectionCacheCapacity &&
+            _verticalSelectionCacheOrder.TryDequeue(out TerrainChunkColumnCoord oldest))
+            _verticalSelectionCache.Remove(oldest);
+
+        _verticalSelectionCache.Add(key, selection);
+        _verticalSelectionCacheOrder.Enqueue(key);
+        return selection;
+    }
+
     private static int GetTargetTile(float worldCoordinate, float worldOrigin, int worldCells)
     {
         float sample = (worldCoordinate - worldOrigin) / TerrainGrid.SampleSpacingMeters;
