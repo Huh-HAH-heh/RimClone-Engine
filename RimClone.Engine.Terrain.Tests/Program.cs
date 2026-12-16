@@ -235,10 +235,15 @@ Check(!TerrainWorldScene.IntersectsCameraFrustum(
         Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
     "Camera frustum rejects a tile behind the camera");
 
+Vector3 worldCameraPosition = TerrainWorldScene.GetCameraPosition(
+    new Vector3(0f, 55f, 0f), 0f, 0.92f, 64f);
+Check(worldCameraPosition.Y > TerrainWorldData.WorldHeightMeters,
+    "Default world camera starts above the full terrain height");
+
 Vector3 sliceCameraPosition = TerrainWorldScene.GetCameraPosition(
-    Vector3.Zero, 0f, 1.18f, 32f);
-Check(sliceCameraPosition.Y > 0f,
-    "Positive pitch places the camera above the horizontal slice plane");
+    Vector3.Zero, 0f, 1.18f, 128f);
+Check(sliceCameraPosition.Y > TerrainWorldData.WorldHeightMeters,
+    "Horizontal-slice camera stays above the full terrain height at Y=0");
 Check(TerrainWorldScene.IntersectsCameraFrustum(
         new Vector3(-1f, -21f, -21f), new Vector3(1f, -19f, -19f),
         Vector3.Zero, 0f, 1.18f, 32f, 16f / 9f),
