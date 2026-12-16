@@ -245,7 +245,7 @@ internal sealed class TerrainWorldScene
 
             TerrainDiagnostics.Meshing(
                 $"WORLD_COVERAGE_INIT tiles={nextCoordinates.Length} tileExtent={targetRadiusTiles} " +
-                $"tiles={nextCoordinates.Length} yaw={cameraYaw:0.00} pitch={cameraPitch:0.00} " +
+                $"yaw={cameraYaw:0.00} pitch={cameraPitch:0.00} " +
                 $"distance={cameraDistance:0.0}m aspect={safeAspect:0.###}");
 
             foreach (TerrainChunkCoord coordinate in _detailCoordinates)
