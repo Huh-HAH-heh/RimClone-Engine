@@ -49,7 +49,7 @@ internal static class TerrainRaycaster
         float cosYaw = MathF.Cos(camera.Yaw);
 
         // Inverse of the exact yaw/pitch transform used by the terrain vertex shader.
-        // Camera-space ray is (ndcX * aspect / focal, ndcY / focal, -1).
+        // Camera-space ray is (ndcX * aspect / focal, -ndcY / focal, -1).
         rayOrigin = camera.Target + new Vector3(
             -camera.Distance * cosPitch * sinYaw,
             camera.Distance * sinPitch,
