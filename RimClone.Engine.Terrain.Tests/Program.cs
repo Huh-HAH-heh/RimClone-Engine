@@ -139,10 +139,14 @@ static TerrainSurfacePacket? BuildReferenceMesh(
 }
 
 var sourceResolutionScene = new TerrainWorldScene();
-const int adaptiveMinimumLevel = 2;
+const int adaptiveMinimumLevel = TerrainGrid.AdaptiveMinimumLevel;
 const int adaptiveMinimumCellSamples = 1 << adaptiveMinimumLevel;
-Check(MathF.Abs(sourceResolutionScene.ActiveMeshStepMeters - 0.8f) < 1e-6f,
-    "Adaptive mesh uses a 0.8 m geometry floor over the unchanged 0.2 m source lattice");
+Check(MathF.Abs(TerrainGrid.SampleSpacingMeters - 1f) < 1e-6f &&
+      MathF.Abs(sourceResolutionScene.ActiveMeshStepMeters - 1f) < 1e-6f,
+    "The authoritative source lattice and minimum adaptive geometry step are both 1 m");
+Check(TerrainGrid.RenderTileCells == 8 &&
+      MathF.Abs(TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters - 8f) < 1e-6f,
+    "Render work is split into 8 m tiles along X, Y and Z");
 Check(sourceResolutionScene.BuildInitial().Length == 0,
     "Scene does not create a coarse overview mesh");
 Check(sourceResolutionScene.UseDetailedSurface && !sourceResolutionScene.IsBuildingOverview,
@@ -161,12 +165,14 @@ TerrainSampleBounds fifthTileBounds =
 Check(fifthTileBounds.MinY == 5 * TerrainGrid.RenderTileCells &&
       fifthTileBounds.MaxY == 6 * TerrainGrid.RenderTileCells &&
       fifthTileBounds.MaxY - fifthTileBounds.MinY == TerrainGrid.RenderTileCells,
-    "One mesh job is bounded to a single 6.4 m vertical tile");
+    "One mesh job is bounded to an 8 m cube on every axis");
 static bool HasVerticalTile(ulong mask, int tileY) =>
     tileY is >= 0 and < 64 && (mask & (1UL << tileY)) != 0;
 
+int worldTileCountY =
+    (world.HeightCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells;
 TerrainVerticalTileSelection exteriorSelection =
-    world.GetProceduralVerticalTileSelection(0, 0, 16);
+    world.GetProceduralVerticalTileSelection(0, 0, worldTileCountY);
 Check(exteriorSelection.TileMask != 0UL &&
       BitOperations.PopCount(exteriorSelection.TileMask) <= 3 &&
       HasVerticalTile(exteriorSelection.TileMask, exteriorSelection.PreferredTileY),
@@ -192,14 +198,14 @@ for (int ix = 0; ix <= 8; ix++)
         coveredExteriorSamples++;
 }
 Check(coveredExteriorSamples == 81,
-    "Tight vertical mask still covers all 0.8 m exterior surface probes in the tile");
+    "Vertical mask covers all 1 m source samples along the tested tile footprint");
 
 float caveCenterX = world.WidthMeters * 0.5f;
 float caveCenterZ = world.DepthMeters * 0.5f;
 int lowerCaveTileX = ToSample(caveCenterX - 735f) / TerrainGrid.RenderTileCells;
 int lowerCaveTileZ = ToSample(caveCenterZ + 12f) / TerrainGrid.RenderTileCells;
 TerrainVerticalTileSelection caveSelection =
-    world.GetProceduralVerticalTileSelection(lowerCaveTileX, lowerCaveTileZ, 16);
+    world.GetProceduralVerticalTileSelection(lowerCaveTileX, lowerCaveTileZ, worldTileCountY);
 Check(HasVerticalTile(caveSelection.TileMask, 3) &&
       HasVerticalTile(caveSelection.TileMask, 5) &&
       !HasVerticalTile(caveSelection.TileMask, 8),
@@ -209,15 +215,15 @@ ulong emptyCaveColumnMask = TerrainCaveField.AddPotentialVerticalTiles(
     0UL,
     caveCenterX - 700f, caveCenterZ + 50f,
     caveCenterX - 693.6f, caveCenterZ + 56.4f,
-    caveCenterX, caveCenterZ, 16);
+    caveCenterX, caveCenterZ, worldTileCountY);
 Check(emptyCaveColumnMask == 0UL,
     "A column inside the old cave AABB but outside every capsule and ellipsoid is skipped");
 
 int cliffTileX = ToSample(caveCenterX) / TerrainGrid.RenderTileCells;
 int cliffTileZ = ToSample(caveCenterZ) / TerrainGrid.RenderTileCells;
 TerrainVerticalTileSelection cliffSelection =
-    world.GetProceduralVerticalTileSelection(cliffTileX, cliffTileZ, 16);
-Check(BitOperations.PopCount(cliffSelection.TileMask) == 16,
+    world.GetProceduralVerticalTileSelection(cliffTileX, cliffTileZ, worldTileCountY);
+Check(BitOperations.PopCount(cliffSelection.TileMask) == 13,
     "Vertical selection keeps every height layer inside the tall cliff feature");
 
 Check(TerrainWorldScene.IntersectsCameraFrustum(
@@ -500,13 +506,13 @@ Check(world.GetDensity(15, 346, 39) > 0f &&
       world.GetDensity(16, 346, 39) > 0f,
     "Detached solid crosses the 16-sample storage-page boundary");
 
-ulong editedColumnMask = world.GetEditedVerticalTileMask(0, 1);
-ulong adjacentEditedColumnMask = world.GetEditedVerticalTileMask(1, 1);
-Check(HasVerticalTile(editedColumnMask, 10) &&
-      HasVerticalTile(editedColumnMask, 11) &&
-      HasVerticalTile(adjacentEditedColumnMask, 10) &&
-      HasVerticalTile(adjacentEditedColumnMask, 11),
-    "Edited detached solids register their vertical layers and neighbouring tile halo");
+ulong editedColumnMask = world.GetEditedVerticalTileMask(1, 4);
+ulong adjacentEditedColumnMask = world.GetEditedVerticalTileMask(2, 4);
+Check(HasVerticalTile(editedColumnMask, 43) &&
+      HasVerticalTile(editedColumnMask, 44) &&
+      HasVerticalTile(adjacentEditedColumnMask, 43) &&
+      HasVerticalTile(adjacentEditedColumnMask, 44),
+    "A 16 m edited storage page registers all overlapping 8 m render tiles and halo layers");
 
 var editedBounds = new TerrainSampleBounds(
     islandMinX, islandMinY, islandMinZ,
