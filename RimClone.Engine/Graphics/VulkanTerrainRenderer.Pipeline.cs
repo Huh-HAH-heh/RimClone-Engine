@@ -80,8 +80,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
-                            float viewY = yawPosition.y * cp + yawPosition.z * sp;
-                            float viewZ = -yawPosition.y * sp + yawPosition.z * cp;
+                            float viewY = yawPosition.y * cp - yawPosition.z * sp;
+                            float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
@@ -90,7 +90,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             gl_Position = vec4(
                                 yawPosition.x * focal / scene.aspectRatio,
-                                viewY * focal,
+                                -viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
                             );
@@ -102,8 +102,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             );
                             vec3 rotatedNormal = vec3(
                                 yawNormal.x,
-                                yawNormal.y * cp + yawNormal.z * sp,
-                                -yawNormal.y * sp + yawNormal.z * cp
+                                yawNormal.y * cp - yawNormal.z * sp,
+                                yawNormal.y * sp + yawNormal.z * cp
                             );
 
                             vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
@@ -137,12 +137,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         void main()
                         {
                             // terrainColor.w is a bit field: bit 0 enables the
-                            // horizontal section; bit 1 replaces the overview only
+                            // horizontal section discards fragments above its Y plane; bit 1 replaces the overview only
                             // inside the active 20 cm detail volume; bit 4 enables
                             // the live brush preview.
                             int renderFlags = int(scene.terrainColor.w + 0.5);
                             if ((renderFlags & 1) != 0 &&
-                                worldPosition.y < scene.cameraTarget.w)
+                                worldPosition.y > scene.cameraTarget.w)
                                 discard;
 
                             if ((renderFlags & 2) != 0 &&
@@ -321,8 +321,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
-                            float viewY = yawPosition.y * cp + yawPosition.z * sp;
-                            float viewZ = -yawPosition.y * sp + yawPosition.z * cp;
+                            float viewY = yawPosition.y * cp - yawPosition.z * sp;
+                            float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
                             float depth = max(scene.cameraDistance - viewZ, 0.1);
                             float focal = 2.25;
@@ -331,7 +331,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             gl_Position = vec4(
                                 yawPosition.x * focal / scene.aspectRatio,
-                                viewY * focal,
+                                -viewY * focal,
                                 ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
                                 depth
                             );
@@ -363,7 +363,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             int renderFlags = int(scene.terrainColor.w + 0.5);
 
                             if ((renderFlags & 1) != 0 &&
-                                worldPosition.y < scene.cameraTarget.w)
+                                worldPosition.y > scene.cameraTarget.w)
                                 discard;
 
                             if ((renderFlags & 2) != 0 &&
