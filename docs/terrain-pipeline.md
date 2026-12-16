@@ -63,7 +63,7 @@ Implemented:
 - one global 1 m source lattice and one X/Y/Z sparse block directory;
 - adaptive hierarchy and adaptive surface extraction from the same source;
 - 8 × 8 × 8-cell render tiles across X, Y and Z;
-- camera-frustum filtering and distance-prioritized scheduling over set vertical-mask bits;
+- full-world terrain residency; camera frustum and distance affect build priority only, never tile inclusion or draw submission;
 - cave Y candidates pruned by horizontal capsule/ellipsoid bounds before exact 3D tests;
 - per-tile completion queue with bounded per-frame publication;
 - capsule/ellipsoid cave candidate tests and sparse edit occupancy;
