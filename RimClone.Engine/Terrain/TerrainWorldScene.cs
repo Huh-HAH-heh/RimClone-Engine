@@ -230,9 +230,7 @@ internal sealed class TerrainWorldScene
 
         // Residency is spatial, not directional. Camera rotation and small
         // target/pitch changes must not restart an in-flight tile capture.
-        bool viewChanged = IsDetailWindowChanged(
-            targetTileX, targetTileZ, targetRadiusTiles,
-            _detailCenterTileX, _detailCenterTileZ, _detailRadiusTiles);
+        bool viewChanged = _detailCenterTileX == int.MinValue;
 
         if (viewChanged)
         {
