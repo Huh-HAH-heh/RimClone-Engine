@@ -397,7 +397,8 @@ internal sealed class TerrainWorldScene
 
     private void InvalidateVisibleTiles(TerrainSampleBounds changed)
     {
-        TerrainSampleBounds bounds = changed.Expand(TerrainGrid.AdaptiveHierarchyHaloSamples);
+        TerrainSampleBounds bounds = changed.Expand(
+            Math.Max(TerrainGrid.AdaptiveHierarchyHaloSamples, TerrainGrid.MesherHalo));
         int minTileX = Math.Clamp(bounds.MinX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
         int minTileZ = Math.Clamp(bounds.MinZ, 0, _world.DepthCells - 1) / TerrainGrid.RenderTileCells;
         int maxTileX = Math.Clamp(bounds.MaxX, 0, _world.WidthCells - 1) / TerrainGrid.RenderTileCells;
@@ -626,7 +627,7 @@ internal sealed class TerrainWorldScene
         int selectedColumns = 0;
         int frustumRejected = 0;
         float spacing = TerrainGrid.SampleSpacingMeters;
-        int haloSamples = TerrainGrid.AdaptiveHierarchyHaloSamples;
+        int haloSamples = Math.Max(TerrainGrid.AdaptiveHierarchyHaloSamples, TerrainGrid.MesherHalo);
         float sinYaw = MathF.Sin(cameraYaw);
         float cosYaw = MathF.Cos(cameraYaw);
         float sinPitch = MathF.Sin(cameraPitch);
