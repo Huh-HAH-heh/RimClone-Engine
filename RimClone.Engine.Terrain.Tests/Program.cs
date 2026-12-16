@@ -34,6 +34,15 @@ movementCamera.Update(
 Check(movementCamera.Target.Target.Z > 0f,
     "S moves toward positive Z at yaw zero");
 
+movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        Vector2.Zero, Vector2.Zero, new Vector2(0f, 10f),
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z < 0f,
+    "Camera pan follows the projected screen-up direction");
+
 Check(TerrainRaycaster.IsVisibleAtSectionHeight(0f, 35f) &&
       TerrainRaycaster.IsVisibleAtSectionHeight(35f, 35f) &&
       !TerrainRaycaster.IsVisibleAtSectionHeight(35.01f, 35f),
