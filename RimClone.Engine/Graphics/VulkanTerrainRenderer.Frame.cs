@@ -126,7 +126,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // Only canonical 0.20 m source tiles are rendered. There is no
+        // Only canonical uniform 1.00 m source tiles are rendered. There is no
         // overview surface and no shader clip that substitutes a coarse mesh.
         scenePushConstants[11] =
             (showHorizontalSlice ? 1f : 0f) +
@@ -137,12 +137,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
+        TerrainCameraFrustum cameraFrustum = TerrainCameraFrustum.Create(
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+            yaw, pitch, cameraDistance, aspectRatio);
+
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
         int terrainDrawCalls = 0;
-        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
+        int terrainCulledChunks = 0;
+        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
         {
             if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
                 continue;
+
+            if (!cameraFrustum.Intersects(chunk.BoundsMin, chunk.BoundsMax))
+            {
+                terrainCulledChunks++;
+                continue;
+            }
 
             DrawTerrainChunk(coordinate);
             terrainDrawCalls++;
@@ -154,7 +165,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             TerrainDiagnostics.Gpu(
                 $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
-                $"residentChunks={_terrainChunks.Count} elapsed={terrainCommandMs:0.###}ms");
+                $"culledChunks={terrainCulledChunks} residentChunks={_terrainChunks.Count} elapsed={terrainCommandMs:0.###}ms");
         }
 
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
@@ -188,7 +199,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface, cameraFrustum);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -196,7 +207,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(_terrainWireVisiblePipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(_terrainWireVisiblePipeline, useDetailedSurface, cameraFrustum);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);

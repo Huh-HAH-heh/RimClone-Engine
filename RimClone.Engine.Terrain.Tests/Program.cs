@@ -281,6 +281,28 @@ Check(!TerrainWorldScene.IntersectsCameraFrustum(
         Vector3.Zero, 0f, 0f, 32f, 16f / 9f),
     "Camera frustum identifies a tile behind the camera");
 
+TerrainCameraFrustum cameraFrustum = TerrainCameraFrustum.Create(
+    Vector3.Zero, yaw: 0f, pitch: 0f, cameraDistance: 32f, aspectRatio: 16f / 9f);
+Check(cameraFrustum.IsValid &&
+      cameraFrustum.Intersects(
+          new Vector3(-1f, -1f, -101f), new Vector3(1f, 1f, -99f)),
+    "Renderer frustum accepts geometry inside the camera view");
+Check(!cameraFrustum.Intersects(
+          new Vector3(120f, -1f, -101f), new Vector3(122f, 1f, -99f)),
+    "Renderer frustum rejects geometry beyond the horizontal camera edge");
+Check(!cameraFrustum.Intersects(
+          new Vector3(-1f, 100f, -101f), new Vector3(1f, 102f, -99f)),
+    "Renderer frustum rejects geometry beyond the vertical camera edge");
+Check(!cameraFrustum.Intersects(
+          new Vector3(-1f, -1f, -13_001f), new Vector3(1f, 1f, -13_000f)),
+    "Renderer frustum rejects geometry beyond the far plane");
+TerrainCameraFrustum invalidCameraFrustum = TerrainCameraFrustum.Create(
+    Vector3.Zero, yaw: 0f, pitch: 0f, cameraDistance: 0f, aspectRatio: 16f / 9f);
+Check(!invalidCameraFrustum.IsValid &&
+      invalidCameraFrustum.Intersects(
+          new Vector3(100f, 100f, 100f), new Vector3(101f, 101f, 101f)),
+    "Invalid camera values fail open instead of hiding terrain");
+
 var prefetchWorld = new TerrainWorldData(
     widthSamples: 128,
     heightSamples: 64,

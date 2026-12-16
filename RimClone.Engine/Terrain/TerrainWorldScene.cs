@@ -724,64 +724,9 @@ internal sealed class TerrainWorldScene
         float cameraDistance,
         float aspectRatio)
     {
-        if (!float.IsFinite(cameraDistance) || cameraDistance <= 0f ||
-            !float.IsFinite(yaw) || !float.IsFinite(pitch) ||
-            !float.IsFinite(aspectRatio) || aspectRatio <= 0f)
-            return false;
-
-        Vector3 center = (boundsMin + boundsMax) * 0.5f - cameraTarget;
-        Vector3 extent = (boundsMax - boundsMin) * 0.5f;
-
-        float sinYaw = MathF.Sin(yaw);
-        float cosYaw = MathF.Cos(yaw);
-        float sinPitch = MathF.Sin(pitch);
-        float cosPitch = MathF.Cos(pitch);
-        // Points from the camera toward the target.
-        Vector3 depthNormal = new(
-            sinYaw * cosPitch,
-            -sinPitch,
-            -cosYaw * cosPitch);
-
-        const float FocalLength = 2.25f;
-        const float FrustumPadding = 0.06f;
-        float horizontalSlope = aspectRatio / FocalLength + FrustumPadding;
-        float verticalSlope = 1f / FocalLength + FrustumPadding;
-
-        if (OutsidePlane(depthNormal, cameraDistance - 0.1f, center, extent))
-            return false;
-        if (OutsidePlane(-depthNormal, 12_000f - cameraDistance, center, extent))
-            return false;
-
-        Vector3 viewX = new(cosYaw, 0f, sinYaw);
-        // Camera-up in world space; positive world Y is up.
-        Vector3 viewY = new(
-            sinYaw * sinPitch,
-            cosPitch,
-            -cosYaw * sinPitch);
-
-        Vector3 leftNormal = viewX + depthNormal * horizontalSlope;
-        Vector3 rightNormal = -viewX + depthNormal * horizontalSlope;
-        Vector3 bottomNormal = viewY + depthNormal * verticalSlope;
-        Vector3 topNormal = -viewY + depthNormal * verticalSlope;
-
-        return !OutsidePlane(leftNormal, horizontalSlope * cameraDistance, center, extent) &&
-               !OutsidePlane(rightNormal, horizontalSlope * cameraDistance, center, extent) &&
-               !OutsidePlane(bottomNormal, verticalSlope * cameraDistance, center, extent) &&
-               !OutsidePlane(topNormal, verticalSlope * cameraDistance, center, extent);
-    }
-
-    private static bool OutsidePlane(
-        Vector3 normal,
-        float constant,
-        Vector3 center,
-        Vector3 extent)
-    {
-        float maximum =
-            Vector3.Dot(normal, center) + constant +
-            MathF.Abs(normal.X) * extent.X +
-            MathF.Abs(normal.Y) * extent.Y +
-            MathF.Abs(normal.Z) * extent.Z;
-        return maximum < 0f;
+        TerrainCameraFrustum frustum = TerrainCameraFrustum.Create(
+            cameraTarget, yaw, pitch, cameraDistance, aspectRatio);
+        return frustum.IsValid && frustum.Intersects(boundsMin, boundsMax);
     }
 
     private TerrainVerticalTileSelection GetCachedVerticalTileSelection(

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 
 using Brutal;
 using Brutal.Memory;
@@ -250,16 +251,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuVertexBytes += chunk.WireVertexBytes;
     }
 
-    private void DrawTerrainWireframeDetails(VkPipeline pipeline, bool useDetailedSurface)
+    private void DrawTerrainWireframeDetails(
+        VkPipeline pipeline,
+        bool useDetailedSurface,
+        in TerrainCameraFrustum frustum)
     {
         if (!useDetailedSurface)
             return;
 
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
+        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
         {
-            if (coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0)
-                DrawWireChunk(coordinate);
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
+                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax))
+                continue;
+
+            DrawWireChunk(coordinate);
         }
     }
 
@@ -319,6 +326,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public long IndexBytes { get; }
         public int TriangleCount { get; }
         public TerrainSurfacePacket Packet { get; }
+        public Vector3 BoundsMin { get; }
+        public Vector3 BoundsMax { get; }
 
         public VkBuffer WireBuffer { get; set; }
         public VmaAllocation WireAllocation { get; set; }
@@ -350,6 +359,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             IndexBytes = indexBytes;
             TriangleCount = triangleCount;
             Packet = packet;
+
+            if (packet.Positions.Length == 0)
+            {
+                BoundsMin = Vector3.Zero;
+                BoundsMax = Vector3.Zero;
+            }
+            else
+            {
+                Vector3 minimum = packet.Positions[0];
+                Vector3 maximum = minimum;
+                for (int i = 1; i < packet.Positions.Length; i++)
+                {
+                    minimum = Vector3.Min(minimum, packet.Positions[i]);
+                    maximum = Vector3.Max(maximum, packet.Positions[i]);
+                }
+
+                BoundsMin = minimum;
+                BoundsMax = maximum;
+            }
         }
     }
 }
