@@ -253,17 +253,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void DrawTerrainWireframeDetails(
         VkPipeline pipeline,
-        bool useDetailedSurface,
-        in TerrainCameraFrustum frustum)
+        bool useDetailedSurface)
     {
         if (!useDetailedSurface)
             return;
 
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
+        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
         {
-            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
-                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax))
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
                 continue;
 
             DrawWireChunk(coordinate);
