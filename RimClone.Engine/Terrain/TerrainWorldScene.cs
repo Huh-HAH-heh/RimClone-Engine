@@ -222,9 +222,11 @@ internal sealed class TerrainWorldScene
         float safeAspect = float.IsFinite(aspectRatio)
             ? Math.Clamp(aspectRatio, 0.5f, 4f)
             : 16f / 9f;
-        int targetTileX = GetTargetTile(cameraTarget.X, _world.OriginMeters.X, _world.WidthCells);
-        int targetTileZ = GetTargetTile(cameraTarget.Z, _world.OriginMeters.Z, _world.DepthCells);
-        int targetRadiusTiles = GetViewRadiusTiles(cameraDistance, cameraPitch, safeAspect);
+        // Full-world residency: camera motion must never shrink or restart
+        // the terrain coverage window. Camera state affects only build priority.
+        const int targetTileX = 0;
+        const int targetTileZ = 0;
+        int targetRadiusTiles = GetFullWorldRadiusTiles();
 
         // Residency is spatial, not directional. Camera rotation and small
         // target/pitch changes must not restart an in-flight tile capture.
@@ -504,33 +506,10 @@ internal sealed class TerrainWorldScene
         _detailRadiusTiles = int.MinValue;
     }
 
-    private int GetViewRadiusTiles(
-        float cameraDistance, float cameraPitch, float aspectRatio)
-    {
-        float distance = float.IsFinite(cameraDistance)
-            ? Math.Clamp(cameraDistance, 18f, 9_000f)
-            : 100f;
-        float pitch = float.IsFinite(cameraPitch)
-            ? Math.Clamp(cameraPitch, 0.35f, 1.48f)
-            : 0.9f;
-        float aspect = float.IsFinite(aspectRatio)
-            ? Math.Clamp(aspectRatio, 0.5f, 4f)
-            : 16f / 9f;
-
-        float horizontalExpansion = Math.Max(1f, aspect / (16f / 9f));
-        float radiusMeters = distance * 0.90f * horizontalExpansion /
-            MathF.Max(0.35f, MathF.Sin(pitch));
-        int rawRadius = (int)MathF.Ceiling(
-            radiusMeters /
-            (TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters));
-        int quantized = ((Math.Max(2, rawRadius) + ViewRadiusQuantizationTiles - 1) /
-            ViewRadiusQuantizationTiles) * ViewRadiusQuantizationTiles;
-        int maximumRadius = Math.Max(
+    private int GetFullWorldRadiusTiles() =>
+        Math.Max(
             (_world.WidthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells,
             (_world.DepthCells + TerrainGrid.RenderTileCells - 1) / TerrainGrid.RenderTileCells);
-
-        return Math.Min(quantized, maximumRadius);
-    }
 
     private TerrainChunkCoord[] BuildDetailCoordinates(
         Vector3 cameraTarget,
