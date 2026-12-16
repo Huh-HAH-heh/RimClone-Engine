@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 
+using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
 
 int passed = 0;
@@ -13,6 +14,30 @@ void Check(bool condition, string name)
     passed++;
     Console.WriteLine($"PASS {name}");
 }
+
+var movementCamera = new CameraController(
+    new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, -1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z < 0f,
+    "W moves toward negative Z at yaw zero");
+
+movementCamera.SetImmediate(new CameraState(0f, 0.92f, 32f, Vector3.Zero));
+movementCamera.Update(
+    new CameraInput(
+        new Vector2(0f, 1f), Vector2.Zero, Vector2.Zero,
+        0f, 0f, 900f, false),
+    1f / 60f);
+Check(movementCamera.Target.Target.Z > 0f,
+    "S moves toward positive Z at yaw zero");
+
+Check(TerrainRaycaster.IsVisibleAtSectionHeight(0f, 35f) &&
+      TerrainRaycaster.IsVisibleAtSectionHeight(35f, 35f) &&
+      !TerrainRaycaster.IsVisibleAtSectionHeight(35.01f, 35f),
+    "Horizontal section keeps the lower volume and discards geometry above the Y plane");
 
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
