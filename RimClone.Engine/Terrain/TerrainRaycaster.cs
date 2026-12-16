@@ -115,7 +115,7 @@ internal static class TerrainRaycaster
         return false;
     }
 
-    // Trilinear sampling avoids the 20 cm staircase caused by rounding each ray
+    // Trilinear sampling avoids a one-metre staircase caused by rounding each ray
     // position to a single lattice point.
     private static float Sample(
         TerrainWorldData world,
