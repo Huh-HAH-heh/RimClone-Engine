@@ -10,10 +10,10 @@ internal sealed class TerrainWorldScene
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
-    private const int MaxTilesPerBuildBatch = 16;
-    private const int MaxPublishedTilesPerFrame = 8;
+    private const int MaxTilesPerBuildBatch = 128;
+    private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
-    private const double SnapshotCaptureBudgetMs = 1.5d;
+    private const double SnapshotCaptureBudgetMs = 4.0d;
     private const int ViewRadiusQuantizationTiles = 4;
     private const int VerticalSelectionCacheCapacity = 65_536;
     private const int AdaptiveMinimumLevel = TerrainGrid.AdaptiveMinimumLevel;
@@ -40,13 +40,6 @@ internal sealed class TerrainWorldScene
     private int _detailCenterTileX = int.MinValue;
     private int _detailCenterTileZ = int.MinValue;
     private int _detailRadiusTiles = int.MinValue;
-    private int _detailYawBucket = int.MinValue;
-    private int _detailPitchBucket = int.MinValue;
-    private int _detailAspectBucket = int.MinValue;
-    private int _detailDistanceBucket = int.MinValue;
-    private int _detailTargetXBucket = int.MinValue;
-    private int _detailTargetYBucket = int.MinValue;
-    private int _detailTargetZBucket = int.MinValue;
     private long _nextTileGeneration;
     private TerrainAdaptiveBuildStatistics _lastAdaptiveStatistics;
 
@@ -240,28 +233,11 @@ internal sealed class TerrainWorldScene
         int targetTileZ = GetTargetTile(cameraTarget.Z, _world.OriginMeters.Z, _world.DepthCells);
         int targetRadiusTiles = GetViewRadiusTiles(cameraDistance, cameraPitch, safeAspect);
 
-        const float CameraBucketRadians = MathF.PI / 60f;
-        float tileMeters = TerrainGrid.RenderTileCells * TerrainGrid.SampleSpacingMeters;
-        float targetBucketMeters = tileMeters * 0.5f;
-        int yawBucket = (int)MathF.Round(cameraYaw / CameraBucketRadians);
-        int pitchBucket = (int)MathF.Round(cameraPitch / CameraBucketRadians);
-        int aspectBucket = (int)MathF.Round(safeAspect * 20f);
-        int distanceBucket = (int)MathF.Round(cameraDistance / targetBucketMeters);
-        int targetXBucket = (int)MathF.Floor((cameraTarget.X - _world.OriginMeters.X) / targetBucketMeters);
-        int targetYBucket = (int)MathF.Floor((cameraTarget.Y - _world.OriginMeters.Y) / targetBucketMeters);
-        int targetZBucket = (int)MathF.Floor((cameraTarget.Z - _world.OriginMeters.Z) / targetBucketMeters);
-
-        bool viewChanged =
-            targetTileX != _detailCenterTileX ||
-            targetTileZ != _detailCenterTileZ ||
-            targetRadiusTiles != _detailRadiusTiles ||
-            yawBucket != _detailYawBucket ||
-            pitchBucket != _detailPitchBucket ||
-            aspectBucket != _detailAspectBucket ||
-            distanceBucket != _detailDistanceBucket ||
-            targetXBucket != _detailTargetXBucket ||
-            targetYBucket != _detailTargetYBucket ||
-            targetZBucket != _detailTargetZBucket;
+        // Residency is spatial, not directional. Camera rotation and small
+        // target/pitch changes must not restart an in-flight tile capture.
+        bool viewChanged = IsDetailWindowChanged(
+            targetTileX, targetTileZ, targetRadiusTiles,
+            _detailCenterTileX, _detailCenterTileZ, _detailRadiusTiles);
 
         if (viewChanged)
         {
@@ -307,13 +283,6 @@ internal sealed class TerrainWorldScene
             _detailCenterTileX = targetTileX;
             _detailCenterTileZ = targetTileZ;
             _detailRadiusTiles = targetRadiusTiles;
-            _detailYawBucket = yawBucket;
-            _detailPitchBucket = pitchBucket;
-            _detailAspectBucket = aspectBucket;
-            _detailDistanceBucket = distanceBucket;
-            _detailTargetXBucket = targetXBucket;
-            _detailTargetYBucket = targetYBucket;
-            _detailTargetZBucket = targetZBucket;
         }
 
         ScheduleMissingDetailTiles();
@@ -872,6 +841,17 @@ internal sealed class TerrainWorldScene
         _verticalSelectionCacheOrder.Enqueue(key);
         return selection;
     }
+
+    internal static bool IsDetailWindowChanged(
+        int targetTileX,
+        int targetTileZ,
+        int targetRadiusTiles,
+        int currentTileX,
+        int currentTileZ,
+        int currentRadiusTiles) =>
+        targetTileX != currentTileX ||
+        targetTileZ != currentTileZ ||
+        targetRadiusTiles != currentRadiusTiles;
 
     private static int GetTargetTile(float worldCoordinate, float worldOrigin, int worldCells)
     {
