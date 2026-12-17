@@ -78,6 +78,7 @@ internal sealed class TerrainLodSelectionSnapshot
 
         // A stride-scaled mesher halo can read an edited page across any face,
         // edge or corner. The index is immutable for this source revision.
+        HashSet<TerrainSourceNodeKey> storedNodeIndex = GetStoredNodeIndex();
         for (int z = -1; z <= 1; z++)
         for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)
@@ -87,7 +88,7 @@ internal sealed class TerrainLodSelectionSnapshot
                 originY + y * indexSize,
                 originZ + z * indexSize,
                 (byte)level);
-            if (GetStoredNodeIndex().Contains(key))
+            if (storedNodeIndex.Contains(key))
                 return 0;
         }
 
