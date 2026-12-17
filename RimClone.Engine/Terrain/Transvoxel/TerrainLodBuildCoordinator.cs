@@ -17,11 +17,13 @@ internal readonly record struct TerrainLodCachedGeometry(
 
 internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 {
+    private static readonly HashSet<TerrainLodDrawCommand> EmptyDesiredSet = new();
     private readonly TerrainLodSelectionWorker _selectionWorker;
     private readonly TerrainLodMeshWorkerPool _workers;
     private readonly int _chunkCells;
     private readonly Dictionary<TerrainLodDrawCommand, TerrainLodCachedGeometry> _packetCache = new();
     private readonly List<TerrainLodDrawCommand> _staleCacheKeys = new(256);
+    private readonly Queue<TerrainLodDrawCommand[]> _pendingCachePrune = new();
     private readonly Queue<TerrainLodDrawCommand> _retryQueue = new();
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
@@ -29,7 +31,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
     private int _nextCommand;
+    private int _pendingCachePruneIndex;
     private int _missingPackets;
+    private long _meshGenerationSourceVersion = -1;
     private ulong _selectionSignature;
     private int _maximumLod;
     private int _selectedMaximumLod = -1;
@@ -81,10 +85,56 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             return;
 
         _maximumLod = maximumLod;
-        // Keep the current GPU coverage visible, but stop scheduling meshes from
-        // the old selection until the background selector publishes its replacement.
+        // Keep the current GPU coverage visible, but stop stale mesh jobs from
+        // starting while the replacement topology is selected in the background.
+        _workers.SetActiveGeneration(_selectedSourceVersion, EmptyDesiredSet);
         _lastRequestedMaximumLod = -1;
     }
+
+    /// <summary>
+    /// Invalidates only cached nodes whose sampled volume overlaps an edited source
+    /// region. Unaffected mesh results remain reusable across source revisions.
+    /// </summary>
+    public void InvalidateBounds(in TerrainSampleBounds changedBounds)
+    {
+        if (changedBounds.IsEmpty)
+            return;
+
+        _staleCacheKeys.Clear();
+        foreach (TerrainLodDrawCommand command in _packetCache.Keys)
+        {
+            TerrainSampleBounds sampledBounds = command.Node
+                .Bounds(_chunkCells)
+                .Expand(2 * command.Node.Step);
+            if (Intersects(sampledBounds, changedBounds))
+                _staleCacheKeys.Add(command);
+        }
+
+        foreach (TerrainLodDrawCommand command in _retryAttempts.Keys)
+            if (Intersects(
+                    command.Node.Bounds(_chunkCells).Expand(2 * command.Node.Step),
+                    changedBounds))
+                _staleCacheKeys.Add(command);
+
+        foreach (TerrainLodDrawCommand command in _staleCacheKeys)
+        {
+            if (_packetCache.Remove(command) && _desiredSet.Contains(command))
+                _missingPackets++;
+            _retryAttempts.Remove(command);
+        }
+
+        _retryQueue.Clear();
+        _retrySet.Clear();
+        _staleCacheKeys.Clear();
+        _nextCommand = 0;
+    }
+
+    private static bool Intersects(
+        in TerrainSampleBounds a,
+        in TerrainSampleBounds b) =>
+        a.MinX <= b.MaxX && a.MaxX >= b.MinX &&
+        a.MinY <= b.MaxY && a.MaxY >= b.MinY &&
+        a.MinZ <= b.MaxZ && a.MaxZ >= b.MinZ;
 
     /// <summary>
     /// Submits camera/source changes to a dedicated selector and applies completed
@@ -99,8 +149,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(world);
 
         bool selectionChanged = DrainSelectionResults(world.Version);
+        PruneStaleCache(256);
 
         long sourceVersion = world.Version;
+        if (sourceVersion != _meshGenerationSourceVersion)
+        {
+            _meshGenerationSourceVersion = sourceVersion;
+            _workers.SetActiveGeneration(sourceVersion, EmptyDesiredSet);
+        }
         bool sourceChanged = sourceVersion != _lastRequestedSourceVersion;
         bool maximumChanged = _maximumLod != _lastRequestedMaximumLod;
         bool projectionChanged =
@@ -184,48 +240,46 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _selectedMaximumLod = maximumLod;
         LastBuildError = null;
 
-        if (sourceChanged)
-        {
-            // Source versions are global, but edits are spatial. InvalidateBounds
-            // evicts only intersecting nodes; untouched packets remain reusable.
-            _retryQueue.Clear();
-            _retrySet.Clear();
-            _retryAttempts.Clear();
-        }
+        if (_commands.Length > 0)
+            _pendingCachePrune.Enqueue(_commands);
 
         _commands = result.Chunks;
+        _desiredSet = result.CommandSet ?? new HashSet<TerrainLodDrawCommand>(_commands);
         _nextCommand = 0;
-        _desiredSet = new HashSet<TerrainLodDrawCommand>(_commands);
-
-        // Retain packets that remain part of the replacement coverage. Old topology
-        // variants are dropped; no full CPU mesh packets are retained here.
-        _staleCacheKeys.Clear();
-        foreach (TerrainLodDrawCommand cached in _packetCache.Keys)
-            if (!_desiredSet.Contains(cached))
-                _staleCacheKeys.Add(cached);
-        foreach (TerrainLodDrawCommand stale in _staleCacheKeys)
-        {
-            if (_packetCache.Remove(stale) && _desiredSet.Contains(stale))
-                _missingPackets++;
-        }
+        _missingPackets = _commands.Length;
+        _selectionSignature = result.Signature;
 
         _retryQueue.Clear();
         _retrySet.Clear();
-        foreach (TerrainLodDrawCommand retry in _retryAttempts.Keys)
-            if (!_desiredSet.Contains(retry))
-                _staleCacheKeys.Add(retry);
-        foreach (TerrainLodDrawCommand stale in _staleCacheKeys)
-            _retryAttempts.Remove(stale);
-        _staleCacheKeys.Clear();
-
-        _selectionSignature = result.Signature;
-        _missingPackets = 0;
-        foreach (TerrainLodDrawCommand command in _commands)
-            if (!_packetCache.ContainsKey(command))
-                _missingPackets++;
+        if (sourceChanged)
+            _retryAttempts.Clear();
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
+        _meshGenerationSourceVersion = sourceVersion;
         return true;
+    }
+
+    private void PruneStaleCache(int maxCommands)
+    {
+        int processed = 0;
+        while (processed < maxCommands && _pendingCachePrune.TryPeek(out TerrainLodDrawCommand[]? commands))
+        {
+            if (_pendingCachePruneIndex >= commands.Length)
+            {
+                _pendingCachePrune.Dequeue();
+                _pendingCachePruneIndex = 0;
+                continue;
+            }
+
+            TerrainLodDrawCommand command = commands[_pendingCachePruneIndex++];
+            if (!_desiredSet.Contains(command))
+            {
+                _packetCache.Remove(command);
+                _retryAttempts.Remove(command);
+            }
+
+            processed++;
+        }
     }
 
     private bool CameraMovedEnough(in TerrainLodCamera camera)
@@ -252,13 +306,13 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         long started = Stopwatch.GetTimestamp();
         int queued = 0;
-        while (queued < maxNodes &&
-               (queued == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
+        int processed = 0;
+
+        while (processed < maxNodes &&
+               (processed == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
         {
             bool isRetry = _retryQueue.TryPeek(out TerrainLodDrawCommand retryCommand);
             if (!isRetry && _nextCommand >= _commands.Length)
-                break;
-            if (!_workers.CanAccept)
                 break;
 
             TerrainLodDrawCommand command = isRetry
@@ -277,11 +331,16 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 {
                     _nextCommand++;
                 }
+
+                processed++;
                 continue;
             }
 
             if (_packetCache.ContainsKey(command))
             {
+                if (_missingPackets > 0)
+                    _missingPackets--;
+
                 if (isRetry)
                 {
                     _retryQueue.Dequeue();
@@ -291,8 +350,13 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 {
                     _nextCommand++;
                 }
+
+                processed++;
                 continue;
             }
+
+            if (!_workers.CanAccept)
+                break;
 
             TerrainTileSnapshot snapshot = world.CaptureLodChunk(command.Node, _chunkCells);
             if (!_workers.TryEnqueue(_selectionRevision, command, snapshot))
@@ -310,6 +374,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             }
 
             queued++;
+            processed++;
         }
 
         return queued;
