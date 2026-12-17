@@ -262,7 +262,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private void PruneStaleCache(int maxCommands)
     {
         int processed = 0;
-        while (processed < maxCommands && _pendingCachePrune.TryPeek(out TerrainLodDrawCommand[]? commands))
+        while (processed < maxCommands && _pendingCachePrune.TryPeek(out TerrainLodDrawCommand[] commands))
         {
             if (_pendingCachePruneIndex >= commands.Length)
             {
