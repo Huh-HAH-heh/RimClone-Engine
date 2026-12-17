@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 17;
+    private const int CurrentSchemaVersion = 16;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -232,17 +232,9 @@ internal sealed class EngineSettings
 
         if (SchemaVersion < 16)
         {
-            // Reserve one core for the asynchronous selector and one for
-            // the render/input loop; excess meshing workers only increase contention.
-            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 1, 4);
-            SchemaVersion = 16;
-        }
-
-        if (SchemaVersion < 17)
-        {
-            // Reserve CPU time for the render loop, asynchronous selector and OS.
+            // Leave CPU headroom for the render loop, asynchronous selector and OS.
             TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 3, 1, 4);
-            SchemaVersion = 17;
+            SchemaVersion = 16;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
