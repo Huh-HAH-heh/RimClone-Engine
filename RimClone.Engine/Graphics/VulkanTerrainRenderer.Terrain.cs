@@ -131,7 +131,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
             $"triangles={packet.TriangleCount} vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
-            $"fenceWait={waitMs:0.###}ms total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+            $"retiredPending={_retiredTerrainChunks.Count} total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
 
     public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
