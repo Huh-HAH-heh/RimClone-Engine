@@ -105,7 +105,8 @@ internal readonly record struct TerrainLodSelectionStatistics(
 
 internal readonly record struct TerrainLodSelectionResult(
     TerrainLodDrawCommand[] Chunks,
-    TerrainLodSelectionStatistics Statistics);
+    TerrainLodSelectionStatistics Statistics,
+    ulong Signature = 0);
 
 internal readonly record struct TerrainLodMeshPacket(
     TerrainLodNodeKey Node,
