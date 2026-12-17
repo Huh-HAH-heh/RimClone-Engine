@@ -156,7 +156,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RetireTerrainChunk(GpuChunk chunk)
     {
-        _retiredTerrainChunks.Add(chunk);
+        _retiredTerrainChunks.Enqueue(chunk);
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
         _gpuVertexCount -= chunk.VertexCount;
@@ -167,17 +167,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     }
 
     // Called only after the previous frame fence has signaled.
-    private void DrainRetiredTerrainChunks()
+    private void DrainRetiredTerrainChunks(int maxChunks = 16)
     {
-        foreach (GpuChunk chunk in _retiredTerrainChunks)
+        int retired = 0;
+        while (retired < maxChunks && _retiredTerrainChunks.TryDequeue(out GpuChunk? chunk))
         {
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
             _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
             if (chunk.HasWireBuffer)
                 _allocator.DestroyBuffer(chunk.WireIndexBuffer, chunk.WireIndexAllocation);
+            retired++;
         }
-
-        _retiredTerrainChunks.Clear();
     }
 
     private void EnsureTerrainWireBuffers(
