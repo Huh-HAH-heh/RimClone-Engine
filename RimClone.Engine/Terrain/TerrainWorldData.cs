@@ -598,9 +598,17 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return GetStoredNodeIndex().Contains(indexKey);
     }
 
-    // Immutable after publication; snapshots for one world revision share it.
+    // Immutable after publication; mesh captures reuse the selector snapshot's
+    // index when it has already been built on the background worker.
     private HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
     {
+        if (_lodSelectionSnapshot is TerrainLodSelectionSnapshot selectionSnapshot &&
+            selectionSnapshot.Version == Version)
+        {
+            _storedNodeIndex = selectionSnapshot.GetStoredNodeIndex();
+            return _storedNodeIndex;
+        }
+
         if (_storedNodeIndex is not null)
             return _storedNodeIndex;
 
