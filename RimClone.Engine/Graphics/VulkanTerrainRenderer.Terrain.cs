@@ -94,28 +94,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _allocator.FlushAllocation(newAllocation, ByteSize.Zero, vertexSize);
         _allocator.FlushAllocation(newIndexAllocation, ByteSize.Zero, indexSize);
 
-        // Upload new buffers first. Retire old buffers only after the frame
-        // fence confirms that the previous mesh is no longer in use.
-        double waitMs = 0d;
+        // Replacements are installed immediately. Old buffers are retired after
+        // the next frame-fence wait; never insert an extra GPU wait into the render loop.
         if (previous is not null)
-        {
-            long waitStarted = Stopwatch.GetTimestamp();
-            _device.WaitForFence(_frameFence, -1);
-            waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
-
-            _allocator.DestroyBuffer(previous.Buffer, previous.Allocation);
-            _allocator.DestroyBuffer(previous.IndexBuffer, previous.IndexAllocation);
-            if (previous.HasWireBuffer)
-            {
-                _allocator.DestroyBuffer(previous.WireIndexBuffer, previous.WireIndexAllocation);
-                _gpuIndexBytes -= previous.WireIndexBytes;
-            }
-            _gpuVertexCount -= previous.VertexCount;
-            _gpuTriangleCount -= previous.TriangleCount;
-            _gpuVertexBytes -= previous.VertexBytes;
-            _gpuIndexBytes -= previous.IndexBytes;
-            _gpuCpuIndexBytes -= previous.CpuIndexBytes;
-        }
+            RetireTerrainChunk(previous);
 
         long newVertexBytes = (long)vertexSize.Bytes;
         long newIndexBytes = (long)indexSize.Bytes;
@@ -161,47 +143,42 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     public void RemoveTerrainChunks(ReadOnlySpan<TerrainChunkCoord> coordinates)
     {
-        bool hasBuffers = false;
-        foreach (TerrainChunkCoord coordinate in coordinates)
-        {
-            if (_terrainChunks.ContainsKey(coordinate))
-            {
-                hasBuffers = true;
-                break;
-            }
-        }
-
-        if (!hasBuffers)
-            return;
-
-        long waitStarted = Stopwatch.GetTimestamp();
-        _device.WaitForFence(_frameFence, -1);
-        double waitMs = Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds;
-        if (waitMs >= 1d)
-            TerrainDiagnostics.Gpu($"REMOVE_FENCE_WAIT tiles={coordinates.Length} elapsed={waitMs:0.###}ms");
-
         foreach (TerrainChunkCoord coordinate in coordinates)
         {
             if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
                 continue;
 
+            RetireTerrainChunk(chunk);
+            TerrainDiagnostics.Gpu(
+                $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
+        }
+    }
+
+    private void RetireTerrainChunk(GpuChunk chunk)
+    {
+        _retiredTerrainChunks.Add(chunk);
+        if (chunk.HasWireBuffer)
+            _gpuIndexBytes -= chunk.WireIndexBytes;
+        _gpuVertexCount -= chunk.VertexCount;
+        _gpuTriangleCount -= chunk.TriangleCount;
+        _gpuVertexBytes -= chunk.VertexBytes;
+        _gpuIndexBytes -= chunk.IndexBytes;
+        _gpuCpuIndexBytes -= chunk.CpuIndexBytes;
+    }
+
+    // Called only after the previous frame fence has signaled.
+    private void DrainRetiredTerrainChunks()
+    {
+        foreach (GpuChunk chunk in _retiredTerrainChunks)
+        {
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
             _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
             if (chunk.HasWireBuffer)
-            {
                 _allocator.DestroyBuffer(chunk.WireIndexBuffer, chunk.WireIndexAllocation);
-                _gpuIndexBytes -= chunk.WireIndexBytes;
-            }
-            _gpuVertexCount -= chunk.VertexCount;
-            _gpuTriangleCount -= chunk.TriangleCount;
-            _gpuVertexBytes -= chunk.VertexBytes;
-            _gpuIndexBytes -= chunk.IndexBytes;
-            _gpuCpuIndexBytes -= chunk.CpuIndexBytes;
-            TerrainDiagnostics.Gpu(
-                $"REMOVE tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
         }
+
+        _retiredTerrainChunks.Clear();
     }
-    
 
     private void EnsureTerrainWireBuffers(
         bool useDetailedSurface,
