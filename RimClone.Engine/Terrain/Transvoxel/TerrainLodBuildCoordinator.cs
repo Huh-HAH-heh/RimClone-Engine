@@ -29,6 +29,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
     private int _nextCommand;
+    private int _missingPackets;
+    private ulong _selectionSignature;
     private int _maximumLod;
     private int _selectedMaximumLod = -1;
     private long _selectionRevision;
@@ -48,19 +50,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     public int DesiredChunkCount => _commands.Length;
     public int MaximumLod => _maximumLod;
     public TerrainLodDrawCommand[] Commands => _commands;
-    public bool IsReady
-    {
-        get
-        {
-            if (_selectedSourceVersion < 0 || _selectedMaximumLod != _maximumLod)
-                return false;
-
-            foreach (TerrainLodDrawCommand command in _commands)
-                if (!_packetCache.ContainsKey(command))
-                    return false;
-            return true;
-        }
-    }
+    public bool IsReady =>
+        _selectedSourceVersion >= 0 &&
+        _selectedMaximumLod == _maximumLod &&
+        _missingPackets == 0;
     public int PendingCaptureCount => Math.Max(0, _commands.Length - _nextCommand) + _retryQueue.Count;
     public int QueuedRequestCount => _workers.PendingCount;
     public int InFlightCount => _inFlight.Count;
@@ -178,19 +171,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         bool sameSelection =
             sourceVersion == _selectedSourceVersion &&
             maximumLod == _selectedMaximumLod &&
-            result.Chunks.Length == _desiredSet.Count;
-
-        if (sameSelection)
-        {
-            foreach (TerrainLodDrawCommand command in result.Chunks)
-            {
-                if (!_desiredSet.Contains(command))
-                {
-                    sameSelection = false;
-                    break;
-                }
-            }
-        }
+            result.Chunks.Length == _desiredSet.Count &&
+            result.Signature == _selectionSignature;
 
         Statistics = result.Statistics;
         if (sameSelection)
@@ -222,7 +204,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (!_desiredSet.Contains(cached))
                 _staleCacheKeys.Add(cached);
         foreach (TerrainLodDrawCommand stale in _staleCacheKeys)
-            _packetCache.Remove(stale);
+        {
+            if (_packetCache.Remove(stale) && _desiredSet.Contains(stale))
+                _missingPackets++;
+        }
 
         _retryQueue.Clear();
         _retrySet.Clear();
@@ -232,6 +217,12 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         foreach (TerrainLodDrawCommand stale in _staleCacheKeys)
             _retryAttempts.Remove(stale);
         _staleCacheKeys.Clear();
+
+        _selectionSignature = result.Signature;
+        _missingPackets = 0;
+        foreach (TerrainLodDrawCommand command in _commands)
+            if (!_packetCache.ContainsKey(command))
+                _missingPackets++;
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         return true;
@@ -368,6 +359,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _retryAttempts.Remove(result.Command);
             if (result.Packet is not TerrainLodMeshPacket packet)
             {
+                if (!_packetCache.ContainsKey(result.Command) && _missingPackets > 0)
+                    _missingPackets--;
                 _packetCache[result.Command] = new TerrainLodCachedGeometry(
                     false, 0UL, default, 0, 0);
                 continue;
@@ -375,6 +368,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             TerrainChunkCoord rendererKey = TerrainLodPacketAdapter.GetRendererKey(
                 packet, (int)(_selectionRevision & 0x3FFF));
+            if (!_packetCache.ContainsKey(result.Command) && _missingPackets > 0)
+                _missingPackets--;
             _packetCache[result.Command] = new TerrainLodCachedGeometry(
                 true,
                 packet.GeometryHash,
