@@ -112,7 +112,7 @@ internal sealed class TerrainLodSelectionSnapshot
         return requestedMaximum;
     }
 
-    private HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
+    internal HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
     {
         HashSet<TerrainSourceNodeKey>? cached = Volatile.Read(ref _storedNodeIndex);
         if (cached is not null)
