@@ -446,13 +446,13 @@ internal sealed class SettingsPanel
         ImGui.Text("Culling убирает невидимые draw calls, но не выгружает и не скрывает мир."u8);
 
         int nodesPerFrame = settings.TerrainLodNodesPerFrame;
-        if (ImGui.SliderInt("Узлов на захват за кадр"u8, ref nodesPerFrame, 1, 64))
+        if (ImGui.SliderInt("Узлов на обработку за кадр"u8, ref nodesPerFrame, 1, 64))
             settings.TerrainLodNodesPerFrame = nodesPerFrame;
 
         float captureBudget = settings.TerrainLodCaptureBudgetMs;
         if (ImGui.SliderFloat("Бюджет захвата"u8, ref captureBudget, 0.1f, 8f, "%.1f мс"u8))
             settings.TerrainLodCaptureBudgetMs = captureBudget;
-        ImGui.Text("Настраивает скорость снимков источника для фоновых воркеров."u8);
+        ImGui.Text("Ограничивает захват и публикацию готовых узлов за кадр."u8);
 
         int workerCount = settings.TerrainLodWorkerCount;
         if (ImGui.SliderInt("Фоновые воркеры"u8, ref workerCount, 1, 16))
