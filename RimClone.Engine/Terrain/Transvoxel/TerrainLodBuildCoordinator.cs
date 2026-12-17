@@ -221,9 +221,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     private bool CameraMovedEnough(in TerrainLodCamera camera)
     {
-        // LOD nodes are at least 32 m wide at level 0. Sub-metre camera
-        // movement cannot justify a global topology rebuild.
-        const float PositionThresholdMeters = 8f;
+        // Ignore sub-metre jitter; the interval gate above controls update rate.
+        const float PositionThresholdMeters = 1f;
 
         return Vector3.DistanceSquared(camera.Position, _lastCamera.Position) >=
                PositionThresholdMeters * PositionThresholdMeters;
