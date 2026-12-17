@@ -504,6 +504,7 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
+            long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
                 camera.State.Target,
                 cameraYaw: camera.State.Yaw,
@@ -514,12 +515,25 @@ internal static class Program
                 maximumLod: settings.TerrainLodMaximumLevel,
                 maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
                 captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
+            double lodUpdateMs =
+                System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
+            if (lodUpdateMs >= 2d)
+                TerrainDiagnostics.Meshing(
+                    $"LOD_MAIN_UPDATE elapsed={lodUpdateMs:0.###}ms " +
+                    $"revision={worldScene.LodStatistics.LeafCount} nodes={worldScene.LodDesiredChunkCount}");
 
             // Stage replacements first. The previous active cover stays resident
             // until every replacement buffer has been created successfully.
+            long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
             renderer.RemoveTerrainChunks(detailChanges.Removed);
+            double lodUploadMs =
+                System.Diagnostics.Stopwatch.GetElapsedTime(lodUploadStarted).TotalMilliseconds;
+            if (lodUploadMs >= 2d)
+                TerrainDiagnostics.Gpu(
+                    $"LOD_UPLOAD_BATCH packets={detailChanges.Updated.Length} " +
+                    $"removed={detailChanges.Removed.Length} elapsed={lodUploadMs:0.###}ms");
 
             renderer.SetTerrainDrawList(
                 worldScene.ActiveLodChunks,
