@@ -151,7 +151,39 @@ internal sealed class TerrainLodSelector
         foreach (TerrainLodNodeKey node in _nextSplitNodes)
             _previousSplitNodes.Add(node);
 
-        return new TerrainLodSelectionResult(_commands.ToArray(), statistics);
+        return new TerrainLodSelectionResult(
+            _commands.ToArray(),
+            statistics,
+            ComputeSelectionSignature(_commands));
+    }
+
+    private static ulong ComputeSelectionSignature(
+        List<TerrainLodDrawCommand> commands)
+    {
+        ulong xor = 0UL;
+        ulong sum = 0UL;
+
+        foreach (TerrainLodDrawCommand command in commands)
+        {
+            TerrainLodNodeKey node = command.Node;
+            ulong hash = 14695981039346656037UL;
+            Mix(ref hash, (uint)node.Lod);
+            Mix(ref hash, unchecked((uint)node.X));
+            Mix(ref hash, unchecked((uint)node.Y));
+            Mix(ref hash, unchecked((uint)node.Z));
+            Mix(ref hash, command.TransitionMask);
+
+            xor ^= BitOperations.RotateLeft(hash, (int)(hash & 63UL));
+            sum += hash * 0x9E3779B185EBCA87UL;
+        }
+
+        return xor ^ BitOperations.RotateLeft(sum, 23) ^ (ulong)commands.Count;
+
+        static void Mix(ref ulong hash, uint value)
+        {
+            hash ^= value;
+            hash *= 1099511628211UL;
+        }
     }
 
     private void Visit(in TerrainLodNodeKey node)
