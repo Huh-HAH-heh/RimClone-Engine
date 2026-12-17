@@ -4,9 +4,9 @@ using System.Numerics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Main-thread coordinator for camera selection and immutable snapshot capture.
-/// It schedules bounded batches into persistent workers and only forwards packets
-/// that remain in the desired node set and still match the source revision.
+/// Main-thread coordinator for asynchronous LOD selection and mesh publication.
+/// The selector owns its state on a background thread; this class only submits
+/// immutable requests and applies completed selections on the render thread.
 /// </summary>
 internal readonly record struct TerrainLodCachedGeometry(
     bool HasSurface,
@@ -17,7 +17,7 @@ internal readonly record struct TerrainLodCachedGeometry(
 
 internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 {
-    private readonly TerrainLodSelector _selector;
+    private readonly TerrainLodSelectionWorker _selectionWorker;
     private readonly TerrainLodMeshWorkerPool _workers;
     private readonly int _chunkCells;
     private readonly Dictionary<TerrainLodDrawCommand, TerrainLodCachedGeometry> _packetCache = new();
@@ -29,16 +29,24 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
     private int _nextCommand;
+    private int _maximumLod;
+    private int _selectedMaximumLod = -1;
     private long _selectionRevision;
     private long _selectedSourceVersion = -1;
-    private TerrainLodCamera _lastCamera;
-    private long _lastSelectionTimestamp;
-    private bool _hasCamera;
+    private long _requestGeneration;
+    private long _appliedGeneration;
+    private long _lastRequestTimestamp;
+    private long _lastRequestedSourceVersion = -1;
+    private int _lastRequestedMaximumLod = -1;
+    private TerrainLodCamera _lastRequestedCamera;
+    private bool _hasRequestedCamera;
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
     public long SelectionRevision => _selectionRevision;
+    public long SelectionWorkerRuns => _selectionWorker.Runs;
+    public double LastSelectionMilliseconds => _selectionWorker.LastSelectionMilliseconds;
     public int DesiredChunkCount => _commands.Length;
-    public int MaximumLod => _selector.MaximumLod;
+    public int MaximumLod => _maximumLod;
     public TerrainLodDrawCommand[] Commands => _commands;
     public bool IsReady
     {
@@ -64,67 +72,28 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         int queueCapacity = 32)
     {
         _chunkCells = chunkCells;
-        _selector = new TerrainLodSelector(chunkCells, maximumLod);
+        _maximumLod = Math.Clamp(maximumLod, 1, 3);
+        _selectionWorker = new TerrainLodSelectionWorker(chunkCells);
         _workers = new TerrainLodMeshWorkerPool(workerCount, queueCapacity, chunkCells);
     }
 
     public void SetMaximumLod(int maximumLod)
     {
-        if (MaximumLod == maximumLod)
+        if (maximumLod is < 1 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(maximumLod));
+        if (_maximumLod == maximumLod)
             return;
 
-        _selector.SetMaximumLod(maximumLod);
-        _hasCamera = false;
-        _selectedSourceVersion = -1;
+        _maximumLod = maximumLod;
+        // Keep the current GPU coverage visible, but stop scheduling meshes from
+        // the old selection until the background selector publishes its replacement.
+        _lastRequestedMaximumLod = -1;
     }
 
     /// <summary>
-    /// Evicts only LOD nodes whose sampled volume can read the edited source bounds.
-    /// Unaffected geometry remains cached and can participate in the next atomic coverage swap.
-    /// </summary>
-    public void InvalidateBounds(in TerrainSampleBounds changedBounds)
-    {
-        if (changedBounds.IsEmpty)
-            return;
-
-        _staleCacheKeys.Clear();
-        foreach (TerrainLodDrawCommand command in _packetCache.Keys)
-        {
-            TerrainSampleBounds sampledBounds = command.Node
-                .Bounds(_chunkCells)
-                .Expand(2 * command.Node.Step);
-            if (Intersects(sampledBounds, changedBounds))
-                _staleCacheKeys.Add(command);
-        }
-
-        foreach (TerrainLodDrawCommand command in _staleCacheKeys)
-            _packetCache.Remove(command);
-
-        foreach (TerrainLodDrawCommand command in _retryAttempts.Keys)
-            if (Intersects(
-                    command.Node.Bounds(_chunkCells).Expand(2 * command.Node.Step),
-                    changedBounds))
-                _staleCacheKeys.Add(command);
-
-        foreach (TerrainLodDrawCommand command in _staleCacheKeys)
-            _retryAttempts.Remove(command);
-
-        _retryQueue.Clear();
-        _retrySet.Clear();
-        _staleCacheKeys.Clear();
-        _nextCommand = 0;
-    }
-
-    private static bool Intersects(
-        in TerrainSampleBounds a,
-        in TerrainSampleBounds b) =>
-        a.MinX <= b.MaxX && a.MaxX >= b.MinX &&
-        a.MinY <= b.MaxY && a.MaxY >= b.MinY &&
-        a.MinZ <= b.MaxZ && a.MaxZ >= b.MinZ;
-
-    /// <summary>
-    /// Recomputes the full-world leaf set. Returns true when camera LOD or source
-    /// revision changes and a new generation of missing packets is required.
+    /// Submits camera/source changes to a dedicated selector and applies completed
+    /// results without waiting. The old full-world selection remains active while
+    /// a replacement is being calculated.
     /// </summary>
     public bool UpdateSelection(
         TerrainWorldData world,
@@ -132,31 +101,77 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
     {
         ArgumentNullException.ThrowIfNull(world);
+
+        bool selectionChanged = DrainSelectionResults(world.Version);
+
         long sourceVersion = world.Version;
-        if (sourceVersion == _selectedSourceVersion && _hasCamera)
+        bool sourceChanged = sourceVersion != _lastRequestedSourceVersion;
+        bool maximumChanged = _maximumLod != _lastRequestedMaximumLod;
+        bool projectionChanged =
+            !_hasRequestedCamera ||
+            camera.ViewportHeight != _lastRequestedCamera.ViewportHeight ||
+            MathF.Abs(camera.VerticalFovRadians - _lastRequestedCamera.VerticalFovRadians) > 1e-4f ||
+            MathF.Abs(camera.TargetErrorPixels - _lastRequestedCamera.TargetErrorPixels) > 1e-4f;
+        bool cameraMoved = !_hasRequestedCamera || CameraMovedEnough(camera);
+        bool intervalElapsed = _lastRequestTimestamp == 0 ||
+            Stopwatch.GetElapsedTime(_lastRequestTimestamp).TotalMilliseconds >= 250d;
+
+        if (sourceChanged || maximumChanged || projectionChanged ||
+            (cameraMoved && intervalElapsed))
         {
-            bool projectionChanged =
-                camera.ViewportHeight != _lastCamera.ViewportHeight ||
-                MathF.Abs(camera.VerticalFovRadians - _lastCamera.VerticalFovRadians) > 1e-4f ||
-                MathF.Abs(camera.TargetErrorPixels - _lastCamera.TargetErrorPixels) > 1e-4f;
+            TerrainLodSelectionSnapshot snapshot = world.CaptureLodSelectionSnapshot();
+            long generation = ++_requestGeneration;
+            var request = new TerrainLodSelectionRequest(
+                generation,
+                _maximumLod,
+                snapshot,
+                camera,
+                maximumAllowedLod);
 
-            if (!projectionChanged && !CameraMovedEnough(camera))
-                return false;
-
-            // A WASD frame can move the camera by ~1 m at the default 60 m/s.
-            // Re-running a full-world octree selection for every such frame stalls
-            // the render thread. Keep the previous valid cover while the camera moves
-            // and cap camera-driven global reselection to four times per second.
-            if (!projectionChanged && _lastSelectionTimestamp != 0 &&
-                Stopwatch.GetElapsedTime(_lastSelectionTimestamp).TotalMilliseconds < 250d)
-                return false;
+            if (_selectionWorker.TryRequest(request))
+            {
+                _lastRequestedCamera = camera;
+                _lastRequestTimestamp = Stopwatch.GetTimestamp();
+                _lastRequestedSourceVersion = sourceVersion;
+                _lastRequestedMaximumLod = _maximumLod;
+                _hasRequestedCamera = true;
+            }
         }
 
-        TerrainLodSelectionResult result = _selector.Select(
-            world, camera, maximumAllowedLod);
+        return selectionChanged;
+    }
 
+    private bool DrainSelectionResults(long currentSourceVersion)
+    {
+        bool changed = false;
+        while (_selectionWorker.TryDequeue(out TerrainLodSelectionWorkResult result))
+        {
+            if (result.Generation <= _appliedGeneration ||
+                result.SourceVersion != currentSourceVersion ||
+                result.MaximumLod != _maximumLod)
+                continue;
+
+            _appliedGeneration = result.Generation;
+            if (result.Error is not null)
+            {
+                LastBuildError = result.Error;
+                continue;
+            }
+
+            changed |= ApplySelection(result.SourceVersion, result.MaximumLod, result.Selection);
+        }
+
+        return changed;
+    }
+
+    private bool ApplySelection(
+        long sourceVersion,
+        int maximumLod,
+        in TerrainLodSelectionResult result)
+    {
         bool sameSelection =
             sourceVersion == _selectedSourceVersion &&
+            maximumLod == _selectedMaximumLod &&
             result.Chunks.Length == _desiredSet.Count;
 
         if (sameSelection)
@@ -172,21 +187,19 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         }
 
         Statistics = result.Statistics;
-        _lastCamera = camera;
-        _lastSelectionTimestamp = Stopwatch.GetTimestamp();
-        _hasCamera = true;
         if (sameSelection)
             return false;
 
         bool sourceChanged = sourceVersion != _selectedSourceVersion;
         _selectionRevision++;
         _selectedSourceVersion = sourceVersion;
+        _selectedMaximumLod = maximumLod;
         LastBuildError = null;
 
         if (sourceChanged)
         {
             // Source versions are global, but edits are spatial. InvalidateBounds
-            // evicts only intersecting nodes; all other immutable packets remain valid.
+            // evicts only intersecting nodes; untouched packets remain reusable.
             _retryQueue.Clear();
             _retrySet.Clear();
             _retryAttempts.Clear();
@@ -196,8 +209,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _nextCommand = 0;
         _desiredSet = new HashSet<TerrainLodDrawCommand>(_commands);
 
-        // Retain CPU packets for nodes that remain in the new desired set.
-        // Old topology variants are dropped so the cache cannot grow across the world.
+        // Retain packets that remain part of the replacement coverage. Old topology
+        // variants are dropped; no full CPU mesh packets are retained here.
         _staleCacheKeys.Clear();
         foreach (TerrainLodDrawCommand cached in _packetCache.Keys)
             if (!_desiredSet.Contains(cached))
@@ -215,22 +228,19 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _staleCacheKeys.Clear();
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
-
         return true;
     }
 
     private bool CameraMovedEnough(in TerrainLodCamera camera)
     {
-        // Ignore sub-metre jitter; the interval gate above controls update rate.
         const float PositionThresholdMeters = 1f;
-
-        return Vector3.DistanceSquared(camera.Position, _lastCamera.Position) >=
+        return Vector3.DistanceSquared(camera.Position, _lastRequestedCamera.Position) >=
                PositionThresholdMeters * PositionThresholdMeters;
     }
 
     /// <summary>
-    /// Captures and submits at most maxNodes immutable snapshots this frame.
-    /// If the bounded queue is full, the next node remains pending for a later call.
+    /// Captures and submits at most maxNodes immutable mesh snapshots this frame.
+    /// The source revision must match the latest completed asynchronous selection.
     /// </summary>
     public int EnqueueSnapshotBatch(
         TerrainWorldData world,
@@ -239,14 +249,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(world);
         if (maxNodes <= 0 || captureBudgetMs <= 0d ||
-            world.Version != _selectedSourceVersion)
+            world.Version != _selectedSourceVersion ||
+            _selectedMaximumLod != _maximumLod)
             return 0;
 
-        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        long started = Stopwatch.GetTimestamp();
         int queued = 0;
         while (queued < maxNodes &&
-               (queued == 0 ||
-                System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
+               (queued == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
         {
             bool isRetry = _retryQueue.TryPeek(out TerrainLodDrawCommand retryCommand);
             if (!isRetry && _nextCommand >= _commands.Length)
@@ -308,10 +318,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         return queued;
     }
 
-    /// <summary>
-    /// Drains all currently completed items. A callback should upload/retain valid
-    /// packets; no-longer-desired nodes and stale source revisions are silently discarded.
-    /// </summary>
     public int DrainCompleted(
         TerrainWorldData world,
         Action<TerrainLodMeshPacket> accept,
@@ -330,13 +336,12 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _inFlight.Remove((result.SourceVersion, result.Command));
             if (result.SourceVersion != world.Version ||
                 result.SourceVersion != _selectedSourceVersion ||
+                _selectedMaximumLod != _maximumLod ||
                 !_desiredSet.Contains(result.Command))
                 continue;
 
             if (result.Skipped)
             {
-                // The node became desired again before its stale completion was
-                // drained. It was not meshed and must not be cached as empty.
                 if (_retrySet.Add(result.Command))
                     _retryQueue.Enqueue(result.Command);
                 continue;
@@ -383,5 +388,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         out TerrainLodCachedGeometry geometry) =>
         _packetCache.TryGetValue(command, out geometry);
 
-    public ValueTask DisposeAsync() => _workers.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _selectionWorker.DisposeAsync().ConfigureAwait(false);
+        await _workers.DisposeAsync().ConfigureAwait(false);
+    }
 }
