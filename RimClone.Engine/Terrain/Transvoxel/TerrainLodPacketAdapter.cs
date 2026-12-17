@@ -7,30 +7,40 @@ namespace RimClone.Engine.Terrain;
 /// </summary>
 internal static class TerrainLodPacketAdapter
 {
-    private const int LodShift = 24;
-    private const int MaskShift = 16;
+    public static TerrainChunkCoord GetRendererKey(in TerrainLodMeshPacket packet) =>
+        GetRendererKey(packet.Node, packet.TransitionMask, 0);
 
-    public static TerrainChunkCoord GetRendererKey(in TerrainLodMeshPacket packet)
+    public static TerrainChunkCoord GetRendererKey(
+        in TerrainLodMeshPacket packet,
+        int stagingGeneration) =>
+        GetRendererKey(packet.Node, packet.TransitionMask, stagingGeneration);
+
+    public static TerrainChunkCoord GetRendererKey(
+        TerrainLodNodeKey node,
+        byte transitionMask,
+        int stagingGeneration = 0)
     {
-        int x = checked(
-            (packet.Node.X & 0xFFFF) |
-            ((packet.TransitionMask & 0x3F) << MaskShift) |
-            ((packet.Node.Lod & 0x07) << LodShift));
+        if ((uint)node.X > byte.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(node), "LOD X coordinate exceeds packed renderer-key range.");
 
-        return new TerrainChunkCoord(x, packet.Node.Y, packet.Node.Z);
+        int x = checked(
+            (node.X & 0xFF) |
+            ((transitionMask & 0x3F) << 8) |
+            ((node.Lod & 0x07) << 14) |
+            ((stagingGeneration & 0x3FFF) << 17));
+
+        return new TerrainChunkCoord(x, node.Y, node.Z);
     }
 
-    public static TerrainSurfacePacket ToSurfacePacket(in TerrainLodMeshPacket packet)
+    public static TerrainSurfacePacket ToSurfacePacket(
+        in TerrainLodMeshPacket packet,
+        int stagingGeneration = 0)
     {
-        var indices = new uint[packet.Indices.Length];
-        for (int i = 0; i < indices.Length; i++)
-            indices[i] = checked((uint)packet.Indices[i]);
-
         return new TerrainSurfacePacket(
-            GetRendererKey(packet),
+            GetRendererKey(packet, stagingGeneration),
             packet.Positions,
             packet.Normals,
-            indices,
+            packet.Indices,
             packet.MaterialIds,
             packet.Flags,
             packet.SourceVersion,

@@ -55,10 +55,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
+    private TerrainChunkCoord[]? _activeTerrainChunks;
+    private bool _terrainFrustumCulling = true;
     private long _gpuVertexCount;
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
     private long _gpuIndexBytes;
+    private long _gpuCpuIndexBytes;
     private long _frameFenceWaitTicks;
     private long _frameFenceWaitMaxTicks;
     private int _frameFenceWaitFrames;
@@ -75,7 +78,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _gpuVertexCount,
         _gpuTriangleCount,
         _gpuVertexBytes,
-        _gpuIndexBytes);
+        _gpuIndexBytes,
+        _gpuCpuIndexBytes);
+
+    public void SetTerrainDrawList(
+        TerrainChunkCoord[]? activeChunks,
+        bool enableFrustumCulling)
+    {
+        _activeTerrainChunks = activeChunks;
+        _terrainFrustumCulling = enableFrustumCulling;
+    }
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {

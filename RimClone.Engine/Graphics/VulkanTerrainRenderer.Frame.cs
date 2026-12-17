@@ -52,8 +52,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
         }
+        TerrainCameraFrustum frustum = TerrainCameraFrustum.Create(
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+            yaw, pitch, cameraDistance, aspectRatio);
+
         if (showTriangleWireframe)
-            EnsureTerrainWireBuffers(useDetailedSurface);
+            EnsureTerrainWireBuffers(
+                useDetailedSurface, frustum, _terrainFrustumCulling);
         _device.ResetFences([_frameFence]);
 
         _device.AcquireNextImageKHR(
@@ -126,8 +131,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // Only canonical uniform 1.00 m source tiles are rendered. There is no
-        // overview surface and no shader clip that substitutes a coarse mesh.
+        // The active set is a complete full-world LOD cover. Frustum culling
+        // affects draw submission only; it never evicts source or mesh residency.
         scenePushConstants[11] =
             (showHorizontalSlice ? 1f : 0f) +
             (brushPreview.W > 0f ? 16f : 0f);
@@ -137,17 +142,40 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // Submit every resident terrain tile. Camera frustum is not a draw gate:
-        // the complete world surface must remain available while the camera moves.
+        // Only active LOD nodes inside the camera frustum submit draw calls.
+        // Frustum culling never removes their CPU or GPU residency.
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
         int terrainDrawCalls = 0;
-        foreach (TerrainChunkCoord coordinate in _terrainChunks.Keys)
-        {
-            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
-                continue;
+        int visibleTerrainChunks = 0;
+        Vector3 baseColor = new(terrainColor.X, terrainColor.Y, terrainColor.Z);
 
-            DrawTerrainChunk(coordinate);
-            terrainDrawCalls++;
+        if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
+        {
+            foreach (TerrainChunkCoord coordinate in activeChunks)
+            {
+                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
+                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    continue;
+
+                terrainDrawCalls += DrawTerrainChunk(
+                    coordinate, scenePushConstants, baseColor);
+                visibleTerrainChunks++;
+            }
+        }
+        else
+        {
+            foreach (KeyValuePair<TerrainChunkCoord, GpuChunk> pair in _terrainChunks)
+            {
+                TerrainChunkCoord coordinate = pair.Key;
+                GpuChunk chunk = pair.Value;
+                if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
+                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    continue;
+
+                terrainDrawCalls += DrawTerrainChunk(
+                    coordinate, scenePushConstants, baseColor);
+                visibleTerrainChunks++;
+            }
         }
 
         double terrainCommandMs =
@@ -156,7 +184,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             TerrainDiagnostics.Gpu(
                 $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
-                $"residentChunks={_terrainChunks.Count} elapsed={terrainCommandMs:0.###}ms");
+                $"visibleChunks={visibleTerrainChunks} residentChunks={_terrainChunks.Count} " +
+                $"culling={_terrainFrustumCulling} elapsed={terrainCommandMs:0.###}ms");
         }
 
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
@@ -170,7 +199,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainChunk(markerCoordinate);
+            DrawTerrainChunk(markerCoordinate, scenePushConstants, baseColor);
 
             scenePushConstants[11] = terrainFlags;
             _commandBuffer.PushConstants(
@@ -190,7 +219,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(_terrainWireHiddenPipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(
+                _terrainWireHiddenPipeline, useDetailedSurface,
+                frustum, _terrainFrustumCulling);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -198,7 +229,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(_terrainWireVisiblePipeline, useDetailedSurface);
+            DrawTerrainWireframeDetails(
+                _terrainWireVisiblePipeline, useDetailedSurface,
+                frustum, _terrainFrustumCulling);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);

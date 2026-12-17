@@ -3,8 +3,8 @@ using System.Numerics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Experimental CPU Transvoxel backend. One instance belongs to one worker and is
-/// reused across builds; the active Vulkan renderer is not switched to it yet.
+/// CPU Transvoxel backend used by the active camera-driven LOD pipeline.
+/// One instance belongs to one persistent worker and reuses its mesher buffers.
 /// </summary>
 internal sealed class TerrainLodTransvoxelMesher
 {
@@ -20,8 +20,11 @@ internal sealed class TerrainLodTransvoxelMesher
         ArgumentNullException.ThrowIfNull(snapshot);
         _buffers.Clear();
 
-        TerrainLodChunkSamples samples = TerrainLodChunkSamples.Capture(
+        using TerrainLodChunkSamples samples = TerrainLodChunkSamples.Capture(
             snapshot, command.Node, chunkCells, command.TransitionMask);
+
+        if (!HasSurfaceSamples(samples))
+            return null;
 
         _regular.Generate(samples, _buffers);
 
@@ -36,7 +39,9 @@ internal sealed class TerrainLodTransvoxelMesher
 
         Vector3[] positions = _buffers.Positions.ToArray();
         Vector3[] normals = _buffers.Normals.ToArray();
-        int[] indices = _buffers.Indices.ToArray();
+        uint[] indices = new uint[_buffers.Indices.Count];
+        for (int i = 0; i < indices.Length; i++)
+            indices[i] = checked((uint)_buffers.Indices[i]);
         ushort[] materials = _buffers.MaterialIds.ToArray();
         ushort[] flags = _buffers.Flags.ToArray();
         ulong hash = CalculateHash(positions, normals, indices, materials, flags);
@@ -53,10 +58,45 @@ internal sealed class TerrainLodTransvoxelMesher
             hash);
     }
 
+    private static bool HasSurfaceSamples(TerrainLodChunkSamples samples)
+    {
+        bool hasSolid = false;
+        bool hasAir = false;
+
+        for (int i = 0; i < samples.MainSampleCount; i++)
+        {
+            float value = samples.Main[i];
+            if (value < 0f) hasSolid = true;
+            else hasAir = true;
+
+            if (hasSolid && hasAir)
+                return true;
+        }
+
+        for (int face = 0; face < 6; face++)
+        {
+            float[]? sheet = samples.FaceSheets[face];
+            if (sheet is null)
+                continue;
+
+            for (int i = 0; i < samples.FaceSheetSampleCount; i++)
+            {
+                float value = sheet[i];
+                if (value < 0f) hasSolid = true;
+                else hasAir = true;
+
+                if (hasSolid && hasAir)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
     private static ulong CalculateHash(
         Vector3[] positions,
         Vector3[] normals,
-        int[] indices,
+        uint[] indices,
         ushort[] materials,
         ushort[] flags)
     {
@@ -81,8 +121,8 @@ internal sealed class TerrainLodTransvoxelMesher
             Mix(ref hash, (uint)BitConverter.SingleToInt32Bits(n.Z));
         }
 
-        foreach (int index in indices)
-            Mix(ref hash, unchecked((uint)index));
+        foreach (uint index in indices)
+            Mix(ref hash, index);
 
         for (int i = 0; i < materials.Length; i++)
         {

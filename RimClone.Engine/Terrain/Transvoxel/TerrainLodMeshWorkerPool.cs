@@ -13,7 +13,8 @@ internal readonly record struct TerrainLodBuildResult(
     long SourceVersion,
     TerrainLodDrawCommand Command,
     TerrainLodMeshPacket? Packet,
-    Exception? Error);
+    Exception? Error,
+    bool Skipped = false);
 
 /// <summary>
 /// Persistent worker pool for whole LOD nodes. The caller captures immutable source
@@ -116,7 +117,20 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 if (activeCommands is null ||
                     !activeCommands.Contains(request.Command) ||
                     request.Snapshot.Version != Volatile.Read(ref _activeSourceVersion))
+                {
+                    // Return a lightweight completion so the coordinator can release
+                    // this in-flight key and reschedule it if a later selection needs it.
+                    await _completed.Writer.WriteAsync(
+                        new TerrainLodBuildResult(
+                            request.SelectionRevision,
+                            request.Snapshot.Version,
+                            request.Command,
+                            null,
+                            null,
+                            Skipped: true),
+                        _shutdown.Token).ConfigureAwait(false);
                     continue;
+                }
 
                 TerrainLodMeshPacket? packet = null;
                 Exception? error = null;

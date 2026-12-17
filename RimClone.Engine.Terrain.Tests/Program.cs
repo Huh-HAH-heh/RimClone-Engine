@@ -1015,7 +1015,7 @@ Check(planePacket is { TriangleCount: > 0 } &&
       planePacket.Positions.Length == planePacket.Normals.Length &&
       planePacket.MaterialIds.Length == planePacket.TriangleCount &&
       planePacket.Flags.Length == planePacket.TriangleCount &&
-      planePacket.Indices.All(index => index >= 0 && index < planePacket.Positions.Length),
+      planePacket.Indices.All(index => index < (uint)planePacket.Positions.Length),
     "Transvoxel regular and four transition faces produce a valid indexed plane packet");
 
 // Check an actual coarse-to-fine seam: one 64 m coarse node borders two
@@ -1079,8 +1079,8 @@ void CountSeamEdges(TerrainLodMeshPacket packet)
     {
         for (int edge = 0; edge < 3; edge++)
         {
-            Vector3 a = packet.Positions[packet.Indices[i + edge]];
-            Vector3 b = packet.Positions[packet.Indices[i + ((edge + 1) % 3)]];
+            Vector3 a = packet.Positions[checked((int)packet.Indices[i + edge])];
+            Vector3 b = packet.Positions[checked((int)packet.Indices[i + ((edge + 1) % 3)])];
 
             if (MathF.Abs(a.X - 64f) > 0.001f ||
                 MathF.Abs(b.X - 64f) > 0.001f ||
@@ -1124,8 +1124,14 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
         TerrainLodPacketAdapter.ToSurfacePacket(validPlanePacket);
     Check(gpuReadyPlane.GeometryHash == validPlanePacket.GeometryHash &&
           gpuReadyPlane.TriangleCount == validPlanePacket.TriangleCount &&
-          gpuReadyPlane.Chunk.X >= 0,
-        "Transvoxel packets adapt to the existing persistent Vulkan mesh cache key");
+          gpuReadyPlane.Chunk.X >= 0 &&
+          ReferenceEquals(gpuReadyPlane.Indices, validPlanePacket.Indices),
+        "Transvoxel packets adapt without copying the immutable index array");
+
+    Check(
+        TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 0) !=
+        TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 1),
+        "LOD staging keys keep replacement meshes separate from the active coverage");
 }
 
 // Edited sparse storage is never allowed to collapse to a coarser representation.

@@ -50,7 +50,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
-                        layout(location = 2) in vec3 inColor;
                         layout(location = 0) out vec3 baseColor;
                         layout(location = 1) out vec3 worldPosition;
                         layout(location = 2) out vec3 surfaceNormal;
@@ -109,7 +108,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             );
 
                             surfaceNormal = normalize(rotatedNormal);
-                            baseColor = scene.terrainColor.rgb * inColor.rgb;
+                            baseColor = scene.terrainColor.rgb;
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -211,7 +210,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 3)
+        var vertexInput = new VertexInput(1, 2)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
@@ -408,7 +407,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 3)
+        var vertexInput = new VertexInput(1, 2)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport

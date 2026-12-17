@@ -100,6 +100,13 @@ internal sealed class SettingsPanel
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
         TerrainGpuStatistics gpuStats,
+        TerrainLodSelectionStatistics lodStats,
+        int lodPendingCaptures,
+        int lodQueuedRequests,
+        int lodInFlight,
+        int lodDesiredNodes,
+        int lodWorkerCount,
+        string? lodBuildError,
         ScreenResolution[] supportedResolutions,
         EngineSettings settings)
     {
@@ -151,7 +158,10 @@ internal sealed class SettingsPanel
                         DrawInterface(settings);
                         break;
                     case Section.Performance:
-                        DrawPerformance(framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats);
+                        DrawPerformance(
+                            framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats,
+                            lodStats, lodPendingCaptures, lodQueuedRequests, lodInFlight, lodDesiredNodes,
+                            lodWorkerCount, lodBuildError);
                         break;
                 }
             }
@@ -415,10 +425,48 @@ internal sealed class SettingsPanel
         ImGui.Separator();
         ImGui.Text("Высота сечения настраивается в отдельной панели."u8);
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
-        ImGui.Text($"Обзорный меш: шаг {TerrainWorldSurfaceBuilder.OverviewStepMeters} м");
-        ImGui.Text("Геометрия строится из адаптивных ячеек: размер зависит от ошибки поля и особенностей."u8);
-        ImGui.Text($"Ячейка 0,20 м используется только как нижний предел для деталей; гладкие области хранятся крупнее.");
-        ImGui.Text("Источник плотности общий; тайлы — только производная геометрия."u8);
+        ImGui.Text("Исходное поле плотности не упрощается; меняется только производная поверхность."u8);
+        ImGui.Separator();
+        ImGui.Text("КАМЕРНЫЙ LOD"u8);
+        ImGui.Text("Детализация выбирается по экранной ошибке. Дальность мира не ограничивается."u8);
+
+        int maximumLod = settings.TerrainLodMaximumLevel;
+        if (ImGui.SliderInt("Максимальный уровень LOD"u8, ref maximumLod, 1, 3))
+            settings.TerrainLodMaximumLevel = maximumLod;
+        ImGui.Text($"Шаги поверхности: 1 / 2 / 4 / {1 << maximumLod} м");
+
+        float targetError = settings.TerrainLodTargetErrorPixels;
+        if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 6f, "%.1f px"u8))
+            settings.TerrainLodTargetErrorPixels = targetError;
+        ImGui.Text("Меньше пикселей — точнее геометрия и выше нагрузка."u8);
+
+        bool culling = settings.TerrainFrustumCulling;
+        if (ImGui.Checkbox("Отсекать тайлы вне камеры"u8, ref culling))
+            settings.TerrainFrustumCulling = culling;
+        ImGui.Text("Culling убирает невидимые draw calls, но не выгружает и не скрывает мир."u8);
+
+        int nodesPerFrame = settings.TerrainLodNodesPerFrame;
+        if (ImGui.SliderInt("Узлов на захват за кадр"u8, ref nodesPerFrame, 1, 64))
+            settings.TerrainLodNodesPerFrame = nodesPerFrame;
+
+        float captureBudget = settings.TerrainLodCaptureBudgetMs;
+        if (ImGui.SliderFloat("Бюджет захвата"u8, ref captureBudget, 0.1f, 8f, "%.1f мс"u8))
+            settings.TerrainLodCaptureBudgetMs = captureBudget;
+        ImGui.Text("Настраивает скорость снимков источника для фоновых воркеров."u8);
+
+        int workerCount = settings.TerrainLodWorkerCount;
+        if (ImGui.SliderInt("Фоновые воркеры"u8, ref workerCount, 1, 16))
+            settings.TerrainLodWorkerCount = workerCount;
+        ImGui.Text("Число потоков применяется после перезапуска игры."u8);
+
+        string lodSteps = maximumLod switch
+        {
+            1 => "1 / 2",
+            2 => "1 / 2 / 4",
+            _ => "1 / 2 / 4 / 8"
+        };
+        ImGui.Text($"Доступные шаги поверхности: {lodSteps} м");
+
         ImGui.Separator();
         bool showTriangles = settings.ShowTriangleWireframe;
         if (ImGui.Checkbox("Показывать треугольную сетку"u8, ref showTriangles))
@@ -467,7 +515,14 @@ internal sealed class SettingsPanel
         TerrainBaseDensityCacheStatistics densityCache,
         TerrainStorageStatistics storage,
         TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh)
+        TerrainGpuStatistics gpuMesh,
+        TerrainLodSelectionStatistics lodStats,
+        int lodPendingCaptures,
+        int lodQueuedRequests,
+        int lodInFlight,
+        int lodDesiredNodes,
+        int lodWorkerCount,
+        string? lodBuildError)
     {
         ImGui.Text($"FPS: {fps:0}");
         ImGui.Separator();
@@ -491,10 +546,15 @@ internal sealed class SettingsPanel
             $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
 
         ImGui.Separator();
-        ImGui.Text("ПОСТРОЕНИЕ ПОВЕРХНОСТИ"u8);
-        ImGui.Text($"Мешер: Surface Nets | шаг геометрии: {TerrainGrid.SampleSpacingMeters:0.00} м");
-        ImGui.Text($"Размер задания: {TerrainGrid.RenderTileCells}³ ячеек");
-        ImGui.Text("Адаптивное укрупнение ячеек отключено; сетка поверхности равномерная."u8);
+        ImGui.Text("КАМЕРНАЯ ГЕОМЕТРИЯ"u8);
+        ImGui.Text($"LOD-узлы: {lodStats.LeafCount:N0} / корни: {lodStats.RootCount:N0}");
+        ImGui.Text($"LOD 1м: {lodStats.Lod0:N0} | 2м: {lodStats.Lod1:N0} | 4м: {lodStats.Lod2:N0} | 8м: {lodStats.Lod3:N0}");
+        ImGui.Text($"Максимальная оценка экранной ошибки: {lodStats.MaximumProjectedErrorPixels:0.###} px");
+        ImGui.Text($"Захват ожидает: {lodPendingCaptures:N0} | очередь: {lodQueuedRequests:N0} | в работе: {lodInFlight:N0} | выбрано: {lodDesiredNodes:N0}");
+        ImGui.Text($"Фоновые воркеры: {lodWorkerCount}");
+        if (!string.IsNullOrWhiteSpace(lodBuildError))
+            ImGui.TextColored(new float4(1f, 0.25f, 0.18f, 1f), $"Ошибка LOD: {lodBuildError}");
+        ImGui.Text("Соседние уровни согласуются 2:1; переходы строятся Transvoxel."u8);
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
@@ -518,7 +578,10 @@ internal sealed class SettingsPanel
         ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
         ImGui.Text($"Vertex payload: {FormatBytes(gpuMesh.VertexBytes)} | index payload: {FormatBytes(gpuMesh.IndexBytes)}");
         ImGui.Text($"Общий payload GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes + gpuMesh.IndexBytes)}");
-        ImGui.Text("Один источник поверхности мира; режим сечения меняет только fragment clipping."u8);
+        ImGui.Text($"Компактные CPU-индексы для wireframe: {FormatBytes(gpuMesh.CpuIndexBytes)}");
+        ImGui.Text("GPU-вершина хранит позицию и нормаль; материал выбирается по диапазону индексов."u8);
+        ImGui.Text("Используется u16 для узлов до 65 536 вершин, иначе u32."u8);
+        ImGui.Text("Wireframe использует тот же vertex buffer и отдельный индексный список рёбер."u8);
         ImGui.Text("Учитываются resident vertex и index buffers; служебные расходы Vulkan не включены."u8);
     }
 

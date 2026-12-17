@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 13;
+    private const int CurrentSchemaVersion = 15;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -33,6 +33,12 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public int TerrainLodMaximumLevel { get; set; } = 3;
+    public float TerrainLodTargetErrorPixels { get; set; } = 1.5f;
+    public int TerrainLodNodesPerFrame { get; set; } = 16;
+    public float TerrainLodCaptureBudgetMs { get; set; } = 2.0f;
+    public bool TerrainFrustumCulling { get; set; } = true;
+    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
     public bool ShowTerrainEditor { get; set; }
     public bool TerrainEditingEnabled { get; set; }
     public bool ShowTerrainEditMarkers { get; set; } = true;
@@ -208,6 +214,22 @@ internal sealed class EngineSettings
             SchemaVersion = 13;
         }
 
+        if (SchemaVersion < 14)
+        {
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 1.5f;
+            TerrainLodNodesPerFrame = 16;
+            TerrainLodCaptureBudgetMs = 2.0f;
+            TerrainFrustumCulling = true;
+            SchemaVersion = 14;
+        }
+
+        if (SchemaVersion < 15)
+        {
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
+            SchemaVersion = 15;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -219,6 +241,16 @@ internal sealed class EngineSettings
             CameraDistance = 32f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
+        if (!float.IsFinite(TerrainLodTargetErrorPixels))
+            TerrainLodTargetErrorPixels = 1.5f;
+        if (!float.IsFinite(TerrainLodCaptureBudgetMs))
+            TerrainLodCaptureBudgetMs = 2.0f;
+
+        TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 1, 3);
+        TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 6f);
+        TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
+        TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
+        TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);

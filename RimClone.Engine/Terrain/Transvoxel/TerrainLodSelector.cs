@@ -14,12 +14,15 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainLodSelector
 {
     private readonly int _chunkCells;
-    private readonly int _maxLod;
+    private int _maxLod;
     private readonly HashSet<TerrainLodNodeKey> _leaves = new();
     private readonly HashSet<TerrainLodNodeKey> _previousSplitNodes = new();
     private readonly HashSet<TerrainLodNodeKey> _nextSplitNodes = new();
     private readonly Queue<TerrainLodNodeKey> _balanceQueue = new();
     private readonly List<TerrainLodDrawCommand> _commands = new();
+    private readonly List<TerrainLodPrioritizedCommand> _prioritizedCommands = new();
+    private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new();
+    private long _fieldErrorSourceVersion = -1;
 
     private TerrainWorldData _world = null!;
     private TerrainLodCamera _camera;
@@ -27,6 +30,19 @@ internal sealed class TerrainLodSelector
     private float _inverseProjectionScale;
     private int _balancedSplits;
     private double _maximumProjectedError;
+
+    public int MaximumLod => _maxLod;
+
+    public void SetMaximumLod(int maximumLod)
+    {
+        if (maximumLod is < 1 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(maximumLod));
+        if (_maxLod == maximumLod)
+            return;
+
+        _maxLod = maximumLod;
+        _previousSplitNodes.Clear();
+    }
 
     public TerrainLodSelector(int chunkCells = 32, int maxLod = 3)
     {
@@ -48,6 +64,11 @@ internal sealed class TerrainLodSelector
         ValidateCamera(camera);
 
         _world = world;
+        if (_fieldErrorSourceVersion != world.Version)
+        {
+            _fieldErrorCache.Clear();
+            _fieldErrorSourceVersion = world.Version;
+        }
         _camera = camera;
         _maximumAllowedLod = maximumAllowedLod;
         _inverseProjectionScale =
@@ -162,10 +183,72 @@ internal sealed class TerrainLodSelector
         Vector3 closest = Vector3.Clamp(_camera.Position, min, max);
         float depth = MathF.Max(0.1f, Vector3.Distance(_camera.Position, closest));
 
-        // Half a source cell is the geometric deviation budget for a sampled
-        // surface. This conservative estimate is intentionally not a curvature proof.
-        float worldError = step * TerrainGrid.SampleSpacingMeters * 0.5f;
+        // Estimate source-field interpolation error so smooth regions can remain
+        // coarse while curved terrain is refined. Authored/edited features are
+        // protected independently by GetMaximumAllowedLod.
+        float worldError = GetFieldInterpolationError(node);
         return worldError * _inverseProjectionScale / depth;
+    }
+
+    private float GetFieldInterpolationError(in TerrainLodNodeKey node)
+    {
+        if (_fieldErrorCache.TryGetValue(node, out float cached))
+            return cached;
+
+        int size = node.SizeCells(_chunkCells);
+        int minX = node.X * size;
+        int minY = node.Y * size;
+        int minZ = node.Z * size;
+        int maxX = minX + size;
+        int maxY = minY + size;
+        int maxZ = minZ + size;
+
+        Span<float> corners = stackalloc float[8];
+        for (int corner = 0; corner < 8; corner++)
+        {
+            int x = (corner & 1) == 0 ? minX : maxX;
+            int y = (corner & 2) == 0 ? minY : maxY;
+            int z = (corner & 4) == 0 ? minZ : maxZ;
+            corners[corner] = _world.GetDensity(x, y, z);
+        }
+
+        float maximumError = 0f;
+        for (int iz = 1; iz <= 3; iz++)
+        for (int iy = 1; iy <= 3; iy++)
+        for (int ix = 1; ix <= 3; ix++)
+        {
+            float tx = ix * 0.25f;
+            float ty = iy * 0.25f;
+            float tz = iz * 0.25f;
+            int x = minX + size * ix / 4;
+            int y = minY + size * iy / 4;
+            int z = minZ + size * iz / 4;
+
+            float actual = _world.GetDensity(x, y, z);
+            float interpolated = Trilinear(corners, tx, ty, tz);
+            maximumError = Math.Max(maximumError, MathF.Abs(actual - interpolated));
+        }
+
+        float minimumError = (1 << node.Lod) *
+            TerrainGrid.SampleSpacingMeters * 0.08f;
+        float error = Math.Max(maximumError, minimumError);
+        _fieldErrorCache.Add(node, error);
+        return error;
+    }
+
+    private static float Trilinear(
+        ReadOnlySpan<float> d,
+        float x,
+        float y,
+        float z)
+    {
+        float x00 = d[0] + (d[1] - d[0]) * x;
+        float x10 = d[2] + (d[3] - d[2]) * x;
+        float x01 = d[4] + (d[5] - d[4]) * x;
+        float x11 = d[6] + (d[7] - d[6]) * x;
+        float y0 = x00 + (x10 - x00) * y;
+        float y1 = x01 + (x11 - x01) * y;
+        return y0 + (y1 - y0) * z;
     }
 
     private bool IntersectsWorld(in TerrainSampleBounds bounds) =>
@@ -227,6 +310,9 @@ internal sealed class TerrainLodSelector
 
     private void BuildCommands()
     {
+        _commands.Clear();
+        _prioritizedCommands.Clear();
+
         foreach (TerrainLodNodeKey node in _leaves)
         {
             byte transitionMask = 0;
@@ -266,8 +352,44 @@ internal sealed class TerrainLodSelector
                 }
             }
 
-            _commands.Add(new TerrainLodDrawCommand(node, transitionMask));
+            int size = node.SizeCells(_chunkCells);
+            Vector3 min = _world.OriginMeters + new Vector3(
+                node.X * size,
+                node.Y * size,
+                node.Z * size) * TerrainGrid.SampleSpacingMeters;
+            Vector3 center = min +
+                new Vector3(size, size, size) *
+                (TerrainGrid.SampleSpacingMeters * 0.5f);
+            float distanceSquared = Vector3.DistanceSquared(_camera.Position, center);
+
+            _prioritizedCommands.Add(new TerrainLodPrioritizedCommand(
+                new TerrainLodDrawCommand(node, transitionMask),
+                distanceSquared));
         }
+
+        // Capture and build near-camera nodes first. The selected leaf set still
+        // covers the whole world; this only controls bounded worker queue order.
+        _prioritizedCommands.Sort(static (a, b) =>
+        {
+            int comparison = a.DistanceSquared.CompareTo(b.DistanceSquared);
+            if (comparison != 0)
+                return comparison;
+
+            comparison = a.Command.Node.Lod.CompareTo(b.Command.Node.Lod);
+            if (comparison != 0)
+                return comparison;
+
+            comparison = a.Command.Node.X.CompareTo(b.Command.Node.X);
+            if (comparison != 0)
+                return comparison;
+            comparison = a.Command.Node.Y.CompareTo(b.Command.Node.Y);
+            return comparison != 0
+                ? comparison
+                : a.Command.Node.Z.CompareTo(b.Command.Node.Z);
+        });
+
+        foreach (TerrainLodPrioritizedCommand item in _prioritizedCommands)
+            _commands.Add(item.Command);
     }
 
     internal static bool IsBalanced(
@@ -314,6 +436,10 @@ internal sealed class TerrainLodSelector
             }
         }
     }
+
+    private readonly record struct TerrainLodPrioritizedCommand(
+        TerrainLodDrawCommand Command,
+        float DistanceSquared);
 
     private TerrainLodNodeKey FaceChildProbe(
         TerrainLodNodeKey neighbour,

@@ -41,7 +41,7 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
-            var worldScene = new TerrainWorldScene();
+            using var worldScene = new TerrainWorldScene(settings.TerrainLodWorkerCount);
             TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
 
             using var window = Glfw.CreateWindow(
@@ -374,6 +374,13 @@ internal static class Program
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
+                    worldScene.LodStatistics,
+                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodDesiredChunkCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.LodBuildError,
                     supportedResolutions,
                     settings);
 
@@ -426,11 +433,15 @@ internal static class Program
             if (ImGui.Button("Редактор"u8))
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
+            TerrainLodSelectionStatistics lodStats = worldScene.LodStatistics;
             ImGui.Text(
-                $"Геометрия: единая исходная сетка {worldScene.ActiveMeshStepMeters:0.00} м | " +
-                $"тайлы: {worldScene.MeshStatistics.LoadedTiles} | " +
-                $"треугольники: {worldScene.SurfaceTriangleCount:N0}" +
-                (worldScene.IsBuildingDetail ? " | построение..." : string.Empty));
+                $"LOD: 1м {lodStats.Lod0:N0} | 2м {lodStats.Lod1:N0} | " +
+                $"4м {lodStats.Lod2:N0} | 8м {lodStats.Lod3:N0} | " +
+                $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
+                $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
+                $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
+                $"в работе {worldScene.LodInFlightCount:N0}" +
+                (worldScene.IsBuildingDetail ? " | подготовка..." : string.Empty));
 
             if (showHorizontalSlice)
                 ImGui.Text(
@@ -492,17 +503,26 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
+            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
                 camera.State.Target,
-                camera.State.Distance,
-                camera.State.Pitch,
                 cameraYaw: camera.State.Yaw,
-                aspectRatio: aspectRatio,
-                forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
-                editingActive: terrainEditor.IsPainting);
-            renderer.RemoveTerrainChunks(detailChanges.Removed);
+                cameraPitch: camera.State.Pitch,
+                cameraDistance: camera.State.Distance,
+                viewportHeight: Math.Max(1, window.Size.Y),
+                targetErrorPixels: settings.TerrainLodTargetErrorPixels,
+                maximumLod: settings.TerrainLodMaximumLevel,
+                maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
+                captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
+
+            // Stage replacements first. The previous active cover stays resident
+            // until every replacement buffer has been created successfully.
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
+            renderer.RemoveTerrainChunks(detailChanges.Removed);
+
+            renderer.SetTerrainDrawList(
+                worldScene.ActiveLodChunks,
+                settings.TerrainFrustumCulling);
 
             markerUploadAccumulator += deltaTime;
             bool markerUploadDue = !terrainEditor.IsPainting || markerUploadAccumulator >= 0.25f;

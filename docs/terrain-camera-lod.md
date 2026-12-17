@@ -1,65 +1,76 @@
-# Camera-driven volumetric terrain LOD (experimental)
+# Camera-driven volumetric terrain LOD
 
 **Branch:** `feature/camera-driven-terrain-lod`  
-**Status:** CPU selector and Transvoxel extraction prototype added; not yet connected to the active Vulkan draw path. Build, manifold, and target-PC validation are still required.
+**Status:** Runtime path connected to Vulkan; implementation is not yet locally compiled or profiled on the target PC.
 
-## Goal
+## Data model
 
-Keep the complete finite world represented at every camera position while adapting surface sampling density to projected screen error. Distance controls representation, not world residency: no root or leaf is removed because it is far away or outside the camera frustum.
+The authoritative world remains one sparse 1 m signed-distance field (SDF) in `TerrainWorldData`. LOD does not rewrite or downsample that source storage. It creates derived surface geometry from the same field at 1, 2, 4, or 8 m sample intervals.
 
-The source remains the single authoritative `TerrainWorldData` field at 1 m. Coarser meshes sample that same field at 2, 4, or 8 m intervals; they do not introduce another terrain generator.
+The selector covers the complete finite world. Distance changes geometric detail, not world residency. Frustum culling is a draw-submission optimization only; it does not discard nodes or source data.
 
-## Current prototype
+## LOD selection
 
-- `TerrainLodSelector` walks all roots covering the world. The initial chunk size is 32 source cells and the maximum level is 3 (1/2/4/8 m cell stride).
-- A perspective screen-error estimate chooses splits. A 0.7/1.2 px hysteresis band prevents repeated splitting and collapsing at one threshold.
-- Neighbouring leaves are balanced to a maximum 2:1 size ratio before transition masks are generated.
-- `TerrainLodTransvoxelMesher` contains the regular-cell and transition-cell extraction paths.
-- The original Transvoxel case tables are stored in `TerrainLod/TransvoxelDataTables.cs` and licensed notices are in `ThirdParty/Transvoxel/`.
-- `TerrainWorldData.CaptureLodChunk` creates an immutable source-page snapshot with a stride-scaled halo.
-- `TerrainLodBuildCoordinator` captures a bounded number of nodes per update, skips redundant octree selections until the camera moves 0.5 m or projection changes, and accepts completed work when the node/mask is still desired and the source revision is unchanged.
-- `TerrainLodMeshWorkerPool` uses bounded request and result channels and a fixed number of persistent workers; each worker reuses one regular/transition mesher for whole-node jobs and checks the immutable active-node set before starting stale queued work.
-- The coordinator captures at most eight nodes per update by default, does not allocate snapshots when the request queue is full, caches completed packets by node + transition mask + source revision, and retries one failed node once.
-- Stored/edited pages, known cave shapes and the authored cliff cap the permitted LOD at 0 (1 m). Edited-page checks use the existing ancestor index rather than scanning every storage page for every candidate.
-- `TerrainLodPacketAdapter` maps the resulting packets to the existing `TerrainSurfacePacket` contract and reuses the already-computed geometry hash.
+- Full-world octree; default node size is 32 source cells and the maximum level is 3 (1/2/4/8 m).
+- The selector measures source-field interpolation error at 27 interior probes against trilinear interpolation of the node corners. That error is projected into pixels using the camera projection.
+- The field-error estimate is cached per node and source revision. An edit invalidates the cache for the next source revision.
+- A 0.7/1.2 hysteresis band avoids rapid split/collapse oscillation.
+- Neighbouring leaves are balanced to a maximum 2:1 ratio. Coarse transition faces use the Transvoxel transition-cell tables.
+- Stored/edited pages, known cave shapes and authored cliff features independently cap the permitted LOD at 0 (1 m).
 
-## Screen error
+The interpolation probes are a practical error estimator, not a mathematical upper bound. Narrow features that fall between probes must be preserved by the feature-protection rules. Additional validation is needed for arbitrary procedural field features.
 
-The selector estimates the screen-space deviation from the maximum LOD cell stride:
+## Runtime coverage
 
-`projectedErrorPx = worldErrorMeters * (viewportHeight / (2 * tan(verticalFov / 2))) / distanceToNode`
+The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel worker pool.
 
-The current geometric error estimate is half a source-cell stride. It is a conservative distance-driven starting estimate, not a measured curvature bound. Fine-feature protection is independent of this estimate.
+- A coarse full-world cover is built first, then the camera-selected cover is prepared while the coarse cover remains visible.
+- Snapshots are captured in a bounded per-frame time budget and submitted to a fixed worker pool. Request and completion channels are bounded (32 items by default).
+- Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets.
+- Newly built meshes are uploaded under staging keys. A one-bit generation in the LOD renderer key keeps a replacement separate from the currently visible version of the same node.
+- Once every selected node, including empty nodes, has completed, the scene swaps the active draw-key list and retires keys no longer needed. This keeps old geometry visible through camera LOD changes and local edits.
+- Edits invalidate only nodes whose sampled bounds intersect the edited source bounds (including the mesher halo). Unaffected nodes remain reusable.
 
-The next required accuracy improvement is to estimate interpolation error from the source field at representative cells (or reuse the hierarchy's sampled error data) and cache that error by node + world revision. The 0.7/1.2 px hysteresis and 2:1 balancing must remain.
+A failed node build is retried once. A persistent failure leaves the previous coverage active; the error is exposed in the Performance settings panel.
 
-## Seam contract
+## GPU representation
 
-A coarse node bordering finer nodes owns its transition face. The regular mesh applies the same secondary vertex shift as the transition sheet. The transition sheet uses the fine neighbour's half-stride face samples, so coincident boundary positions are derived from identical integer source coordinates.
+- GPU vertex data is position + normal only: 24 bytes instead of the previous 36-byte position + normal + color layout.
+- Material colors are selected per material index range, so vertices are no longer duplicated solely because adjacent triangles have different materials.
+- GPU indices are 16-bit when a node has at most 65,536 vertices, otherwise 32-bit.
+- Triangle wireframe uses the same vertex buffer and a compact indexed edge list. It no longer expands every edge into standalone vertex data.
+- The renderer retains only packed CPU index arrays to regenerate wireframe data later; full CPU position, normal, material and flag packets are released after upload.
+- Each LOD node has tight world-space bounds. The renderer can skip draw calls outside the camera frustum without removing their residency.
 
-The current tests exercise full-world root coverage, 2:1 balancing, table dimensions, a synthetic plane with four transition faces, and one coarse-to-fine +X seam by checking edge incidence. These are targeted regression checks only; they do **not** prove full closed-manifold topology for all 512 transition cases, all six face orientations, corners where three transition faces meet, caves, or arbitrary edits.
+The Vulkan renderer currently keeps a VMA vertex/index buffer pair per selected LOD node. A shared multi-page GPU arena and multi-draw/indirect submission are possible further optimizations, but are not part of this change.
 
-Before enabling this path in Vulkan, add:
-1. Every single transition case and all six face orientations.
-2. Edge/corner combinations of two and three transition faces.
-3. Closed sphere/cave/torus fields with undirected edge incidence exactly two.
-4. Fine/coarse neighbour pairs with zero boundary cracks and no duplicate faces.
-5. Material/flag equality along the transition sheet.
-6. Camera motion that changes LOD while the source revision stays unchanged.
+## In-game settings
 
-## Runtime integration still pending
+**Settings → Terrain:**
+- Maximum LOD level (2/4/8 m coarsest step).
+- Target projected error in pixels.
+- Frustum culling on/off.
+- Maximum snapshots/nodes captured per frame.
+- Snapshot capture time budget per frame.
+- Worker count (applied after restart).
+- Triangle wireframe on/off.
 
-The working renderer currently stores `GpuChunk` by `TerrainChunkCoord` and submits all resident packets. The experimental LOD packets use `TerrainLodNodeKey`, so the runtime needs a separate keyed residency layer and an atomic coverage swap:
+**Settings → Performance** reports LOD node distribution, projected error estimate, pending captures, worker queue depth, worker count, CPU metadata, GPU vertex/index payload and retained compact CPU index memory.
 
-- keep the old parent mesh visible until every selected descendant covering that parent is ready;
-- keep the old fine descendants until the replacement parent is ready when coarsening;
-- publish an entire replacement coverage group at once, never draw parent and children over one another;
-- queue immutable snapshots into a small fixed worker pool (one complete LOD node per work item), not nested microtasks;
-- reuse existing packets by node + transition mask + source version; upload only changed geometry;
-- retire replaced Vulkan buffers after the frame fence, with one batched retirement pass rather than one fence wait per node.
+Values are persisted in `engine-settings.json`; schema migration adds defaults for existing installations.
 
-Do not turn on the experimental renderer until those coverage and topology checks pass. The regular 1 m Vulkan renderer remains the active path on this branch.
+## Current validation and remaining work
 
-## Licensing
+The repository test program includes:
+- Transvoxel table dimension checks;
+- full-world selector coverage and 2:1 balancing;
+- a synthetic plane with multiple transition faces;
+- one coarse/fine +X seam edge-incidence test;
+- sparse edited-storage LOD protection;
+- packet adapter hash and renderer-key checks.
 
-The lookup-table data was adapted from the MIT-licensed Transvoxel C# translation and preserves Eric Lengyel's 2009 table attribution. See the two MIT notices in `ThirdParty/Transvoxel/`. No Unity runtime dependencies are included.
+These tests have not been run in this environment because the .NET SDK is unavailable here. They do not yet cover every transition case/orientation, multi-face corner intersections, closed cave/tunnel manifolds, concurrent editing during builds, or target-GPU frame time. Run the terrain test project and the full engine build locally before merging.
+
+## Transvoxel licensing
+
+The lookup-table data retains the upstream Transvoxel MIT attribution. See the notices in `ThirdParty/Transvoxel/`.
