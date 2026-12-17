@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 15;
+    private const int CurrentSchemaVersion = 16;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -38,7 +38,7 @@ internal sealed class EngineSettings
     public int TerrainLodNodesPerFrame { get; set; } = 16;
     public float TerrainLodCaptureBudgetMs { get; set; } = 2.0f;
     public bool TerrainFrustumCulling { get; set; } = true;
-    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
+    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 2, 1, 4);
     public bool ShowTerrainEditor { get; set; }
     public bool TerrainEditingEnabled { get; set; }
     public bool ShowTerrainEditMarkers { get; set; } = true;
@@ -228,6 +228,14 @@ internal sealed class EngineSettings
         {
             TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
             SchemaVersion = 15;
+        }
+
+        if (SchemaVersion < 16)
+        {
+            // Reserve one core for the asynchronous selector and one for
+            // the render/input loop; excess meshing workers only increase contention.
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 1, 4);
+            SchemaVersion = 16;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
