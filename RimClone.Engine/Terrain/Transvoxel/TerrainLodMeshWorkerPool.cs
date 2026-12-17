@@ -30,8 +30,11 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     private readonly int _chunkCells;
     private readonly int _queueCapacity;
     private int _pendingRequests;
-    private long _activeSourceVersion = -1;
-    private HashSet<TerrainLodDrawCommand>? _activeCommands;
+    private ActiveGeneration? _activeGeneration;
+
+    private sealed record ActiveGeneration(
+        long SourceVersion,
+        HashSet<TerrainLodDrawCommand> Commands);
 
     public int WorkerCount => _workers.Length;
     public int PendingCount => Volatile.Read(ref _pendingRequests);
@@ -75,8 +78,9 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         HashSet<TerrainLodDrawCommand> activeCommands)
     {
         ArgumentNullException.ThrowIfNull(activeCommands);
-        Interlocked.Exchange(ref _activeSourceVersion, sourceVersion);
-        Volatile.Write(ref _activeCommands, activeCommands);
+        Volatile.Write(
+            ref _activeGeneration,
+            new ActiveGeneration(sourceVersion, activeCommands));
     }
 
     public bool TryEnqueue(
@@ -112,11 +116,10 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 _requests.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 Interlocked.Decrement(ref _pendingRequests);
-                HashSet<TerrainLodDrawCommand>? activeCommands =
-                    Volatile.Read(ref _activeCommands);
-                if (activeCommands is null ||
-                    !activeCommands.Contains(request.Command) ||
-                    request.Snapshot.Version != Volatile.Read(ref _activeSourceVersion))
+                ActiveGeneration? active = Volatile.Read(ref _activeGeneration);
+                if (active is null ||
+                    request.Snapshot.Version != active.SourceVersion ||
+                    !active.Commands.Contains(request.Command))
                 {
                     // Return a lightweight completion so the coordinator can release
                     // this in-flight key and reschedule it if a later selection needs it.
