@@ -52,6 +52,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     {
         get
         {
+            if (_selectedSourceVersion < 0 || _selectedMaximumLod != _maximumLod)
+                return false;
+
             foreach (TerrainLodDrawCommand command in _commands)
                 if (!_packetCache.ContainsKey(command))
                     return false;
