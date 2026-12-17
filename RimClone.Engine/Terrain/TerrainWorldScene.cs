@@ -66,6 +66,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public int LodInFlightCount => _lodCoordinator.InFlightCount;
     public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
     public int LodWorkerCount => _lodCoordinator.WorkerCount;
+    public long LodSelectionWorkerRuns => _lodCoordinator.SelectionWorkerRuns;
+    public double LodSelectionMilliseconds => _lodCoordinator.LastSelectionMilliseconds;
     public string? LodBuildError => _lodCoordinator.LastBuildErrorMessage;
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
     public bool IsBuildingOverview => false;
