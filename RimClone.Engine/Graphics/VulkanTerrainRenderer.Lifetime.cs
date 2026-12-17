@@ -22,6 +22,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _allocator.DestroyBuffer(chunk.WireIndexBuffer, chunk.WireIndexAllocation);
         }
         _terrainChunks.Clear();
+        DrainRetiredTerrainChunks();
 
         _device.DestroyFence(_frameFence, null);
         _device.DestroySemaphore(_imageAvailable, null);
