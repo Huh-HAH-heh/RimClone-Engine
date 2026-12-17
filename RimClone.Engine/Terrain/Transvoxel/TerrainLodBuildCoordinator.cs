@@ -118,8 +118,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         foreach (TerrainLodDrawCommand command in _staleCacheKeys)
         {
-            if (_packetCache.Remove(command) && _desiredSet.Contains(command))
-                _missingPackets++;
+            _packetCache.Remove(command);
             _retryAttempts.Remove(command);
         }
 
