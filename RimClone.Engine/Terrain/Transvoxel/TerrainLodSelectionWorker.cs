@@ -1,0 +1,132 @@
+using System.Threading.Channels;
+
+namespace RimClone.Engine.Terrain;
+
+internal readonly record struct TerrainLodSelectionRequest(
+    long Generation,
+    int MaximumLod,
+    TerrainLodSelectionSnapshot Source,
+    TerrainLodCamera Camera,
+    Func<TerrainSampleBounds, int>? MaximumAllowedLod);
+
+internal readonly record struct TerrainLodSelectionWorkResult(
+    long Generation,
+    int MaximumLod,
+    long SourceVersion,
+    TerrainLodSelectionResult Selection,
+    Exception? Error);
+
+/// <summary>
+/// Single-owner background selector. A one-item drop-oldest request channel
+/// coalesces camera updates: the worker finishes its current traversal, then
+/// processes only the newest queued camera. Rendering never waits for it.
+/// </summary>
+internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
+{
+    private readonly Channel<TerrainLodSelectionRequest> _requests;
+    private readonly Channel<TerrainLodSelectionWorkResult> _completed;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly Task _worker;
+    private readonly int _chunkCells;
+    private long _runs;
+    private long _lastElapsedTicks;
+
+    public long Runs => Interlocked.Read(ref _runs);
+    public double LastSelectionMilliseconds =>
+        Interlocked.Read(ref _lastElapsedTicks) * 1000d / System.Diagnostics.Stopwatch.Frequency;
+
+    public TerrainLodSelectionWorker(int chunkCells = 32)
+    {
+        _chunkCells = chunkCells;
+        _requests = Channel.CreateBounded<TerrainLodSelectionRequest>(
+            new BoundedChannelOptions(1)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = true,
+                AllowSynchronousContinuations = false
+            });
+        _completed = Channel.CreateBounded<TerrainLodSelectionWorkResult>(
+            new BoundedChannelOptions(8)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+                SingleWriter = true,
+                AllowSynchronousContinuations = false
+            });
+
+        _worker = Task.Run(WorkerLoopAsync);
+    }
+
+    public bool TryRequest(in TerrainLodSelectionRequest request) =>
+        _requests.Writer.TryWrite(request);
+
+    public bool TryDequeue(out TerrainLodSelectionWorkResult result) =>
+        _completed.Reader.TryRead(out result);
+
+    private async Task WorkerLoopAsync()
+    {
+        var selector = new TerrainLodSelector(_chunkCells, 3);
+
+        try
+        {
+            await foreach (TerrainLodSelectionRequest request in
+                _requests.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
+            {
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    selector.SetMaximumLod(request.MaximumLod);
+                    TerrainLodSelectionResult selection = selector.Select(
+                        request.Source,
+                        request.Camera,
+                        request.MaximumAllowedLod);
+
+                    _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
+                        request.Generation,
+                        request.MaximumLod,
+                        request.Source.Version,
+                        selection,
+                        null));
+                }
+                catch (Exception error)
+                {
+                    _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
+                        request.Generation,
+                        request.MaximumLod,
+                        request.Source.Version,
+                        default,
+                        error));
+                }
+                finally
+                {
+                    Interlocked.Exchange(
+                        ref _lastElapsedTicks,
+                        System.Diagnostics.Stopwatch.GetTimestamp() - started);
+                    Interlocked.Increment(ref _runs);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _completed.Writer.TryComplete();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _requests.Writer.TryComplete();
+        _shutdown.Cancel();
+        try
+        {
+            await _worker.ConfigureAwait(false);
+        }
+        finally
+        {
+            _shutdown.Dispose();
+        }
+    }
+}
