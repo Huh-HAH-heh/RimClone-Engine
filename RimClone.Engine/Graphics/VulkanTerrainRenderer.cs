@@ -55,7 +55,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
-    private readonly List<GpuChunk> _retiredTerrainChunks = new(128);
+    private readonly Queue<GpuChunk> _retiredTerrainChunks = new();
     private TerrainChunkCoord[]? _activeTerrainChunks;
     private bool _terrainFrustumCulling = true;
     private long _gpuVertexCount;
