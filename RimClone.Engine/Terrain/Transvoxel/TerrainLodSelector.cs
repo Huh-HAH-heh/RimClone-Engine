@@ -47,6 +47,8 @@ internal sealed class TerrainLodSelector
 
         _maxLod = maximumLod;
         _previousSplitNodes.Clear();
+        _fieldErrorCache.Clear();
+        _featureLodCache.Clear();
     }
 
     public TerrainLodSelector(int chunkCells = 32, int maxLod = 3)
