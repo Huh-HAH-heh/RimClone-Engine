@@ -126,6 +126,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _retrySet.Clear();
         _staleCacheKeys.Clear();
         _nextCommand = 0;
+        _missingPackets = _commands.Length;
     }
 
     private static bool Intersects(
