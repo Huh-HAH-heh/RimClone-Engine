@@ -440,7 +440,8 @@ internal static class Program
                 $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
                 $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
                 $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
-                $"в работе {worldScene.LodInFlightCount:N0}" +
+                $"в работе {worldScene.LodInFlightCount:N0} | " +
+                $"выбор LOD bg: {worldScene.LodSelectionMilliseconds:0.0}мс / {worldScene.LodSelectionWorkerRuns}" +
                 (worldScene.IsBuildingDetail ? " | подготовка..." : string.Empty));
 
             if (showHorizontalSlice)
