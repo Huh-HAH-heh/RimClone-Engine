@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
@@ -31,6 +32,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private long _selectionRevision;
     private long _selectedSourceVersion = -1;
     private TerrainLodCamera _lastCamera;
+    private long _lastSelectionTimestamp;
     private bool _hasCamera;
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
@@ -131,8 +133,24 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(world);
         long sourceVersion = world.Version;
-        if (sourceVersion == _selectedSourceVersion && _hasCamera && !CameraMovedEnough(camera))
-            return false;
+        if (sourceVersion == _selectedSourceVersion && _hasCamera)
+        {
+            bool projectionChanged =
+                camera.ViewportHeight != _lastCamera.ViewportHeight ||
+                MathF.Abs(camera.VerticalFovRadians - _lastCamera.VerticalFovRadians) > 1e-4f ||
+                MathF.Abs(camera.TargetErrorPixels - _lastCamera.TargetErrorPixels) > 1e-4f;
+
+            if (!projectionChanged && !CameraMovedEnough(camera))
+                return false;
+
+            // A WASD frame can move the camera by ~1 m at the default 60 m/s.
+            // Re-running a full-world octree selection for every such frame stalls
+            // the render thread. Keep the previous valid cover while the camera moves
+            // and cap camera-driven global reselection to four times per second.
+            if (!projectionChanged && _lastSelectionTimestamp != 0 &&
+                Stopwatch.GetElapsedTime(_lastSelectionTimestamp).TotalMilliseconds < 250d)
+                return false;
+        }
 
         TerrainLodSelectionResult result = _selector.Select(
             world, camera, maximumAllowedLod);
@@ -155,6 +173,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         Statistics = result.Statistics;
         _lastCamera = camera;
+        _lastSelectionTimestamp = Stopwatch.GetTimestamp();
         _hasCamera = true;
         if (sameSelection)
             return false;
@@ -202,14 +221,12 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     private bool CameraMovedEnough(in TerrainLodCamera camera)
     {
-        const float PositionThresholdMeters = 0.5f;
-        const float ProjectionThreshold = 1e-4f;
+        // LOD nodes are at least 32 m wide at level 0. Sub-metre camera
+        // movement cannot justify a global topology rebuild.
+        const float PositionThresholdMeters = 8f;
 
         return Vector3.DistanceSquared(camera.Position, _lastCamera.Position) >=
-                   PositionThresholdMeters * PositionThresholdMeters ||
-               camera.ViewportHeight != _lastCamera.ViewportHeight ||
-               MathF.Abs(camera.VerticalFovRadians - _lastCamera.VerticalFovRadians) > ProjectionThreshold ||
-               MathF.Abs(camera.TargetErrorPixels - _lastCamera.TargetErrorPixels) > ProjectionThreshold;
+               PositionThresholdMeters * PositionThresholdMeters;
     }
 
     /// <summary>
