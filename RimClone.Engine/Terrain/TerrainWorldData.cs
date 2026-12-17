@@ -455,7 +455,6 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             DepthMeters,
             Version,
             blocks,
-            GetStoredNodeIndex(),
             _baseDensityCache);
         return _lodSelectionSnapshot;
     }
