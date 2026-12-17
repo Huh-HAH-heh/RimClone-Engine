@@ -20,6 +20,16 @@ The selector covers the complete finite world. Distance changes geometric detail
 
 The interpolation probes are a practical error estimator, not a mathematical upper bound. Narrow features that fall between probes must be preserved by the feature-protection rules. Additional validation is needed for arbitrary procedural field features.
 
+## Asynchronous selection and publication
+
+- Camera-driven selection runs on one persistent background worker, never in the render loop.
+- The worker reads a cached immutable source snapshot for one world revision. Storage blocks are copy-on-write; edits publish a new snapshot, while in-flight workers keep the previous blocks alive until their request completes.
+- Camera requests use a one-item drop-oldest channel. If the camera moves while a traversal is running, intermediate requests are coalesced and the newest camera is processed next.
+- Results are accepted on the main thread only when the source revision and maximum LOD still match. Until then, the previous complete world cover remains active.
+- Source edits are coalesced to the same bounded selection cadence instead of cloning edited storage every painting frame.
+- Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
+- The HUD reports the last background selector duration and its completed-run count.
+
 ## Runtime coverage
 
 The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel worker pool.
