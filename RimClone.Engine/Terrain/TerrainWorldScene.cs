@@ -27,6 +27,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private long _lodActiveVertices;
     private long _lodActiveTriangles;
     private long _appliedLodRevision = -1;
+    private long _lodValidityRevision = long.MinValue;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
     private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
@@ -211,12 +212,38 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             selectionErrorPixels);
 
         _lodCoordinator.UpdateSelection(_world, lodCamera);
+
+        long revision = _lodCoordinator.SelectionRevision;
+        var removed = new List<TerrainChunkCoord>();
+        if (_lodValidityRevision != revision)
+        {
+            // Rebuild validity only when the desired topology changes. Scanning
+            // every selected node on every camera frame was redundant.
+            _lodValidityRevision = revision;
+            _lodValidKeys.Clear();
+            foreach (TerrainChunkCoord activeKey in _activeLodChunks)
+                _lodValidKeys.Add(activeKey);
+
+            foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
+                if (_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry cached) &&
+                    cached.HasSurface)
+                    _lodValidKeys.Add(cached.RendererKey);
+
+            foreach (TerrainChunkCoord stagedKey in _lodStagedKeys)
+                if (!_lodValidKeys.Contains(stagedKey))
+                    removed.Add(stagedKey);
+
+            foreach (TerrainChunkCoord key in removed)
+                _lodStagedKeys.Remove(key);
+        }
+
         _lodCoordinator.EnqueueSnapshotBatch(
             _world,
             Math.Clamp(maxNodesPerFrame, 1, 64),
             Math.Clamp(captureBudgetMs, 0.1d, 8.0d));
 
-        var updated = new List<TerrainSurfacePacket>(64);
+        var updated = new List<TerrainSurfacePacket>(MaxLodGpuUploadsPerFrame);
         _lodCoordinator.DrainCompleted(
             _world,
             packet =>
@@ -224,6 +251,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 TerrainSurfacePacket surface = TerrainLodPacketAdapter.ToSurfacePacket(
                     packet, (int)(_lodCoordinator.SelectionRevision & 0x3FFF));
                 _lodStagedKeys.Add(surface.Chunk);
+                _lodValidKeys.Add(surface.Chunk);
                 updated.Add(surface);
             },
             // Vulkan buffer creation/mapping is still render-thread work.
@@ -231,26 +259,6 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             // in one frame.
             maxResults: Math.Min(Math.Clamp(maxNodesPerFrame, 1, 64), MaxLodGpuUploadsPerFrame));
 
-        // Forget abandoned staging meshes as camera/LOD selections change. Keep
-        // current active keys intact until the full replacement coverage is ready.
-        _lodValidKeys.Clear();
-        foreach (TerrainChunkCoord activeKey in _activeLodChunks)
-            _lodValidKeys.Add(activeKey);
-
-        foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
-            if (_lodCoordinator.TryGetCachedGeometry(
-                    command, out TerrainLodCachedGeometry cached) &&
-                cached.HasSurface)
-                _lodValidKeys.Add(cached.RendererKey);
-
-        var removed = new List<TerrainChunkCoord>();
-        foreach (TerrainChunkCoord stagedKey in _lodStagedKeys)
-            if (!_lodValidKeys.Contains(stagedKey))
-                removed.Add(stagedKey);
-        foreach (TerrainChunkCoord key in removed)
-            _lodStagedKeys.Remove(key);
-
-        long revision = _lodCoordinator.SelectionRevision;
         if (!_lodCoordinator.IsReady || revision == _appliedLodRevision)
         {
             // Upload newly built nodes incrementally into staging keys. They are
