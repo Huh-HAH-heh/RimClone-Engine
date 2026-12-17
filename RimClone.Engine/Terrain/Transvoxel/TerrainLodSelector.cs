@@ -21,7 +21,12 @@ internal sealed class TerrainLodSelector
     private readonly Queue<TerrainLodNodeKey> _balanceQueue = new();
     private readonly List<TerrainLodDrawCommand> _commands = new();
     private readonly List<TerrainLodPrioritizedCommand> _prioritizedCommands = new();
-    private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new();
+    // The 4,608 m world has 324 root nodes at the default 32 * 8 m root
+    // size. A fully expanded 3-level octree contains at most 189,540 nodes.
+    // Retain that complete working set; clearing at 65k caused repeated 27-probe
+    // SDF evaluations whenever the camera triggered another selection.
+    private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new(262_144);
+    private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
     private long _fieldErrorSourceVersion = -1;
 
     private TerrainWorldData _world = null!;
@@ -67,6 +72,7 @@ internal sealed class TerrainLodSelector
         if (_fieldErrorSourceVersion != world.Version)
         {
             _fieldErrorCache.Clear();
+            _featureLodCache.Clear();
             _fieldErrorSourceVersion = world.Version;
         }
         _camera = camera;
@@ -143,9 +149,13 @@ internal sealed class TerrainLodSelector
         if (!IntersectsWorld(bounds))
             return;
 
-        int allowedLod = _world.GetMaximumAllowedLod(node, _chunkCells, _maxLod);
-        if (_maximumAllowedLod is not null)
-            allowedLod = Math.Min(allowedLod, _maximumAllowedLod(bounds));
+        if (!_featureLodCache.TryGetValue(node, out int allowedLod))
+        {
+            allowedLod = _world.GetMaximumAllowedLod(node, _chunkCells, _maxLod);
+            if (_maximumAllowedLod is not null)
+                allowedLod = Math.Min(allowedLod, _maximumAllowedLod(bounds));
+            _featureLodCache.Add(node, allowedLod);
+        }
         allowedLod = Math.Clamp(allowedLod, 0, _maxLod);
 
         float projectedError = EstimateProjectedError(node);
@@ -232,8 +242,6 @@ internal sealed class TerrainLodSelector
         float minimumError = (1 << node.Lod) *
             TerrainGrid.SampleSpacingMeters * 0.08f;
         float error = Math.Max(maximumError, minimumError);
-        if (_fieldErrorCache.Count >= 65_536)
-            _fieldErrorCache.Clear();
         _fieldErrorCache.Add(node, error);
         return error;
     }
