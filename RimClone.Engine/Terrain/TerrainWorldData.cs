@@ -18,6 +18,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     private readonly Dictionary<TerrainChunkColumnCoord, ulong> _editedVerticalTileMasks = new();
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
+    private TerrainLodSelectionSnapshot? _lodSelectionSnapshot;
     private long _version;
 
     public int WidthSamples { get; }
@@ -434,6 +435,31 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     }
 
 
+    /// <summary>
+    /// Captures a stable, read-only source view for the background LOD selector.
+    /// The snapshot is reused until a terrain block is replaced.
+    /// </summary>
+    internal TerrainLodSelectionSnapshot CaptureLodSelectionSnapshot()
+    {
+        if (_lodSelectionSnapshot is TerrainLodSelectionSnapshot cached &&
+            cached.Version == Version)
+            return cached;
+
+        var blocks = new Dictionary<TerrainStorageCoord, TerrainStorageBlock>(_blocks);
+        _lodSelectionSnapshot = new TerrainLodSelectionSnapshot(
+            WidthSamples,
+            HeightSamples,
+            DepthSamples,
+            OriginMeters,
+            WidthMeters,
+            DepthMeters,
+            Version,
+            blocks,
+            GetStoredNodeIndex(),
+            _baseDensityCache);
+        return _lodSelectionSnapshot;
+    }
+
     internal bool IntersectsStoredBlocks(in TerrainSampleBounds bounds)
     {
         if (bounds.IsEmpty)
@@ -634,6 +660,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block)
     {
         _blocks[global] = block;
+        _lodSelectionSnapshot = null;
         _storedNodeIndex = null;
         IndexEditedBlock(global);
     }
