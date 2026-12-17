@@ -943,6 +943,10 @@ Check(farLodSelection.Statistics.RootCount == 8 &&
     "Camera-driven LOD keeps every world root even when the camera is far outside the map");
 Check(TerrainLodSelector.IsBalanced(farLodSelection.Chunks, maximumLod: 2),
     "Far-world LOD selection remains balanced to the 2:1 Transvoxel rule");
+Check(farLodSelection.CommandSet is { } farCommandSet &&
+      farCommandSet.Count == farLodSelection.Chunks.Length &&
+      farCommandSet.SetEquals(farLodSelection.Chunks),
+    "The background selector publishes an immutable-ready command lookup with its ordered result");
 
 TerrainLodCamera nearLodCamera = farLodCamera with
 {
@@ -953,6 +957,8 @@ TerrainLodSelectionResult nearLodSelection =
 Check(nearLodSelection.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
       TerrainLodSelector.IsBalanced(nearLodSelection.Chunks, maximumLod: 2),
     "Moving the camera near the surface requests finer geometry without breaking 2:1 balance");
+Check(nearLodSelection.Signature != farLodSelection.Signature,
+    "Camera-driven topology changes produce a different stable selection signature");
 
 Check(TerrainLodDataTables.RegularCellClass.Length == 256 &&
       TerrainLodDataTables.RegularVertexData.Length == 256 &&
