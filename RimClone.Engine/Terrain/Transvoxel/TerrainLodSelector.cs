@@ -29,7 +29,7 @@ internal sealed class TerrainLodSelector
     private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
     private long _fieldErrorSourceVersion = -1;
 
-    private TerrainWorldData _world = null!;
+    private TerrainLodSelectionSnapshot _world = null!;
     private TerrainLodCamera _camera;
     private Func<TerrainSampleBounds, int>? _maximumAllowedLod;
     private float _inverseProjectionScale;
@@ -64,6 +64,15 @@ internal sealed class TerrainLodSelector
 
     public TerrainLodSelectionResult Select(
         TerrainWorldData world,
+        in TerrainLodCamera camera,
+        Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        return Select(world.CaptureLodSelectionSnapshot(), camera, maximumAllowedLod);
+    }
+
+    public TerrainLodSelectionResult Select(
+        TerrainLodSelectionSnapshot world,
         in TerrainLodCamera camera,
         Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
     {
