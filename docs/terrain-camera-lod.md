@@ -25,6 +25,8 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 - Camera-driven selection runs on one persistent background worker, never in the render loop.
 - The worker reads a cached immutable source snapshot for one world revision. Storage blocks are copy-on-write; edits publish a new snapshot, while in-flight workers keep the previous blocks alive until their request completes.
 - Camera requests use a one-item drop-oldest channel. If the camera moves while a traversal is running, intermediate requests are coalesced and the newest camera is processed next.
+- The worker also publishes the command lookup set and an order-independent topology signature, so the render thread does not rebuild a hash set or compare every command after each selection.
+- Cache retirement from superseded selections is incremental (bounded to 256 old commands per frame); readiness is a counter, not a scan over the world command list.
 - Results are accepted on the main thread only when the source revision and maximum LOD still match. Until then, the previous complete world cover remains active.
 - Source edits are coalesced to the same bounded selection cadence instead of cloning edited storage every painting frame.
 - Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
