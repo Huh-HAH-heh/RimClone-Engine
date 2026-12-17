@@ -154,7 +154,8 @@ internal sealed class TerrainLodSelector
         return new TerrainLodSelectionResult(
             _commands.ToArray(),
             statistics,
-            ComputeSelectionSignature(_commands));
+            ComputeSelectionSignature(_commands),
+            new HashSet<TerrainLodDrawCommand>(_commands));
     }
 
     private static ulong ComputeSelectionSignature(
