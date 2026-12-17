@@ -112,7 +112,7 @@ internal readonly record struct TerrainLodMeshPacket(
     byte TransitionMask,
     Vector3[] Positions,
     Vector3[] Normals,
-    int[] Indices,
+    uint[] Indices,
     ushort[] MaterialIds,
     ushort[] Flags,
     long SourceVersion,

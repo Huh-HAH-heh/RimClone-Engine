@@ -232,6 +232,8 @@ internal sealed class TerrainLodSelector
         float minimumError = (1 << node.Lod) *
             TerrainGrid.SampleSpacingMeters * 0.08f;
         float error = Math.Max(maximumError, minimumError);
+        if (_fieldErrorCache.Count >= 65_536)
+            _fieldErrorCache.Clear();
         _fieldErrorCache.Add(node, error);
         return error;
     }

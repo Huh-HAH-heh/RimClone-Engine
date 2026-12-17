@@ -223,7 +223,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodStagedKeys.Add(surface.Chunk);
                 updated.Add(surface);
             },
-            maxResults: 64);
+            maxResults: Math.Clamp(maxNodesPerFrame, 1, 64));
 
         // Forget abandoned staging meshes as camera/LOD selections change. Keep
         // current active keys intact until the full replacement coverage is ready.

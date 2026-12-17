@@ -121,9 +121,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         a.MinZ <= b.MaxZ && a.MaxZ >= b.MinZ;
 
     /// <summary>
-    /// Recomputes the full-world leaf set. Returns true when either camera LOD or
- Returns true when either camera LOD or
-    /// source revision changed and a new generation of missing packets is required.
+    /// Recomputes the full-world leaf set. Returns true when camera LOD or source
+    /// revision changes and a new generation of missing packets is required.
     /// </summary>
     public bool UpdateSelection(
         TerrainWorldData world,
