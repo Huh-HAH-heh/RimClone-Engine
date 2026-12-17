@@ -116,8 +116,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         bool intervalElapsed = _lastRequestTimestamp == 0 ||
             Stopwatch.GetElapsedTime(_lastRequestTimestamp).TotalMilliseconds >= 250d;
 
-        if (sourceChanged || maximumChanged || projectionChanged ||
-            (cameraMoved && intervalElapsed))
+        // Do not snapshot/copy edited storage every painting frame. All
+        // invalidations are coalesced to the same bounded 4 Hz selection cadence;
+        // a maximum-LOD or projection change remains immediately actionable.
+        if (maximumChanged || projectionChanged ||
+            (intervalElapsed && (sourceChanged || cameraMoved)))
         {
             TerrainLodSelectionSnapshot snapshot = world.CaptureLodSelectionSnapshot();
             long generation = ++_requestGeneration;
