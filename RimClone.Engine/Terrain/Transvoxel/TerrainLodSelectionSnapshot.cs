@@ -10,7 +10,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainLodSelectionSnapshot
 {
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks;
-    private readonly HashSet<TerrainSourceNodeKey> _storedNodeIndex;
+    private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
 
     public int WidthCells { get; }
@@ -30,7 +30,6 @@ internal sealed class TerrainLodSelectionSnapshot
         float depthMeters,
         long version,
         Dictionary<TerrainStorageCoord, TerrainStorageBlock> blocks,
-        HashSet<TerrainSourceNodeKey> storedNodeIndex,
         TerrainBaseDensityPageCache baseDensityCache)
     {
         WidthCells = widthSamples - 1;
@@ -41,7 +40,6 @@ internal sealed class TerrainLodSelectionSnapshot
         DepthMeters = depthMeters;
         Version = version;
         _blocks = blocks;
-        _storedNodeIndex = storedNodeIndex;
         _baseDensityCache = baseDensityCache;
     }
 
@@ -89,7 +87,7 @@ internal sealed class TerrainLodSelectionSnapshot
                 originY + y * indexSize,
                 originZ + z * indexSize,
                 (byte)level);
-            if (_storedNodeIndex.Contains(key))
+            if (GetStoredNodeIndex().Contains(key))
                 return 0;
         }
 
@@ -111,6 +109,53 @@ internal sealed class TerrainLodSelectionSnapshot
             return 0;
 
         return requestedMaximum;
+    }
+
+    private HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
+    {
+        HashSet<TerrainSourceNodeKey>? cached = Volatile.Read(ref _storedNodeIndex);
+        if (cached is not null)
+            return cached;
+
+        int worldSpan = Math.Max(WidthCells, Math.Max(HeightCells, DepthCells));
+        int maxLevel = 0;
+        int rootSize = 1;
+        while (rootSize < worldSpan)
+        {
+            rootSize <<= 1;
+            maxLevel++;
+        }
+        maxLevel = Math.Max(maxLevel, 13);
+
+        var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 16);
+        foreach (TerrainStorageCoord block in _blocks.Keys)
+        {
+            int x = block.X * TerrainGrid.StorageBlockSize;
+            int y = block.Y * TerrainGrid.StorageBlockSize;
+            int z = block.Z * TerrainGrid.StorageBlockSize;
+
+            for (int level = 4; level <= maxLevel; level++)
+            {
+                int size = 1 << level;
+                int baseX = x / size * size;
+                int baseY = y / size * size;
+                int baseZ = z / size * size;
+                int xVariants = x > 0 && x % size == 0 ? 2 : 1;
+                int yVariants = y > 0 && y % size == 0 ? 2 : 1;
+                int zVariants = z > 0 && z % size == 0 ? 2 : 1;
+
+                for (int zs = 0; zs < zVariants; zs++)
+                for (int ys = 0; ys < yVariants; ys++)
+                for (int xs = 0; xs < xVariants; xs++)
+                    index.Add(new TerrainSourceNodeKey(
+                        baseX - xs * size,
+                        baseY - ys * size,
+                        baseZ - zs * size,
+                        (byte)level));
+            }
+        }
+
+        return Interlocked.CompareExchange(ref _storedNodeIndex, index, null) ?? index;
     }
 
     private static TerrainStorageCoord StorageCoordinate(int x, int y, int z) =>
