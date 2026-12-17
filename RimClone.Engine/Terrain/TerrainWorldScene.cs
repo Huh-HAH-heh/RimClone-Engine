@@ -10,6 +10,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
+    private const int MaxLodGpuUploadsPerFrame = 2;
     private const int MaxTilesPerBuildBatch = 128;
     private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
@@ -223,7 +224,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodStagedKeys.Add(surface.Chunk);
                 updated.Add(surface);
             },
-            maxResults: Math.Clamp(maxNodesPerFrame, 1, 64));
+            // Vulkan buffer creation/mapping is still render-thread work.
+            // Drip-feed ready packets instead of uploading a whole completed batch
+            // in one frame.
+            maxResults: Math.Min(Math.Clamp(maxNodesPerFrame, 1, 64), MaxLodGpuUploadsPerFrame));
 
         // Forget abandoned staging meshes as camera/LOD selections change. Keep
         // current active keys intact until the full replacement coverage is ready.
