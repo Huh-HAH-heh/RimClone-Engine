@@ -104,8 +104,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Invalidates only cached nodes whose sampled volume overlaps an edited source
-    /// region. Unaffected mesh results remain reusable across source revisions.
+    /// Coalesces edited source bounds and schedules a local selector pass. The
+    /// resulting topology determines which cached mesh nodes actually need rebuilding.
     /// </summary>
     public void InvalidateBounds(
         in TerrainSampleBounds changedBounds,
