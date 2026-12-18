@@ -1222,9 +1222,9 @@ bool HasFineLeafAtEditedPage() =>
 TerrainLodDrawCommand[] remoteRootAfter = localLodAfter.Chunks
     .Where(static command =>
         command.Node.Lod == 2 &&
-        command.Node.X == 4 &&
-        command.Node.Y == 4 &&
-        command.Node.Z == 4)
+        command.Node.X == 7 &&
+        command.Node.Y == 7 &&
+        command.Node.Z == 7)
     .ToArray();
 
 Check(localRootTraversalCount < fullRootTraversalCount,
