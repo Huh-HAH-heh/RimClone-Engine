@@ -103,6 +103,9 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                 }
                 catch (Exception error)
                 {
+                    // A failed local traversal may have partially changed the selector's
+                    // retained leaf set. Reset it so the next request falls back to a full select.
+                    selector = new TerrainLodSelector(_chunkCells, request.MaximumLod);
                     _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
                         request.Generation,
                         request.MaximumLod,
