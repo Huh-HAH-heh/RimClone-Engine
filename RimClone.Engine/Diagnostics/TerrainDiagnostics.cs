@@ -104,6 +104,11 @@ internal static class TerrainDiagnostics
         _startedUtc = DateTimeOffset.UtcNow;
         _startedTimestamp = Stopwatch.GetTimestamp();
         _lastSampleTimestamp = _startedTimestamp;
+        _initialWorkingSetBytes = Environment.WorkingSet;
+        _peakWorkingSetBytes = _initialWorkingSetBytes;
+        _lastWorkingSetBytes = _initialWorkingSetBytes;
+        _initialManagedBytes = GC.GetTotalMemory(false);
+        _peakManagedBytes = _initialManagedBytes;
 
         Channel<Entry> channel = Channel.CreateBounded<Entry>(
             new BoundedChannelOptions(QueueCapacity)
@@ -211,11 +216,6 @@ internal static class TerrainDiagnostics
                 now);
         }
         _lastWorkingSetBytes = _pendingWorkingSetBytes;
-        if (_initialWorkingSetBytes == 0)
-        {
-            _initialWorkingSetBytes = _pendingWorkingSetBytes;
-            _initialManagedBytes = _pendingManagedBytes;
-        }
         _peakWorkingSetBytes = Math.Max(_peakWorkingSetBytes, _pendingWorkingSetBytes);
         _peakManagedBytes = Math.Max(_peakManagedBytes, _pendingManagedBytes);
         return true;
