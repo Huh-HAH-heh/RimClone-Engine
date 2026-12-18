@@ -162,33 +162,62 @@ internal sealed class TerrainLodSelector
         if (_maximumPixelDrivenWorldError <= 0f)
             return CompleteSelection(rebuildCommands: false);
 
-        // Beyond this radius neither side of the 0.7/1.2 hysteresis band
-        // can cross its projected-error threshold for the cached field error.
+        // A node can cross either hysteresis threshold only inside this radius.
+        // Visiting root branches spatially avoids scanning every leaf in the world.
         float influenceRadius = _maximumPixelDrivenWorldError *
             _inverseProjectionScale / (camera.TargetErrorPixels * 0.70f);
         float influenceRadiusSquared = influenceRadius * influenceRadius;
 
-        foreach (TerrainLodNodeKey node in _previousSplitNodes)
+        int rootSize = checked(_chunkCells << _maxLod);
+        int rootMaxX = (_world.WidthCells - 1) / rootSize;
+        int rootMaxY = (_world.HeightCells - 1) / rootSize;
+        int rootMaxZ = (_world.DepthCells - 1) / rootSize;
+        LastVisitedRootCount = 0;
+
+        for (int z = 0; z <= rootMaxZ; z++)
+        for (int y = 0; y <= rootMaxY; y++)
+        for (int x = 0; x <= rootMaxX; x++)
         {
-            if (node.Lod == 0 ||
-                IsFeatureForced(node) ||
+            TerrainLodNodeKey root = new(_maxLod, x, y, z);
+            if (!IntersectsWorld(root.Bounds(_chunkCells)) ||
                 !IsWithinCameraInfluence(
-                    node, previousCamera.Position, camera.Position,
+                    root, previousCamera.Position, camera.Position,
                     influenceRadiusSquared))
                 continue;
 
-            _cameraCandidates.Add(node);
-            _cameraCandidateNodes++;
+            LastVisitedRootCount++;
+            CollectCameraCandidates(
+                root,
+                previousCamera.Position,
+                camera.Position,
+                influenceRadiusSquared);
         }
 
-        // Merge parents before children. Descendants below a merged leaf are
-        // skipped by HasLeafAncestor.
+        // Process parent nodes first. If one merges, descendants are skipped.
         _cameraCandidates.Sort(static (a, b) => b.Lod.CompareTo(a.Lod));
         bool topologyChanged = false;
 
         foreach (TerrainLodNodeKey node in _cameraCandidates)
         {
-            if (_leaves.Contains(node) || HasLeafAncestor(node) || ShouldSplit(node))
+            if (HasLeafAncestor(node))
+                continue;
+
+            bool isLeaf = _leaves.Contains(node);
+            bool shouldSplit = ShouldSplit(node);
+            if (isLeaf)
+            {
+                if (!shouldSplit)
+                    continue;
+
+                _leaves.Remove(node);
+                for (int child = 0; child < 8; child++)
+                    Visit(node.Child(child), collectLocalSeeds: true);
+
+                topologyChanged = true;
+                continue;
+            }
+
+            if (shouldSplit)
                 continue;
 
             RemoveDescendantLeaves(node);
@@ -199,38 +228,43 @@ internal sealed class TerrainLodSelector
             }
         }
 
-        // Split only current leaves whose projected error can have crossed
-        // the 1.2 threshold between the old and new camera positions.
-        _cameraCandidates.Clear();
-        foreach (TerrainLodNodeKey leaf in _leaves)
-        {
-            if (leaf.Lod == 0 ||
-                IsFeatureForced(leaf) ||
-                !IsWithinCameraInfluence(
-                    leaf, previousCamera.Position, camera.Position,
-                    influenceRadiusSquared))
-                continue;
-
-            _cameraCandidates.Add(leaf);
-            _cameraCandidateNodes++;
-        }
-
-        foreach (TerrainLodNodeKey leaf in _cameraCandidates)
-        {
-            if (!_leaves.Contains(leaf) || !ShouldSplit(leaf))
-                continue;
-
-            _leaves.Remove(leaf);
-            for (int child = 0; child < 8; child++)
-                Visit(leaf.Child(child), collectLocalSeeds: true);
-
-            topologyChanged = true;
-        }
-
         if (topologyChanged)
             BalanceLocal();
 
         return CompleteSelection(rebuildCommands: topologyChanged);
+    }
+
+    private void CollectCameraCandidates(
+        in TerrainLodNodeKey node,
+        Vector3 previousPosition,
+        Vector3 currentPosition,
+        float radiusSquared)
+    {
+        if (!IntersectsWorld(node.Bounds(_chunkCells)) ||
+            !IsWithinCameraInfluence(
+                node, previousPosition, currentPosition, radiusSquared))
+            return;
+
+        bool isLeaf = _leaves.Contains(node);
+        bool isSplit = _previousSplitNodes.Contains(node);
+        if (!isLeaf && !isSplit)
+            return;
+
+        if (node.Lod > 0 && !IsFeatureForced(node))
+        {
+            _cameraCandidates.Add(node);
+            _cameraCandidateNodes++;
+        }
+
+        if (!isSplit)
+            return;
+
+        for (int child = 0; child < 8; child++)
+            CollectCameraCandidates(
+                node.Child(child),
+                previousPosition,
+                currentPosition,
+                radiusSquared);
     }
 
     private bool IsFeatureForced(in TerrainLodNodeKey node) =>
@@ -366,6 +400,24 @@ internal sealed class TerrainLodSelector
 
     private TerrainLodSelectionResult CompleteSelection(bool rebuildCommands = true)
     {
+        if (!rebuildCommands && _hasResult)
+        {
+            TerrainLodSelectionStatistics previous = _lastResult.Statistics;
+            _lastResult = _lastResult with
+            {
+                Statistics = previous with
+                {
+                    BalancedSplits = _balancedSplits,
+                    EvaluatedNodes = _evaluatedNodes,
+                    FeatureSplitNodes = _featureSplitNodes,
+                    ProjectionSplitNodes = _projectionSplitNodes,
+                    CameraCandidateNodes = _cameraCandidateNodes
+                }
+            };
+            _hasSelection = true;
+            return _lastResult;
+        }
+
         if (rebuildCommands)
         {
             BuildCommands();
@@ -401,12 +453,6 @@ internal sealed class TerrainLodSelector
         };
 
         _hasSelection = true;
-        if (!rebuildCommands && _hasResult)
-        {
-            _lastResult = _lastResult with { Statistics = statistics };
-            return _lastResult;
-        }
-
         _lastResult = new TerrainLodSelectionResult(
             _commands.ToArray(),
             statistics,
