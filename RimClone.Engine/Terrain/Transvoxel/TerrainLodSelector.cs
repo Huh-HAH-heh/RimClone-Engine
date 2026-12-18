@@ -600,6 +600,13 @@ internal sealed class TerrainLodSelector
         return y0 + (y1 - y0) * z;
     }
 
+    private static bool Intersects(
+        in TerrainSampleBounds a,
+        in TerrainSampleBounds b) =>
+        a.MinX <= b.MaxX && a.MaxX >= b.MinX &&
+        a.MinY <= b.MaxY && a.MaxY >= b.MinY &&
+        a.MinZ <= b.MaxZ && a.MaxZ >= b.MinZ;
+
     private bool IntersectsWorld(in TerrainSampleBounds bounds) =>
         bounds.MinX < _world.WidthCells &&
         bounds.MinY < _world.HeightCells &&
