@@ -147,7 +147,10 @@ internal sealed class TerrainLodSelector
         InvalidateLocalCaches(changedBounds);
 
         int rootSize = checked(_chunkCells << _maxLod);
-        TerrainSampleBounds selectionBounds = ExpandLocalBounds(changedBounds, rootSize);
+        int rootInfluenceSize = 1 << Math.Max(
+            4, BitOperations.Log2((uint)_chunkCells) + _maxLod);
+        TerrainSampleBounds selectionBounds =
+            ExpandLocalBounds(changedBounds, rootInfluenceSize);
         int rootMaxX = (world.WidthCells - 1) / rootSize;
         int rootMaxY = (world.HeightCells - 1) / rootSize;
         int rootMaxZ = (world.DepthCells - 1) / rootSize;
@@ -237,15 +240,17 @@ internal sealed class TerrainLodSelector
         for (int lod = 0; lod <= _maxLod; lod++)
         {
             int size = checked(_chunkCells << lod);
-            int maxX = (int)Math.Min((long)( _world.WidthCells - 1) / size,
-                ((long)bounds.MaxX + size) / size);
+            int influenceSize = 1 << Math.Max(
+                4, BitOperations.Log2((uint)_chunkCells) + lod);
+            int maxX = (int)Math.Min((long)(_world.WidthCells - 1) / size,
+                ((long)bounds.MaxX + influenceSize) / size);
             int maxY = (int)Math.Min((long)(_world.HeightCells - 1) / size,
-                ((long)bounds.MaxY + size) / size);
+                ((long)bounds.MaxY + influenceSize) / size);
             int maxZ = (int)Math.Min((long)(_world.DepthCells - 1) / size,
-                ((long)bounds.MaxZ + size) / size);
-            int minX = Math.Max(0, (bounds.MinX - size) / size);
-            int minY = Math.Max(0, (bounds.MinY - size) / size);
-            int minZ = Math.Max(0, (bounds.MinZ - size) / size);
+                ((long)bounds.MaxZ + influenceSize) / size);
+            int minX = Math.Max(0, (int)(((long)bounds.MinX - influenceSize) / size));
+            int minY = Math.Max(0, (int)(((long)bounds.MinY - influenceSize) / size));
+            int minZ = Math.Max(0, (int)(((long)bounds.MinZ - influenceSize) / size));
 
             for (int z = minZ; z <= maxZ; z++)
             for (int y = minY; y <= maxY; y++)
