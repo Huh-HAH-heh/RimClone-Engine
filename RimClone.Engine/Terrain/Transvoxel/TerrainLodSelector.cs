@@ -173,7 +173,7 @@ internal sealed class TerrainLodSelector
         for (int z = minRootZ; z <= maxRootZ; z++)
         for (int y = minRootY; y <= maxRootY; y++)
         for (int x = minRootX; x <= maxRootX; x++)
-            ReselectAffected(new TerrainLodNodeKey(_maxLod, x, y, z), selectionBounds);
+            ReselectAffected(new TerrainLodNodeKey(_maxLod, x, y, z), changedBounds);
 
         BalanceLocal();
         return CompleteSelection();
@@ -276,7 +276,11 @@ internal sealed class TerrainLodSelector
         in TerrainSampleBounds changedBounds)
     {
         TerrainSampleBounds bounds = node.Bounds(_chunkCells);
-        if (!IntersectsWorld(bounds) || !Intersects(bounds, changedBounds))
+        int influenceSize = 1 << Math.Max(
+            4, BitOperations.Log2((uint)_chunkCells) + node.Lod);
+        TerrainSampleBounds nodeInfluenceBounds =
+            ExpandLocalBounds(changedBounds, influenceSize);
+        if (!IntersectsWorld(bounds) || !Intersects(bounds, nodeInfluenceBounds))
             return;
 
         bool wasLeaf = _leaves.Remove(node);
