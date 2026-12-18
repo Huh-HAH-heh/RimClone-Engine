@@ -34,7 +34,7 @@
 - Несколько последовательных stroke объединяются в один pending dirty AABB.
 - Если редактирование началось до завершения первичного построения покрытия, сохраняется полный build path, а не частичный.
 
-**Ожидаемые диагностические события:** `LOD_EDIT_INVALIDATE` → `UPLOAD_INDEXED` для локальных узлов → `LOD_COVERAGE_SWAP`. При ошибке meshing искать `LOD_BUILD_ERROR`.
+**Ожидаемые диагностические события:** `LOD_EDIT_INVALIDATE` → `UPLOAD_INDEXED` для локальных узлов → `LOD_COVERAGE_SWAP` с `packetGeneration`. `LOD_MAIN_UPDATE` теперь также сообщает `pending` и `inflight`. При ошибке meshing искать `LOD_BUILD_ERROR`.
 
 ## Важные ограничения
 
@@ -57,7 +57,7 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 1. Версия источника растёт.
 2. Появляется `LOD_EDIT_INVALIDATE` с небольшим `queued` для локальной правки.
 3. Появляются `UPLOAD_INDEXED` для затронутых узлов.
-4. Появляется `LOD_COVERAGE_SWAP` с новым packet generation.
+4. Появляется `LOD_COVERAGE_SWAP` с новым `packetGeneration`.
 5. Геометрия вне области правки не перезагружается.
 
 При регрессии нужны строки от `LOD_EDIT_INVALIDATE` до `LOD_COVERAGE_SWAP`, включая `LOD_BUILD_ERROR`, а также FPS и `LOD_UPLOAD_BATCH`.
