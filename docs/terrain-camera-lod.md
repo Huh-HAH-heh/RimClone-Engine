@@ -47,7 +47,7 @@ The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel work
 - Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets. Missing geometry is tracked by command, so a local edit does not reset the cursor to the beginning of the complete command list.
 - Newly built meshes are uploaded under staging keys. A 14-bit packet generation in the LOD renderer key keeps replacements separate from the currently visible version of the same node, independently of the topology revision.
 - Once every selected node, including empty nodes, has completed, the scene swaps the active draw-key list and retires keys no longer needed. This keeps old geometry visible through camera LOD changes and local edits.
-- Edits invalidate only nodes found by querying the spatial node index against the edited source bounds (including the mesher halo). Unaffected nodes and their VMA buffers remain reusable. Same-topology edits still trigger a packet-generation coverage swap.
+- The coordinator compares the locally selected command set with the previous set and invalidates only removed or source-overlapping nodes (including each node's stride-scaled mesher halo). Geometry metadata and VMA buffers for unaffected commands remain reusable. Same-topology edits still trigger a packet-generation coverage swap.
 
 A failed node build is retried once. A persistent failure leaves the previous coverage active; the error is exposed in the Performance settings panel.
 
