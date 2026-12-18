@@ -32,6 +32,8 @@ internal sealed class TerrainLodSelector
     private int _rootCount;
     private bool _hasSelection;
 
+    internal int LastVisitedRootCount { get; private set; }
+
     private TerrainLodSelectionSnapshot _world = null!;
     private TerrainLodCamera _camera;
     private Func<TerrainSampleBounds, int>? _maximumAllowedLod;
@@ -113,6 +115,7 @@ internal sealed class TerrainLodSelector
             _rootCount++;
         }
 
+        LastVisitedRootCount = _rootCount;
         Balance();
         return CompleteSelection();
     }
@@ -161,6 +164,11 @@ internal sealed class TerrainLodSelector
         int maxRootX = Math.Clamp(selectionBounds.MaxX / rootSize, 0, rootMaxX);
         int maxRootY = Math.Clamp(selectionBounds.MaxY / rootSize, 0, rootMaxY);
         int maxRootZ = Math.Clamp(selectionBounds.MaxZ / rootSize, 0, rootMaxZ);
+
+        LastVisitedRootCount =
+            (maxRootX - minRootX + 1) *
+            (maxRootY - minRootY + 1) *
+            (maxRootZ - minRootZ + 1);
 
         for (int z = minRootZ; z <= maxRootZ; z++)
         for (int y = minRootY; y <= maxRootY; y++)
