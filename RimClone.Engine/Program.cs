@@ -9,6 +9,7 @@ using Brutal.VulkanApi;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Environment;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
@@ -33,6 +34,24 @@ internal static class Program
 
         EngineSettings settings = EngineSettings.Load();
         DisplayModeCatalog.ValidateSettings(settings, supportedResolutions, desktopResolution);
+        var environment = new EnvironmentSimulation(
+            new EnvironmentConfiguration(
+                settings.EnvironmentStartUtc,
+                settings.EnvironmentTimeScale,
+                settings.EnvironmentLatitudeDegrees,
+                settings.EnvironmentLongitudeDegrees,
+                new EnvironmentWeatherSample(
+                    new Vector2(
+                        settings.EnvironmentWindEastMetersPerSecond,
+                        settings.EnvironmentWindNorthMetersPerSecond),
+                    settings.EnvironmentTemperatureCelsius,
+                    settings.EnvironmentRelativeHumidity,
+                    settings.EnvironmentPressureHpa,
+                    settings.EnvironmentCloudCoverage,
+                    settings.EnvironmentCloudBaseMeters,
+                    settings.EnvironmentCloudTopMeters,
+                    settings.EnvironmentPrecipitationMillimetersPerHour)),
+            TerrainWorldData.WorldSizeMeters);
 
         var imguiContext = ImGui.CreateContext();
 
@@ -90,6 +109,7 @@ internal static class Program
                     guiBackend,
                     worldScene,
                     settings,
+                    environment,
                     supportedResolutions);
             }
             finally
@@ -114,6 +134,7 @@ internal static class Program
         VulkanBackend guiBackend,
         TerrainWorldScene worldScene,
         EngineSettings settings,
+        EnvironmentSimulation environment,
         ScreenResolution[] supportedResolutions)
     {
         var mainMenu = new MainMenuPanel();
@@ -567,6 +588,10 @@ internal static class Program
                     ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
 
+            EnvironmentFrameState environmentFrame = environment.Advance(
+                deltaTime,
+                new Vector2(cameraState.Target.X, cameraState.Target.Z));
+
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -585,6 +610,7 @@ internal static class Program
                 brushPreview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
+                environmentFrame,
                 guiBackend,
                 ImGui.GetDrawData());
 

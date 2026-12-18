@@ -17,7 +17,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 24)
+                Size = (ByteSize32)(sizeof(float) * 32)
             }
         ];
 
@@ -68,36 +68,58 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec2 screenUv;
                         layout(location = 0) out vec4 outColor;
 
+                        layout(push_constant) uniform SkyPush
+                        {
+                            float yaw;
+                            float pitch;
+                            float cameraDistance;
+                            float aspectRatio;
+                            layout(offset = 96) vec4 sunDirectionIntensity;
+                            layout(offset = 112) vec4 sunColorDaylight;
+                        } scene;
+
                         void main()
                         {
                             float vertical = clamp(screenUv.y, 0.0, 1.0);
-                            vec3 zenith = vec3(0.025, 0.050, 0.095);
-                            vec3 upperSky = vec3(0.075, 0.125, 0.190);
-                            vec3 horizon = vec3(0.265, 0.325, 0.370);
+                            float daylight = clamp(scene.sunColorDaylight.w, 0.0, 1.0);
+                            vec3 zenith = mix(
+                                vec3(0.006, 0.012, 0.030),
+                                vec3(0.075, 0.145, 0.245),
+                                daylight);
+                            vec3 horizon = mix(
+                                vec3(0.018, 0.030, 0.060),
+                                vec3(0.34, 0.40, 0.46),
+                                daylight);
+                            vec3 sky = mix(zenith, horizon, smoothstep(0.24, 1.0, vertical));
 
-                            vec3 sky = mix(
-                                zenith,
-                                upperSky,
-                                smoothstep(0.02, 0.72, vertical));
-                            sky = mix(
-                                sky,
-                                horizon,
-                                smoothstep(0.62, 1.0, vertical));
+                            vec3 sunDirection = normalize(scene.sunDirectionIntensity.xyz);
+                            float cy = cos(scene.yaw);
+                            float sy = sin(scene.yaw);
+                            vec3 yawSun = vec3(
+                                sunDirection.x * cy + sunDirection.z * sy,
+                                sunDirection.y,
+                                -sunDirection.x * sy + sunDirection.z * cy);
+                            float cp = cos(scene.pitch);
+                            float sp = sin(scene.pitch);
+                            vec3 viewSun = vec3(
+                                yawSun.x,
+                                yawSun.y * cp - yawSun.z * sp,
+                                yawSun.y * sp + yawSun.z * cp);
 
-                            vec2 sunOffset =
-                                (screenUv - vec2(0.73, 0.79)) * vec2(1.0, 1.65);
-                            float sunGlow = exp(-dot(sunOffset, sunOffset) * 8.0);
-                            float horizonGlow = exp(
-                                -pow((vertical - 0.91) * 7.0, 2.0));
-                            sky += vec3(0.34, 0.19, 0.105) *
-                                sunGlow * 0.26;
-                            sky += vec3(0.105, 0.075, 0.055) *
-                                horizonGlow * 0.18;
+                            float forward = max(-viewSun.z, 0.0001);
+                            vec2 sunNdc = vec2(
+                                viewSun.x * 2.25 / (scene.aspectRatio * forward),
+                                -viewSun.y * 2.25 / forward);
+                            vec2 sunUv = sunNdc * 0.5 + 0.5;
+                            vec2 sunDelta = (screenUv - sunUv) * vec2(1.0, 1.55);
+                            float sunDisk = 1.0 - smoothstep(0.010, 0.014, length(sunDelta));
+                            float sunGlow = exp(-dot(sunDelta, sunDelta) * 36.0);
+                            float sunVisible = step(0.0, sunDirection.y) *
+                                step(0.0, -viewSun.z);
+                            sky += scene.sunColorDaylight.rgb * sunVisible *
+                                (sunDisk * 1.25 + sunGlow * 0.28) *
+                                scene.sunDirectionIntensity.w;
 
-                            // A restrained upper-atmosphere lift avoids a flat grey
-                            // clear colour while keeping the scene's cool rock palette.
-                            float highAtmosphere = 1.0 - smoothstep(0.0, 0.34, vertical);
-                            sky += vec3(0.018, 0.028, 0.050) * highAtmosphere;
                             outColor = vec4(sky, 1.0);
                         }
                         """u8,
@@ -271,6 +293,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
                             layout(offset = 80) vec4 brushPreview;
+                            layout(offset = 96) vec4 sunDirectionIntensity;
+                            layout(offset = 112) vec4 sunColorDaylight;
                         } scene;
 
                         void main()
@@ -309,26 +333,29 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             if (dot(facingNormal, viewDirection) < 0.0)
                                 facingNormal = -facingNormal;
 
-                            vec3 lightDirection = normalize(vec3(-0.48, 0.79, 0.38));
+                            vec3 lightDirection = normalize(scene.sunDirectionIntensity.xyz);
                             vec3 fillDirection = normalize(vec3(0.62, 0.28, -0.73));
                             float normalSun = dot(facingNormal, lightDirection);
                             float wrappedSun = max((normalSun + 0.24) / 1.24, 0.0);
+                            float daylight = clamp(scene.sunColorDaylight.w, 0.0, 1.0);
+                            float directIntensity = max(scene.sunDirectionIntensity.w, 0.0);
                             float hemisphere = clamp(facingNormal.y * 0.5 + 0.5, 0.0, 1.0);
 
                             vec3 skyAmbient = mix(
-                                vec3(0.135, 0.155, 0.185),
-                                vec3(0.29, 0.34, 0.40),
-                                hemisphere);
+                                vec3(0.025, 0.035, 0.065),
+                                vec3(0.18, 0.23, 0.29),
+                                daylight) * mix(0.72, 1.08, hemisphere);
                             vec3 groundBounce = mix(
-                                vec3(0.17, 0.135, 0.105),
+                                vec3(0.12, 0.095, 0.075),
                                 vec3(0.045, 0.055, 0.070),
                                 hemisphere);
-                            vec3 sunColor = vec3(1.00, 0.91, 0.78);
-                            vec3 fillColor = vec3(0.48, 0.61, 0.79) *
-                                max(dot(facingNormal, fillDirection), 0.0) * 0.28;
+                            vec3 sunColor = scene.sunColorDaylight.rgb;
+                            vec3 fillColor = vec3(0.40, 0.52, 0.68) *
+                                max(dot(facingNormal, fillDirection), 0.0) *
+                                (0.12 + daylight * 0.16);
                             vec3 illumination =
-                                skyAmbient + groundBounce * 0.30 +
-                                sunColor * (wrappedSun * 0.90) + fillColor;
+                                skyAmbient + groundBounce * 0.24 +
+                                sunColor * (wrappedSun * directIntensity) + fillColor;
 
                             vec3 halfDirection = normalize(
                                 lightDirection + viewDirection + vec3(0.0001));
@@ -360,10 +387,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float distanceToCamera = length(cameraPosition - worldPosition);
                             float fogAmount = smoothstep(220.0, 1800.0, distanceToCamera) * 0.66;
-                            vec3 atmosphericFog = mix(
+                            vec3 dayFog = mix(
                                 vec3(0.265, 0.325, 0.370),
                                 vec3(0.085, 0.135, 0.215),
                                 clamp(viewDirection.y * 0.5 + 0.5, 0.0, 1.0));
+                            vec3 atmosphericFog = mix(
+                                vec3(0.020, 0.032, 0.060), dayFog, daylight);
                             shadedColor = mix(shadedColor, atmosphericFog, fogAmount);
 
                             float brushRadius = scene.brushPreview.w;

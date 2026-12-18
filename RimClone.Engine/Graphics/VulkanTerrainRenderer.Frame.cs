@@ -7,6 +7,7 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Environment;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
@@ -28,6 +29,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector4 brushPreview,
         float3 terrainColor,
         float4 backgroundColor,
+        EnvironmentFrameState environment,
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
     {
@@ -97,12 +99,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
-        // Draw the atmospheric gradient into the colour attachment first.
-        // It uses no buffers and leaves the cleared depth image untouched.
-        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _skyPipeline);
-        _commandBuffer.Draw(3, 1, 0, 0);
-
-        Span<float> scenePushConstants = stackalloc float[24]
+        Span<float> scenePushConstants = stackalloc float[32]
         {
             yaw,
             pitch,
@@ -128,7 +125,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             brushPreview.X,
             brushPreview.Y,
             brushPreview.Z,
-            brushPreview.W
+            brushPreview.W,
+            environment.Sun.DirectionToSun.X,
+            environment.Sun.DirectionToSun.Y,
+            environment.Sun.DirectionToSun.Z,
+            environment.Sun.DirectIntensity,
+            environment.Sun.Color.X,
+            environment.Sun.Color.Y,
+            environment.Sun.Color.Z,
+            environment.Sun.Daylight
         };
 
         _commandBuffer.PushConstants(
@@ -136,6 +141,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
+
+        // Draw the sky using the same world-space sun state used by terrain lighting.
+        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _skyPipeline);
+        _commandBuffer.Draw(3, 1, 0, 0);
 
         // The active set is a complete full-world LOD cover. Frustum culling
         // affects draw submission only; it never evicts source or mesh residency.

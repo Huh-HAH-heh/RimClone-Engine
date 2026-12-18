@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 17;
+    private const int CurrentSchemaVersion = 18;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -48,6 +48,20 @@ internal sealed class EngineSettings
     public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
+
+    public DateTimeOffset EnvironmentStartUtc { get; set; } = DateTimeOffset.UtcNow;
+    public float EnvironmentTimeScale { get; set; } = 60f;
+    public float EnvironmentLatitudeDegrees { get; set; } = 45f;
+    public float EnvironmentLongitudeDegrees { get; set; }
+    public float EnvironmentWindEastMetersPerSecond { get; set; } = 2f;
+    public float EnvironmentWindNorthMetersPerSecond { get; set; } = 1f;
+    public float EnvironmentTemperatureCelsius { get; set; } = 16f;
+    public float EnvironmentRelativeHumidity { get; set; } = 0.55f;
+    public float EnvironmentPressureHpa { get; set; } = 1013.25f;
+    public float EnvironmentCloudCoverage { get; set; } = 0.20f;
+    public float EnvironmentCloudBaseMeters { get; set; } = 900f;
+    public float EnvironmentCloudTopMeters { get; set; } = 2400f;
+    public float EnvironmentPrecipitationMillimetersPerHour { get; set; }
 
     public int BaseRockR { get; set; } = 92;
     public int BaseRockG { get; set; } = 96;
@@ -256,6 +270,15 @@ internal sealed class EngineSettings
             SchemaVersion = 17;
         }
 
+        if (SchemaVersion < 18)
+        {
+            EnvironmentStartUtc = DateTimeOffset.UtcNow;
+            EnvironmentTimeScale = 60f;
+            EnvironmentLatitudeDegrees = 45f;
+            EnvironmentLongitudeDegrees = 0f;
+            SchemaVersion = 18;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -290,6 +313,52 @@ internal sealed class EngineSettings
             CameraTargetZ = 0f;
         if (!float.IsFinite(HorizontalSliceHeightMeters))
             HorizontalSliceHeightMeters = 35f;
+
+        EnvironmentStartUtc = EnvironmentStartUtc.ToUniversalTime();
+        if (!float.IsFinite(EnvironmentTimeScale))
+            EnvironmentTimeScale = 60f;
+        if (!float.IsFinite(EnvironmentLatitudeDegrees))
+            EnvironmentLatitudeDegrees = 45f;
+        if (!float.IsFinite(EnvironmentLongitudeDegrees))
+            EnvironmentLongitudeDegrees = 0f;
+        if (!float.IsFinite(EnvironmentWindEastMetersPerSecond))
+            EnvironmentWindEastMetersPerSecond = 2f;
+        if (!float.IsFinite(EnvironmentWindNorthMetersPerSecond))
+            EnvironmentWindNorthMetersPerSecond = 1f;
+        if (!float.IsFinite(EnvironmentTemperatureCelsius))
+            EnvironmentTemperatureCelsius = 16f;
+        if (!float.IsFinite(EnvironmentRelativeHumidity))
+            EnvironmentRelativeHumidity = 0.55f;
+        if (!float.IsFinite(EnvironmentPressureHpa))
+            EnvironmentPressureHpa = 1013.25f;
+        if (!float.IsFinite(EnvironmentCloudCoverage))
+            EnvironmentCloudCoverage = 0.20f;
+        if (!float.IsFinite(EnvironmentCloudBaseMeters))
+            EnvironmentCloudBaseMeters = 900f;
+        if (!float.IsFinite(EnvironmentCloudTopMeters))
+            EnvironmentCloudTopMeters = 2400f;
+        if (!float.IsFinite(EnvironmentPrecipitationMillimetersPerHour))
+            EnvironmentPrecipitationMillimetersPerHour = 0f;
+
+        EnvironmentTimeScale = Math.Clamp(EnvironmentTimeScale, 0f, 3600f);
+        EnvironmentLatitudeDegrees = Math.Clamp(EnvironmentLatitudeDegrees, -89.9f, 89.9f);
+        EnvironmentLongitudeDegrees = Math.Clamp(EnvironmentLongitudeDegrees, -180f, 180f);
+        EnvironmentWindEastMetersPerSecond =
+            Math.Clamp(EnvironmentWindEastMetersPerSecond, -80f, 80f);
+        EnvironmentWindNorthMetersPerSecond =
+            Math.Clamp(EnvironmentWindNorthMetersPerSecond, -80f, 80f);
+        EnvironmentTemperatureCelsius =
+            Math.Clamp(EnvironmentTemperatureCelsius, -80f, 60f);
+        EnvironmentRelativeHumidity = Math.Clamp(EnvironmentRelativeHumidity, 0f, 1f);
+        EnvironmentPressureHpa = Math.Clamp(EnvironmentPressureHpa, 800f, 1100f);
+        EnvironmentCloudCoverage = Math.Clamp(EnvironmentCloudCoverage, 0f, 1f);
+        EnvironmentCloudBaseMeters = Math.Clamp(EnvironmentCloudBaseMeters, 100f, 12000f);
+        EnvironmentCloudTopMeters = Math.Clamp(
+            EnvironmentCloudTopMeters,
+            EnvironmentCloudBaseMeters + 50f,
+            16000f);
+        EnvironmentPrecipitationMillimetersPerHour =
+            Math.Clamp(EnvironmentPrecipitationMillimetersPerHour, 0f, 250f);
 
         HorizontalSliceHeightMeters = Math.Clamp(
             HorizontalSliceHeightMeters,

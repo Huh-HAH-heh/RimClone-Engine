@@ -1,0 +1,62 @@
+using System;
+using System.Numerics;
+
+namespace RimClone.Engine.Environment;
+
+internal readonly record struct EnvironmentConfiguration(
+    DateTimeOffset StartUtc,
+    double TimeScale,
+    float LatitudeDegrees,
+    float LongitudeDegrees,
+    EnvironmentWeatherSample InitialWeather);
+
+internal readonly record struct EnvironmentFrameState(
+    DateTimeOffset UtcTime,
+    SolarLighting Sun,
+    EnvironmentWeatherSample Weather);
+
+/// <summary>
+/// Main-thread environment facade. The clock and solar ephemeris are updated
+/// cheaply every frame; the regional weather field is sampled in world space.
+/// Expensive weather evolution will publish immutable field generations later.
+/// </summary>
+internal sealed class EnvironmentSimulation
+{
+    private readonly EnvironmentClock _clock;
+    private readonly RegionalWeatherField _weather;
+    private readonly float _latitudeDegrees;
+    private readonly float _longitudeDegrees;
+
+    public EnvironmentFrameState State { get; private set; }
+
+    public EnvironmentSimulation(
+        in EnvironmentConfiguration configuration,
+        float worldSizeMeters)
+    {
+        _clock = new EnvironmentClock(configuration.StartUtc, configuration.TimeScale);
+        _latitudeDegrees = Math.Clamp(configuration.LatitudeDegrees, -89.9f, 89.9f);
+        _longitudeDegrees = Math.Clamp(configuration.LongitudeDegrees, -180f, 180f);
+        _weather = new RegionalWeatherField(
+            worldSizeMeters,
+            RegionalWeatherField.DefaultCellSizeMeters,
+            configuration.InitialWeather);
+
+        State = Advance(0f, Vector2.Zero);
+    }
+
+    public EnvironmentFrameState Advance(float realDeltaSeconds, Vector2 worldPosition)
+    {
+        _clock.Advance(realDeltaSeconds);
+        DateTimeOffset utc = _clock.UtcNow;
+        SolarLighting sun = SolarModel.Evaluate(utc, _latitudeDegrees, _longitudeDegrees);
+        EnvironmentWeatherSample weather = _weather.Sample(worldPosition.X, worldPosition.Y);
+
+        // This is only a bridge until volumetric cloud transmittance exists.
+        float cloudAttenuation = 1f -
+            Math.Clamp(weather.CloudCoverage, 0f, 1f) * 0.65f;
+        sun = sun with { DirectIntensity = sun.DirectIntensity * cloudAttenuation };
+
+        State = new EnvironmentFrameState(utc, sun, weather);
+        return State;
+    }
+}
