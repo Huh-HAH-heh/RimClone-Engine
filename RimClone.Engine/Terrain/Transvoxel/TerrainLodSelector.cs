@@ -27,7 +27,10 @@ internal sealed class TerrainLodSelector
     // SDF evaluations whenever the camera triggered another selection.
     private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new(262_144);
     private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
+    private readonly List<TerrainLodNodeKey> _localBalanceSeeds = new(256);
     private long _fieldErrorSourceVersion = -1;
+    private int _rootCount;
+    private bool _hasSelection;
 
     private TerrainLodSelectionSnapshot _world = null!;
     private TerrainLodCamera _camera;
@@ -86,42 +89,99 @@ internal sealed class TerrainLodSelector
             _featureLodCache.Clear();
             _fieldErrorSourceVersion = world.Version;
         }
+
+        ConfigureCamera(camera, maximumAllowedLod);
+        _balancedSplits = 0;
+        _maximumProjectedError = 0d;
+        _leaves.Clear();
+        _commands.Clear();
+        _balanceQueue.Clear();
+        _localBalanceSeeds.Clear();
+        _nextSplitNodes.Clear();
+
+        int rootSize = checked(_chunkCells << _maxLod);
+        int rootMaxX = (world.WidthCells - 1) / rootSize;
+        int rootMaxY = (world.HeightCells - 1) / rootSize;
+        int rootMaxZ = (world.DepthCells - 1) / rootSize;
+        _rootCount = 0;
+
+        for (int z = 0; z <= rootMaxZ; z++)
+        for (int y = 0; y <= rootMaxY; y++)
+        for (int x = 0; x <= rootMaxX; x++)
+        {
+            Visit(new TerrainLodNodeKey(_maxLod, x, y, z));
+            _rootCount++;
+        }
+
+        Balance();
+        return CompleteSelection();
+    }
+
+    /// <summary>
+    /// Re-evaluates only the octree subtrees influenced by an edited source region.
+    /// The existing leaf set is retained outside a conservative one-root halo.
+    /// Face neighbours are included in local balancing so 2:1 Transvoxel seams
+    /// remain valid when an edit introduces finer leaves beside old coarse leaves.
+    /// </summary>
+    public TerrainLodSelectionResult SelectLocal(
+        TerrainLodSelectionSnapshot world,
+        in TerrainLodCamera camera,
+        in TerrainSampleBounds changedBounds,
+        Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        if (!_hasSelection || changedBounds.IsEmpty)
+            return Select(world, camera, maximumAllowedLod);
+
+        ValidateCamera(camera);
+        _world = world;
+        _fieldErrorSourceVersion = world.Version;
+        ConfigureCamera(camera, maximumAllowedLod);
+
+        _balancedSplits = 0;
+        _commands.Clear();
+        _balanceQueue.Clear();
+        _localBalanceSeeds.Clear();
+        _nextSplitNodes.Clear();
+
+        InvalidateLocalCaches(changedBounds);
+
+        int rootSize = checked(_chunkCells << _maxLod);
+        TerrainSampleBounds selectionBounds = ExpandLocalBounds(changedBounds, rootSize);
+        int rootMaxX = (world.WidthCells - 1) / rootSize;
+        int rootMaxY = (world.HeightCells - 1) / rootSize;
+        int rootMaxZ = (world.DepthCells - 1) / rootSize;
+
+        int minRootX = Math.Clamp(selectionBounds.MinX / rootSize, 0, rootMaxX);
+        int minRootY = Math.Clamp(selectionBounds.MinY / rootSize, 0, rootMaxY);
+        int minRootZ = Math.Clamp(selectionBounds.MinZ / rootSize, 0, rootMaxZ);
+        int maxRootX = Math.Clamp(selectionBounds.MaxX / rootSize, 0, rootMaxX);
+        int maxRootY = Math.Clamp(selectionBounds.MaxY / rootSize, 0, rootMaxY);
+        int maxRootZ = Math.Clamp(selectionBounds.MaxZ / rootSize, 0, rootMaxZ);
+
+        for (int z = minRootZ; z <= maxRootZ; z++)
+        for (int y = minRootY; y <= maxRootY; y++)
+        for (int x = minRootX; x <= maxRootX; x++)
+            ReselectAffected(new TerrainLodNodeKey(_maxLod, x, y, z), selectionBounds);
+
+        BalanceLocal();
+        return CompleteSelection();
+    }
+
+    private void ConfigureCamera(
+        in TerrainLodCamera camera,
+        Func<TerrainSampleBounds, int>? maximumAllowedLod)
+    {
         _camera = camera;
         _maximumAllowedLod = maximumAllowedLod;
         _inverseProjectionScale =
             camera.ViewportHeight /
             (2f * MathF.Tan(camera.VerticalFovRadians * 0.5f));
-        _balancedSplits = 0;
-        _maximumProjectedError = 0d;
+    }
 
-        _leaves.Clear();
-        _commands.Clear();
-        _balanceQueue.Clear();
-        _nextSplitNodes.Clear();
-
-        int rootSize = checked(_chunkCells << _maxLod);
-        int rootMinX = 0;
-        int rootMinY = 0;
-        int rootMinZ = 0;
-        int rootMaxX = (world.WidthCells - 1) / rootSize;
-        int rootMaxY = (world.HeightCells - 1) / rootSize;
-        int rootMaxZ = (world.DepthCells - 1) / rootSize;
-        int roots = 0;
-
-        // Scan the complete finite world. There is deliberately no camera-radius
-        // or frustum exclusion here; the camera determines only each leaf's detail.
-        for (int z = rootMinZ; z <= rootMaxZ; z++)
-        for (int y = rootMinY; y <= rootMaxY; y++)
-        for (int x = rootMinX; x <= rootMaxX; x++)
-        {
-            var root = new TerrainLodNodeKey(_maxLod, x, y, z);
-            Visit(root);
-            roots++;
-        }
-
-        Balance();
+    private TerrainLodSelectionResult CompleteSelection()
+    {
         BuildCommands();
-        BuildPreviousSplitSet();
 
         int lod0 = 0, lod1 = 0, lod2 = 0, lod3 = 0;
         foreach (TerrainLodNodeKey node in _leaves)
@@ -136,7 +196,7 @@ internal sealed class TerrainLodSelector
         }
 
         var statistics = new TerrainLodSelectionStatistics(
-            roots,
+            _rootCount,
             _leaves.Count,
             _balancedSplits,
             lod0,
@@ -145,11 +205,8 @@ internal sealed class TerrainLodSelector
             lod3,
             _maximumProjectedError);
 
-        // Preserve the old split set until the next selection. Swap the sets rather
-        // than allocating a second collection every camera update.
-        _previousSplitNodes.Clear();
-        foreach (TerrainLodNodeKey node in _nextSplitNodes)
-            _previousSplitNodes.Add(node);
+        BuildPreviousSplitSet();
+        _hasSelection = true;
 
         return new TerrainLodSelectionResult(
             _commands.ToArray(),
@@ -157,6 +214,223 @@ internal sealed class TerrainLodSelector
             ComputeSelectionSignature(_commands),
             new HashSet<TerrainLodDrawCommand>(_commands),
             BuildNodeLookup(_commands));
+    }
+
+    private TerrainSampleBounds ExpandLocalBounds(
+        in TerrainSampleBounds bounds,
+        int expansion)
+    {
+        static int Clamp(long value, int maximum) =>
+            (int)Math.Clamp(value, 0L, maximum);
+
+        return new TerrainSampleBounds(
+            Clamp((long)bounds.MinX - expansion, _world.WidthCells),
+            Clamp((long)bounds.MinY - expansion, _world.HeightCells),
+            Clamp((long)bounds.MinZ - expansion, _world.DepthCells),
+            Clamp((long)bounds.MaxX + expansion, _world.WidthCells),
+            Clamp((long)bounds.MaxY + expansion, _world.HeightCells),
+            Clamp((long)bounds.MaxZ + expansion, _world.DepthCells));
+    }
+
+    private void InvalidateLocalCaches(in TerrainSampleBounds bounds)
+    {
+        for (int lod = 0; lod <= _maxLod; lod++)
+        {
+            int size = checked(_chunkCells << lod);
+            int maxX = (int)Math.Min((long)( _world.WidthCells - 1) / size,
+                ((long)bounds.MaxX + size) / size);
+            int maxY = (int)Math.Min((long)(_world.HeightCells - 1) / size,
+                ((long)bounds.MaxY + size) / size);
+            int maxZ = (int)Math.Min((long)(_world.DepthCells - 1) / size,
+                ((long)bounds.MaxZ + size) / size);
+            int minX = Math.Max(0, (bounds.MinX - size) / size);
+            int minY = Math.Max(0, (bounds.MinY - size) / size);
+            int minZ = Math.Max(0, (bounds.MinZ - size) / size);
+
+            for (int z = minZ; z <= maxZ; z++)
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                var node = new TerrainLodNodeKey(lod, x, y, z);
+                _fieldErrorCache.Remove(node);
+                _featureLodCache.Remove(node);
+            }
+        }
+    }
+
+    private void ReselectAffected(
+        in TerrainLodNodeKey node,
+        in TerrainSampleBounds changedBounds)
+    {
+        TerrainSampleBounds bounds = node.Bounds(_chunkCells);
+        if (!IntersectsWorld(bounds) || !Intersects(bounds, changedBounds))
+            return;
+
+        bool wasLeaf = _leaves.Remove(node);
+        bool shouldSplit = ShouldSplit(node);
+
+        if (!shouldSplit)
+        {
+            if (!wasLeaf)
+                RemoveDescendantLeaves(node);
+
+            _leaves.Add(node);
+            _localBalanceSeeds.Add(node);
+            return;
+        }
+
+        _nextSplitNodes.Add(node);
+        if (node.Lod == 0)
+        {
+            _leaves.Add(node);
+            _localBalanceSeeds.Add(node);
+            return;
+        }
+
+        for (int child = 0; child < 8; child++)
+        {
+            TerrainLodNodeKey childNode = node.Child(child);
+            if (wasLeaf)
+                Visit(childNode, collectLocalSeeds: true);
+            else
+                ReselectAffected(childNode, changedBounds);
+        }
+    }
+
+    private void RemoveDescendantLeaves(in TerrainLodNodeKey node)
+    {
+        if (_leaves.Remove(node) || node.Lod == 0)
+            return;
+
+        for (int child = 0; child < 8; child++)
+            RemoveDescendantLeaves(node.Child(child));
+    }
+
+    private void BalanceLocal()
+    {
+        _balanceQueue.Clear();
+        foreach (TerrainLodNodeKey seed in _localBalanceSeeds)
+            EnqueueLeafAndFaceNeighbours(seed);
+
+        while (_balanceQueue.TryDequeue(out TerrainLodNodeKey leaf))
+        {
+            if (!_leaves.Contains(leaf))
+                continue;
+
+            for (int faceIndex = 0; faceIndex < 6; faceIndex++)
+            {
+                TerrainCubeFace face = (TerrainCubeFace)faceIndex;
+                TerrainLodNodeKey neighbour = leaf.Neighbour(face);
+
+                for (int lod = leaf.Lod + 2; lod <= _maxLod; lod++)
+                {
+                    int shift = lod - leaf.Lod;
+                    var ancestor = new TerrainLodNodeKey(
+                        lod,
+                        neighbour.X >> shift,
+                        neighbour.Y >> shift,
+                        neighbour.Z >> shift);
+
+                    if (!_leaves.Remove(ancestor))
+                        continue;
+
+                    _nextSplitNodes.Add(ancestor);
+                    _balancedSplits++;
+                    for (int child = 0; child < 8; child++)
+                    {
+                        TerrainLodNodeKey childNode = ancestor.Child(child);
+                        if (!IntersectsWorld(childNode.Bounds(_chunkCells)))
+                            continue;
+
+                        _leaves.Add(childNode);
+                        EnqueueLeafAndFaceNeighbours(childNode);
+                    }
+
+                    _balanceQueue.Enqueue(leaf);
+                    break;
+                }
+            }
+        }
+    }
+
+    private void EnqueueLeafAndFaceNeighbours(in TerrainLodNodeKey node)
+    {
+        if (!_leaves.Contains(node))
+            return;
+
+        _balanceQueue.Enqueue(node);
+
+        int size = node.SizeCells(_chunkCells);
+        int segments = 1 << node.Lod;
+        int minX = node.X * size;
+        int minY = node.Y * size;
+        int minZ = node.Z * size;
+        int mid = _chunkCells / 2;
+
+        for (int faceIndex = 0; faceIndex < 6; faceIndex++)
+        {
+            TerrainCubeFace face = (TerrainCubeFace)faceIndex;
+            for (int u = 0; u < segments; u++)
+            for (int v = 0; v < segments; v++)
+            {
+                int offsetU = u * _chunkCells + mid;
+                int offsetV = v * _chunkCells + mid;
+                int x, y, z;
+
+                switch (face)
+                {
+                    case TerrainCubeFace.NegativeX:
+                        x = minX - 1; y = minY + offsetU; z = minZ + offsetV;
+                        break;
+                    case TerrainCubeFace.PositiveX:
+                        x = minX + size; y = minY + offsetU; z = minZ + offsetV;
+                        break;
+                    case TerrainCubeFace.NegativeY:
+                        x = minX + offsetU; y = minY - 1; z = minZ + offsetV;
+                        break;
+                    case TerrainCubeFace.PositiveY:
+                        x = minX + offsetU; y = minY + size; z = minZ + offsetV;
+                        break;
+                    case TerrainCubeFace.NegativeZ:
+                        x = minX + offsetU; y = minY + offsetV; z = minZ - 1;
+                        break;
+                    default:
+                        x = minX + offsetU; y = minY + offsetV; z = minZ + size;
+                        break;
+                }
+
+                if (TryFindLeafAtCell(x, y, z, out TerrainLodNodeKey adjacent))
+                    _balanceQueue.Enqueue(adjacent);
+            }
+        }
+    }
+
+    private bool TryFindLeafAtCell(
+        int x,
+        int y,
+        int z,
+        out TerrainLodNodeKey leaf)
+    {
+        leaf = default;
+        if (x < 0 || y < 0 || z < 0 ||
+            x >= _world.WidthCells ||
+            y >= _world.HeightCells ||
+            z >= _world.DepthCells)
+            return false;
+
+        for (int lod = _maxLod; lod >= 0; lod--)
+        {
+            int size = _chunkCells << lod;
+            var candidate = new TerrainLodNodeKey(
+                lod, x / size, y / size, z / size);
+            if (!_leaves.Contains(candidate))
+                continue;
+
+            leaf = candidate;
+            return true;
+        }
+
+        return false;
     }
 
     private static Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> BuildNodeLookup(
@@ -197,11 +471,11 @@ internal sealed class TerrainLodSelector
         }
     }
 
-    private void Visit(in TerrainLodNodeKey node)
+    private bool ShouldSplit(in TerrainLodNodeKey node)
     {
         TerrainSampleBounds bounds = node.Bounds(_chunkCells);
         if (!IntersectsWorld(bounds))
-            return;
+            return false;
 
         if (!_featureLodCache.TryGetValue(node, out int allowedLod))
         {
@@ -221,16 +495,27 @@ internal sealed class TerrainLodSelector
 
         bool mustSplitForFeature = node.Lod > allowedLod;
         bool mustSplitForPixels = node.Lod > 0 && projectedError > threshold;
+        return node.Lod > 0 && (mustSplitForFeature || mustSplitForPixels);
+    }
 
-        if (node.Lod > 0 && (mustSplitForFeature || mustSplitForPixels))
+    private void Visit(
+        in TerrainLodNodeKey node,
+        bool collectLocalSeeds = false)
+    {
+        if (!IntersectsWorld(node.Bounds(_chunkCells)))
+            return;
+
+        if (ShouldSplit(node))
         {
             _nextSplitNodes.Add(node);
             for (int child = 0; child < 8; child++)
-                Visit(node.Child(child));
+                Visit(node.Child(child), collectLocalSeeds);
             return;
         }
 
         _leaves.Add(node);
+        if (collectLocalSeeds)
+            _localBalanceSeeds.Add(node);
     }
 
     private float EstimateProjectedError(in TerrainLodNodeKey node)
