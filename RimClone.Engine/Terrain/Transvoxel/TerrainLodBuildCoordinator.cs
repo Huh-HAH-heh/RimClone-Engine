@@ -109,15 +109,23 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             return;
 
         _pendingEditBounds = Merge(_pendingEditBounds, changedBounds);
-        int invalidated = QueueAffectedCommands(changedBounds);
-
         if (sourceVersion != _selectedSourceVersion)
         {
             _selectedSourceVersion = sourceVersion;
             _meshGenerationSourceVersion = sourceVersion;
             _selectionRevision++;
+            _urgentEditQueue.Clear();
+            _urgentEditSet.Clear();
+            _retryQueue.Clear();
+            _retrySet.Clear();
+            _missingPackets = 0;
             _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         }
+
+        // Requeue the merged dirty area for the newest source version. Results from
+        // an older in-flight stroke are rejected by source version and cannot satisfy it.
+        _nextCommand = _commands.Length;
+        int invalidated = QueueAffectedCommands(_pendingEditBounds);
 
         TerrainDiagnostics.Meshing(
             $"LOD_EDIT_INVALIDATE version={sourceVersion} bounds={changedBounds} " +
