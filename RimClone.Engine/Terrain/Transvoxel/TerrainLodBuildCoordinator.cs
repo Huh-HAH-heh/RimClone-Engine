@@ -25,7 +25,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly Dictionary<TerrainLodDrawCommand, TerrainLodCachedGeometry> _packetCache = new();
     private readonly Queue<TerrainLodDrawCommand[]> _pendingCachePrune = new();
     private readonly Queue<TerrainLodDrawCommand> _urgentEditQueue = new();
-    private readonly HashSet<TerrainLodDrawCommand> _urgentEditSet = new();
     private readonly Queue<TerrainLodDrawCommand> _retryQueue = new();
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
@@ -393,7 +392,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         LastBuildError = null;
 
         _urgentEditQueue.Clear();
-        _urgentEditSet.Clear();
         _retryQueue.Clear();
         _retrySet.Clear();
 
@@ -407,7 +405,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                     continue;
 
                 _urgentEditQueue.Enqueue(command);
-                _urgentEditSet.Add(command);
             }
         }
 
@@ -517,7 +514,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 if (isUrgent)
                 {
                     _urgentEditQueue.Dequeue();
-                    _urgentEditSet.Remove(command);
                 }
                 else if (isRetry)
                 {
@@ -580,7 +576,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             if (result.Skipped)
             {
-                _urgentEditSet.Remove(result.Command);
                 if (_retrySet.Add(result.Command))
                     _retryQueue.Enqueue(result.Command);
                 continue;
@@ -588,8 +583,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             if (result.Error is not null)
             {
-                _urgentEditSet.Remove(result.Command);
-                LastBuildError = result.Error;
+                    LastBuildError = result.Error;
                 _retryAttempts.TryGetValue(result.Command, out int attempts);
                 if (attempts < 1 && _retrySet.Add(result.Command))
                 {
