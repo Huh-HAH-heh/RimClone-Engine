@@ -340,7 +340,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
 
         InvalidateVisibleTiles(changedBounds);
-        _lodCoordinator.InvalidateBounds(changedBounds, _world.Version);
+        _lodCoordinator.InvalidateBounds(changedBounds, _world.Version, _lodActiveHashes);
         _recentEditMarkers.Add(new TerrainEditMarker(
             stroke.Center,
             stroke.RadiusMeters,
