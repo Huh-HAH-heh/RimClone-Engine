@@ -155,7 +155,17 @@ internal sealed class TerrainLodSelector
             _commands.ToArray(),
             statistics,
             ComputeSelectionSignature(_commands),
-            new HashSet<TerrainLodDrawCommand>(_commands));
+            new HashSet<TerrainLodDrawCommand>(_commands),
+            BuildNodeLookup(_commands));
+    }
+
+    private static Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> BuildNodeLookup(
+        List<TerrainLodDrawCommand> commands)
+    {
+        var lookup = new Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand>(commands.Count);
+        foreach (TerrainLodDrawCommand command in commands)
+            lookup.Add(command.Node, command);
+        return lookup;
     }
 
     private static ulong ComputeSelectionSignature(
