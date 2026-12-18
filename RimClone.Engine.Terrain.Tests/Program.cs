@@ -1174,6 +1174,65 @@ Check(editProtectedWorld.GetMaximumAllowedLod(
         requestedMaximum: 3) == 0,
     "Camera LOD preserves edited source pages from fine leaves through coarse roots");
 
+// Local edit LOD selection must refine the brush area without traversing/replacing
+// unrelated roots, and it must rebalance any coarse neighbours touched by the edit.
+var localLodWorld = new TerrainWorldData(
+    widthSamples: 320,
+    heightSamples: 320,
+    depthSamples: 320,
+    originMeters: Vector3.Zero);
+var localLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult localLodBefore =
+    localLodSelector.Select(localLodWorld, farLodCamera);
+TerrainLodDrawCommand[] remoteRootBefore = localLodBefore.Chunks
+    .Where(static command =>
+        command.Node.Lod == 2 &&
+        command.Node.X == 4 &&
+        command.Node.Y == 4 &&
+        command.Node.Z == 4)
+    .ToArray();
+
+localLodWorld.LoadBlock(
+    8, 8, 8,
+    new short[TerrainGrid.StorageBlockSize *
+              TerrainGrid.StorageBlockSize *
+              TerrainGrid.StorageBlockSize],
+    ReadOnlySpan<ushort>.Empty,
+    ReadOnlySpan<ushort>.Empty);
+var localChangedBounds = new TerrainSampleBounds(128, 128, 128, 144, 144, 144);
+TerrainLodSelectionResult localLodAfter = localLodSelector.SelectLocal(
+    localLodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera,
+    localChangedBounds);
+
+bool HasFineLeafAtEditedPage() =>
+    localLodAfter.Chunks.Any(command =>
+    {
+        if (command.Node.Lod != 0)
+            return false;
+
+        TerrainSampleBounds bounds = command.Node.Bounds(chunkCells: 16);
+        return bounds.MinX <= 128 && bounds.MaxX > 128 &&
+               bounds.MinY <= 128 && bounds.MaxY > 128 &&
+               bounds.MinZ <= 128 && bounds.MaxZ > 128;
+    });
+
+TerrainLodDrawCommand[] remoteRootAfter = localLodAfter.Chunks
+    .Where(static command =>
+        command.Node.Lod == 2 &&
+        command.Node.X == 4 &&
+        command.Node.Y == 4 &&
+        command.Node.Z == 4)
+    .ToArray();
+
+Check(HasFineLeafAtEditedPage(),
+    "Local LOD selection refines the newly edited source page to the finest level");
+Check(TerrainLodSelector.IsBalanced(localLodAfter.Chunks, maximumLod: 2),
+    "Local LOD selection preserves the 2:1 balance across its edit boundary");
+Check(remoteRootBefore.Length == 1 &&
+      remoteRootAfter.SequenceEqual(remoteRootBefore),
+    "Local LOD selection leaves a distant untouched root and its draw command unchanged");
+
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
     $"caveLeaves={caveTree.Leaves.Length}; budgetFallbacks={budgetTree.Statistics.BudgetLimitedLeaves}");
