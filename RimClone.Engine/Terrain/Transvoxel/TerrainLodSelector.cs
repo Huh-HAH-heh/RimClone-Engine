@@ -153,6 +153,7 @@ internal sealed class TerrainLodSelector
             return Select(world, camera, maximumAllowedLod);
 
         TerrainLodCamera previousCamera = _camera;
+        _world = world;
         ConfigureCamera(camera, maximumAllowedLod);
         ResetSelectionCounters();
         _balancedSplits = 0;
@@ -350,6 +351,7 @@ internal sealed class TerrainLodSelector
         _fieldErrorSourceVersion = world.Version;
         ConfigureCamera(camera, maximumAllowedLod);
 
+        ResetSelectionCounters();
         _balancedSplits = 0;
         _commands.Clear();
         _balanceQueue.Clear();
