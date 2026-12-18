@@ -63,10 +63,15 @@ internal static class TerrainLodPacketAdapter
 
     public static TerrainSurfacePacket ToSurfacePacket(
         in TerrainLodMeshPacket packet,
-        int stagingGeneration = 0)
+        int stagingGeneration = 0) =>
+        ToSurfacePacket(packet, GetRendererKey(packet, stagingGeneration));
+
+    public static TerrainSurfacePacket ToSurfacePacket(
+        in TerrainLodMeshPacket packet,
+        TerrainChunkCoord rendererKey)
     {
         return new TerrainSurfacePacket(
-            GetRendererKey(packet, stagingGeneration),
+            rendererKey,
             packet.Positions,
             packet.Normals,
             packet.Indices,

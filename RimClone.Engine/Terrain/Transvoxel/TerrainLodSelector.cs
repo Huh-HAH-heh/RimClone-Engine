@@ -353,7 +353,6 @@ internal sealed class TerrainLodSelector
 
         ResetSelectionCounters();
         _balancedSplits = 0;
-        _commands.Clear();
         _balanceQueue.Clear();
         _localBalanceSeeds.Clear();
         _cameraCandidates.Clear();
@@ -381,13 +380,16 @@ internal sealed class TerrainLodSelector
             (maxRootY - minRootY + 1) *
             (maxRootZ - minRootZ + 1);
 
+        bool topologyChanged = false;
         for (int z = minRootZ; z <= maxRootZ; z++)
         for (int y = minRootY; y <= maxRootY; y++)
         for (int x = minRootX; x <= maxRootX; x++)
-            ReselectAffected(new TerrainLodNodeKey(_maxLod, x, y, z), changedBounds);
+            topologyChanged |= ReselectAffected(
+                new TerrainLodNodeKey(_maxLod, x, y, z), changedBounds);
 
         BalanceLocal();
-        return CompleteSelection();
+        topologyChanged |= _balancedSplits > 0;
+        return CompleteSelection(rebuildCommands: topologyChanged);
     }
 
     private void ConfigureCamera(
@@ -510,7 +512,7 @@ internal sealed class TerrainLodSelector
         }
     }
 
-    private void ReselectAffected(
+    private bool ReselectAffected(
         in TerrainLodNodeKey node,
         in TerrainSampleBounds changedBounds)
     {
@@ -520,44 +522,57 @@ internal sealed class TerrainLodSelector
         TerrainSampleBounds nodeInfluenceBounds =
             ExpandLocalBounds(changedBounds, influenceSize);
         if (!IntersectsWorld(bounds) || !Intersects(bounds, nodeInfluenceBounds))
-            return;
+            return false;
 
         bool wasLeaf = _leaves.Remove(node);
         bool shouldSplit = ShouldSplit(node);
 
         if (!shouldSplit)
         {
-            if (!wasLeaf)
-                RemoveDescendantLeaves(node);
+            if (wasLeaf)
+            {
+                _leaves.Add(node);
+                _localBalanceSeeds.Add(node);
+                return false;
+            }
 
-            _leaves.Add(node);
+            bool changed = RemoveDescendantLeaves(node);
+            changed |= _leaves.Add(node);
             _localBalanceSeeds.Add(node);
-            return;
+            return changed;
         }
+
         if (node.Lod == 0)
         {
-            _leaves.Add(node);
+            bool changed = _leaves.Add(node);
             _localBalanceSeeds.Add(node);
-            return;
+            return changed || wasLeaf;
         }
 
-        for (int child = 0; child < 8; child++)
+        if (wasLeaf)
         {
-            TerrainLodNodeKey childNode = node.Child(child);
-            if (wasLeaf)
-                Visit(childNode, collectLocalSeeds: true);
-            else
-                ReselectAffected(childNode, changedBounds);
+            for (int child = 0; child < 8; child++)
+                Visit(node.Child(child), collectLocalSeeds: true);
+            return true;
         }
+
+        bool topologyChanged = false;
+        for (int child = 0; child < 8; child++)
+            topologyChanged |= ReselectAffected(node.Child(child), changedBounds);
+
+        return topologyChanged;
     }
 
-    private void RemoveDescendantLeaves(in TerrainLodNodeKey node)
+    private bool RemoveDescendantLeaves(in TerrainLodNodeKey node)
     {
-        if (_leaves.Remove(node) || node.Lod == 0)
-            return;
+        bool removed = _leaves.Remove(node);
+        if (removed || node.Lod == 0)
+            return removed;
 
         for (int child = 0; child < 8; child++)
-            RemoveDescendantLeaves(node.Child(child));
+            removed |= RemoveDescendantLeaves(node.Child(child));
+
+        return removed;
     }
 
     private void BalanceLocal()

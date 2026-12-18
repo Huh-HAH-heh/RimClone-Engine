@@ -28,6 +28,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly List<TerrainChunkCoord> _rootActiveKeys = new();
     private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
     private long _lodGroupedRevision = long.MinValue;
+    private int _lastMaximumLod = 3;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
     private long _lodActiveVertices;
@@ -203,6 +204,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         double captureBudgetMs)
     {
         _lodCoordinator.SetMaximumLod(maximumLod);
+        _lastMaximumLod = maximumLod;
 
         bool bootstrap = _appliedLodRevision < 0;
         float selectionErrorPixels = bootstrap ? 1_000_000f : targetErrorPixels;
@@ -251,10 +253,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         var updated = new List<TerrainSurfacePacket>(MaxLodGpuUploadsPerFrame);
         _lodCoordinator.DrainCompleted(
             _world,
-            packet =>
+            (packet, rendererKey) =>
             {
                 TerrainSurfacePacket surface = TerrainLodPacketAdapter.ToSurfacePacket(
-                    packet, _lodCoordinator.PacketGeneration);
+                    packet, rendererKey);
                 _lodStagedKeys.Add(surface.Chunk);
                 _lodValidKeys.Add(surface.Chunk);
                 updated.Add(surface);
@@ -491,6 +493,26 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         return changed;
     }
 
+    private void InvalidateRootCoverageForBounds(in TerrainSampleBounds changedBounds)
+    {
+        if (_lodAppliedRootTokens.Count == 0)
+            return;
+
+        int rootSize = 32 << _lastMaximumLod;
+        int padding = 2 << _lastMaximumLod;
+        int minX = Math.Max(0, (changedBounds.MinX - padding) / rootSize);
+        int minY = Math.Max(0, (changedBounds.MinY - padding) / rootSize);
+        int minZ = Math.Max(0, (changedBounds.MinZ - padding) / rootSize);
+        int maxX = (int)Math.Max(0L, ((long)changedBounds.MaxX + padding) / rootSize);
+        int maxY = (int)Math.Max(0L, ((long)changedBounds.MaxY + padding) / rootSize);
+        int maxZ = (int)Math.Max(0L, ((long)changedBounds.MaxZ + padding) / rootSize);
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+            _lodAppliedRootTokens.Remove(new TerrainLodRootKey(x, y, z));
+    }
+
     public bool ApplyBrush(
         ITerrainBrush brush,
         in TerrainBrushStroke stroke,
@@ -511,6 +533,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
 
         InvalidateVisibleTiles(changedBounds);
+        InvalidateRootCoverageForBounds(changedBounds);
         _lodCoordinator.InvalidateBounds(changedBounds, _world.Version, _lodActiveHashes);
         _recentEditMarkers.Add(new TerrainEditMarker(
             stroke.Center,
