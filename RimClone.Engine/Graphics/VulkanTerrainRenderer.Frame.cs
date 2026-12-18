@@ -97,6 +97,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
+        // Draw the atmospheric gradient into the colour attachment first.
+        // It uses no buffers and leaves the cleared depth image untouched.
+        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _skyPipeline);
+        _commandBuffer.Draw(3, 1, 0, 0);
+
         Span<float> scenePushConstants = stackalloc float[24]
         {
             yaw,

@@ -24,6 +24,153 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return _device.CreatePipelineLayout([], ranges, null);
     }
 
+    private VkPipeline CreateSkyPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+
+        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
+        {
+            using var spirv = compiler.Compile(
+                source, kind, "terrain-sky"u8, "main"u8, options);
+
+            return ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+                null);
+        }
+
+        using var shaderStages = new ShaderStages(
+            _device,
+            [
+                Presets.ShaderStage.Vertex(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) out vec2 screenUv;
+
+                        void main()
+                        {
+                            vec2 p = vec2(
+                                float((gl_VertexIndex << 1) & 2),
+                                float(gl_VertexIndex & 2));
+                            screenUv = p * 0.5;
+                            gl_Position = vec4(p * 2.0 - 1.0, 1.0, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.VertexShader)),
+                Presets.ShaderStage.Fragment(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec2 screenUv;
+                        layout(location = 0) out vec4 outColor;
+
+                        void main()
+                        {
+                            float vertical = clamp(screenUv.y, 0.0, 1.0);
+                            vec3 zenith = vec3(0.025, 0.050, 0.095);
+                            vec3 upperSky = vec3(0.075, 0.125, 0.190);
+                            vec3 horizon = vec3(0.265, 0.325, 0.370);
+
+                            vec3 sky = mix(
+                                zenith,
+                                upperSky,
+                                smoothstep(0.02, 0.72, vertical));
+                            sky = mix(
+                                sky,
+                                horizon,
+                                smoothstep(0.62, 1.0, vertical));
+
+                            vec2 sunOffset =
+                                (screenUv - vec2(0.73, 0.79)) * vec2(1.0, 1.65);
+                            float sunGlow = exp(-dot(sunOffset, sunOffset) * 8.0);
+                            float horizonGlow = exp(
+                                -pow((vertical - 0.91) * 7.0, 2.0));
+                            sky += vec3(0.34, 0.19, 0.105) *
+                                sunGlow * 0.26;
+                            sky += vec3(0.105, 0.075, 0.055) *
+                                horizonGlow * 0.18;
+
+                            // A restrained upper-atmosphere lift avoids a flat grey
+                            // clear colour while keeping the scene's cool rock palette.
+                            float highAtmosphere = 1.0 - smoothstep(0.0, 0.34, vertical);
+                            sky += vec3(0.018, 0.028, 0.050) * highAtmosphere;
+                            outColor = vec4(sky, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.FragmentShader))
+            ],
+            null);
+
+        VkPipelineVertexInputStateCreateInfo vertexInput = new();
+        VkViewport viewport = new()
+        {
+            Width = _extent.Width,
+            Height = _extent.Height,
+            MinDepth = 0.0f,
+            MaxDepth = 1.0f
+        };
+        VkRect2D scissor = new(_extent);
+        VkPipelineViewportStateCreateInfo viewportState = new()
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor
+        };
+        VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
+        {
+            DepthTestEnable = false,
+            DepthWriteEnable = false,
+            DepthBoundsTestEnable = false,
+            StencilTestEnable = false
+        };
+        VkPipelineColorBlendAttachmentState blendAttachment = new()
+        {
+            BlendEnable = false,
+            ColorWriteMask =
+                VkColorComponentFlags.RBit |
+                VkColorComponentFlags.GBit |
+                VkColorComponentFlags.BBit |
+                VkColorComponentFlags.ABit
+        };
+        VkPipelineColorBlendStateCreateInfo colorBlendState = new()
+        {
+            AttachmentCount = 1,
+            Attachments = &blendAttachment
+        };
+
+        using var skyRasterization = new PtrOwner<VkPipelineRasterizationStateCreateInfo>(
+            new VkPipelineRasterizationStateCreateInfo
+            {
+                CullMode = VkCullModeFlags.None,
+                LineWidth = 1.0f,
+                FrontFace = VkFrontFace.Clockwise
+            });
+
+        return _device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = &vertexInput,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportState,
+                RasterizationState = skyRasterization,
+                MultisampleState = Presets.Multisample.None,
+                DepthStencilState = &depthStencilState,
+                ColorBlendState = &colorBlendState,
+                Layout = _terrainPipelineLayout,
+                RenderPass = _renderPass,
+                Subpass = 0
+            },
+            null);
+    }
+
     private VkPipeline CreateTerrainPipeline()
     {
         using var compiler = ShaderC.CreateCompiler();
@@ -159,52 +306,74 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             // but their lighting normal is flipped toward the viewer.
                             bool frontFace = gl_FrontFacing;
                             vec3 facingNormal = normalize(surfaceNormal);
-                            if (!frontFace)
-                                facingNormal = -facingNormal;
-
-                            // Warm directional key light plus sky/ground bounce gives
-                            // the terrain readable volume without a costly shadow pass.
-                            vec3 lightDirection = normalize(vec3(-0.48, 0.79, 0.38));
-                            vec3 fillDirection = normalize(vec3(0.62, 0.28, -0.73));
                             vec3 cameraPosition = scene.cameraTarget.xyz + vec3(
                                 -scene.cameraDistance * cos(scene.pitch) * sin(scene.yaw),
                                 scene.cameraDistance * sin(scene.pitch),
                                 scene.cameraDistance * cos(scene.pitch) * cos(scene.yaw));
                             vec3 viewDirection = normalize(cameraPosition - worldPosition);
 
+                            // The gradient can oppose the triangle winding on thin
+                            // shells and cave walls. Orient the lighting normal toward
+                            // the viewer so those surfaces do not disappear into shadow.
+                            if (dot(facingNormal, viewDirection) < 0.0)
+                                facingNormal = -facingNormal;
+
+                            vec3 lightDirection = normalize(vec3(-0.48, 0.79, 0.38));
+                            vec3 fillDirection = normalize(vec3(0.62, 0.28, -0.73));
                             float normalSun = dot(facingNormal, lightDirection);
-                            float wrappedSun = max((normalSun + 0.20) / 1.20, 0.0);
+                            float wrappedSun = max((normalSun + 0.24) / 1.24, 0.0);
                             float hemisphere = clamp(facingNormal.y * 0.5 + 0.5, 0.0, 1.0);
 
                             vec3 skyAmbient = mix(
-                                vec3(0.055, 0.068, 0.090),
-                                vec3(0.22, 0.28, 0.37),
+                                vec3(0.135, 0.155, 0.185),
+                                vec3(0.29, 0.34, 0.40),
                                 hemisphere);
                             vec3 groundBounce = mix(
-                                vec3(0.125, 0.098, 0.075),
-                                vec3(0.025, 0.031, 0.043),
+                                vec3(0.17, 0.135, 0.105),
+                                vec3(0.045, 0.055, 0.070),
                                 hemisphere);
-                            vec3 sunColor = vec3(1.00, 0.88, 0.70);
-                            vec3 fillColor = vec3(0.42, 0.57, 0.78) *
-                                max(dot(facingNormal, fillDirection), 0.0) * 0.24;
+                            vec3 sunColor = vec3(1.00, 0.91, 0.78);
+                            vec3 fillColor = vec3(0.48, 0.61, 0.79) *
+                                max(dot(facingNormal, fillDirection), 0.0) * 0.28;
                             vec3 illumination =
-                                skyAmbient + groundBounce * 0.24 +
-                                sunColor * (wrappedSun * 0.82) + fillColor;
+                                skyAmbient + groundBounce * 0.30 +
+                                sunColor * (wrappedSun * 0.90) + fillColor;
 
                             vec3 halfDirection = normalize(
                                 lightDirection + viewDirection + vec3(0.0001));
                             float specular = pow(
                                 max(dot(facingNormal, halfDirection), 0.0),
-                                40.0) * max(normalSun, 0.0) * 0.10;
+                                44.0) * max(normalSun, 0.0) * 0.075;
                             float rim = pow(
                                 1.0 - max(dot(facingNormal, viewDirection), 0.0),
-                                3.0) * 0.075;
+                                3.0) * 0.085;
 
-                            vec3 shadedColor = baseColor * illumination +
+                            float altitude = smoothstep(16.0, 92.0, worldPosition.y);
+                            vec3 altitudeTint = mix(
+                                vec3(1.035, 0.985, 0.915),
+                                vec3(0.84, 0.92, 1.04),
+                                altitude);
+                            float exposedRock = smoothstep(
+                                0.24, 0.88, 1.0 - abs(facingNormal.y));
+                            vec3 rockTint = mix(
+                                vec3(1.0),
+                                vec3(0.88, 0.93, 0.99),
+                                exposedRock * 0.20);
+
+                            vec3 shadedColor = baseColor * illumination *
+                                altitudeTint * rockTint +
                                 sunColor * specular +
-                                vec3(0.22, 0.31, 0.43) * rim;
+                                vec3(0.24, 0.34, 0.48) * rim;
                             if (!frontFace)
-                                shadedColor *= vec3(0.82, 0.88, 0.96);
+                                shadedColor *= vec3(0.90, 0.94, 1.0);
+
+                            float distanceToCamera = length(cameraPosition - worldPosition);
+                            float fogAmount = smoothstep(220.0, 1800.0, distanceToCamera) * 0.66;
+                            vec3 atmosphericFog = mix(
+                                vec3(0.265, 0.325, 0.370),
+                                vec3(0.085, 0.135, 0.215),
+                                clamp(viewDirection.y * 0.5 + 0.5, 0.0, 1.0));
+                            shadedColor = mix(shadedColor, atmosphericFog, fogAmount);
 
                             float brushRadius = scene.brushPreview.w;
                             if ((renderFlags & 16) != 0 && brushRadius > 0.0)

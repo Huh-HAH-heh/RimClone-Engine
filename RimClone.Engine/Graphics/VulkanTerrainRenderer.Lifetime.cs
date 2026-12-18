@@ -34,6 +34,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _device.DestroyPipeline(_terrainWireVisiblePipeline, null);
         _device.DestroyPipeline(_terrainWireHiddenPipeline, null);
         _device.DestroyPipeline(_terrainPipeline, null);
+        _device.DestroyPipeline(_skyPipeline, null);
         _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
 
         foreach (VkFramebuffer framebuffer in _framebuffers)

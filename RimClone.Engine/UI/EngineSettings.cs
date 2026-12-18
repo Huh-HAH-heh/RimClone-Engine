@@ -8,7 +8,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 16;
+    private const int CurrentSchemaVersion = 17;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -235,6 +235,25 @@ internal sealed class EngineSettings
             // Leave CPU headroom for the render loop, asynchronous selector and OS.
             TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 3, 1, 4);
             SchemaVersion = 16;
+        }
+
+        if (SchemaVersion < 17)
+        {
+            if (BaseRockR == 92 && BaseRockG == 96 && BaseRockB == 103)
+            {
+                BaseRockR = 112;
+                BaseRockG = 116;
+                BaseRockB = 115;
+            }
+
+            if (BackgroundR == 31 && BackgroundG == 35 && BackgroundB == 43)
+            {
+                BackgroundR = 13;
+                BackgroundG = 21;
+                BackgroundB = 33;
+            }
+
+            SchemaVersion = 17;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)

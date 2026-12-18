@@ -44,6 +44,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkImageView _depthView;
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
+    private readonly VkPipeline _skyPipeline;
     private readonly VkPipeline _terrainPipeline;
     private readonly VkPipeline _terrainWireHiddenPipeline;
     private readonly VkPipeline _terrainWireVisiblePipeline;
@@ -263,6 +264,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _framebuffers = CreateFramebuffers();
 
         _terrainPipelineLayout = CreateTerrainPipelineLayout();
+        _skyPipeline = CreateSkyPipeline();
         _terrainPipeline = CreateTerrainPipeline();
         _terrainWireHiddenPipeline = CreateTerrainWirePipeline(depthTest: false);
         _terrainWireVisiblePipeline = CreateTerrainWirePipeline(depthTest: true);
