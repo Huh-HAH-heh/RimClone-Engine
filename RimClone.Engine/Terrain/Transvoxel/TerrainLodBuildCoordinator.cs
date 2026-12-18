@@ -31,6 +31,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
     private readonly Dictionary<TerrainLodNodeKey, TerrainLodCachedGeometry> _previousPatchGeometry = new();
+    private IReadOnlyDictionary<TerrainChunkCoord, ulong>? _activeGeometryAtEdit;
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> _nodeLookup = new();
@@ -109,7 +110,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     /// </summary>
     public void InvalidateBounds(
         in TerrainSampleBounds changedBounds,
-        long sourceVersion)
+        long sourceVersion,
+        IReadOnlyDictionary<TerrainChunkCoord, ulong> activeGeometry)
     {
         if (changedBounds.IsEmpty)
             return;
@@ -119,6 +121,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         _pendingEditBounds = Merge(_pendingEditBounds, changedBounds);
         _meshGenerationSourceVersion = sourceVersion;
+        _activeGeometryAtEdit = activeGeometry;
 
         // Invalidate old-version jobs immediately, but keep their active geometry
         // visible until the localized replacement set is ready.
@@ -310,12 +313,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
                 // Keep the old resident key as a fallback. The rebuilt packet is
                 // compared by its physical geometry hash before a new GPU upload.
-                if (nextNodeLookup.ContainsKey(previous.Node))
+                if (nextNodeLookup.ContainsKey(previous.Node) &&
+                    _packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry) &&
+                    (!oldGeometry.HasSurface ||
+                     _activeGeometryAtEdit?.ContainsKey(oldGeometry.RendererKey) == true))
                 {
-                    if (_packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry))
-                        _previousPatchGeometry[previous.Node] = oldGeometry;
+                    _previousPatchGeometry[previous.Node] = oldGeometry;
                 }
-                else
+                else if (!nextNodeLookup.ContainsKey(previous.Node))
                 {
                     _previousPatchGeometry.Remove(previous.Node);
                 }
@@ -388,6 +393,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         _pendingEditBounds = TerrainSampleBounds.Empty;
         _pendingEditCanPatch = false;
+        _activeGeometryAtEdit = null;
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         _meshGenerationSourceVersion = sourceVersion;
