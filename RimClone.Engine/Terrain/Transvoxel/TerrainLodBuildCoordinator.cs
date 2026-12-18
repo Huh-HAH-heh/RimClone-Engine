@@ -30,6 +30,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly Queue<TerrainLodDrawCommand> _retryQueue = new();
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
+    private readonly Dictionary<TerrainLodNodeKey, TerrainLodCachedGeometry> _previousPatchGeometry = new();
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> _nodeLookup = new();
@@ -307,6 +308,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 if (!removed && !touched)
                     continue;
 
+                // Keep the old resident key as a fallback. The rebuilt packet is
+                // compared by its physical geometry hash before a new GPU upload.
+                if (nextNodeLookup.ContainsKey(previous.Node) &&
+                    _packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry))
+                    _previousPatchGeometry[previous.Node] = oldGeometry;
+                else
+                    _previousPatchGeometry.Remove(previous.Node);
+
                 _packetCache.Remove(previous);
                 _retryAttempts.Remove(previous);
                 _missingSet.Remove(previous);
@@ -564,6 +573,26 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _urgentEditSet.Remove(result.Command);
             if (_missingSet.Remove(result.Command) && _missingPackets > 0)
                 _missingPackets--;
+
+            if (_previousPatchGeometry.Remove(
+                    result.Command.Node, out TerrainLodCachedGeometry previousGeometry))
+            {
+                bool sameEmptyGeometry =
+                    !previousGeometry.HasSurface && result.Packet is null;
+                bool sameSurfaceGeometry =
+                    previousGeometry.HasSurface &&
+                    result.Packet is TerrainLodMeshPacket rebuiltPacket &&
+                    previousGeometry.GeometryHash == rebuiltPacket.GeometryHash;
+
+                if (sameEmptyGeometry || sameSurfaceGeometry)
+                {
+                    // Reuse the exact old renderer key. The Vulkan cache still owns
+                    // the matching VMA buffers, so no replacement upload is needed.
+                    _packetCache[result.Command] = previousGeometry;
+                    LastBuildError = null;
+                    continue;
+                }
+            }
 
             if (result.Packet is not TerrainLodMeshPacket packet)
             {
