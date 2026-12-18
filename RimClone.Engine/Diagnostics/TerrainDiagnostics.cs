@@ -15,8 +15,8 @@ internal static class TerrainDiagnostics
 {
     private const int QueueCapacity = 2048;
     private const int MaxMessageChars = 1600;
-    private const long EventFileLimit = 512 * 1024;
-    private const long SampleFileLimit = 2 * 1024 * 1024;
+    private const long EventFileLimit = 256 * 1024;
+    private const long SampleFileLimit = 512 * 1024;
     private const int RotatedFiles = 2;
     private const double AnomalyCooldownSeconds = 5d;
     private const long MemoryGrowthWarningBytes = 256L * 1024 * 1024;
