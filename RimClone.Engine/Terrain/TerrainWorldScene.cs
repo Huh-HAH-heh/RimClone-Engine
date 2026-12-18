@@ -27,6 +27,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private long _lodActiveVertices;
     private long _lodActiveTriangles;
     private long _appliedLodRevision = -1;
+    private int _appliedPacketGeneration = -1;
     private long _lodValidityRevision = long.MinValue;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
@@ -214,6 +215,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _lodCoordinator.UpdateSelection(_world, lodCamera);
 
         long revision = _lodCoordinator.SelectionRevision;
+        int packetGeneration = _lodCoordinator.PacketGeneration;
         var removed = new List<TerrainChunkCoord>();
         if (_lodValidityRevision != revision)
         {
@@ -249,7 +251,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             packet =>
             {
                 TerrainSurfacePacket surface = TerrainLodPacketAdapter.ToSurfacePacket(
-                    packet, (int)(_lodCoordinator.SelectionRevision & 0x3FFF));
+                    packet, _lodCoordinator.PacketGeneration);
                 _lodStagedKeys.Add(surface.Chunk);
                 _lodValidKeys.Add(surface.Chunk);
                 updated.Add(surface);
@@ -259,7 +261,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             // in one frame.
             maxResults: Math.Min(Math.Clamp(maxNodesPerFrame, 1, 64), MaxLodGpuUploadsPerFrame));
 
-        if (!_lodCoordinator.IsReady || revision == _appliedLodRevision)
+        if (!_lodCoordinator.IsReady ||
+            (revision == _appliedLodRevision &&
+             packetGeneration == _appliedPacketGeneration))
         {
             // Upload newly built nodes incrementally into staging keys. They are
             // not drawn until the entire desired cover is ready.
@@ -303,6 +307,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _lodActiveTriangles = nextTriangles;
         _activeLodChunks = nextKeys.Count == 0 ? [] : nextKeys.ToArray();
         _appliedLodRevision = revision;
+        _appliedPacketGeneration = packetGeneration;
 
         TerrainDiagnostics.Meshing(
             $"LOD_COVERAGE_SWAP revision={revision} nodes={commands.Length} " +
