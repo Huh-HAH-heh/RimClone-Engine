@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -274,10 +275,13 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _appliedGeneration = result.Generation;
             if (result.Error is not null)
             {
-                _urgentEditSet.Remove(result.Command);
                 LastBuildError = result.Error;
+                // Selection failures belong to the whole request, not to an individual
+                // draw command. Retry the same source revision after the normal cadence.
+                _lastRequestedSourceVersion = -1;
                 TerrainDiagnostics.Meshing(
-                    $"LOD_BUILD_ERROR version={result.SourceVersion} node={result.Command.Node} " +
+                    $"LOD_SELECTION_ERROR generation={result.Generation} " +
+                    $"version={result.SourceVersion} maximumLod={result.MaximumLod} " +
                     $"message={result.Error.Message}");
                 continue;
             }
@@ -427,8 +431,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                (processed == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
         {
             bool isUrgent = _urgentEditQueue.TryPeek(out TerrainLodDrawCommand urgentCommand);
+            TerrainLodDrawCommand retryCommand = default;
             bool isRetry = !isUrgent &&
-                _retryQueue.TryPeek(out TerrainLodDrawCommand retryCommand);
+                _retryQueue.TryPeek(out retryCommand);
             if (!isUrgent && !isRetry && _nextCommand >= _commands.Length)
                 break;
 
