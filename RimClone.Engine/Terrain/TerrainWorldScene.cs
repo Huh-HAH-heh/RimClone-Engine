@@ -277,8 +277,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 Math.Clamp(maxNodesPerFrame, 1, 64),
                 MaxLodGpuUploadsPerFrame));
 
-        bool coverageChanged = ApplyReadyRootCoverage(
-            revision, packetGeneration, maximumLod, removed);
+        bool coverageChanged =
+            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            ApplyReadyRootCoverage(
+                revision, packetGeneration, maximumLod, removed);
 
         if (coverageChanged)
             TerrainDiagnostics.Meshing(

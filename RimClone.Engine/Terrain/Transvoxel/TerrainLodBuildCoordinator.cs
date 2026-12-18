@@ -25,8 +25,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly Dictionary<TerrainLodDrawCommand, TerrainLodCachedGeometry> _packetCache = new();
     private readonly Queue<TerrainLodDrawCommand[]> _pendingCachePrune = new();
     private readonly Queue<TerrainLodDrawCommand> _urgentEditQueue = new();
-    private readonly HashSet<TerrainLodDrawCommand> _urgentEditSet = new();
-    private readonly List<TerrainLodDrawCommand> _affectedMissingCommands = new(128);
     private readonly Queue<TerrainLodDrawCommand> _retryQueue = new();
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
@@ -59,7 +57,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
     public long SelectionRevision => _selectionRevision;
-    public long SelectedSourceVersion => _selectedSourceVersion;
     public int PacketGeneration => _packetGeneration & 0x3FFF;
     public long SelectionWorkerRuns => _selectionWorker.Runs;
     public double LastSelectionMilliseconds => _selectionWorker.LastSelectionMilliseconds;
@@ -315,31 +312,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         bool patchExistingCoverage = !changedBounds.IsEmpty;
 
-        if (topologySame && patchExistingCoverage)
-        {
-            int affected = InvalidateLocalPackets(changedBounds, nextNodeLookup);
-
-            _selectedSourceVersion = sourceVersion;
-            _pendingEditBounds = TerrainSampleBounds.Empty;
-            _pendingEditCanPatch = false;
-            _activeGeometryAtEdit = null;
-            _workers.SetActiveGeneration(sourceVersion, _desiredSet);
-            _meshGenerationSourceVersion = sourceVersion;
-            LastBuildError = null;
-
-            TerrainDiagnostics.Meshing(
-                $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-                $"missing={_missingPackets} affectedPending={affected} " +
-                $"localSelection={localSelection} patchCoverage=true topologySame=true " +
-                $"evaluated={result.Statistics.EvaluatedNodes} " +
-                $"featureSplits={result.Statistics.FeatureSplitNodes} " +
-                $"projectionSplits={result.Statistics.ProjectionSplitNodes} " +
-                $"cameraCandidates={result.Statistics.CameraCandidateNodes} fastPatch=true");
-            return true;
-        }
-
-        _affectedMissingCommands.Clear();
-
         // A full camera selection can also retire nodes that had a pending
         // unchanged-geometry comparison from an earlier brush revision.
         _stalePatchNodes.Clear();
@@ -397,26 +369,16 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _desiredSet = nextDesiredSet;
 
             _missingSet.RemoveWhere(command => !_desiredSet.Contains(command));
-            int firstMissingIndex = _commands.Length;
-            for (int i = 0; i < _commands.Length; i++)
+            foreach (TerrainLodDrawCommand command in _commands)
             {
-                TerrainLodDrawCommand command = _commands[i];
                 if (_packetCache.ContainsKey(command))
-                {
                     _missingSet.Remove(command);
-                    continue;
-                }
-
-                _missingSet.Add(command);
-                if (firstMissingIndex == _commands.Length)
-                    firstMissingIndex = i;
-
-                if (IsLocalMeshAffected(command.Node, changedBounds))
-                    _affectedMissingCommands.Add(command);
+                else
+                    _missingSet.Add(command);
             }
 
             _missingPackets = _missingSet.Count;
-            _nextCommand = firstMissingIndex;
+            _nextCommand = _commands.Length;
         }
         else
         {
@@ -444,16 +406,20 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         LastBuildError = null;
 
         _urgentEditQueue.Clear();
-        _urgentEditSet.Clear();
         _retryQueue.Clear();
         _retrySet.Clear();
 
         if (patchExistingCoverage)
         {
-            // Only nodes intersecting the edited volume are urgent. The normal
-            // command cursor continues filling the rest of the world in the background.
-            foreach (TerrainLodDrawCommand command in _affectedMissingCommands)
-                QueueUrgentEdit(command);
+            // Cached packets outside the edit remain reusable. Missing packets may
+            // also include work from an earlier coalesced edit or initial coverage build.
+            foreach (TerrainLodDrawCommand command in _commands)
+            {
+                if (!_missingSet.Contains(command))
+                    continue;
+
+                _urgentEditQueue.Enqueue(command);
+            }
         }
 
         _pendingEditBounds = TerrainSampleBounds.Empty;
@@ -471,85 +437,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             $"featureSplits={result.Statistics.FeatureSplitNodes} " +
             $"projectionSplits={result.Statistics.ProjectionSplitNodes} " +
             $"cameraCandidates={result.Statistics.CameraCandidateNodes}");
-        return true;
-    }
-
-    private int InvalidateLocalPackets(
-        in TerrainSampleBounds changedBounds,
-        IReadOnlyDictionary<TerrainLodNodeKey, TerrainLodDrawCommand> nodeLookup)
-    {
-        int scheduled = 0;
-
-        // Mesh samples and Transvoxel transition sheets read a small halo around
-        // the node. Enumerate candidate node coordinates directly instead of
-        // scanning all ~80k desired leaves for every brush stroke.
-        for (int lod = 0; lod <= _maximumLod; lod++)
-        {
-            int step = 1 << lod;
-            int size = _chunkCells << lod;
-            int padding = step * 2;
-
-            int minX = Math.Max(0, (changedBounds.MinX - padding) / size);
-            int minY = Math.Max(0, (changedBounds.MinY - padding) / size);
-            int minZ = Math.Max(0, (changedBounds.MinZ - padding) / size);
-            int maxX = (int)Math.Max(0L, ((long)changedBounds.MaxX + padding) / size);
-            int maxY = (int)Math.Max(0L, ((long)changedBounds.MaxY + padding) / size);
-            int maxZ = (int)Math.Max(0L, ((long)changedBounds.MaxZ + padding) / size);
-
-            for (int z = minZ; z <= maxZ; z++)
-            for (int y = minY; y <= maxY; y++)
-            for (int x = minX; x <= maxX; x++)
-            {
-                var node = new TerrainLodNodeKey(lod, x, y, z);
-                if (!nodeLookup.TryGetValue(node, out TerrainLodDrawCommand command))
-                    continue;
-
-                if (_packetCache.Remove(command, out TerrainLodCachedGeometry oldGeometry))
-                {
-                    if (!oldGeometry.HasSurface ||
-                        _activeGeometryAtEdit?.ContainsKey(oldGeometry.RendererKey) == true)
-                    {
-                        _previousPatchGeometry[node] = oldGeometry;
-                    }
-                    else
-                    {
-                        _previousPatchGeometry.Remove(node);
-                    }
-                }
-                else if (_previousPatchGeometry.TryGetValue(
-                             node, out TerrainLodCachedGeometry pendingGeometry) &&
-                         pendingGeometry.HasSurface &&
-                         _activeGeometryAtEdit?.ContainsKey(pendingGeometry.RendererKey) != true)
-                {
-                    _previousPatchGeometry.Remove(node);
-                }
-
-                _retryAttempts.Remove(command);
-                if (_missingSet.Add(command))
-                    _missingPackets++;
-
-                if (QueueUrgentEdit(command))
-                    scheduled++;
-            }
-        }
-
-        return scheduled;
-    }
-
-    private bool IsLocalMeshAffected(
-        in TerrainLodNodeKey node,
-        in TerrainSampleBounds changedBounds)
-    {
-        TerrainSampleBounds meshBounds = node.Bounds(_chunkCells).Expand(2 * node.Step);
-        return Intersects(meshBounds, changedBounds);
-    }
-
-    private bool QueueUrgentEdit(in TerrainLodDrawCommand command)
-    {
-        if (!_urgentEditSet.Add(command))
-            return false;
-
-        _urgentEditQueue.Enqueue(command);
         return true;
     }
 
@@ -624,10 +511,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (_inFlight.Contains(inFlightKey))
             {
                 if (isUrgent)
-                {
                     _urgentEditQueue.Dequeue();
-                    _urgentEditSet.Remove(command);
-                }
                 else if (isRetry)
                 {
                     _retryQueue.Dequeue();
@@ -648,7 +532,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 if (isUrgent)
                 {
                     _urgentEditQueue.Dequeue();
-                    _urgentEditSet.Remove(command);
                 }
                 else if (isRetry)
                 {
@@ -671,10 +554,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _inFlight.Add(inFlightKey);
 
             if (isUrgent)
-            {
                 _urgentEditQueue.Dequeue();
-                _urgentEditSet.Remove(command);
-            }
             else if (isRetry)
             {
                 _retryQueue.Dequeue();
@@ -692,7 +572,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     public int DrainCompleted(
         TerrainWorldData world,
-        Action<TerrainLodMeshPacket, TerrainChunkCoord> accept,
+        Action<TerrainLodMeshPacket> accept,
         int maxResults = 32)
     {
         ArgumentNullException.ThrowIfNull(world);
@@ -735,9 +615,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (_missingSet.Remove(result.Command) && _missingPackets > 0)
                 _missingPackets--;
 
-            bool hasPreviousGeometry = _previousPatchGeometry.Remove(
-                result.Command.Node, out TerrainLodCachedGeometry previousGeometry);
-            if (hasPreviousGeometry)
+            if (_previousPatchGeometry.Remove(
+                    result.Command.Node, out TerrainLodCachedGeometry previousGeometry))
             {
                 bool sameEmptyGeometry =
                     !previousGeometry.HasSurface && result.Packet is null;
@@ -763,9 +642,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 continue;
             }
 
-            TerrainChunkCoord rendererKey = hasPreviousGeometry && previousGeometry.HasSurface
-                ? previousGeometry.RendererKey
-                : TerrainLodPacketAdapter.GetRendererKey(packet, PacketGeneration);
+            TerrainChunkCoord rendererKey = TerrainLodPacketAdapter.GetRendererKey(
+                packet, PacketGeneration);
             _packetCache[result.Command] = new TerrainLodCachedGeometry(
                 true,
                 packet.GeometryHash,
@@ -773,7 +651,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 packet.Positions.Length,
                 packet.TriangleCount);
             LastBuildError = null;
-            accept(packet, rendererKey);
+            accept(packet);
             accepted++;
         }
 
