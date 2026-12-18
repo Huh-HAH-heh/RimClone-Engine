@@ -310,11 +310,15 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
                 // Keep the old resident key as a fallback. The rebuilt packet is
                 // compared by its physical geometry hash before a new GPU upload.
-                if (nextNodeLookup.ContainsKey(previous.Node) &&
-                    _packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry))
-                    _previousPatchGeometry[previous.Node] = oldGeometry;
+                if (nextNodeLookup.ContainsKey(previous.Node))
+                {
+                    if (_packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry))
+                        _previousPatchGeometry[previous.Node] = oldGeometry;
+                }
                 else
+                {
                     _previousPatchGeometry.Remove(previous.Node);
+                }
 
                 _packetCache.Remove(previous);
                 _retryAttempts.Remove(previous);
