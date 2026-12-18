@@ -310,8 +310,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _appliedPacketGeneration = packetGeneration;
 
         TerrainDiagnostics.Meshing(
-            $"LOD_COVERAGE_SWAP revision={revision} nodes={commands.Length} " +
-            $"active={_activeLodChunks.Length} stagedUploads={updated.Count} removed={removed.Count} " +
+            $"LOD_COVERAGE_SWAP revision={revision} packetGeneration={packetGeneration} " +
+            $"nodes={commands.Length} active={_activeLodChunks.Length} " +
+            $"stagedUploads={updated.Count} removed={removed.Count} " +
             $"lod0={_lodCoordinator.Statistics.Lod0} lod1={_lodCoordinator.Statistics.Lod1} " +
             $"lod2={_lodCoordinator.Statistics.Lod2} lod3={_lodCoordinator.Statistics.Lod3} " +
             $"screenError={_lodCoordinator.Statistics.MaximumProjectedErrorPixels:0.###}px");
