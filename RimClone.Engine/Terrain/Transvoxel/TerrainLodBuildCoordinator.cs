@@ -31,6 +31,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly HashSet<TerrainLodDrawCommand> _retrySet = new();
     private readonly Dictionary<TerrainLodDrawCommand, int> _retryAttempts = new();
     private readonly Dictionary<TerrainLodNodeKey, TerrainLodCachedGeometry> _previousPatchGeometry = new();
+    private readonly List<TerrainLodNodeKey> _stalePatchNodes = new(128);
     private IReadOnlyDictionary<TerrainChunkCoord, ulong>? _activeGeometryAtEdit;
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
@@ -299,6 +300,17 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             result.Chunks.ToDictionary(static command => command.Node);
 
         bool patchExistingCoverage = !changedBounds.IsEmpty;
+
+        // A full camera selection can also retire nodes that had a pending
+        // unchanged-geometry comparison from an earlier brush revision.
+        _stalePatchNodes.Clear();
+        foreach (TerrainLodNodeKey node in _previousPatchGeometry.Keys)
+            if (!nextNodeLookup.ContainsKey(node))
+                _stalePatchNodes.Add(node);
+        foreach (TerrainLodNodeKey node in _stalePatchNodes)
+            _previousPatchGeometry.Remove(node);
+        _stalePatchNodes.Clear();
+
         if (patchExistingCoverage)
         {
             foreach (TerrainLodDrawCommand previous in _desiredSet)
@@ -313,14 +325,26 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
                 // Keep the old resident key as a fallback. The rebuilt packet is
                 // compared by its physical geometry hash before a new GPU upload.
-                if (nextNodeLookup.ContainsKey(previous.Node) &&
-                    _packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry) &&
-                    (!oldGeometry.HasSurface ||
-                     _activeGeometryAtEdit?.ContainsKey(oldGeometry.RendererKey) == true))
+                if (!nextNodeLookup.ContainsKey(previous.Node))
                 {
-                    _previousPatchGeometry[previous.Node] = oldGeometry;
+                    _previousPatchGeometry.Remove(previous.Node);
                 }
-                else if (!nextNodeLookup.ContainsKey(previous.Node))
+                else if (_packetCache.TryGetValue(previous, out TerrainLodCachedGeometry oldGeometry))
+                {
+                    if (!oldGeometry.HasSurface ||
+                        _activeGeometryAtEdit?.ContainsKey(oldGeometry.RendererKey) == true)
+                    {
+                        _previousPatchGeometry[previous.Node] = oldGeometry;
+                    }
+                    else
+                    {
+                        _previousPatchGeometry.Remove(previous.Node);
+                    }
+                }
+                else if (_previousPatchGeometry.TryGetValue(
+                             previous.Node, out TerrainLodCachedGeometry pendingGeometry) &&
+                         pendingGeometry.HasSurface &&
+                         _activeGeometryAtEdit?.ContainsKey(pendingGeometry.RendererKey) != true)
                 {
                     _previousPatchGeometry.Remove(previous.Node);
                 }
