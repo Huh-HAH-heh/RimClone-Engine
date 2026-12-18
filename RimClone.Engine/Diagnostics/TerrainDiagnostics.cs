@@ -48,12 +48,16 @@ internal static class TerrainDiagnostics
     private static long _writtenSamples;
     private static long _anomalyCount;
 
-    // RecordFrame is called only by the main/render thread. No locks are needed.
+    // Frame timing and snapshots are sampled on the main/render thread. No locks are needed.
     private static long _startedTimestamp;
     private static long _lastSampleTimestamp;
     private static DateTimeOffset _startedUtc;
     private static long _lastSelectorRunCount;
     private static long _lastWorkingSetBytes;
+    private static long _initialWorkingSetBytes;
+    private static long _peakWorkingSetBytes;
+    private static long _initialManagedBytes;
+    private static long _peakManagedBytes;
     private static long _pendingWorkingSetBytes;
     private static long _pendingManagedBytes;
     private static double _lastFrameIntervalMs;
@@ -207,6 +211,13 @@ internal static class TerrainDiagnostics
                 now);
         }
         _lastWorkingSetBytes = _pendingWorkingSetBytes;
+        if (_initialWorkingSetBytes == 0)
+        {
+            _initialWorkingSetBytes = _pendingWorkingSetBytes;
+            _initialManagedBytes = _pendingManagedBytes;
+        }
+        _peakWorkingSetBytes = Math.Max(_peakWorkingSetBytes, _pendingWorkingSetBytes);
+        _peakManagedBytes = Math.Max(_peakManagedBytes, _pendingManagedBytes);
         return true;
     }
 
@@ -310,6 +321,10 @@ internal static class TerrainDiagnostics
         _anomalyCount = 0;
         _lastSelectorRunCount = 0;
         _lastWorkingSetBytes = 0;
+        _initialWorkingSetBytes = 0;
+        _peakWorkingSetBytes = 0;
+        _initialManagedBytes = 0;
+        _peakManagedBytes = 0;
         _pendingWorkingSetBytes = 0;
         _pendingManagedBytes = 0;
         _lastFrameIntervalMs = 0d;
@@ -616,6 +631,10 @@ internal static class TerrainDiagnostics
         report.AppendLine($"Performance samples dropped: {Interlocked.Read(ref _droppedSamples)}");
         report.AppendLine($"Peak queue depth: {Interlocked.Read(ref _queuePeak)} / {QueueCapacity}");
         report.AppendLine($"Queue capacity: {QueueCapacity}");
+        report.AppendLine();
+        report.AppendLine("[MEMORY]");
+        report.AppendLine($"Process working set MiB: start={_initialWorkingSetBytes / 1048576d:0.0}, peak={_peakWorkingSetBytes / 1048576d:0.0}");
+        report.AppendLine($"Managed heap MiB: start={_initialManagedBytes / 1048576d:0.0}, peak={_peakManagedBytes / 1048576d:0.0}");
         report.AppendLine();
         report.AppendLine("[FILES]");
         report.AppendLine("summary.txt — this report");
