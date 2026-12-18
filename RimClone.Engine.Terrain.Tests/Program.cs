@@ -947,6 +947,12 @@ Check(farLodSelection.CommandSet is { } farCommandSet &&
       farCommandSet.Count == farLodSelection.Chunks.Length &&
       farCommandSet.SetEquals(farLodSelection.Chunks),
     "The background selector publishes an immutable-ready command lookup with its ordered result");
+Check(farLodSelection.NodeLookup is { } farNodeLookup &&
+      farNodeLookup.Count == farLodSelection.Chunks.Length &&
+      farLodSelection.Chunks.All(command =>
+          farNodeLookup.TryGetValue(command.Node, out TerrainLodDrawCommand indexed) &&
+          indexed == command),
+    "The background selector publishes a node-to-command spatial lookup for local edits");
 
 TerrainLodCamera nearLodCamera = farLodCamera with
 {
