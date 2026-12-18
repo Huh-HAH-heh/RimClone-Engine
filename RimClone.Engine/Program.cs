@@ -520,7 +520,8 @@ internal static class Program
             if (lodUpdateMs >= 2d)
                 TerrainDiagnostics.Meshing(
                     $"LOD_MAIN_UPDATE elapsed={lodUpdateMs:0.###}ms " +
-                    $"leaves={worldScene.LodStatistics.LeafCount} desired={worldScene.LodDesiredChunkCount}");
+                    $"leaves={worldScene.LodStatistics.LeafCount} desired={worldScene.LodDesiredChunkCount} " +
+                    $"pending={worldScene.LodPendingCaptureCount} inflight={worldScene.LodInFlightCount}");
 
             // Stage replacements first. The previous active cover stays resident
             // until every replacement buffer has been created successfully.
