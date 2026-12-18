@@ -37,6 +37,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private int _nextCommand;
     private int _pendingCachePruneIndex;
     private int _missingPackets;
+    private readonly HashSet<TerrainLodDrawCommand> _missingSet = new();
     private long _meshGenerationSourceVersion = -1;
     private ulong _selectionSignature;
     private int _maximumLod;
@@ -118,7 +119,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _urgentEditSet.Clear();
             _retryQueue.Clear();
             _retrySet.Clear();
-            _missingPackets = 0;
             _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         }
 
@@ -160,10 +160,12 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
                 _packetCache.Remove(command);
                 _retryAttempts.Remove(command);
+                if (_missingSet.Add(command))
+                    _missingPackets++;
+
                 if (!_inFlight.Contains((_selectedSourceVersion, command)))
                 {
                     _urgentEditQueue.Enqueue(command);
-                    _missingPackets++;
                     queued++;
                 }
             }
@@ -321,16 +323,32 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         if (localEdit)
         {
-            // The edited region is the only area whose field and feature cap changed.
-            // Unaffected nodes retain their cached metadata and active renderer keys.
-            _missingPackets = 0;
+            // Keep outstanding work outside the edited region; replace only entries
+            // touched by the edit or removed by the new topology.
+            _staleCacheKeys.Clear();
+            foreach (TerrainLodDrawCommand missing in _missingSet)
+            {
+                TerrainSampleBounds missingBounds = missing.Node.Bounds(_chunkCells)
+                    .Expand(2 * missing.Node.Step);
+                if (!_desiredSet.Contains(missing) || Intersects(missingBounds, _pendingEditBounds))
+                    _staleCacheKeys.Add(missing);
+            }
+            foreach (TerrainLodDrawCommand missing in _staleCacheKeys)
+                _missingSet.Remove(missing);
+            _staleCacheKeys.Clear();
+            _missingPackets = _missingSet.Count;
+
             QueueAffectedCommands(_pendingEditBounds);
             _pendingEditBounds = TerrainSampleBounds.Empty;
         }
         else
         {
             _retryAttempts.Clear();
-            _missingPackets = _commands.Length;
+            _missingSet.Clear();
+            foreach (TerrainLodDrawCommand command in _commands)
+                if (!_packetCache.ContainsKey(command))
+                    _missingSet.Add(command);
+            _missingPackets = _missingSet.Count;
         }
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
@@ -358,6 +376,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             {
                 _packetCache.Remove(command);
                 _retryAttempts.Remove(command);
+                if (_missingSet.Remove(command))
+                    _missingPackets--;
             }
 
             processed++;
@@ -424,7 +444,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             if (_packetCache.ContainsKey(command))
             {
-                if (_missingPackets > 0)
+                if (_missingSet.Remove(command) && _missingPackets > 0)
                     _missingPackets--;
 
                 if (isUrgent)
@@ -513,7 +533,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             _retryAttempts.Remove(result.Command);
             _urgentEditSet.Remove(result.Command);
-            if (!_packetCache.ContainsKey(result.Command) && _missingPackets > 0)
+            _urgentEditSet.Remove(result.Command);
+            if (_missingSet.Remove(result.Command) && _missingPackets > 0)
                 _missingPackets--;
 
             if (result.Packet is not TerrainLodMeshPacket packet)
