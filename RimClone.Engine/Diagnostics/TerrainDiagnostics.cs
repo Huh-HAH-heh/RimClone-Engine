@@ -54,6 +54,12 @@ internal static class TerrainDiagnostics
     private static DateTimeOffset _startedUtc;
     private static long _lastSelectorRunCount;
     private static long _lastWorkingSetBytes;
+    private static long _pendingWorkingSetBytes;
+    private static long _pendingManagedBytes;
+    private static double _lastFrameIntervalMs;
+    private static double _lastMainUpdateMs;
+    private static double _lastSelectorMs;
+    private static double _lastUploadMs;
     private static long _lastSlowFrameWarning;
     private static long _lastMainUpdateWarning;
     private static long _lastSelectorWarning;
@@ -124,30 +130,29 @@ internal static class TerrainDiagnostics
     /// Called once per rendered frame. Aggregates timings in fixed histograms and
     /// writes one CSV sample per second. It never waits for disk I/O.
     /// </summary>
-    public static void RecordFrame(
+    public static bool RecordFrameTiming(
         double frameIntervalMs,
         double mainUpdateMs,
         double selectorMs,
         long selectorRunCount,
         double uploadMs,
-        TerrainLodSelectionStatistics lod,
-        int pendingCaptures,
         int queuedRequests,
         int inFlight,
-        int desiredNodes,
         int workerCount,
-        TerrainStorageStatistics storage,
-        TerrainBaseDensityCacheStatistics densityCache,
-        TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh)
+        int lodLeafCount)
     {
         if (Volatile.Read(ref _channel) is null)
-            return;
+            return false;
 
         frameIntervalMs = Math.Max(0d, frameIntervalMs);
         mainUpdateMs = Math.Max(0d, mainUpdateMs);
         selectorMs = Math.Max(0d, selectorMs);
         uploadMs = Math.Max(0d, uploadMs);
+
+        _lastFrameIntervalMs = frameIntervalMs;
+        _lastMainUpdateMs = mainUpdateMs;
+        _lastSelectorMs = selectorMs;
+        _lastUploadMs = uploadMs;
 
         _frameCount++;
         _frameSum += frameIntervalMs;
@@ -177,7 +182,7 @@ internal static class TerrainDiagnostics
         if (frameIntervalMs >= 50d)
             ReportAnomaly("SLOW_FRAME", $"frameInterval={frameIntervalMs:0.###}ms", ref _lastSlowFrameWarning, now);
         if (mainUpdateMs >= 8d)
-            ReportAnomaly("SLOW_MAIN_LOD", $"update={mainUpdateMs:0.###}ms leaves={lod.LeafCount}", ref _lastMainUpdateWarning, now);
+            ReportAnomaly("SLOW_MAIN_LOD", $"update={mainUpdateMs:0.###}ms leaves={lodLeafCount}", ref _lastMainUpdateWarning, now);
         if (selectorRunCount != 0 && selectorMs >= 100d)
             ReportAnomaly("SLOW_LOD_SELECTOR", $"duration={selectorMs:0.###}ms runs={selectorRunCount}", ref _lastSelectorWarning, now);
         if (uploadMs >= 8d)
@@ -186,31 +191,51 @@ internal static class TerrainDiagnostics
             ReportAnomaly("LOD_QUEUE_HIGH", $"queued={queuedRequests} inFlight={inFlight} workers={workerCount}", ref _lastQueueWarning, now);
 
         if (now - _lastSampleTimestamp < Stopwatch.Frequency)
-            return;
+            return false;
 
         _lastSampleTimestamp = now;
-        long workingSetBytes = Environment.WorkingSet;
-        long managedBytes = GC.GetTotalMemory(false);
+        _pendingWorkingSetBytes = Environment.WorkingSet;
+        _pendingManagedBytes = GC.GetTotalMemory(false);
         if (_lastWorkingSetBytes > 0 &&
-            workingSetBytes - _lastWorkingSetBytes >= MemoryGrowthWarningBytes)
+            _pendingWorkingSetBytes - _lastWorkingSetBytes >= MemoryGrowthWarningBytes)
         {
             ReportAnomaly(
                 "MEMORY_JUMP",
-                $"workingSetDelta={(workingSetBytes - _lastWorkingSetBytes) / 1048576d:0.0}MiB " +
-                $"workingSet={workingSetBytes / 1048576d:0.0}MiB managed={managedBytes / 1048576d:0.0}MiB",
+                $"workingSetDelta={(_pendingWorkingSetBytes - _lastWorkingSetBytes) / 1048576d:0.0}MiB " +
+                $"workingSet={_pendingWorkingSetBytes / 1048576d:0.0}MiB managed={_pendingManagedBytes / 1048576d:0.0}MiB",
                 ref _lastMemoryWarning,
                 now);
         }
-        _lastWorkingSetBytes = workingSetBytes;
+        _lastWorkingSetBytes = _pendingWorkingSetBytes;
+        return true;
+    }
+
+    /// <summary>
+    /// Collects the heavier world/cache/GPU counters only once per second.
+    /// </summary>
+    public static void RecordSnapshot(
+        TerrainLodSelectionStatistics lod,
+        int pendingCaptures,
+        int queuedRequests,
+        int inFlight,
+        int desiredNodes,
+        int workerCount,
+        TerrainStorageStatistics storage,
+        TerrainBaseDensityCacheStatistics densityCache,
+        TerrainMeshStatistics cpuMesh,
+        TerrainGpuStatistics gpuMesh)
+    {
+        if (Volatile.Read(ref _channel) is null)
+            return;
 
         string row = string.Format(
             CultureInfo.InvariantCulture,
             "{0:O},{1:0.###},{2:0.###},{3:0.###},{4:0.###},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17:0.###},{18:0.###},{19},{20},{21},{22},{23},{24:0.###},{25},{26},{27},{28:0.###},{29:0.###},{30:0.###},{31:0.###},{32:0.###}",
             DateTimeOffset.UtcNow,
-            frameIntervalMs,
-            mainUpdateMs,
-            selectorMs,
-            uploadMs,
+            _lastFrameIntervalMs,
+            _lastMainUpdateMs,
+            _lastSelectorMs,
+            _lastUploadMs,
             lod.RootCount,
             lod.LeafCount,
             lod.Lod0,
@@ -237,8 +262,8 @@ internal static class TerrainDiagnostics
             gpuMesh.VertexBytes / 1048576d,
             gpuMesh.IndexBytes / 1048576d,
             gpuMesh.CpuIndexBytes / 1048576d,
-            workingSetBytes / 1048576d,
-            managedBytes / 1048576d);
+            _pendingWorkingSetBytes / 1048576d,
+            _pendingManagedBytes / 1048576d);
 
         EnqueueSample(row);
     }
@@ -285,6 +310,12 @@ internal static class TerrainDiagnostics
         _anomalyCount = 0;
         _lastSelectorRunCount = 0;
         _lastWorkingSetBytes = 0;
+        _pendingWorkingSetBytes = 0;
+        _pendingManagedBytes = 0;
+        _lastFrameIntervalMs = 0d;
+        _lastMainUpdateMs = 0d;
+        _lastSelectorMs = 0d;
+        _lastUploadMs = 0d;
         _lastSlowFrameWarning = 0;
         _lastMainUpdateWarning = 0;
         _lastSelectorWarning = 0;
