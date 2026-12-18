@@ -188,9 +188,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public TerrainSurfacePacket[] BuildInitial() => [];
 
     /// <summary>
-    /// Builds the camera-selected full-world LOD set. Newly generated coverage is
-    /// kept off-screen until every selected node (including empty nodes) is ready;
-    /// only then is the active draw-key array swapped as one operation.
+    /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
+    /// are published independently, while unfinished roots retain their prior cover.
     /// </summary>
     public TerrainSurfaceChangeSet UpdateCameraLod(
         Vector3 cameraTarget,
@@ -308,6 +307,65 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     {
         if (_lodGroupedRevision != revision || _lodCommandsByRoot.Count == 0)
             return false;
+
+        bool hasTooCoarseActiveKey = false;
+        foreach (TerrainChunkCoord key in _activeLodChunks)
+        {
+            if (TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    key, out TerrainLodDrawCommand activeCommand) &&
+                activeCommand.Node.Lod > maximumLod)
+            {
+                hasTooCoarseActiveKey = true;
+                break;
+            }
+        }
+
+        // Decreasing maximum LOD makes one old active node span several new roots.
+        // Do one atomic replacement in this exceptional case; otherwise root-wise
+        // publication would overlap the old coarse node with its new children.
+        if (hasTooCoarseActiveKey)
+        {
+            if (!_lodCoordinator.IsReady)
+                return false;
+
+            foreach (TerrainChunkCoord oldKey in _activeLodChunks)
+                if (!removed.Contains(oldKey))
+                    removed.Add(oldKey);
+
+            _lodActiveHashes.Clear();
+            _lodActiveGeometryStats.Clear();
+            _lodActiveVertices = 0;
+            _lodActiveTriangles = 0;
+            _activeLodChunks = [];
+            _lodAppliedRootTokens.Clear();
+
+            var nextActive = new HashSet<TerrainChunkCoord>();
+            foreach ((TerrainLodRootKey root, List<TerrainLodDrawCommand> commands) in _lodCommandsByRoot)
+            {
+                foreach (TerrainLodDrawCommand command in commands)
+                {
+                    if (!_lodCoordinator.TryGetCachedGeometry(
+                            command, out TerrainLodCachedGeometry geometry) ||
+                        !geometry.HasSurface)
+                        continue;
+
+                    nextActive.Add(geometry.RendererKey);
+                    _lodActiveHashes[geometry.RendererKey] = geometry.GeometryHash;
+                    _lodActiveGeometryStats[geometry.RendererKey] =
+                        (geometry.VertexCount, geometry.TriangleCount);
+                    _lodActiveVertices += geometry.VertexCount;
+                    _lodActiveTriangles += geometry.TriangleCount;
+                    _lodStagedKeys.Remove(geometry.RendererKey);
+                }
+
+                _lodAppliedRootTokens[root] = (revision, packetGeneration);
+            }
+
+            _activeLodChunks = nextActive.Count == 0 ? [] : nextActive.ToArray();
+            _appliedLodRevision = revision;
+            _appliedPacketGeneration = packetGeneration;
+            return true;
+        }
 
         HashSet<TerrainChunkCoord>? activeKeys = null;
         bool changed = false;
