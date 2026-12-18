@@ -114,7 +114,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             return;
 
         if (_pendingEditBounds.IsEmpty)
-            _pendingEditCanPatch = _selectedSourceVersion >= 0 && _missingPackets == 0;
+            _pendingEditCanPatch = _selectedSourceVersion >= 0;
 
         _pendingEditBounds = Merge(_pendingEditBounds, changedBounds);
         _meshGenerationSourceVersion = sourceVersion;
@@ -361,8 +361,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         if (patchExistingCoverage)
         {
-            // A completed coverage had no pending packets before the edit. Therefore
-            // every missing key belongs to the edited region or its balancing halo.
+            // Cached packets outside the edit remain reusable. Missing packets may
+            // also include work from an earlier coalesced edit or initial coverage build.
             foreach (TerrainLodDrawCommand command in _commands)
             {
                 if (!_missingSet.Contains(command))
