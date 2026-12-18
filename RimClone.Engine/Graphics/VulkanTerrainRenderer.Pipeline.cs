@@ -55,7 +55,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             vec2 p = vec2(
                                 float((gl_VertexIndex << 1) & 2),
                                 float(gl_VertexIndex & 2));
-                            screenUv = p * 0.5;
+                            screenUv = p;
                             gl_Position = vec4(p * 2.0 - 1.0, 1.0, 1.0);
                         }
                         """u8,
@@ -243,18 +243,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 depth
                             );
 
-                            vec3 yawNormal = vec3(
-                                inNormal.x * cy + inNormal.z * sy,
-                                inNormal.y,
-                                -inNormal.x * sy + inNormal.z * cy
-                            );
-                            vec3 rotatedNormal = vec3(
-                                yawNormal.x,
-                                yawNormal.y * cp - yawNormal.z * sp,
-                                yawNormal.y * sp + yawNormal.z * cp
-                            );
-
-                            surfaceNormal = normalize(rotatedNormal);
+                            // World-space normals must remain in the same basis as
+                            // worldPosition, cameraPosition and directional lighting.
+                            surfaceNormal = normalize(inNormal);
                             baseColor = scene.terrainColor.rgb;
                         }
                         """u8,
