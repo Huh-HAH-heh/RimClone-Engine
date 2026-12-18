@@ -34,6 +34,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> _nodeLookup = new();
     private TerrainLodDrawCommand[] _commands = [];
     private TerrainSampleBounds _pendingEditBounds = TerrainSampleBounds.Empty;
+    private bool _pendingEditCanPatch;
     private int _nextCommand;
     private int _pendingCachePruneIndex;
     private int _missingPackets;
@@ -111,6 +112,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         if (changedBounds.IsEmpty)
             return;
 
+        bool firstEditInBatch = _pendingEditBounds.IsEmpty;
+        if (firstEditInBatch)
+            _pendingEditCanPatch = _missingPackets == 0;
+
         _pendingEditBounds = Merge(_pendingEditBounds, changedBounds);
         if (sourceVersion != _selectedSourceVersion)
         {
@@ -126,7 +131,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         // Requeue the merged dirty area for the newest source version. Results from
         // an older in-flight stroke are rejected by source version and cannot satisfy it.
-        _nextCommand = _commands.Length;
+        _nextCommand = _pendingEditCanPatch ? _commands.Length : 0;
         int invalidated = QueueAffectedCommands(_pendingEditBounds);
 
         TerrainDiagnostics.Meshing(
@@ -297,10 +302,12 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         if (topologySame && sourceVersion == _selectedSourceVersion)
         {
             _pendingEditBounds = TerrainSampleBounds.Empty;
+            _pendingEditCanPatch = false;
             return false;
         }
 
         bool localEdit = !_pendingEditBounds.IsEmpty &&
+            _pendingEditCanPatch &&
             sourceVersion == _selectedSourceVersion &&
             maximumLod == _maximumLod;
 
@@ -343,6 +350,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             QueueAffectedCommands(_pendingEditBounds);
             _pendingEditBounds = TerrainSampleBounds.Empty;
+            _pendingEditCanPatch = false;
         }
         else
         {
@@ -352,6 +360,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 if (!_packetCache.ContainsKey(command))
                     _missingSet.Add(command);
             _missingPackets = _missingSet.Count;
+            _pendingEditBounds = TerrainSampleBounds.Empty;
+            _pendingEditCanPatch = false;
         }
 
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
