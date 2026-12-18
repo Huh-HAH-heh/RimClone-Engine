@@ -1280,6 +1280,15 @@ Check(remoteRootBefore.Length == 1 &&
       remoteRootAfter.SequenceEqual(remoteRootBefore),
     "Local LOD selection leaves a distant untouched root and its draw command unchanged");
 
+TerrainLodSelectionResult stableLocalLod = localLodSelector.SelectLocal(
+    localLodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera,
+    localChangedBounds);
+Check(ReferenceEquals(localLodAfter.Chunks, stableLocalLod.Chunks) &&
+      ReferenceEquals(localLodAfter.CommandSet, stableLocalLod.CommandSet) &&
+      ReferenceEquals(localLodAfter.NodeLookup, stableLocalLod.NodeLookup),
+    "Local LOD updates with unchanged topology reuse full-world command, set and lookup arrays");
+
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
     $"caveLeaves={caveTree.Leaves.Length}; budgetFallbacks={budgetTree.Statistics.BudgetLimitedLeaves}");

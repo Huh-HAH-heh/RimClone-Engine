@@ -162,9 +162,47 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             if (!frontFace)
                                 facingNormal = -facingNormal;
 
-                            vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
-                            float diffuse = max(dot(facingNormal, lightDirection), 0.0);
-                            vec3 shadedColor = baseColor * (0.70 + diffuse * 0.58);
+                            // Warm directional key light plus sky/ground bounce gives
+                            // the terrain readable volume without a costly shadow pass.
+                            vec3 lightDirection = normalize(vec3(-0.48, 0.79, 0.38));
+                            vec3 fillDirection = normalize(vec3(0.62, 0.28, -0.73));
+                            vec3 cameraPosition = scene.cameraTarget.xyz + vec3(
+                                -scene.cameraDistance * cos(scene.pitch) * sin(scene.yaw),
+                                scene.cameraDistance * sin(scene.pitch),
+                                scene.cameraDistance * cos(scene.pitch) * cos(scene.yaw));
+                            vec3 viewDirection = normalize(cameraPosition - worldPosition);
+
+                            float normalSun = dot(facingNormal, lightDirection);
+                            float wrappedSun = max((normalSun + 0.20) / 1.20, 0.0);
+                            float hemisphere = clamp(facingNormal.y * 0.5 + 0.5, 0.0, 1.0);
+
+                            vec3 skyAmbient = mix(
+                                vec3(0.055, 0.068, 0.090),
+                                vec3(0.22, 0.28, 0.37),
+                                hemisphere);
+                            vec3 groundBounce = mix(
+                                vec3(0.125, 0.098, 0.075),
+                                vec3(0.025, 0.031, 0.043),
+                                hemisphere);
+                            vec3 sunColor = vec3(1.00, 0.88, 0.70);
+                            vec3 fillColor = vec3(0.42, 0.57, 0.78) *
+                                max(dot(facingNormal, fillDirection), 0.0) * 0.24;
+                            vec3 illumination =
+                                skyAmbient + groundBounce * 0.24 +
+                                sunColor * (wrappedSun * 0.82) + fillColor;
+
+                            vec3 halfDirection = normalize(
+                                lightDirection + viewDirection + vec3(0.0001));
+                            float specular = pow(
+                                max(dot(facingNormal, halfDirection), 0.0),
+                                40.0) * max(normalSun, 0.0) * 0.10;
+                            float rim = pow(
+                                1.0 - max(dot(facingNormal, viewDirection), 0.0),
+                                3.0) * 0.075;
+
+                            vec3 shadedColor = baseColor * illumination +
+                                sunColor * specular +
+                                vec3(0.22, 0.31, 0.43) * rim;
                             if (!frontFace)
                                 shadedColor *= vec3(0.82, 0.88, 0.96);
 

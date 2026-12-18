@@ -57,6 +57,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
     public long SelectionRevision => _selectionRevision;
+    public long SelectedSourceVersion => _selectedSourceVersion;
     public int PacketGeneration => _packetGeneration & 0x3FFF;
     public long SelectionWorkerRuns => _selectionWorker.Runs;
     public double LastSelectionMilliseconds => _selectionWorker.LastSelectionMilliseconds;
