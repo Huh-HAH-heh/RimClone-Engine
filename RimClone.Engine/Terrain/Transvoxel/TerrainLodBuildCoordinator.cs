@@ -583,7 +583,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             if (result.Error is not null)
             {
-                    LastBuildError = result.Error;
+                LastBuildError = result.Error;
                 _retryAttempts.TryGetValue(result.Command, out int attempts);
                 if (attempts < 1 && _retrySet.Add(result.Command))
                 {
@@ -594,7 +594,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             }
 
             _retryAttempts.Remove(result.Command);
-            _urgentEditSet.Remove(result.Command);
             if (_missingSet.Remove(result.Command) && _missingPackets > 0)
                 _missingPackets--;
 
