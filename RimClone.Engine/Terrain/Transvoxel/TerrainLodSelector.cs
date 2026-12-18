@@ -143,6 +143,7 @@ internal sealed class TerrainLodSelector
         Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
     {
         ArgumentNullException.ThrowIfNull(world);
+        ValidateCamera(camera);
 
         if (!_hasSelection || !_hasResult ||
             world.Version != _fieldErrorSourceVersion ||
