@@ -198,17 +198,25 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             maximumChanged ||
             projectionChanged ||
             !_hasRequestedCamera ||
-            (intervalElapsed && cameraMoved) ||
             (intervalElapsed && sourceChanged && !canSelectLocally);
         bool requestLocal =
             canSelectLocally &&
             intervalElapsed &&
             sourceChanged;
+        bool requestCameraIncremental =
+            intervalElapsed &&
+            cameraMoved &&
+            !sourceChanged &&
+            _selectedSourceVersion >= 0 &&
+            _selectedMaximumLod == _maximumLod &&
+            !maximumChanged &&
+            !projectionChanged &&
+            _pendingEditBounds.IsEmpty;
 
-        if (requestFull || requestLocal)
+        if (requestFull || requestLocal || requestCameraIncremental)
         {
             TerrainLodSelectionSnapshot snapshot = world.CaptureLodSelectionSnapshot();
-            long generation = ++_requestGeneration;
+            long generation = _requestGeneration + 1;
             var request = new TerrainLodSelectionRequest(
                 generation,
                 _maximumLod,
@@ -216,19 +224,24 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 camera,
                 maximumAllowedLod,
                 IsLocalUpdate: requestLocal,
+                IsCameraIncremental: requestCameraIncremental,
                 ChangedBounds: requestLocal ? _pendingEditBounds : default);
 
             if (_selectionWorker.TryRequest(request))
             {
+                _requestGeneration = generation;
                 _lastRequestedCamera = camera;
                 _lastRequestTimestamp = Stopwatch.GetTimestamp();
                 _lastRequestedSourceVersion = sourceVersion;
                 _lastRequestedMaximumLod = _maximumLod;
                 _hasRequestedCamera = true;
 
+                string kind = requestLocal
+                    ? "local-edit"
+                    : requestCameraIncremental ? "camera-incremental" : "full";
                 TerrainDiagnostics.Meshing(
                     $"LOD_SELECTION_REQUEST generation={generation} version={sourceVersion} " +
-                    $"kind={(requestLocal ? "local-edit" : "full")} " +
+                    $"kind={kind} " +
                     $"bounds={(requestLocal ? _pendingEditBounds.ToString() : "world")}");
             }
         }
@@ -242,6 +255,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         while (_selectionWorker.TryDequeue(out TerrainLodSelectionWorkResult result))
         {
             if (result.Generation <= _appliedGeneration ||
+                result.Generation != _requestGeneration ||
                 result.SourceVersion != currentSourceVersion ||
                 result.MaximumLod != _maximumLod)
                 continue;
@@ -418,7 +432,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
             $"missing={_missingPackets} affectedPending={_urgentEditQueue.Count} " +
             $"localSelection={localSelection} patchCoverage={patchExistingCoverage} " +
-            $"topologySame={topologySame}");
+            $"topologySame={topologySame} " +
+            $"evaluated={result.Statistics.EvaluatedNodes} " +
+            $"featureSplits={result.Statistics.FeatureSplitNodes} " +
+            $"projectionSplits={result.Statistics.ProjectionSplitNodes} " +
+            $"cameraCandidates={result.Statistics.CameraCandidateNodes}");
         return true;
     }
 

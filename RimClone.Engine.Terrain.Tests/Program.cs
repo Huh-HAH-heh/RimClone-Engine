@@ -966,6 +966,39 @@ Check(nearLodSelection.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
 Check(nearLodSelection.Signature != farLodSelection.Signature,
     "Camera-driven topology changes produce a different stable selection signature");
 
+var incrementalLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult incrementalFar =
+    incrementalLodSelector.Select(lodWorld, farLodCamera);
+TerrainLodCamera slightlyMovedFarCamera = farLodCamera with
+{
+    Position = farLodCamera.Position + new Vector3(1.5f, 0f, 0f)
+};
+TerrainLodSelectionResult unchangedIncremental =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        slightlyMovedFarCamera);
+Check(ReferenceEquals(incrementalFar.Chunks, unchangedIncremental.Chunks) &&
+      ReferenceEquals(incrementalFar.CommandSet, unchangedIncremental.CommandSet) &&
+      unchangedIncremental.Statistics.CameraCandidateNodes == 0,
+    "A distant camera move reuses the command snapshot without traversing the world");
+
+TerrainLodSelectionResult incrementalNear =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        nearLodCamera);
+Check(incrementalNear.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
+      TerrainLodSelector.IsBalanced(incrementalNear.Chunks, maximumLod: 2) &&
+      incrementalNear.Statistics.CameraCandidateNodes > 0,
+    "Camera-local LOD update refines nearby candidates and preserves 2:1 balance");
+
+TerrainLodSelectionResult incrementalFarAgain =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        farLodCamera);
+Check(TerrainLodSelector.IsBalanced(incrementalFarAgain.Chunks, maximumLod: 2) &&
+      incrementalFarAgain.Chunks.Length <= incrementalNear.Chunks.Length,
+    "Moving away merges camera-driven refinements without breaking 2:1 balance");
+
 Check(TerrainLodDataTables.RegularCellClass.Length == 256 &&
       TerrainLodDataTables.RegularVertexData.Length == 256 &&
       TerrainLodDataTables.RegularCellDataTable.Length == 16 &&

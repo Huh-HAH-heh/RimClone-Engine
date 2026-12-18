@@ -17,8 +17,8 @@ internal sealed class TerrainLodSelector
     private int _maxLod;
     private readonly HashSet<TerrainLodNodeKey> _leaves = new();
     private readonly HashSet<TerrainLodNodeKey> _previousSplitNodes = new();
-    private readonly HashSet<TerrainLodNodeKey> _nextSplitNodes = new();
     private readonly Queue<TerrainLodNodeKey> _balanceQueue = new();
+    private readonly List<TerrainLodNodeKey> _cameraCandidates = new(262_144);
     private readonly List<TerrainLodDrawCommand> _commands = new();
     private readonly List<TerrainLodPrioritizedCommand> _prioritizedCommands = new();
     // The 4,608 m world has 324 root nodes at the default 32 * 8 m root
@@ -40,6 +40,13 @@ internal sealed class TerrainLodSelector
     private float _inverseProjectionScale;
     private int _balancedSplits;
     private double _maximumProjectedError;
+    private float _maximumPixelDrivenWorldError;
+    private int _evaluatedNodes;
+    private int _featureSplitNodes;
+    private int _projectionSplitNodes;
+    private int _cameraCandidateNodes;
+    private TerrainLodSelectionResult _lastResult;
+    private bool _hasResult;
 
     public int MaximumLod => _maxLod;
 
@@ -54,6 +61,9 @@ internal sealed class TerrainLodSelector
         _previousSplitNodes.Clear();
         _fieldErrorCache.Clear();
         _featureLodCache.Clear();
+        _maximumPixelDrivenWorldError = 0f;
+        _hasSelection = false;
+        _hasResult = false;
     }
 
     public TerrainLodSelector(int chunkCells = 32, int maxLod = 3)
@@ -89,17 +99,19 @@ internal sealed class TerrainLodSelector
         {
             _fieldErrorCache.Clear();
             _featureLodCache.Clear();
+            _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
         }
 
         ConfigureCamera(camera, maximumAllowedLod);
+        ResetSelectionCounters();
         _balancedSplits = 0;
         _maximumProjectedError = 0d;
         _leaves.Clear();
         _commands.Clear();
         _balanceQueue.Clear();
         _localBalanceSeeds.Clear();
-        _nextSplitNodes.Clear();
+        _cameraCandidates.Clear();
 
         int rootSize = checked(_chunkCells << _maxLod);
         int rootMaxX = (world.WidthCells - 1) / rootSize;
@@ -118,6 +130,168 @@ internal sealed class TerrainLodSelector
         LastVisitedRootCount = _rootCount;
         Balance();
         return CompleteSelection();
+    }
+
+    /// <summary>
+    /// Applies camera movement to the retained octree without revisiting the world.
+    /// Only previously split nodes and current leaves whose AABBs enter the
+    /// conservative projected-error influence radius are reconsidered.
+    /// </summary>
+    public TerrainLodSelectionResult SelectCameraIncremental(
+        TerrainLodSelectionSnapshot world,
+        in TerrainLodCamera camera,
+        Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+
+        if (!_hasSelection || !_hasResult ||
+            world.Version != _fieldErrorSourceVersion ||
+            camera.ViewportHeight != _camera.ViewportHeight ||
+            MathF.Abs(camera.VerticalFovRadians - _camera.VerticalFovRadians) > 1e-4f ||
+            MathF.Abs(camera.TargetErrorPixels - _camera.TargetErrorPixels) > 1e-4f)
+            return Select(world, camera, maximumAllowedLod);
+
+        TerrainLodCamera previousCamera = _camera;
+        ConfigureCamera(camera, maximumAllowedLod);
+        ResetSelectionCounters();
+        _balancedSplits = 0;
+        _maximumProjectedError = _lastResult.Statistics.MaximumProjectedErrorPixels;
+        _localBalanceSeeds.Clear();
+        _cameraCandidates.Clear();
+
+        if (_maximumPixelDrivenWorldError <= 0f)
+            return CompleteSelection(rebuildCommands: false);
+
+        // Beyond this radius neither side of the 0.7/1.2 hysteresis band
+        // can cross its projected-error threshold for the cached field error.
+        float influenceRadius = _maximumPixelDrivenWorldError *
+            _inverseProjectionScale / (camera.TargetErrorPixels * 0.70f);
+        float influenceRadiusSquared = influenceRadius * influenceRadius;
+
+        foreach (TerrainLodNodeKey node in _previousSplitNodes)
+        {
+            if (node.Lod == 0 ||
+                IsFeatureForced(node) ||
+                !IsWithinCameraInfluence(
+                    node, previousCamera.Position, camera.Position,
+                    influenceRadiusSquared))
+                continue;
+
+            _cameraCandidates.Add(node);
+            _cameraCandidateNodes++;
+        }
+
+        // Merge parents before children. Descendants below a merged leaf are
+        // skipped by HasLeafAncestor.
+        _cameraCandidates.Sort(static (a, b) => b.Lod.CompareTo(a.Lod));
+        bool topologyChanged = false;
+
+        foreach (TerrainLodNodeKey node in _cameraCandidates)
+        {
+            if (_leaves.Contains(node) || HasLeafAncestor(node) || ShouldSplit(node))
+                continue;
+
+            RemoveDescendantLeaves(node);
+            if (_leaves.Add(node))
+            {
+                _localBalanceSeeds.Add(node);
+                topologyChanged = true;
+            }
+        }
+
+        // Split only current leaves whose projected error can have crossed
+        // the 1.2 threshold between the old and new camera positions.
+        _cameraCandidates.Clear();
+        foreach (TerrainLodNodeKey leaf in _leaves)
+        {
+            if (leaf.Lod == 0 ||
+                IsFeatureForced(leaf) ||
+                !IsWithinCameraInfluence(
+                    leaf, previousCamera.Position, camera.Position,
+                    influenceRadiusSquared))
+                continue;
+
+            _cameraCandidates.Add(leaf);
+            _cameraCandidateNodes++;
+        }
+
+        foreach (TerrainLodNodeKey leaf in _cameraCandidates)
+        {
+            if (!_leaves.Contains(leaf) || !ShouldSplit(leaf))
+                continue;
+
+            _leaves.Remove(leaf);
+            for (int child = 0; child < 8; child++)
+                Visit(leaf.Child(child), collectLocalSeeds: true);
+
+            topologyChanged = true;
+        }
+
+        if (topologyChanged)
+            BalanceLocal();
+
+        return CompleteSelection(rebuildCommands: topologyChanged);
+    }
+
+    private bool IsFeatureForced(in TerrainLodNodeKey node) =>
+        node.Lod > GetAllowedLod(node);
+
+    private int GetAllowedLod(in TerrainLodNodeKey node)
+    {
+        if (!_featureLodCache.TryGetValue(node, out int allowedLod))
+        {
+            TerrainSampleBounds bounds = node.Bounds(_chunkCells);
+            allowedLod = _world.GetMaximumAllowedLod(node, _chunkCells, _maxLod);
+            if (_maximumAllowedLod is not null)
+                allowedLod = Math.Min(allowedLod, _maximumAllowedLod(bounds));
+
+            _featureLodCache.Add(node, allowedLod);
+        }
+
+        return Math.Clamp(allowedLod, 0, _maxLod);
+    }
+
+    private bool IsWithinCameraInfluence(
+        in TerrainLodNodeKey node,
+        Vector3 previousPosition,
+        Vector3 currentPosition,
+        float radiusSquared)
+    {
+        int size = node.SizeCells(_chunkCells);
+        Vector3 min = _world.OriginMeters + new Vector3(
+            node.X * size, node.Y * size, node.Z * size) *
+            TerrainGrid.SampleSpacingMeters;
+        Vector3 max = min + new Vector3(size) * TerrainGrid.SampleSpacingMeters;
+
+        Vector3 previousClosest = Vector3.Clamp(previousPosition, min, max);
+        if (Vector3.DistanceSquared(previousPosition, previousClosest) <= radiusSquared)
+            return true;
+
+        Vector3 currentClosest = Vector3.Clamp(currentPosition, min, max);
+        return Vector3.DistanceSquared(currentPosition, currentClosest) <= radiusSquared;
+    }
+
+    private bool HasLeafAncestor(in TerrainLodNodeKey node)
+    {
+        TerrainLodNodeKey ancestor = node.Parent;
+        while (ancestor.Lod <= _maxLod)
+        {
+            if (_leaves.Contains(ancestor))
+                return true;
+            if (ancestor.Lod == _maxLod)
+                break;
+            ancestor = ancestor.Parent;
+        }
+
+        return false;
+    }
+
+    private void ResetSelectionCounters()
+    {
+        _evaluatedNodes = 0;
+        _featureSplitNodes = 0;
+        _projectionSplitNodes = 0;
+        _cameraCandidateNodes = 0;
     }
 
     /// <summary>
@@ -145,7 +319,7 @@ internal sealed class TerrainLodSelector
         _commands.Clear();
         _balanceQueue.Clear();
         _localBalanceSeeds.Clear();
-        _nextSplitNodes.Clear();
+        _cameraCandidates.Clear();
 
         InvalidateLocalCaches(changedBounds);
 
@@ -190,9 +364,13 @@ internal sealed class TerrainLodSelector
             (2f * MathF.Tan(camera.VerticalFovRadians * 0.5f));
     }
 
-    private TerrainLodSelectionResult CompleteSelection()
+    private TerrainLodSelectionResult CompleteSelection(bool rebuildCommands = true)
     {
-        BuildCommands();
+        if (rebuildCommands)
+        {
+            BuildCommands();
+            BuildPreviousSplitSet();
+        }
 
         int lod0 = 0, lod1 = 0, lod2 = 0, lod3 = 0;
         foreach (TerrainLodNodeKey node in _leaves)
@@ -214,17 +392,29 @@ internal sealed class TerrainLodSelector
             lod1,
             lod2,
             lod3,
-            _maximumProjectedError);
+            _maximumProjectedError)
+        {
+            EvaluatedNodes = _evaluatedNodes,
+            FeatureSplitNodes = _featureSplitNodes,
+            ProjectionSplitNodes = _projectionSplitNodes,
+            CameraCandidateNodes = _cameraCandidateNodes
+        };
 
-        BuildPreviousSplitSet();
         _hasSelection = true;
+        if (!rebuildCommands && _hasResult)
+        {
+            _lastResult = _lastResult with { Statistics = statistics };
+            return _lastResult;
+        }
 
-        return new TerrainLodSelectionResult(
+        _lastResult = new TerrainLodSelectionResult(
             _commands.ToArray(),
             statistics,
             ComputeSelectionSignature(_commands),
             new HashSet<TerrainLodDrawCommand>(_commands),
             BuildNodeLookup(_commands));
+        _hasResult = true;
+        return _lastResult;
     }
 
     private TerrainSampleBounds ExpandLocalBounds(
@@ -295,8 +485,6 @@ internal sealed class TerrainLodSelector
             _localBalanceSeeds.Add(node);
             return;
         }
-
-        _nextSplitNodes.Add(node);
         if (node.Lod == 0)
         {
             _leaves.Add(node);
@@ -350,8 +538,6 @@ internal sealed class TerrainLodSelector
 
                     if (!_leaves.Remove(ancestor))
                         continue;
-
-                    _nextSplitNodes.Add(ancestor);
                     _balancedSplits++;
                     for (int child = 0; child < 8; child++)
                     {
@@ -490,29 +676,32 @@ internal sealed class TerrainLodSelector
 
     private bool ShouldSplit(in TerrainLodNodeKey node)
     {
-        TerrainSampleBounds bounds = node.Bounds(_chunkCells);
-        if (!IntersectsWorld(bounds))
+        _evaluatedNodes++;
+        // Terminal 1 m nodes cannot split, so do not read 27 density probes for them.
+        if (node.Lod == 0 || !IntersectsWorld(node.Bounds(_chunkCells)))
             return false;
 
-        if (!_featureLodCache.TryGetValue(node, out int allowedLod))
+        int allowedLod = GetAllowedLod(node);
+        if (node.Lod > allowedLod)
         {
-            allowedLod = _world.GetMaximumAllowedLod(node, _chunkCells, _maxLod);
-            if (_maximumAllowedLod is not null)
-                allowedLod = Math.Min(allowedLod, _maximumAllowedLod(bounds));
-            _featureLodCache.Add(node, allowedLod);
+            _featureSplitNodes++;
+            return true;
         }
-        allowedLod = Math.Clamp(allowedLod, 0, _maxLod);
 
         float projectedError = EstimateProjectedError(node);
         _maximumProjectedError = Math.Max(_maximumProjectedError, projectedError);
+        _maximumPixelDrivenWorldError = Math.Max(
+            _maximumPixelDrivenWorldError,
+            _fieldErrorCache[node]);
 
         bool wasPreviouslySplit = _previousSplitNodes.Contains(node);
         float threshold = _camera.TargetErrorPixels *
             (wasPreviouslySplit ? 0.70f : 1.20f);
+        bool mustSplitForPixels = projectedError > threshold;
+        if (mustSplitForPixels)
+            _projectionSplitNodes++;
 
-        bool mustSplitForFeature = node.Lod > allowedLod;
-        bool mustSplitForPixels = node.Lod > 0 && projectedError > threshold;
-        return node.Lod > 0 && (mustSplitForFeature || mustSplitForPixels);
+        return mustSplitForPixels;
     }
 
     private void Visit(
@@ -524,7 +713,6 @@ internal sealed class TerrainLodSelector
 
         if (ShouldSplit(node))
         {
-            _nextSplitNodes.Add(node);
             for (int child = 0; child < 8; child++)
                 Visit(node.Child(child), collectLocalSeeds);
             return;
@@ -661,8 +849,6 @@ internal sealed class TerrainLodSelector
 
                     if (!_leaves.Remove(ancestor))
                         continue;
-
-                    _nextSplitNodes.Add(ancestor);
                     _balancedSplits++;
                     for (int child = 0; child < 8; child++)
                     {
@@ -798,14 +984,14 @@ internal sealed class TerrainLodSelector
 
     private void BuildPreviousSplitSet()
     {
-        _nextSplitNodes.Clear();
+        _previousSplitNodes.Clear();
         foreach (TerrainLodNodeKey leaf in _leaves)
         {
             TerrainLodNodeKey ancestor = leaf;
             while (ancestor.Lod < _maxLod)
             {
                 ancestor = ancestor.Parent;
-                _nextSplitNodes.Add(ancestor);
+                _previousSplitNodes.Add(ancestor);
             }
         }
     }

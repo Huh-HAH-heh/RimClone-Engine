@@ -1,6 +1,6 @@
 # Camera-driven volumetric terrain LOD
 
-**Branch:** `feature/camera-driven-terrain-lod`  
+**Branch:** `feature/incremental-terrain-lod-selection`  
 **Status:** Runtime path connected to Vulkan; implementation is not yet locally compiled or profiled on the target PC.
 
 ## Data model
@@ -14,7 +14,9 @@ The selector covers the complete finite world. Distance changes geometric detail
 - Full-world octree; default node size is 32 source cells and the maximum level is 3 (1/2/4/8 m).
 - The selector measures source-field interpolation error at 27 interior probes against trilinear interpolation of the node corners. That error is projected into pixels using the camera projection.
 - The field-error estimate is cached per node and source revision. An edit invalidates the cache for the next source revision.
-- A 0.7/1.2 hysteresis band avoids rapid split/collapse oscillation.
+- A 0.7/1.2 hysteresis band avoids rapid split/collapse oscillation. The previous split-node set is rebuilt from retained leaves after topology changes, carrying its state between selections.
+- Camera movement does not trigger a full-world octree traversal. The selector derives an influence radius from the largest cached non-feature interpolation error and reevaluates only split nodes and leaves whose bounds can cross the hysteresis thresholds between the old and new camera positions. Feature-forced branches remain untouched while the source revision is unchanged.
+- If no candidate changes topology, the selector reuses the previous command array, command set and node lookup by reference without rebuilding or sorting the full-world snapshot.
 - Neighbouring leaves are balanced to a maximum 2:1 ratio. Coarse transition faces use the Transvoxel transition-cell tables.
 - Stored/edited pages, known cave shapes and authored cliff features independently cap the permitted LOD at 0 (1 m).
 
@@ -34,7 +36,7 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 - The selector republishes the complete ordered command/index snapshot, but does not traverse the whole world SDF or recalculate field error for untouched leaves. The coordinator reuses unchanged packet metadata and only rebuilds nodes whose sampled bounds plus mesher halo intersect the edit, plus nodes added/removed by local balancing.
 - Same-topology edits invalidate only the affected mesh packets. If a rebuilt node has the same physical geometry hash as its active resident mesh, the coordinator reuses the old renderer key and Vulkan keeps the existing VMA buffers; it does not allocate or upload a replacement. A new staging key is used only when the geometry hash changes. Unaffected GPU buffers remain active until the replacement subset is ready, then the active coverage is swapped.
 - Consecutive brush samples merge into one pending dirty AABB at the bounded selection cadence. Local selection may run while earlier edit packets are still pending; missing work is retained and coalesced. Superseded in-flight jobs are rejected by source version, and only the newest source snapshot is published.
-- A full selection is used when the camera moves beyond the local-selection threshold, the projection or maximum LOD changes, or no previous selection exists.
+- A full selection is used for initial coverage, projection or maximum-LOD changes, or a source revision that cannot be represented by a local edit. Ordinary camera movement uses the incremental candidate path above.
 - Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
 - The HUD reports the last background selector duration and its completed-run count.
 
@@ -86,6 +88,7 @@ The repository test program includes:
 - one coarse/fine +X seam edge-incidence test;
 - sparse edited-storage LOD protection;
 - local LOD reselection around an edited storage page, asserting fewer visited roots than a full-world pass, retained distant roots and 2:1 balancing;
+- camera-local LOD updates, asserting unchanged command-buffer identity for distant movement, local refinement on approach and merging on retreat;
 - packet adapter hash and renderer-key checks.
 
 These tests have not been run in this environment because the .NET SDK is unavailable here. They do not yet cover every transition case/orientation, multi-face corner intersections, closed cave/tunnel manifolds, concurrent editing during builds, or target-GPU frame time. Run the terrain test project and the full engine build locally before merging.

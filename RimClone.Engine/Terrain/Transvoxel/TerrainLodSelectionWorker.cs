@@ -9,6 +9,7 @@ internal readonly record struct TerrainLodSelectionRequest(
     TerrainLodCamera Camera,
     Func<TerrainSampleBounds, int>? MaximumAllowedLod,
     bool IsLocalUpdate = false,
+    bool IsCameraIncremental = false,
     TerrainSampleBounds ChangedBounds = default);
 
 internal readonly record struct TerrainLodSelectionWorkResult(
@@ -18,6 +19,7 @@ internal readonly record struct TerrainLodSelectionWorkResult(
     TerrainLodSelectionResult Selection,
     Exception? Error,
     bool IsLocalUpdate = false,
+    bool IsCameraIncremental = false,
     TerrainSampleBounds ChangedBounds = default);
 
 /// <summary>
@@ -87,10 +89,15 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                             request.Camera,
                             request.ChangedBounds,
                             request.MaximumAllowedLod)
-                        : selector.Select(
-                            request.Source,
-                            request.Camera,
-                            request.MaximumAllowedLod);
+                        : request.IsCameraIncremental
+                            ? selector.SelectCameraIncremental(
+                                request.Source,
+                                request.Camera,
+                                request.MaximumAllowedLod)
+                            : selector.Select(
+                                request.Source,
+                                request.Camera,
+                                request.MaximumAllowedLod);
 
                     _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
                         request.Generation,
@@ -99,6 +106,7 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                         selection,
                         null,
                         request.IsLocalUpdate,
+                        request.IsCameraIncremental,
                         request.ChangedBounds));
                 }
                 catch (Exception error)
@@ -113,6 +121,7 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                         default,
                         error,
                         request.IsLocalUpdate,
+                        request.IsCameraIncremental,
                         request.ChangedBounds));
                 }
                 finally

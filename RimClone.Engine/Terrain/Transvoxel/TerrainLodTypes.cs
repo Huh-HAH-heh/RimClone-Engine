@@ -101,7 +101,13 @@ internal readonly record struct TerrainLodSelectionStatistics(
     int Lod1,
     int Lod2,
     int Lod3,
-    double MaximumProjectedErrorPixels);
+    double MaximumProjectedErrorPixels)
+{
+    public int EvaluatedNodes { get; init; }
+    public int FeatureSplitNodes { get; init; }
+    public int ProjectionSplitNodes { get; init; }
+    public int CameraCandidateNodes { get; init; }
+}
 
 internal readonly record struct TerrainLodSelectionResult(
     TerrainLodDrawCommand[] Chunks,
