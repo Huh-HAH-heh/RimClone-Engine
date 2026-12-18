@@ -25,10 +25,11 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 - Camera-driven selection runs on one persistent background worker, never in the render loop.
 - The worker reads a cached immutable source snapshot for one world revision. Storage blocks are copy-on-write; edits publish a new snapshot, while in-flight workers keep the previous blocks alive until their request completes.
 - Camera requests use a one-item drop-oldest channel. If the camera moves while a traversal is running, intermediate requests are coalesced and the newest camera is processed next.
-- The worker also publishes the command lookup set and an order-independent topology signature, so the render thread does not rebuild a hash set or compare every command after each selection.
+- The worker also publishes the command lookup set, a node-to-command spatial index and an order-independent topology signature. The render thread does not rebuild these full-world indexes.
 - Cache retirement from superseded selections is incremental (bounded to 256 old commands per frame); readiness is a counter, not a scan over the world command list.
 - Results are accepted on the main thread only when the source revision and maximum LOD still match. Until then, the previous complete world cover remains active.
-- Source edits are coalesced to the same bounded selection cadence instead of cloning edited storage every painting frame.
+- Local edits use the node-to-command index to find only selected nodes whose sampled bounds (including halo) intersect the brush bounds. They are queued ahead of camera work; unaffected mesh metadata and GPU buffers remain active. The packet generation is separate from the topology revision, so a same-topology edit still triggers an active draw-list swap without a full 80k-node scan.
+- Consecutive brush samples merge into one pending dirty AABB. Superseded in-flight jobs are rejected by source version, and only the newest version is rebuilt.
 - Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
 - The HUD reports the last background selector duration and its completed-run count.
 
@@ -38,10 +39,10 @@ The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel work
 
 - A coarse full-world cover is built first, then the camera-selected cover is prepared while the coarse cover remains visible.
 - Snapshots are captured in a bounded per-frame time budget and submitted to a fixed worker pool. Request and completion channels are bounded (32 items by default).
-- Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets.
+- Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets. Missing geometry is tracked by command, so a local edit does not reset the cursor to the beginning of the complete command list.
 - Newly built meshes are uploaded under staging keys. A one-bit generation in the LOD renderer key keeps a replacement separate from the currently visible version of the same node.
 - Once every selected node, including empty nodes, has completed, the scene swaps the active draw-key list and retires keys no longer needed. This keeps old geometry visible through camera LOD changes and local edits.
-- Edits invalidate only nodes whose sampled bounds intersect the edited source bounds (including the mesher halo). Unaffected nodes remain reusable.
+- Edits invalidate only nodes found by querying the spatial node index against the edited source bounds (including the mesher halo). Unaffected nodes and their VMA buffers remain reusable.
 
 A failed node build is retried once. A persistent failure leaves the previous coverage active; the error is exposed in the Performance settings panel.
 
