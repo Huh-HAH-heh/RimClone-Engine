@@ -40,9 +40,9 @@ The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel work
 - A coarse full-world cover is built first, then the camera-selected cover is prepared while the coarse cover remains visible.
 - Snapshots are captured in a bounded per-frame time budget and submitted to a fixed worker pool. Request and completion channels are bounded (32 items by default).
 - Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets. Missing geometry is tracked by command, so a local edit does not reset the cursor to the beginning of the complete command list.
-- Newly built meshes are uploaded under staging keys. A one-bit generation in the LOD renderer key keeps a replacement separate from the currently visible version of the same node.
+- Newly built meshes are uploaded under staging keys. A 14-bit packet generation in the LOD renderer key keeps replacements separate from the currently visible version of the same node, independently of the topology revision.
 - Once every selected node, including empty nodes, has completed, the scene swaps the active draw-key list and retires keys no longer needed. This keeps old geometry visible through camera LOD changes and local edits.
-- Edits invalidate only nodes found by querying the spatial node index against the edited source bounds (including the mesher halo). Unaffected nodes and their VMA buffers remain reusable.
+- Edits invalidate only nodes found by querying the spatial node index against the edited source bounds (including the mesher halo). Unaffected nodes and their VMA buffers remain reusable. Same-topology edits still trigger a packet-generation coverage swap.
 
 A failed node build is retried once. A persistent failure leaves the previous coverage active; the error is exposed in the Performance settings panel.
 
