@@ -7,14 +7,18 @@ internal readonly record struct TerrainLodSelectionRequest(
     int MaximumLod,
     TerrainLodSelectionSnapshot Source,
     TerrainLodCamera Camera,
-    Func<TerrainSampleBounds, int>? MaximumAllowedLod);
+    Func<TerrainSampleBounds, int>? MaximumAllowedLod,
+    bool IsLocalUpdate = false,
+    TerrainSampleBounds ChangedBounds = default);
 
 internal readonly record struct TerrainLodSelectionWorkResult(
     long Generation,
     int MaximumLod,
     long SourceVersion,
     TerrainLodSelectionResult Selection,
-    Exception? Error);
+    Exception? Error,
+    bool IsLocalUpdate = false,
+    TerrainSampleBounds ChangedBounds = default);
 
 /// <summary>
 /// Single-owner background selector. A one-item drop-oldest request channel
@@ -77,17 +81,25 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                 try
                 {
                     selector.SetMaximumLod(request.MaximumLod);
-                    TerrainLodSelectionResult selection = selector.Select(
-                        request.Source,
-                        request.Camera,
-                        request.MaximumAllowedLod);
+                    TerrainLodSelectionResult selection = request.IsLocalUpdate
+                        ? selector.SelectLocal(
+                            request.Source,
+                            request.Camera,
+                            request.ChangedBounds,
+                            request.MaximumAllowedLod)
+                        : selector.Select(
+                            request.Source,
+                            request.Camera,
+                            request.MaximumAllowedLod);
 
                     _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
                         request.Generation,
                         request.MaximumLod,
                         request.Source.Version,
                         selection,
-                        null));
+                        null,
+                        request.IsLocalUpdate,
+                        request.ChangedBounds));
                 }
                 catch (Exception error)
                 {
@@ -96,7 +108,9 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                         request.MaximumLod,
                         request.Source.Version,
                         default,
-                        error));
+                        error,
+                        request.IsLocalUpdate,
+                        request.ChangedBounds));
                 }
                 finally
                 {
