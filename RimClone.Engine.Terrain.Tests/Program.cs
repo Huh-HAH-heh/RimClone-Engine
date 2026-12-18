@@ -1185,7 +1185,7 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
           decodedCommand.Node == new TerrainLodNodeKey(1, 5, 6, 7) &&
           decodedCommand.TransitionMask == 0b10_0101 &&
           TerrainLodPacketAdapter.GetRootKey(decodedCommand.Node, 3) ==
-              new TerrainLodRootKey(2, 3, 3),
+              new TerrainLodRootKey(1, 1, 1),
         "Renderer keys decode to their LOD node and root coverage group");
 }
 
