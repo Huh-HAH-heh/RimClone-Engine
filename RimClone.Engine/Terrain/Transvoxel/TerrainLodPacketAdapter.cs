@@ -32,6 +32,35 @@ internal static class TerrainLodPacketAdapter
         return new TerrainChunkCoord(x, node.Y, node.Z);
     }
 
+    public static bool TryDecodeRendererKey(
+        TerrainChunkCoord rendererKey,
+        out TerrainLodDrawCommand command)
+    {
+        command = default;
+        if (rendererKey.X < 0)
+            return false;
+
+        int lod = (rendererKey.X >> 14) & 0x07;
+        if (lod > 3)
+            return false;
+
+        command = new TerrainLodDrawCommand(
+            new TerrainLodNodeKey(lod, rendererKey.X & 0xFF, rendererKey.Y, rendererKey.Z),
+            (byte)((rendererKey.X >> 8) & 0x3F));
+        return true;
+    }
+
+    public static TerrainLodRootKey GetRootKey(
+        in TerrainLodNodeKey node,
+        int maximumLod)
+    {
+        if (node.Lod < 0 || node.Lod > maximumLod)
+            throw new ArgumentOutOfRangeException(nameof(node));
+
+        int shift = maximumLod - node.Lod;
+        return new TerrainLodRootKey(node.X >> shift, node.Y >> shift, node.Z >> shift);
+    }
+
     public static TerrainSurfacePacket ToSurfacePacket(
         in TerrainLodMeshPacket packet,
         int stagingGeneration = 0)

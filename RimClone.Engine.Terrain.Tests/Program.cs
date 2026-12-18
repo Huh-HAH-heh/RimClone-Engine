@@ -1177,6 +1177,16 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
         TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 0) !=
         TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 1),
         "LOD staging keys keep replacement meshes separate from the active coverage");
+
+    TerrainChunkCoord encodedLodKey = TerrainLodPacketAdapter.GetRendererKey(
+        new TerrainLodNodeKey(1, 5, 6, 7), transitionMask: 0b10_0101, stagingGeneration: 37);
+    Check(TerrainLodPacketAdapter.TryDecodeRendererKey(
+            encodedLodKey, out TerrainLodDrawCommand decodedCommand) &&
+          decodedCommand.Node == new TerrainLodNodeKey(1, 5, 6, 7) &&
+          decodedCommand.TransitionMask == 0b10_0101 &&
+          TerrainLodPacketAdapter.GetRootKey(decodedCommand.Node, 3) ==
+              new TerrainLodRootKey(2, 3, 3),
+        "Renderer keys decode to their LOD node and root coverage group");
 }
 
 // Edited sparse storage is never allowed to collapse to a coarser representation.

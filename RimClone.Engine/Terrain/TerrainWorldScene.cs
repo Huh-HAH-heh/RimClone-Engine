@@ -21,7 +21,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly TerrainWorldData _world;
     private readonly TerrainLodBuildCoordinator _lodCoordinator;
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
+    private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
     private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
+    private readonly Dictionary<TerrainLodRootKey, List<TerrainLodDrawCommand>> _lodCommandsByRoot = new();
+    private readonly Dictionary<TerrainLodRootKey, (long Revision, int PacketGeneration)> _lodAppliedRootTokens = new();
+    private readonly List<TerrainChunkCoord> _rootActiveKeys = new();
+    private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
+    private long _lodGroupedRevision = long.MinValue;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
     private long _lodActiveVertices;
@@ -199,11 +205,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     {
         _lodCoordinator.SetMaximumLod(maximumLod);
 
-        // Bootstrap a coarse full-world cover once. It appears first and remains
-        // drawable while the camera-specific detailed coverage is prepared.
         bool bootstrap = _appliedLodRevision < 0;
         float selectionErrorPixels = bootstrap ? 1_000_000f : targetErrorPixels;
-
         Vector3 cameraPosition = GetCameraPosition(
             cameraTarget, cameraYaw, cameraPitch, cameraDistance);
         var lodCamera = new TerrainLodCamera(
@@ -217,10 +220,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         long revision = _lodCoordinator.SelectionRevision;
         int packetGeneration = _lodCoordinator.PacketGeneration;
         var removed = new List<TerrainChunkCoord>();
+
         if (_lodValidityRevision != revision)
         {
-            // Rebuild validity only when the desired topology changes. Scanning
-            // every selected node on every camera frame was redundant.
             _lodValidityRevision = revision;
             _lodValidKeys.Clear();
             foreach (TerrainChunkCoord activeKey in _activeLodChunks)
@@ -238,6 +240,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
             foreach (TerrainChunkCoord key in removed)
                 _lodStagedKeys.Remove(key);
+
+            RebuildRootCommandGroups(revision, maximumLod);
         }
 
         _lodCoordinator.EnqueueSnapshotBatch(
@@ -256,68 +260,177 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodValidKeys.Add(surface.Chunk);
                 updated.Add(surface);
             },
-            // Vulkan buffer creation/mapping is still render-thread work.
-            // Drip-feed ready packets instead of uploading a whole completed batch
-            // in one frame.
-            maxResults: Math.Min(Math.Clamp(maxNodesPerFrame, 1, 64), MaxLodGpuUploadsPerFrame));
+            maxResults: Math.Min(
+                Math.Clamp(maxNodesPerFrame, 1, 64),
+                MaxLodGpuUploadsPerFrame));
 
-        if (!_lodCoordinator.IsReady ||
-            (revision == _appliedLodRevision &&
-             packetGeneration == _appliedPacketGeneration))
+        bool coverageChanged = ApplyReadyRootCoverage(
+            revision, packetGeneration, maximumLod, removed);
+
+        if (coverageChanged)
+            TerrainDiagnostics.Meshing(
+                $"LOD_ROOT_COVERAGE_PUBLISH revision={revision} " +
+                $"packetGeneration={packetGeneration} active={_activeLodChunks.Length} " +
+                $"stagedUploads={updated.Count} removed={removed.Count} " +
+                $"readyRoots={_lodAppliedRootTokens.Count}/{_lodCommandsByRoot.Count}");
+
+        return updated.Count == 0 && removed.Count == 0
+            ? TerrainSurfaceChangeSet.Empty
+            : new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+    }
+
+    private void RebuildRootCommandGroups(long revision, int maximumLod)
+    {
+        foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
+            commands.Clear();
+
+        foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
         {
-            // Upload newly built nodes incrementally into staging keys. They are
-            // not drawn until the entire desired cover is ready.
-            return updated.Count == 0 && removed.Count == 0
-                ? TerrainSurfaceChangeSet.Empty
-                : new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+            TerrainLodRootKey root = TerrainLodPacketAdapter.GetRootKey(
+                command.Node, maximumLod);
+            if (!_lodCommandsByRoot.TryGetValue(root, out List<TerrainLodDrawCommand>? commands))
+            {
+                commands = new List<TerrainLodDrawCommand>(16);
+                _lodCommandsByRoot.Add(root, commands);
+            }
+
+            commands.Add(command);
         }
 
-        TerrainLodDrawCommand[] commands = _lodCoordinator.Commands;
-        var nextHashes = new Dictionary<TerrainChunkCoord, ulong>(commands.Length);
-        var nextKeys = new HashSet<TerrainChunkCoord>();
-        long nextVertices = 0;
-        long nextTriangles = 0;
+        _lodGroupedRevision = revision;
+    }
 
-        foreach (TerrainLodDrawCommand command in commands)
+    private bool ApplyReadyRootCoverage(
+        long revision,
+        int packetGeneration,
+        int maximumLod,
+        List<TerrainChunkCoord> removed)
+    {
+        if (_lodGroupedRevision != revision || _lodCommandsByRoot.Count == 0)
+            return false;
+
+        HashSet<TerrainChunkCoord>? activeKeys = null;
+        bool changed = false;
+
+        foreach ((TerrainLodRootKey root, List<TerrainLodDrawCommand> commands) in _lodCommandsByRoot)
         {
-            if (!_lodCoordinator.TryGetCachedGeometry(
-                    command, out TerrainLodCachedGeometry geometry))
-                return updated.Count == 0
-                    ? TerrainSurfaceChangeSet.Empty
-                    : new TerrainSurfaceChangeSet(updated.ToArray(), []);
-
-            if (!geometry.HasSurface)
+            if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
+                applied.Revision == revision &&
+                applied.PacketGeneration == packetGeneration)
                 continue;
 
-            nextHashes.Add(geometry.RendererKey, geometry.GeometryHash);
-            nextKeys.Add(geometry.RendererKey);
-            nextVertices += geometry.VertexCount;
-            nextTriangles += geometry.TriangleCount;
+            bool ready = true;
+            foreach (TerrainLodDrawCommand command in commands)
+            {
+                if (_lodCoordinator.TryGetCachedGeometry(command, out _))
+                    continue;
+
+                ready = false;
+                break;
+            }
+
+            if (!ready)
+                continue;
+
+            _rootDesiredKeys.Clear();
+            foreach (TerrainLodDrawCommand command in commands)
+            {
+                if (!_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry geometry) ||
+                    !geometry.HasSurface)
+                    continue;
+
+                _rootDesiredKeys.Add(geometry.RendererKey);
+            }
+
+            _rootActiveKeys.Clear();
+            HashSet<TerrainChunkCoord> currentActive =
+                activeKeys ??= new HashSet<TerrainChunkCoord>(_activeLodChunks);
+            foreach (TerrainChunkCoord activeKey in currentActive)
+            {
+                if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                        activeKey, out TerrainLodDrawCommand activeCommand))
+                    continue;
+
+                if (TerrainLodPacketAdapter.GetRootKey(
+                        activeCommand.Node, maximumLod) == root)
+                    _rootActiveKeys.Add(activeKey);
+            }
+
+            foreach (TerrainChunkCoord oldKey in _rootActiveKeys)
+            {
+                if (_rootDesiredKeys.Contains(oldKey))
+                    continue;
+
+                currentActive.Remove(oldKey);
+                _lodActiveHashes.Remove(oldKey);
+                if (_lodActiveGeometryStats.Remove(
+                        oldKey, out (int Vertices, int Triangles) oldStats))
+                {
+                    _lodActiveVertices -= oldStats.Vertices;
+                    _lodActiveTriangles -= oldStats.Triangles;
+                }
+
+                if (!removed.Contains(oldKey))
+                    removed.Add(oldKey);
+                changed = true;
+            }
+
+            foreach (TerrainLodDrawCommand command in commands)
+            {
+                if (!_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry geometry) ||
+                    !geometry.HasSurface)
+                    continue;
+
+                TerrainChunkCoord key = geometry.RendererKey;
+                if (currentActive.Add(key))
+                    changed = true;
+
+                if (_lodActiveHashes.TryGetValue(key, out ulong oldHash) &&
+                    oldHash == geometry.GeometryHash)
+                    continue;
+
+                _lodActiveHashes[key] = geometry.GeometryHash;
+                if (_lodActiveGeometryStats.TryGetValue(key, out var oldStats))
+                {
+                    _lodActiveVertices -= oldStats.Vertices;
+                    _lodActiveTriangles -= oldStats.Triangles;
+                }
+
+                _lodActiveGeometryStats[key] =
+                    (geometry.VertexCount, geometry.TriangleCount);
+                _lodActiveVertices += geometry.VertexCount;
+                _lodActiveTriangles += geometry.TriangleCount;
+            }
+
+            _lodAppliedRootTokens[root] = (revision, packetGeneration);
+            foreach (TerrainChunkCoord activeKey in _rootDesiredKeys)
+                _lodStagedKeys.Remove(activeKey);
         }
 
-        foreach (TerrainChunkCoord previousKey in _lodActiveHashes.Keys)
-            if (!nextKeys.Contains(previousKey))
-                removed.Add(previousKey);
+        if (activeKeys is not null && changed)
+            _activeLodChunks = activeKeys.Count == 0 ? [] : activeKeys.ToArray();
 
-        foreach (TerrainChunkCoord activeKey in nextKeys)
-            _lodStagedKeys.Remove(activeKey);
+        bool allRootsApplied = true;
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
+            if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
+                applied.Revision == revision &&
+                applied.PacketGeneration == packetGeneration)
+                continue;
 
-        _lodActiveHashes = nextHashes;
-        _lodActiveVertices = nextVertices;
-        _lodActiveTriangles = nextTriangles;
-        _activeLodChunks = nextKeys.Count == 0 ? [] : nextKeys.ToArray();
-        _appliedLodRevision = revision;
-        _appliedPacketGeneration = packetGeneration;
+            allRootsApplied = false;
+            break;
+        }
 
-        TerrainDiagnostics.Meshing(
-            $"LOD_COVERAGE_SWAP revision={revision} packetGeneration={packetGeneration} " +
-            $"nodes={commands.Length} active={_activeLodChunks.Length} " +
-            $"stagedUploads={updated.Count} removed={removed.Count} " +
-            $"lod0={_lodCoordinator.Statistics.Lod0} lod1={_lodCoordinator.Statistics.Lod1} " +
-            $"lod2={_lodCoordinator.Statistics.Lod2} lod3={_lodCoordinator.Statistics.Lod3} " +
-            $"screenError={_lodCoordinator.Statistics.MaximumProjectedErrorPixels:0.###}px");
+        if (allRootsApplied)
+        {
+            _appliedLodRevision = revision;
+            _appliedPacketGeneration = packetGeneration;
+        }
 
-        return new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+        return changed;
     }
 
     public bool ApplyBrush(

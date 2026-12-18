@@ -83,6 +83,8 @@ internal readonly record struct TerrainLodNodeKey(int Lod, int X, int Y, int Z)
     }
 }
 
+internal readonly record struct TerrainLodRootKey(int X, int Y, int Z);
+
 internal readonly record struct TerrainLodDrawCommand(
     TerrainLodNodeKey Node,
     byte TransitionMask);
