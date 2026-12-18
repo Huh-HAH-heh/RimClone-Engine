@@ -85,7 +85,7 @@ The repository test program includes:
 - a synthetic plane with multiple transition faces;
 - one coarse/fine +X seam edge-incidence test;
 - sparse edited-storage LOD protection;
-- local LOD reselection around an edited storage page, including retained distant roots and 2:1 balancing;
+- local LOD reselection around an edited storage page, asserting fewer visited roots than a full-world pass, retained distant roots and 2:1 balancing;
 - packet adapter hash and renderer-key checks.
 
 These tests have not been run in this environment because the .NET SDK is unavailable here. They do not yet cover every transition case/orientation, multi-face corner intersections, closed cave/tunnel manifolds, concurrent editing during builds, or target-GPU frame time. Run the terrain test project and the full engine build locally before merging.
