@@ -195,7 +195,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         bool requestFull =
             maximumChanged ||
             projectionChanged ||
-            (!_hasRequestedCamera) ||
+            !_hasRequestedCamera ||
             (intervalElapsed && cameraMoved) ||
             (intervalElapsed && sourceChanged && !canSelectLocally);
         bool requestLocal =
@@ -213,7 +213,28 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 snapshot,
                 camera,
                 maximumAllowedLod,
-                   private bool DrainSelectionResults(long currentSourceVersion)
+                IsLocalUpdate: requestLocal,
+                ChangedBounds: requestLocal ? _pendingEditBounds : default);
+
+            if (_selectionWorker.TryRequest(request))
+            {
+                _lastRequestedCamera = camera;
+                _lastRequestTimestamp = Stopwatch.GetTimestamp();
+                _lastRequestedSourceVersion = sourceVersion;
+                _lastRequestedMaximumLod = _maximumLod;
+                _hasRequestedCamera = true;
+
+                TerrainDiagnostics.Meshing(
+                    $"LOD_SELECTION_REQUEST generation={generation} version={sourceVersion} " +
+                    $"kind={(requestLocal ? "local-edit" : "full")} " +
+                    $"bounds={(requestLocal ? _pendingEditBounds.ToString() : "world")}");
+            }
+        }
+
+        return selectionChanged;
+    }
+
+    private bool DrainSelectionResults(long currentSourceVersion)
     {
         bool changed = false;
         while (_selectionWorker.TryDequeue(out TerrainLodSelectionWorkResult result))
@@ -235,6 +256,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 continue;
             }
 
+            // The source version matched, so this bounds union contains every edit
+            // represented by the immutable snapshot, including coalesced brush strokes.
             TerrainSampleBounds changedBounds = _pendingEditBounds;
             changed |= ApplySelection(
                 result.SourceVersion,
@@ -340,7 +363,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         {
             // A completed coverage had no pending packets before the edit. Therefore
             // every missing key belongs to the edited region or its balancing halo.
-            // Queue only these nodes and leave all unaffected GPU meshes untouched.
             foreach (TerrainLodDrawCommand command in _commands)
             {
                 if (!_missingSet.Contains(command))
