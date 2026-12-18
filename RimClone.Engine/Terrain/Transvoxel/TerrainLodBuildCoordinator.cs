@@ -40,6 +40,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly HashSet<TerrainLodDrawCommand> _missingSet = new();
     private long _meshGenerationSourceVersion = -1;
     private ulong _selectionSignature;
+    private int _packetGeneration;
     private int _maximumLod;
     private int _selectedMaximumLod = -1;
     private long _selectionRevision;
@@ -54,6 +55,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
     public long SelectionRevision => _selectionRevision;
+    public int PacketGeneration => _packetGeneration & 0x3FFF;
     public long SelectionWorkerRuns => _selectionWorker.Runs;
     public double LastSelectionMilliseconds => _selectionWorker.LastSelectionMilliseconds;
     public int DesiredChunkCount => _commands.Length;
@@ -114,7 +116,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         {
             _selectedSourceVersion = sourceVersion;
             _meshGenerationSourceVersion = sourceVersion;
-            _selectionRevision++;
+            _packetGeneration++;
             _urgentEditQueue.Clear();
             _urgentEditSet.Clear();
             _retryQueue.Clear();
@@ -311,6 +313,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _commands.ToDictionary(static command => command.Node);
         _nextCommand = localEdit ? _commands.Length : 0;
         _selectionRevision++;
+        _packetGeneration++;
         _selectedSourceVersion = sourceVersion;
         _selectedMaximumLod = maximumLod;
         _selectionSignature = result.Signature;
@@ -521,6 +524,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             if (result.Error is not null)
             {
+                _urgentEditSet.Remove(result.Command);
                 LastBuildError = result.Error;
                 _retryAttempts.TryGetValue(result.Command, out int attempts);
                 if (attempts < 1 && _retrySet.Add(result.Command))
@@ -533,7 +537,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             _retryAttempts.Remove(result.Command);
             _urgentEditSet.Remove(result.Command);
-            _urgentEditSet.Remove(result.Command);
             if (_missingSet.Remove(result.Command) && _missingPackets > 0)
                 _missingPackets--;
 
@@ -545,7 +548,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             }
 
             TerrainChunkCoord rendererKey = TerrainLodPacketAdapter.GetRendererKey(
-                packet, (int)(_selectionRevision & 0x3FFF));
+                packet, PacketGeneration);
             _packetCache[result.Command] = new TerrainLodCachedGeometry(
                 true,
                 packet.GeometryHash,
