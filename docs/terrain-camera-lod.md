@@ -28,8 +28,13 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 - The worker also publishes the command lookup set, a node-to-command spatial index and an order-independent topology signature. The render thread does not rebuild these full-world indexes.
 - Cache retirement from superseded selections is incremental (bounded to 256 old commands per frame); readiness is a counter, not a scan over the world command list.
 - Results are accepted on the main thread only when the source revision and maximum LOD still match. Until then, the previous complete world cover remains active.
-- Local edits use the node-to-command index to find only selected nodes whose sampled bounds (including halo) intersect the brush bounds. They are queued ahead of camera work; unaffected mesh metadata and GPU buffers remain active. The packet generation is separate from the topology revision, so a same-topology edit still triggers an active draw-list swap without a full 80k-node scan.
-- Consecutive brush samples merge into one pending dirty AABB. Superseded in-flight jobs are rejected by source version, and only the newest version is rebuilt.
+- Brush edits submit a local selection request on the same persistent selector worker. The selector retains the current octree leaves, invalidates interpolation-error and feature-LOD cache entries only around the merged dirty AABB, and re-evaluates only intersecting subtrees.
+- The local selection region includes a one-root halo because edited storage pages can affect the feature-LOD constraint of neighbouring ancestor nodes. Nodes outside that region retain their existing LOD decisions.
+- Local 2:1 balancing samples every minimum-size face cell of changed leaves, discovers adjacent leaves in the retained octree and splits only coarse neighbours that would violate the Transvoxel 2:1 rule. Transition masks are then regenerated against the complete retained leaf set.
+- The selector republishes the complete ordered command/index snapshot, but does not traverse the whole world SDF or recalculate field error for untouched leaves. The coordinator reuses unchanged packet metadata and only rebuilds nodes whose sampled bounds plus mesher halo intersect the edit, plus nodes added/removed by local balancing.
+- Same-topology edits still invalidate local mesh packets and use a new staging packet generation. Unaffected GPU buffers remain active until the replacement subset is ready, then the active coverage is swapped without re-uploading unchanged geometry.
+- Consecutive brush samples merge into one pending dirty AABB at the bounded selection cadence. Local selection may run while earlier edit packets are still pending; missing work is retained and coalesced. Superseded in-flight jobs are rejected by source version, and only the newest source snapshot is published.
+- A full selection is used when the camera moves beyond the local-selection threshold, the projection or maximum LOD changes, or no previous selection exists.
 - Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
 - The HUD reports the last background selector duration and its completed-run count.
 
@@ -80,6 +85,7 @@ The repository test program includes:
 - a synthetic plane with multiple transition faces;
 - one coarse/fine +X seam edge-incidence test;
 - sparse edited-storage LOD protection;
+- local LOD reselection around an edited storage page, including retained distant roots and 2:1 balancing;
 - packet adapter hash and renderer-key checks.
 
 These tests have not been run in this environment because the .NET SDK is unavailable here. They do not yet cover every transition case/orientation, multi-face corner intersections, closed cave/tunnel manifolds, concurrent editing during builds, or target-GPU frame time. Run the terrain test project and the full engine build locally before merging.
