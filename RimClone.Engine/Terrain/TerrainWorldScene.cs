@@ -29,6 +29,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
     private long _lodGroupedRevision = long.MinValue;
     private int _lastMaximumLod = 3;
+    private TerrainSampleBounds _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
     private long _lodActiveVertices;
@@ -217,6 +218,17 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             selectionErrorPixels);
 
         _lodCoordinator.UpdateSelection(_world, lodCamera);
+
+        // Do not invalidate root tokens at stroke time: before the background
+        // selector applies the new source version, a frame could mark old cached
+        // geometry ready again. Invalidate only after the coordinator accepted
+        // the matching source snapshot and invalidated affected packet-cache entries.
+        if (!_pendingLodRootInvalidationBounds.IsEmpty &&
+            _lodCoordinator.SelectedSourceVersion == _world.Version)
+        {
+            InvalidateRootCoverageForBounds(_pendingLodRootInvalidationBounds);
+            _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
+        }
 
         long revision = _lodCoordinator.SelectionRevision;
         int packetGeneration = _lodCoordinator.PacketGeneration;
@@ -493,6 +505,19 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         return changed;
     }
 
+    private static TerrainSampleBounds MergeSampleBounds(
+        in TerrainSampleBounds a,
+        in TerrainSampleBounds b) =>
+        a.IsEmpty ? b :
+        b.IsEmpty ? a :
+        new TerrainSampleBounds(
+            Math.Min(a.MinX, b.MinX),
+            Math.Min(a.MinY, b.MinY),
+            Math.Min(a.MinZ, b.MinZ),
+            Math.Max(a.MaxX, b.MaxX),
+            Math.Max(a.MaxY, b.MaxY),
+            Math.Max(a.MaxZ, b.MaxZ));
+
     private void InvalidateRootCoverageForBounds(in TerrainSampleBounds changedBounds)
     {
         if (_lodAppliedRootTokens.Count == 0)
@@ -533,7 +558,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
 
         InvalidateVisibleTiles(changedBounds);
-        InvalidateRootCoverageForBounds(changedBounds);
+        _pendingLodRootInvalidationBounds = MergeSampleBounds(
+            _pendingLodRootInvalidationBounds, changedBounds);
         _lodCoordinator.InvalidateBounds(changedBounds, _world.Version, _lodActiveHashes);
         _recentEditMarkers.Add(new TerrainEditMarker(
             stroke.Center,
