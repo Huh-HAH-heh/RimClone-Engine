@@ -432,6 +432,9 @@ internal static class TerrainDiagnostics
 
                     await sampleWriter.WriteLineAsync(entry.Message).ConfigureAwait(false);
                     sampleBytes += rowBytes;
+                    await sampleWriter.FlushAsync().ConfigureAwait(false);
+                    if (eventWriter is not null)
+                        await eventWriter.FlushAsync().ConfigureAwait(false);
                     Interlocked.Increment(ref _writtenSamples);
                     continue;
                 }
