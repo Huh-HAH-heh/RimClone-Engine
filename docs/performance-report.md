@@ -14,13 +14,13 @@ For a focused investigation, send `summary.txt`, the newest `performance.csv` an
 ## Hard limits
 
 - Event queue: **2,048 entries**. Producers never wait for disk; events are dropped rather than allowing unbounded memory growth.
-- Event log: **512 KiB** per file, with two rotated copies.
-- Performance CSV: **2 MiB** per file, with two rotated copies.
+- Event log: **256 KiB** per file, with two rotated copies.
+- Performance CSV: **512 KiB** per file, with two rotated copies.
 - Event messages are capped at **1,600 characters**.
 - Detailed resource counters are collected **once per second**, not by scanning caches every frame.
 - Timing histograms use fixed-size arrays; the report keeps exact average and maximum values and an approximate p95 bucket.
 
-The maximum retained size is approximately **7.5 MiB per run** for the two rotating streams, plus the small summary file.
+The maximum retained size is approximately **2.25 MiB per run** for the two rotating streams, plus the small summary file.
 
 ## Automatic warnings
 
