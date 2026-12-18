@@ -23,7 +23,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly TerrainLodMeshWorkerPool _workers;
     private readonly int _chunkCells;
     private readonly Dictionary<TerrainLodDrawCommand, TerrainLodCachedGeometry> _packetCache = new();
-    private readonly List<TerrainLodDrawCommand> _staleCacheKeys = new(256);
     private readonly Queue<TerrainLodDrawCommand[]> _pendingCachePrune = new();
     private readonly Queue<TerrainLodDrawCommand> _urgentEditQueue = new();
     private readonly HashSet<TerrainLodDrawCommand> _urgentEditSet = new();
@@ -35,7 +34,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private IReadOnlyDictionary<TerrainChunkCoord, ulong>? _activeGeometryAtEdit;
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
-    private Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand> _nodeLookup = new();
     private TerrainLodDrawCommand[] _commands = [];
     private TerrainSampleBounds _pendingEditBounds = TerrainSampleBounds.Empty;
     private bool _pendingEditCanPatch;
@@ -356,7 +354,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             _commands = result.Chunks;
             _desiredSet = nextDesiredSet;
-            _nodeLookup = nextNodeLookup;
 
             _missingSet.RemoveWhere(command => !_desiredSet.Contains(command));
             foreach (TerrainLodDrawCommand command in _commands)
@@ -377,7 +374,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             _commands = result.Chunks;
             _desiredSet = nextDesiredSet;
-            _nodeLookup = nextNodeLookup;
             _nextCommand = 0;
 
             _retryAttempts.Clear();
