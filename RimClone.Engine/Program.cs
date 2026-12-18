@@ -293,6 +293,7 @@ internal static class Program
             terrainEditorInput.OnCursor(cursorX, cursorY);
 
             double currentTime = Glfw.Time;
+            double frameIntervalMs = Math.Max(0d, currentTime - previousTime) * 1000d;
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
@@ -517,12 +518,6 @@ internal static class Program
                 captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
             double lodUpdateMs =
                 System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
-            if (lodUpdateMs >= 2d)
-                TerrainDiagnostics.Meshing(
-                    $"LOD_MAIN_UPDATE elapsed={lodUpdateMs:0.###}ms " +
-                    $"leaves={worldScene.LodStatistics.LeafCount} desired={worldScene.LodDesiredChunkCount} " +
-                    $"pending={worldScene.LodPendingCaptureCount} inflight={worldScene.LodInFlightCount}");
-
             // Stage replacements first. The previous active cover stays resident
             // until every replacement buffer has been created successfully.
             long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -531,11 +526,6 @@ internal static class Program
             renderer.RemoveTerrainChunks(detailChanges.Removed);
             double lodUploadMs =
                 System.Diagnostics.Stopwatch.GetElapsedTime(lodUploadStarted).TotalMilliseconds;
-            if (lodUploadMs >= 2d)
-                TerrainDiagnostics.Gpu(
-                    $"LOD_UPLOAD_BATCH packets={detailChanges.Updated.Length} " +
-                    $"removed={detailChanges.Removed.Length} elapsed={lodUploadMs:0.###}ms");
-
             renderer.SetTerrainDrawList(
                 worldScene.ActiveLodChunks,
                 settings.TerrainFrustumCulling);
@@ -597,6 +587,30 @@ internal static class Program
                 settings.BackgroundColor,
                 guiBackend,
                 ImGui.GetDrawData());
+
+            if (TerrainDiagnostics.RecordFrameTiming(
+                    frameIntervalMs,
+                    lodUpdateMs,
+                    worldScene.LodSelectionMilliseconds,
+                    worldScene.LodSelectionWorkerRuns,
+                    lodUploadMs,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.LodStatistics.LeafCount))
+            {
+                TerrainDiagnostics.RecordSnapshot(
+                    worldScene.LodStatistics,
+                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodDesiredChunkCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.StorageStatistics,
+                    worldScene.BaseDensityCacheStatistics,
+                    worldScene.MeshStatistics,
+                    renderer.GpuStatistics);
+            }
         }
     }
 }
