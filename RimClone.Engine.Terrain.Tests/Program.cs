@@ -1184,6 +1184,7 @@ var localLodWorld = new TerrainWorldData(
 var localLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
 TerrainLodSelectionResult localLodBefore =
     localLodSelector.Select(localLodWorld, farLodCamera);
+int fullRootTraversalCount = localLodSelector.LastVisitedRootCount;
 TerrainLodDrawCommand[] remoteRootBefore = localLodBefore.Chunks
     .Where(static command =>
         command.Node.Lod == 2 &&
@@ -1204,6 +1205,7 @@ TerrainLodSelectionResult localLodAfter = localLodSelector.SelectLocal(
     localLodWorld.CaptureLodSelectionSnapshot(),
     farLodCamera,
     localChangedBounds);
+int localRootTraversalCount = localLodSelector.LastVisitedRootCount;
 
 bool HasFineLeafAtEditedPage() =>
     localLodAfter.Chunks.Any(command =>
@@ -1225,6 +1227,8 @@ TerrainLodDrawCommand[] remoteRootAfter = localLodAfter.Chunks
         command.Node.Z == 4)
     .ToArray();
 
+Check(localRootTraversalCount < fullRootTraversalCount,
+    $"Local LOD selection revisits only {localRootTraversalCount} of {fullRootTraversalCount} world roots");
 Check(HasFineLeafAtEditedPage(),
     "Local LOD selection refines the newly edited source page to the finest level");
 Check(TerrainLodSelector.IsBalanced(localLodAfter.Chunks, maximumLod: 2),
