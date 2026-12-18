@@ -1177,9 +1177,9 @@ Check(editProtectedWorld.GetMaximumAllowedLod(
 // Local edit LOD selection must refine the brush area without traversing/replacing
 // unrelated roots, and it must rebalance any coarse neighbours touched by the edit.
 var localLodWorld = new TerrainWorldData(
-    widthSamples: 320,
-    heightSamples: 320,
-    depthSamples: 320,
+    widthSamples: 512,
+    heightSamples: 512,
+    depthSamples: 512,
     originMeters: Vector3.Zero);
 var localLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
 TerrainLodSelectionResult localLodBefore =
@@ -1187,19 +1187,19 @@ TerrainLodSelectionResult localLodBefore =
 TerrainLodDrawCommand[] remoteRootBefore = localLodBefore.Chunks
     .Where(static command =>
         command.Node.Lod == 2 &&
-        command.Node.X == 4 &&
-        command.Node.Y == 4 &&
-        command.Node.Z == 4)
+        command.Node.X == 7 &&
+        command.Node.Y == 7 &&
+        command.Node.Z == 7)
     .ToArray();
 
 localLodWorld.LoadBlock(
-    8, 8, 8,
+    16, 16, 16,
     new short[TerrainGrid.StorageBlockSize *
               TerrainGrid.StorageBlockSize *
               TerrainGrid.StorageBlockSize],
     ReadOnlySpan<ushort>.Empty,
     ReadOnlySpan<ushort>.Empty);
-var localChangedBounds = new TerrainSampleBounds(128, 128, 128, 144, 144, 144);
+var localChangedBounds = new TerrainSampleBounds(256, 256, 256, 272, 272, 272);
 TerrainLodSelectionResult localLodAfter = localLodSelector.SelectLocal(
     localLodWorld.CaptureLodSelectionSnapshot(),
     farLodCamera,
@@ -1212,9 +1212,9 @@ bool HasFineLeafAtEditedPage() =>
             return false;
 
         TerrainSampleBounds bounds = command.Node.Bounds(chunkCells: 16);
-        return bounds.MinX <= 128 && bounds.MaxX > 128 &&
-               bounds.MinY <= 128 && bounds.MaxY > 128 &&
-               bounds.MinZ <= 128 && bounds.MaxZ > 128;
+        return bounds.MinX <= 256 && bounds.MaxX > 256 &&
+               bounds.MinY <= 256 && bounds.MaxY > 256 &&
+               bounds.MinZ <= 256 && bounds.MaxZ > 256;
     });
 
 TerrainLodDrawCommand[] remoteRootAfter = localLodAfter.Chunks
