@@ -51,11 +51,10 @@ internal sealed class EnvironmentSimulation
         SolarLighting sun = SolarModel.Evaluate(utc, _latitudeDegrees, _longitudeDegrees);
         EnvironmentWeatherSample weather = _weather.Sample(worldPosition.X, worldPosition.Y);
 
-        // This is only a bridge until volumetric cloud transmittance exists.
-        float cloudAttenuation = 1f -
-            Math.Clamp(weather.CloudCoverage, 0f, 1f) * 0.65f;
-        sun = sun with { DirectIntensity = sun.DirectIntensity * cloudAttenuation };
-
+        // Keep the solar source global and camera-independent. Cloud attenuation
+        // must be evaluated locally in world space by the future cloud/shadow pass;
+        // sampling the camera cell here would make the entire terrain brighten/darken
+        // as the camera crossed weather cells.
         State = new EnvironmentFrameState(utc, sun, weather);
         return State;
     }

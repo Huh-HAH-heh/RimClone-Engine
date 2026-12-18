@@ -114,6 +114,7 @@ internal static class Program
             }
             finally
             {
+                settings.EnvironmentStartUtc = environment.State.UtcTime;
                 settings.Save();
                 renderer.WaitIdle();
             }
