@@ -311,7 +311,10 @@ internal sealed class TerrainLodSelector
         }
 
         if (topologyChanged)
+        {
             BalanceLocal();
+            ClassifyUnvisitedLeaves();
+        }
 
         return CompleteSelection(rebuildCommands: topologyChanged);
     }
@@ -490,7 +493,7 @@ internal sealed class TerrainLodSelector
         if (!rebuildCommands && _hasResult)
         {
             TerrainLodSelectionStatistics previous = _lastResult.Statistics;
-                HashSet<TerrainLodNodeKey>? surfaceFreeNodes = _lastResult.SurfaceFreeNodes;
+            HashSet<TerrainLodNodeKey>? surfaceFreeNodes = _lastResult.SurfaceFreeNodes;
             if (_surfaceFreeSetDirty)
             {
                 surfaceFreeNodes = BuildSurfaceFreeLeafSet();
