@@ -502,6 +502,30 @@ Check(MathF.Abs(planeGradient.Y + 1f) < 1e-4f &&
       MathF.Abs(planeSurfaceError - 0.25f) < 1e-4f,
     "A linear SDF maps density residual directly to geometric surface displacement");
 
+Span<Vector3> qefPoints = stackalloc Vector3[4]
+{
+    new(2f, 0f, 0f),
+    new(2f, 1f, 0f),
+    new(0f, 3f, 0f),
+    new(1f, 3f, 1f)
+};
+Span<Vector3> qefNormals = stackalloc Vector3[4]
+{
+    Vector3.UnitX,
+    Vector3.UnitX,
+    Vector3.UnitY,
+    Vector3.UnitY
+};
+Vector3 qefCorner = TerrainQefSolver.Solve(
+    qefPoints, qefNormals,
+    Vector3.Zero, new Vector3(4f),
+    out Vector3 qefAverageNormal);
+Check(MathF.Abs(qefCorner.X - 2f) < 1e-3f &&
+      MathF.Abs(qefCorner.Y - 3f) < 1e-3f &&
+      qefCorner.Z >= 0f && qefCorner.Z <= 4f &&
+      qefAverageNormal.LengthSquared() > 0.99f,
+    "Hermite QEF solves intersecting planes and keeps the unconstrained axis inside the cell");
+
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
     world, new TerrainSourceNodeKey(0, 0, 0, 4), bottomBounds);

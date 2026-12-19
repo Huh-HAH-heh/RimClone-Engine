@@ -93,7 +93,7 @@ internal static class TerrainSourceHierarchy
             }
 
             TerrainAdaptiveSampleAnalysis analysis = evaluation.Analysis;
-            maxObservedError = Math.Max(maxObservedError, analysis.MaxErrorMeters);
+            maxObservedError = Math.Max(maxObservedError, analysis.MaxSurfaceErrorMeters);
 
             bool edited = (summary.RefinementReason &
                            TerrainNodeRefinementReason.EditedData) != 0;
@@ -111,7 +111,7 @@ internal static class TerrainSourceHierarchy
                 key.IntervalSize > SurfaceProbeSpanSamples;
 
             bool exceedsError =
-                analysis.MaxErrorMeters > maximumInterpolationErrorMeters ||
+                analysis.MaxSurfaceErrorMeters > maximumInterpolationErrorMeters ||
                 analysis.SignMismatch;
             bool nearZero =
                 analysis.NearestSurfaceDistance <= maximumInterpolationErrorMeters + 0.2f;
@@ -129,7 +129,7 @@ internal static class TerrainSourceHierarchy
                 !analysis.HasMixedSigns &&
                 !analysis.SignMismatch &&
                 analysis.NearestSurfaceDistance >
-                    analysis.MaxErrorMeters + maximumInterpolationErrorMeters;
+                    analysis.MaxDensityResidual + maximumInterpolationErrorMeters;
 
             if (canCollapse)
             {
@@ -289,7 +289,7 @@ internal static class TerrainSourceHierarchy
             (!potentialFeature || size <= FeatureProbeSpanSamples) &&
             !analysis.HasMixedSigns &&
             !analysis.SignMismatch &&
-            analysis.NearestSurfaceDistance > analysis.MaxErrorMeters + 0.35f;
+            analysis.NearestSurfaceDistance > analysis.MaxSurfaceErrorMeters + 0.35f;
 
         if (!canCollapse)
             return false;
@@ -378,7 +378,8 @@ internal static class TerrainSourceHierarchy
 
     internal readonly record struct TerrainAdaptiveSampleAnalysis(
         TerrainDensityCorners Corners,
-        float MaxErrorMeters,
+        float MaxSurfaceErrorMeters,
+        float MaxDensityResidual,
         bool SignMismatch,
         bool HasMaterialBoundary,
         float MinDensity,
@@ -414,6 +415,7 @@ internal static class TerrainSourceHierarchy
             TerrainWorldData.QuantizeDensity(d011));
 
         float maxSurfaceError = 0f;
+        float maxDensityResidual = 0f;
         float minDensity = Math.Min(
             Math.Min(Math.Min(d000, d100), Math.Min(d110, d010)),
             Math.Min(Math.Min(d001, d101), Math.Min(d111, d011)));
@@ -477,6 +479,8 @@ internal static class TerrainSourceHierarchy
                 }
 
                 float interpolated = corners.Evaluate(tx, ty, tz);
+                maxDensityResidual = Math.Max(
+                    maxDensityResidual, MathF.Abs(actual - interpolated));
                 minDensity = Math.Min(minDensity, actual);
                 maxDensity = Math.Max(maxDensity, actual);
                 float surfaceError = corners.SurfaceError(
@@ -564,6 +568,7 @@ internal static class TerrainSourceHierarchy
         return new TerrainAdaptiveSampleAnalysis(
             corners,
             maxSurfaceError,
+            maxDensityResidual,
             signMismatch,
             hasMaterialBoundary,
             minDensity,

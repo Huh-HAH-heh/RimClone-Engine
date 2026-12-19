@@ -1,6 +1,6 @@
 # Adaptive source grid and terrain pipeline redesign
 
-**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation and surface-space subdivision error are implemented; persistent hierarchy, adaptive extraction and renderer migration remain incomplete and unvalidated.**
+**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation, surface-space subdivision error and Hermite/QEF vertex placement in the adaptive extractor are implemented; persistent hierarchy, topology validation and renderer migration remain incomplete and unvalidated.**
 
 Inspected branch: `feature/incremental-terrain-lod-selection`  
 Inspected HEAD: `3fd864a45c9d751e8370590b79f3cf6fccaa32e6`
@@ -22,12 +22,12 @@ The source field remains authoritative. Meshes are disposable derived data. No g
 The first code slice now adds:
 - continuous procedural density and material evaluators in world-space coordinates; the existing integer API remains a wrapper at canonical sample positions;
 - quarter-position probes in the adaptive hierarchy for unedited source nodes, avoiding a dense finest-resolution volume;
-- the same continuous probes in the active camera selector;
+- the same continuous probes in the active camera selector;\n- Hermite edge intersection samples with trilinear SDF normals;\n- a regularized 3×3 QEF solve for adaptive dual vertices instead of averaging edge crossings;
 - a trilinear gradient estimate that converts density interpolation residual into an approximate zero-surface displacement in metres before projection;
 - a separate integer-sample path for nodes intersecting edited storage pages, which remain protected from coarse collapse;
 - regression checks for exact lattice equivalence, sub-metre vertical variation and the plane gradient/error conversion.
 
-The error estimate remains sampled rather than mathematically conservative. Authored cave/cliff bounds and edit-page occupancy still provide hard refinement gates. The active mesh worker still constructs one regular Transvoxel grid per selected node; this phase does not yet provide locally variable cell sizes inside a rendered packet. No build or test result is claimed until the local .NET harness is run.
+The error estimate remains sampled rather than mathematically conservative. Authored cave/cliff bounds and edit-page occupancy still provide hard refinement gates. The QEF change improves the dormant adaptive extractor only. The active mesh worker still constructs one regular Transvoxel grid per selected node; this phase does not yet provide locally variable cell sizes inside an active rendered packet. The existing mixed-size edge connectivity remains unproven manifold and still needs boundary-edge and connected-component validation. No build or test result is claimed until the local .NET harness is run.
 
 ## 2. What the current code is actually doing
 
