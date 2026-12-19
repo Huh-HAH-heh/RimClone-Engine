@@ -22,11 +22,9 @@ internal sealed partial class TerrainWorldData
         var fork = new TerrainWorldData(
             WidthSamples, HeightSamples, DepthSamples, OriginMeters);
 
-        foreach ((TerrainStorageCoord coordinate, TerrainStorageBlock block) in _blocks)
-            fork._blocks.Add(coordinate, block);
-        foreach ((TerrainChunkColumnCoord coordinate, ulong mask) in _editedVerticalTileMasks)
-            fork._editedVerticalTileMasks.Add(coordinate, mask);
-
+        // The fork stores only edited blocks. Reads fall through to this
+        // immutable base world, avoiding a full dictionary copy per brush stroke.
+        fork._editForkBase = this;
         Interlocked.Exchange(ref fork._version, Version);
         return fork;
     }

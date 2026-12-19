@@ -15,6 +15,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+    private TerrainWorldData? _editForkBase;
     private readonly Dictionary<TerrainChunkColumnCoord, ulong> _editedVerticalTileMasks = new();
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
@@ -661,8 +662,15 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return index;
     }
 
-    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
-        _blocks.TryGetValue(global, out block);
+    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block)
+    {
+        if (_blocks.TryGetValue(global, out block))
+            return true;
+        if (_editForkBase is not null)
+            return _editForkBase.TryGetBlock(global, out block);
+        block = null;
+        return false;
+    }
 
     private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block)
     {
