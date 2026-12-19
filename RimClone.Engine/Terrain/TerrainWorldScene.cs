@@ -28,6 +28,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly Dictionary<TerrainLodRootKey, TerrainLodRootKey> _lodPublicationParents = new();
     private readonly Dictionary<TerrainLodRootKey, int> _lodPublicationGroupIndices = new();
     private readonly List<List<TerrainLodRootKey>> _lodPublicationGroups = new();
+    private readonly List<List<TerrainLodRootKey>> _lodPublicationGroupPool = new(512);
     private readonly Dictionary<TerrainLodRootKey, List<TerrainChunkCoord>> _activeLodKeysByRoot = new();
     private readonly Dictionary<TerrainLodRootKey, (long Revision, int PacketGeneration)> _lodAppliedRootTokens = new();
     private readonly List<TerrainChunkCoord> _rootActiveKeys = new();
@@ -339,6 +340,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     {
         _lodPublicationParents.Clear();
         _lodPublicationGroupIndices.Clear();
+        foreach (List<TerrainLodRootKey> group in _lodPublicationGroups)
+        {
+            group.Clear();
+            _lodPublicationGroupPool.Add(group);
+        }
         _lodPublicationGroups.Clear();
 
         foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
@@ -415,7 +421,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             {
                 groupIndex = _lodPublicationGroups.Count;
                 _lodPublicationGroupIndices.Add(representative, groupIndex);
-                _lodPublicationGroups.Add(new List<TerrainLodRootKey>(2));
+                int lastPooled = _lodPublicationGroupPool.Count - 1;
+                List<TerrainLodRootKey> group = lastPooled >= 0
+                    ? _lodPublicationGroupPool[lastPooled]
+                    : new List<TerrainLodRootKey>(2);
+                if (lastPooled >= 0)
+                    _lodPublicationGroupPool.RemoveAt(lastPooled);
+                _lodPublicationGroups.Add(group);
             }
 
             _lodPublicationGroupIndices[root] = groupIndex;
