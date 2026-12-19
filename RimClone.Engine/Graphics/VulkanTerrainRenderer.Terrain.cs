@@ -15,8 +15,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private TerrainFastLodEdit[] _fastLodEdits = [];
     private long _fastLodEditRevision = -1;
-    private readonly List<TerrainFastLodEdit> _fastEditChangedEdits = new();
+    private readonly List<TerrainFastLodEdit> _fastEditAddedEdits = new();
+    private readonly List<TerrainFastLodEdit> _fastEditRemovedEdits = new();
     private readonly List<TerrainSurfacePacket> _fastEditRefreshPackets = new();
+    private readonly List<(TerrainSurfacePacket BasePacket, TerrainSurfacePacket VisualPacket)> _fastEditIncrementalPackets = new();
 
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
     {
@@ -24,7 +26,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_fastLodEditRevision == revision)
             return;
 
-        _fastEditChangedEdits.Clear();
+        _fastEditAddedEdits.Clear();
+        _fastEditRemovedEdits.Clear();
         foreach (TerrainFastLodEdit previous in _fastLodEdits)
         {
             bool stillPresent = false;
@@ -35,7 +38,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     break;
                 }
             if (!stillPresent)
-                _fastEditChangedEdits.Add(previous);
+                _fastEditRemovedEdits.Add(previous);
         }
 
         foreach (TerrainFastLodEdit next in edits)
@@ -48,31 +51,60 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     break;
                 }
             if (!alreadyPresent)
-                _fastEditChangedEdits.Add(next);
+                _fastEditAddedEdits.Add(next);
         }
 
         _fastLodEdits = edits;
         _fastLodEditRevision = revision;
-        if (_fastEditChangedEdits.Count == 0)
+        if (_fastEditAddedEdits.Count == 0 && _fastEditRemovedEdits.Count == 0)
             return;
 
+        TerrainFastLodEdit[] added = _fastEditAddedEdits.ToArray();
         _fastEditRefreshPackets.Clear();
+        _fastEditIncrementalPackets.Clear();
+
         foreach (GpuChunk chunk in _terrainChunks.Values)
         {
-            foreach (TerrainFastLodEdit edit in _fastEditChangedEdits)
+            bool rebuildFromBase = false;
+            foreach (TerrainFastLodEdit removed in _fastEditRemovedEdits)
             {
-                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, edit))
+                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, removed))
                     continue;
-                _fastEditRefreshPackets.Add(chunk.BasePacket);
+                rebuildFromBase = true;
                 break;
             }
+
+            if (rebuildFromBase)
+            {
+                _fastEditRefreshPackets.Add(chunk.BasePacket);
+                continue;
+            }
+
+            bool hasAddedEdit = false;
+            foreach (TerrainFastLodEdit addedEdit in _fastEditAddedEdits)
+            {
+                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, addedEdit))
+                    continue;
+                hasAddedEdit = true;
+                break;
+            }
+
+            if (!hasAddedEdit)
+                continue;
+
+            TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(chunk.VisualPacket, added);
+            if (!ReferenceEquals(visual, chunk.VisualPacket))
+                _fastEditIncrementalPackets.Add((chunk.BasePacket, visual));
         }
 
-        int refreshed = _fastEditRefreshPackets.Count;
+        int refreshed = _fastEditRefreshPackets.Count + _fastEditIncrementalPackets.Count;
         foreach (TerrainSurfacePacket packet in _fastEditRefreshPackets)
             UploadTerrainChunk(packet);
-        _fastEditRefreshPackets.Clear();
+        foreach ((TerrainSurfacePacket basePacket, TerrainSurfacePacket visualPacket) in _fastEditIncrementalPackets)
+            UploadTerrainVisual(basePacket, visualPacket);
 
+        _fastEditRefreshPackets.Clear();
+        _fastEditIncrementalPackets.Clear();
         TerrainDiagnostics.Gpu(
             $"FAST_LOD_OVERLAY revision={revision} edits={edits.Length} refreshed={refreshed}");
     }
@@ -94,6 +126,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             previous.GeometryHash == packet.GeometryHash)
         {
             previous.BasePacket = basePacket;
+            previous.VisualPacket = packet;
             TerrainDiagnostics.Gpu(
                 $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
                 $"triangles={packet.TriangleCount} reason=unchanged");
@@ -440,6 +473,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private sealed class GpuChunk
     {
         public TerrainSurfacePacket BasePacket { get; set; }
+        public TerrainSurfacePacket VisualPacket { get; set; }
         public VkBuffer Buffer { get; }
         public VmaAllocation Allocation { get; }
         public VkBuffer IndexBuffer { get; }
@@ -484,6 +518,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainSurfacePacket basePacket)
         {
             BasePacket = basePacket;
+            VisualPacket = packet;
             Buffer = buffer;
             Allocation = allocation;
             IndexBuffer = indexBuffer;
