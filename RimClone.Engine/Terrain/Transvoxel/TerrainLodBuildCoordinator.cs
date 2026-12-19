@@ -14,7 +14,8 @@ internal readonly record struct TerrainLodCachedGeometry(
     ulong GeometryHash,
     TerrainChunkCoord RendererKey,
     int VertexCount,
-    int TriangleCount);
+    int TriangleCount,
+    long SourceVersion);
 
 internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 {
@@ -765,7 +766,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 {
                     // Reuse the exact old renderer key. The Vulkan cache still owns
                     // the matching VMA buffers, so no replacement upload is needed.
-                    _packetCache[result.Command] = previousGeometry;
+                    _packetCache[result.Command] = previousGeometry with
+                    {
+                        SourceVersion = result.SourceVersion
+                    };
                     LastBuildError = null;
                     continue;
                 }
@@ -774,7 +778,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (result.Packet is not TerrainLodMeshPacket packet)
             {
                 _packetCache[result.Command] = new TerrainLodCachedGeometry(
-                    false, 0UL, default, 0, 0);
+                    false, 0UL, default, 0, 0, result.SourceVersion);
                 continue;
             }
 
@@ -786,13 +790,36 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 packet.GeometryHash,
                 rendererKey,
                 packet.Positions.Length,
-                packet.TriangleCount);
+                packet.TriangleCount,
+                packet.SourceVersion);
             LastBuildError = null;
             accept(packet, rendererKey);
             accepted++;
         }
 
         return accepted;
+    }
+
+    public bool IsBoundsReadyAtSourceVersion(
+        in TerrainSampleBounds bounds,
+        long sourceVersion)
+    {
+        if (bounds.IsEmpty || _commands.Length == 0)
+            return true;
+
+        foreach (TerrainLodDrawCommand command in _commands)
+        {
+            TerrainSampleBounds meshBounds = command.Node.Bounds(_chunkCells)
+                .Expand(2 * command.Node.Step);
+            if (!Intersects(meshBounds, bounds))
+                continue;
+
+            if (!_packetCache.TryGetValue(command, out TerrainLodCachedGeometry geometry) ||
+                geometry.SourceVersion < sourceVersion)
+                return false;
+        }
+
+        return true;
     }
 
     public bool TryGetCachedGeometry(

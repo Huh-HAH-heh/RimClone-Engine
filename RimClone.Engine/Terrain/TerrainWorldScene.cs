@@ -937,7 +937,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 }
             }
 
-            if (ready && (foundRoot || _lodCoordinator.IsReady))
+            if (ready &&
+                (foundRoot || _lodCoordinator.IsReady) &&
+                _lodCoordinator.IsBoundsReadyAtSourceVersion(
+                    bounds, edit.CommittedSourceVersion))
                 _fastLodRetireIds.Add(edit.Id);
         }
 
