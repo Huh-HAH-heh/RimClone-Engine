@@ -329,21 +329,31 @@ internal static class TerrainSourceHierarchy
     internal sealed class SharedNodeCache
     {
         private const byte MinimumSharedLevel = 6;
+        private readonly int _maximumEntries;
         private readonly ConcurrentDictionary<NodeCacheKey, Lazy<CachedNodeEvaluation>> _nodes = new();
+        private readonly ConcurrentQueue<NodeCacheKey> _insertionOrder = new();
         private long _hits;
         private long _misses;
+        private int _trimming;
 
         internal int Count => _nodes.Count;
         internal long Hits => Interlocked.Read(ref _hits);
         internal long Misses => Interlocked.Read(ref _misses);
+
+        public SharedNodeCache(int maximumEntries = 131_072)
+        {
+            if (maximumEntries < 1)
+                throw new ArgumentOutOfRangeException(nameof(maximumEntries));
+            _maximumEntries = maximumEntries;
+        }
 
         internal CachedNodeEvaluation GetOrAdd(
             ITerrainDensityView source,
             in TerrainSourceNodeKey key,
             long sourceVersion)
         {
-            // 12.8 m nodes span multiple 6.4 m render tiles; smaller nodes
-            // are local to one tile and are cheaper to evaluate directly.
+            // Only ancestors shared by multiple render tiles enter the cache.
+            // Edited nodes remain snapshot-local because their page overrides differ.
             if (key.Level < MinimumSharedLevel || source.IntersectsStoredBlocks(key))
                 return EvaluateNode(source, key, sourceVersion);
 
@@ -360,11 +370,39 @@ internal static class TerrainSourceHierarchy
                 LazyThreadSafetyMode.ExecutionAndPublication);
             Lazy<CachedNodeEvaluation> actual = _nodes.GetOrAdd(cacheKey, candidate);
             if (ReferenceEquals(actual, candidate))
+            {
                 Interlocked.Increment(ref _misses);
+                _insertionOrder.Enqueue(cacheKey);
+                Trim();
+            }
             else
+            {
                 Interlocked.Increment(ref _hits);
+            }
 
             return actual.Value;
+        }
+
+        private void Trim()
+        {
+            if (_nodes.Count <= _maximumEntries ||
+                Interlocked.CompareExchange(ref _trimming, 1, 0) != 0)
+                return;
+
+            try
+            {
+                int excess = _nodes.Count - _maximumEntries;
+                while (excess > 0 &&
+                       _insertionOrder.TryDequeue(out NodeCacheKey oldest))
+                {
+                    if (_nodes.TryRemove(oldest, out _))
+                        excess--;
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _trimming, 0);
+            }
         }
 
         private readonly record struct NodeCacheKey(

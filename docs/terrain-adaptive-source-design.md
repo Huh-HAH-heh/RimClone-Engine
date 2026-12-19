@@ -1,6 +1,6 @@
 # Adaptive source grid and terrain pipeline redesign
 
-**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation, surface-space subdivision error and Hermite/QEF vertex placement in the adaptive extractor are implemented; persistent hierarchy, topology validation and renderer migration remain incomplete and unvalidated.**
+**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation, surface-space subdivision error and Hermite/QEF vertex placement and adaptive full-world detail-tile builds with a bounded shared-node cache are implemented; the camera-driven LOD worker is still Transvoxel/uniform-per-node, and topology validation remains incomplete.**
 
 Inspected branch: `feature/incremental-terrain-lod-selection`  
 Inspected HEAD: `3fd864a45c9d751e8370590b79f3cf6fccaa32e6`
@@ -27,7 +27,7 @@ The first code slice now adds:
 - a separate integer-sample path for nodes intersecting edited storage pages, which remain protected from coarse collapse;
 - regression checks for exact lattice equivalence, sub-metre vertical variation and the plane gradient/error conversion.
 
-The error estimate remains sampled rather than mathematically conservative. Authored cave/cliff bounds and edit-page occupancy still provide hard refinement gates. The QEF change improves the dormant adaptive extractor only. The active mesh worker still constructs one regular Transvoxel grid per selected node; this phase does not yet provide locally variable cell sizes inside an active rendered packet. The existing mixed-size edge connectivity remains unproven manifold and still needs boundary-edge and connected-component validation. No build or test result is claimed until the local .NET harness is run.
+The error estimate remains sampled rather than mathematically conservative. Authored cave/cliff bounds and edit-page occupancy still provide hard refinement gates. The QEF extractor is now used by the full-world detail-tile build path. The primary camera-driven LOD worker still constructs one regular Transvoxel grid per selected node; local variable cell sizes are not yet integrated into that path. Mixed-size edge connectivity remains unproven manifold and still needs boundary-edge and connected-component validation. The existing mixed-size edge connectivity remains unproven manifold and still needs boundary-edge and connected-component validation. No build or test result is claimed until the local .NET harness is run.
 
 ## 2. What the current code is actually doing
 

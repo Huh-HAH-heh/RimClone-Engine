@@ -20,6 +20,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
     private readonly TerrainWorldData _world;
     private readonly TerrainLodBuildCoordinator _lodCoordinator;
+    private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new();
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
     private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
     private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
@@ -1256,6 +1257,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             batch.Snapshots,
             batch.CaptureTimesMs,
             _world,
+            _adaptiveHierarchyCache,
             batch.CacheBefore,
             _completedDetailTiles);
     }
@@ -1510,6 +1512,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         TerrainTileSnapshot[] snapshots,
         double[] captureTimesMs,
         TerrainWorldData world,
+        TerrainSourceHierarchy.SharedNodeCache adaptiveHierarchyCache,
         TerrainBaseDensityCacheStatistics cacheBefore,
         ConcurrentQueue<TerrainTileBuildResult> completedTiles)
     {
@@ -1518,6 +1521,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             long started = Stopwatch.GetTimestamp();
             var meshTimesMs = new double[coordinates.Length];
             var triangleCounts = new int[coordinates.Length];
+            var generatedNodes = new int[coordinates.Length];
+            var leafCounts = new int[coordinates.Length];
+            var hierarchyTimesMs = new double[coordinates.Length];
             var options = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Clamp(
@@ -1528,8 +1534,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             {
                 TerrainTileSnapshot snapshot = snapshots[i];
                 long meshStarted = Stopwatch.GetTimestamp();
-                TerrainSurfacePacket? packet = BuildUniformTile(snapshot, coordinates[i]);
+                TerrainSurfacePacket? packet = BuildAdaptiveTile(
+                    snapshot,
+                    coordinates[i],
+                    adaptiveHierarchyCache,
+                    out TerrainHierarchyStatistics hierarchyStatistics,
+                    out double hierarchyMs);
+                hierarchyTimesMs[i] = hierarchyMs;
                 meshTimesMs[i] = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+                generatedNodes[i] = hierarchyStatistics.GeneratedNodes;
+                leafCounts[i] = hierarchyStatistics.LeafNodes;
                 triangleCounts[i] = packet?.TriangleCount ?? 0;
 
                 completedTiles.Enqueue(new TerrainTileBuildResult(
@@ -1538,8 +1552,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 if (meshTimesMs[i] >= 1d)
                 {
                     TerrainDiagnostics.Meshing(
-                        $"UNIFORM_TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
-                        $"mesh={meshTimesMs[i]:0.###}ms step={TerrainGrid.SampleSpacingMeters:0.###}m " +
+                        $"ADAPTIVE_TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
+                        $"hierarchy={hierarchyTimesMs[i]:0.###}ms mesh={meshTimesMs[i]:0.###}ms " +
+                        $"nodes={generatedNodes[i]} leaves={leafCounts[i]} " +
                         $"triangles={triangleCounts[i]} sourceVersion={snapshot.Version}");
                 }
 
@@ -1549,6 +1564,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             int packetCount = 0;
             long triangleCount = 0;
             double totalMeshMs = 0d;
+            double totalHierarchyMs = 0d;
+            long totalNodes = 0;
+            long totalLeaves = 0;
             double maxTileMs = 0d;
             for (int i = 0; i < triangleCounts.Length; i++)
             {
@@ -1556,6 +1574,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                     packetCount++;
                 triangleCount += triangleCounts[i];
                 totalMeshMs += meshTimesMs[i];
+                totalHierarchyMs += hierarchyTimesMs[i];
+                totalNodes += generatedNodes[i];
+                totalLeaves += leafCounts[i];
                 maxTileMs = Math.Max(maxTileMs, captureTimesMs[i] + meshTimesMs[i]);
             }
 
@@ -1569,12 +1590,39 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 $"bytes={cacheAfter.Bytes}");
 
             TerrainDiagnostics.Meshing(
-                $"UNIFORM_BATCH_BUILD_READY tiles={coordinates.Length} workers={options.MaxDegreeOfParallelism} " +
-                $"packets={packetCount} triangles={triangleCount} step={TerrainGrid.SampleSpacingMeters:0.###}m " +
+                $"ADAPTIVE_BATCH_BUILD_READY tiles={coordinates.Length} workers={options.MaxDegreeOfParallelism} " +
+                $"packets={packetCount} triangles={triangleCount} nodes={totalNodes} leaves={totalLeaves} " +
+                $"sharedCache={adaptiveHierarchyCache.Count} cacheHits={adaptiveHierarchyCache.Hits} " +
+                $"cacheMisses={adaptiveHierarchyCache.Misses} hierarchy={totalHierarchyMs:0.###}ms " +
                 $"capture={captureTimesMs.Sum():0.###}ms mesh={totalMeshMs:0.###}ms " +
-                $"maxTile={maxTileMs:0.###}ms " +
-                $"wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+                $"maxTile={maxTileMs:0.###}ms wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         });
+    }
+
+    private static TerrainSurfacePacket? BuildAdaptiveTile(
+        TerrainTileSnapshot snapshot,
+        TerrainChunkCoord coordinate,
+        TerrainSourceHierarchy.SharedNodeCache sharedNodeCache,
+        out TerrainHierarchyStatistics statistics,
+        out double hierarchyMilliseconds)
+    {
+        TerrainSampleBounds core = TerrainAdaptiveChunkMesher.GetCoreBounds(
+            snapshot, coordinate);
+        TerrainSampleBounds query = core.Expand(
+            Math.Max(1, TerrainGrid.AdaptiveHierarchyHaloSamples));
+
+        long started = Stopwatch.GetTimestamp();
+        TerrainHierarchyBuildResult hierarchy = TerrainSourceHierarchy.Build(
+            snapshot,
+            query,
+            maxNodeCount: 32_768,
+            minimumLevel: TerrainGrid.AdaptiveMinimumLevel,
+            maximumInterpolationErrorMeters: 0.35f,
+            forceFineTileBounds: core,
+            sharedNodeCache: sharedNodeCache);
+        hierarchyMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        statistics = hierarchy.Statistics;
+        return TerrainAdaptiveChunkMesher.Build(snapshot, hierarchy, coordinate);
     }
 
     internal static TerrainSurfacePacket? BuildUniformTile(
