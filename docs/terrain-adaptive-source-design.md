@@ -1,6 +1,6 @@
 # Adaptive source grid and terrain pipeline redesign
 
-**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation, surface-space subdivision error and Hermite/QEF vertex placement and adaptive full-world detail-tile builds with a bounded shared-node cache are implemented; the active camera-driven LOD worker now builds adaptive source leaves with a per-node Transvoxel fallback when the hierarchy budget is exhausted or edge topology is incomplete; full mixed-resolution topology validation remains incomplete.**
+**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation, surface-space subdivision error, Hermite/QEF vertex placement and adaptive full-world detail-tile builds with a bounded shared-node cache are implemented. Camera-selected LOD workers currently remain on the established Transvoxel mesher; adaptive per-node worker meshing was disconnected after the first runtime integration reproduced a fatal `StackOverflowException`. Re-enable it only after the worker path passes isolated stress and mixed-resolution topology tests.**
 
 Inspected branch: `feature/incremental-terrain-lod-selection`  
 Inspected HEAD: `3fd864a45c9d751e8370590b79f3cf6fccaa32e6`
@@ -190,17 +190,11 @@ Required behaviour:
 
 The current code already has root coverage publication and safe buffer retirement. Keep those guarantees, but make the source hierarchy and mesh pages drive the coverage rather than one uniform pitch per node.
 
-## Active camera-driven LOD bridge
+## Camera-selected LOD worker status
 
-The active `TerrainLodMeshWorkerPool` now uses `TerrainLodAdaptiveMesher`:
-- camera selection still defines bounded page/root coverage and atomic publication;
-- each selected node builds a globally aligned adaptive source hierarchy with a one-metre minimum interval; interior surface-error tolerance scales with the camera-selected node LOD (0.35 m × 2^LOD), while boundary-touching surface leaves refine to the shared minimum;
-- each node query includes an overlap halo; surface leaves touching a node boundary are refined to the shared minimum so adjacent packets sample the same boundary;
-- a bounded shared hierarchy cache is reused across workers and the full-world detail builder;
-- a node falls back to the original Transvoxel mesher when the hierarchy exceeds its node budget or a sign-changing edge has fewer than three incident dual vertices;
-- the selected node and transition mask remain the packet identity; mixed-size geometry itself is connected by the adaptive extractor.
+The camera selector and root-wise atomic publication remain active. `TerrainLodMeshWorkerPool` currently builds selected nodes with the established `TerrainLodTransvoxelMesher` path. The attempted per-node adaptive bridge (`TerrainLodAdaptiveMesher`) was disconnected after its first full-world runtime integration reproduced a fatal `StackOverflowException`. The available crash archive shows selection and root grouping complete, then the worker queue fills before any mesh is published; it does not identify the exact instruction inside the worker build.
 
-This is the first runtime integration of adaptive cells into the camera-driven worker path. It is not yet a claim of production-safe manifold topology. The 2:1 mixed-ring regression checks scaled adjacency lookup, but multi-page boundary-edge, connected-component, winding and edit-regression tests remain required.
+Adaptive source hierarchy and Hermite/QEF extraction remain in the separate full-world detail-tile builder (`BuildAdaptiveTile`). Reintroduce the worker bridge only after isolated stress tests cover hierarchy budget fallback, 2:1 mixed-resolution rings, page boundaries, winding and edit regression. This avoids coupling camera startup coverage to an unvalidated adaptive worker path.
 
 ## 5. What BRUTAL can and cannot contribute
 
