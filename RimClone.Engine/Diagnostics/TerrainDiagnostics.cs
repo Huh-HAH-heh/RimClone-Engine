@@ -37,6 +37,7 @@ internal static class TerrainDiagnostics
     private static readonly int[] _uploadHistogram = new int[HistogramLimits.Length];
 
     private static Channel<Entry>? _channel;
+    private static FileStream? _checkpointStream;
     private static Task? _writerTask;
     private static string? _directory;
     private static long _sequence;
@@ -100,6 +101,21 @@ internal static class TerrainDiagnostics
             $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Environment.ProcessId}");
         Directory.CreateDirectory(_directory);
 
+        try
+        {
+            _checkpointStream = new FileStream(
+                Path.Combine(_directory, "checkpoints.log"),
+                FileMode.Append,
+                FileAccess.Write,
+                FileShare.Read,
+                1024,
+                FileOptions.WriteThrough);
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Diagnostic checkpoint file unavailable: {exception.Message}");
+        }
+
         ResetRunStatistics();
         _startedUtc = DateTimeOffset.UtcNow;
         _startedTimestamp = Stopwatch.GetTimestamp();
@@ -134,6 +150,31 @@ internal static class TerrainDiagnostics
     public static void Meshing(string message) => Write("MESH", message);
     public static void Gpu(string message) => Write("GPU", message);
     public static void Camera(string message) => Write("CAMERA", message);
+
+    /// <summary>
+    /// Writes a rare crash-localization checkpoint directly to disk.
+    /// Call only at coarse stage boundaries, never from a per-frame hot loop.
+    /// </summary>
+    public static void Checkpoint(string message)
+    {
+        FileStream? stream = Volatile.Read(ref _checkpointStream);
+        if (stream is null)
+            return;
+
+        try
+        {
+            string line = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{DateTimeOffset.UtcNow:O} [T{Environment.CurrentManagedThreadId:D2}] {message}{Environment.NewLine}");
+            byte[] bytes = Encoding.UTF8.GetBytes(line);
+            stream.Write(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"Diagnostic checkpoint failed: {exception.Message}");
+        }
+    }
 
     /// <summary>
     /// Called once per rendered frame. Aggregates timings in fixed histograms and
@@ -290,6 +331,20 @@ internal static class TerrainDiagnostics
         _writerTask?.GetAwaiter().GetResult();
         Volatile.Write(ref _channel, null);
         _writerTask = null;
+
+        FileStream? checkpointStream = Interlocked.Exchange(ref _checkpointStream, null);
+        if (checkpointStream is not null)
+        {
+            try
+            {
+                checkpointStream.Flush(flushToDisk: true);
+                checkpointStream.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine($"Diagnostic checkpoint close failed: {exception.Message}");
+            }
+        }
 
         try
         {
