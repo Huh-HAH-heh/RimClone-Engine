@@ -294,7 +294,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 result.MaximumLod,
                 result.Selection,
                 changedBounds,
-                result.IsLocalUpdate);
+                result.IsLocalUpdate,
+                result.IsCoarseBootstrap);
         }
 
         return changed;
@@ -305,7 +306,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         int maximumLod,
         in TerrainLodSelectionResult result,
         in TerrainSampleBounds changedBounds,
-        bool localSelection)
+        bool localSelection,
+        bool isCoarseBootstrap)
     {
         bool topologySame =
             maximumLod == _selectedMaximumLod &&
@@ -340,7 +342,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             TerrainDiagnostics.Meshing(
                 $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-                $"missing={_missingPackets} bootstrap={result.IsCoarseBootstrap} affectedPending={affected} " +
+                $"missing={_missingPackets} bootstrap={isCoarseBootstrap} affectedPending={affected} " +
                 $"localSelection={localSelection} patchCoverage=true topologySame=true " +
                 $"evaluated={result.Statistics.EvaluatedNodes} " +
                 $"featureSplits={result.Statistics.FeatureSplitNodes} " +
@@ -476,7 +478,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _meshGenerationSourceVersion = sourceVersion;
         TerrainDiagnostics.Meshing(
             $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-            $"missing={_missingPackets} bootstrap={result.IsCoarseBootstrap} affectedPending={_urgentEditQueue.Count} " +
+            $"missing={_missingPackets} bootstrap={isCoarseBootstrap} affectedPending={_urgentEditQueue.Count} " +
             $"localSelection={localSelection} patchCoverage={patchExistingCoverage} " +
             $"topologySame={topologySame} " +
             $"evaluated={result.Statistics.EvaluatedNodes} " +
