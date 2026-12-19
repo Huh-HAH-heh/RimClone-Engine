@@ -10,7 +10,8 @@ internal readonly record struct TerrainLodSelectionRequest(
     Func<TerrainSampleBounds, int>? MaximumAllowedLod,
     bool IsLocalUpdate = false,
     bool IsCameraIncremental = false,
-    TerrainSampleBounds ChangedBounds = default);
+    TerrainSampleBounds ChangedBounds = default,
+    bool IsCoarseBootstrap = false);
 
 internal readonly record struct TerrainLodSelectionWorkResult(
     long Generation,
@@ -83,21 +84,23 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                 try
                 {
                     selector.SetMaximumLod(request.MaximumLod);
-                    TerrainLodSelectionResult selection = request.IsLocalUpdate
-                        ? selector.SelectLocal(
-                            request.Source,
-                            request.Camera,
-                            request.ChangedBounds,
-                            request.MaximumAllowedLod)
-                        : request.IsCameraIncremental
-                            ? selector.SelectCameraIncremental(
+                    TerrainLodSelectionResult selection = request.IsCoarseBootstrap
+                        ? selector.SelectCoarseBootstrap(request.Source, request.Camera)
+                        : request.IsLocalUpdate
+                            ? selector.SelectLocal(
                                 request.Source,
                                 request.Camera,
+                                request.ChangedBounds,
                                 request.MaximumAllowedLod)
-                            : selector.Select(
-                                request.Source,
-                                request.Camera,
-                                request.MaximumAllowedLod);
+                            : request.IsCameraIncremental
+                                ? selector.SelectCameraIncremental(
+                                    request.Source,
+                                    request.Camera,
+                                    request.MaximumAllowedLod)
+                                : selector.Select(
+                                    request.Source,
+                                    request.Camera,
+                                    request.MaximumAllowedLod);
 
                     _completed.Writer.TryWrite(new TerrainLodSelectionWorkResult(
                         request.Generation,
@@ -107,7 +110,8 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                         null,
                         request.IsLocalUpdate,
                         request.IsCameraIncremental,
-                        request.ChangedBounds));
+                        request.ChangedBounds,
+                        request.IsCoarseBootstrap));
                 }
                 catch (Exception error)
                 {
