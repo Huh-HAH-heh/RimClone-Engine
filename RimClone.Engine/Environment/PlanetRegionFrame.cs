@@ -43,7 +43,7 @@ internal readonly record struct PlanetRegionFrame(
         new(
             Math.Clamp(float.IsFinite(radiusMeters) ? radiusMeters : DefaultRadiusMeters, 100_000f, 100_000_000f),
             Math.Clamp(float.IsFinite(latitudeDegrees) ? latitudeDegrees : 0f, -89.999f, 89.999f),
-            NormalizeLongitude(float.IsFinite(longitudeDegrees) ? longitudeDegrees : 0f));
+            (float)NormalizeLongitude(float.IsFinite(longitudeDegrees) ? longitudeDegrees : 0f));
 
     public PlanetPosition ToPlanetPosition(Vector3 localPosition)
     {
