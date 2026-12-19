@@ -500,6 +500,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
         HashSet<TerrainChunkCoord>? activeKeys = null;
         bool activeIndexBuilt = false;
+        bool activeSetChanged = false;
         bool changed = false;
 
         foreach (List<TerrainLodRootKey> roots in _lodPublicationGroups)
@@ -604,6 +605,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                 if (!removed.Contains(oldKey))
                     removed.Add(oldKey);
+                activeSetChanged = true;
                 changed = true;
             }
 
@@ -617,13 +619,17 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                 TerrainChunkCoord key = geometry.RendererKey;
                 if (currentActive.Add(key))
+                {
+                    activeSetChanged = true;
                     changed = true;
+                }
 
                 if (_lodActiveHashes.TryGetValue(key, out ulong oldHash) &&
                     oldHash == geometry.GeometryHash)
                     continue;
 
                 _lodActiveHashes[key] = geometry.GeometryHash;
+                changed = true;
                 if (_lodActiveGeometryStats.TryGetValue(key, out var oldStats))
                 {
                     _lodActiveVertices -= oldStats.Vertices;
@@ -643,7 +649,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodStagedKeys.Remove(activeKey);
         }
 
-        if (activeKeys is not null && changed)
+        if (activeKeys is not null && activeSetChanged)
             _activeLodChunks = activeKeys.Count == 0 ? [] : activeKeys.ToArray();
 
         bool allRootsApplied = true;
