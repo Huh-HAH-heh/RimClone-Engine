@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 
-namespace RimClone.Engine.Environment;
+namespace RimClone.Engine.WorldEnvironment;
 
 internal readonly record struct EnvironmentWeatherSample(
     Vector2 WindEastNorthMetersPerSecond,

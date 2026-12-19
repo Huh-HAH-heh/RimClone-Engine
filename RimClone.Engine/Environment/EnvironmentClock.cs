@@ -1,6 +1,6 @@
 using System;
 
-namespace RimClone.Engine.Environment;
+namespace RimClone.Engine.WorldEnvironment;
 
 internal sealed class EnvironmentClock
 {

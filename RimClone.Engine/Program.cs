@@ -9,7 +9,7 @@ using Brutal.VulkanApi;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
-using RimClone.Engine.Environment;
+using RimClone.Engine.WorldEnvironment;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
