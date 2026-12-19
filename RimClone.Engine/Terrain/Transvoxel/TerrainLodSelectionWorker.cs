@@ -21,7 +21,8 @@ internal readonly record struct TerrainLodSelectionWorkResult(
     Exception? Error,
     bool IsLocalUpdate = false,
     bool IsCameraIncremental = false,
-    TerrainSampleBounds ChangedBounds = default);
+    TerrainSampleBounds ChangedBounds = default,
+    bool IsCoarseBootstrap = false);
 
 /// <summary>
 /// Single-owner background selector. A one-item drop-oldest request channel
