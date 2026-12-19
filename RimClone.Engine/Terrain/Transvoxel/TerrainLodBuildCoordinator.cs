@@ -37,6 +37,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
+    private readonly List<TerrainLodDrawCommand> _captureCommands = new(256);
     private TerrainSampleBounds _pendingEditBounds = TerrainSampleBounds.Empty;
     private bool _pendingEditCanPatch;
     private int _nextCommand;
@@ -72,9 +73,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _selectedSourceVersion >= 0 &&
         _selectedMaximumLod == _maximumLod &&
         _missingPackets == 0;
-    public int PendingCaptureCount =>
-        Math.Max(0, _commands.Length - _nextCommand) +
-        _urgentEditQueue.Count + _retryQueue.Count;
+    public int PendingCaptureCount => _missingPackets;
     public int QueuedRequestCount => _workers.PendingCount;
     public int InFlightCount => _inFlight.Count;
     public int WorkerCount => _workers.WorkerCount;
@@ -101,6 +100,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             return;
 
         _maximumLod = maximumLod;
+        _captureCommands.Clear();
+        _nextCommand = 0;
+        _missingPackets = 0;
+        _missingSet.Clear();
         // Keep the current GPU coverage visible, but stop stale mesh jobs from
         // starting while the replacement topology is selected in the background.
         _workers.SetActiveGeneration(_selectedSourceVersion, EmptyDesiredSet);
@@ -291,6 +294,18 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         return cached;
     }
 
+    private void RebuildCaptureQueue()
+    {
+        _captureCommands.Clear();
+        foreach (TerrainLodDrawCommand command in _commands)
+        {
+            if (_missingSet.Contains(command))
+                _captureCommands.Add(command);
+        }
+
+        _nextCommand = 0;
+    }
+
     private bool DrainSelectionResults(long currentSourceVersion)
     {
         bool changed = false;
@@ -366,6 +381,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _activeGeometryAtEdit = null;
             int surfaceFreePackets = CacheSurfaceFreePackets(
                 result.SurfaceFreeNodes, sourceVersion);
+            RebuildCaptureQueue();
             _workers.SetActiveGeneration(sourceVersion, _desiredSet);
             _meshGenerationSourceVersion = sourceVersion;
             LastBuildError = null;
@@ -507,6 +523,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
         int cachedSurfaceFree = CacheSurfaceFreePackets(
             result.SurfaceFreeNodes, sourceVersion);
+        RebuildCaptureQueue();
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         _meshGenerationSourceVersion = sourceVersion;
         TerrainDiagnostics.Meshing(
@@ -660,14 +677,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             TerrainLodDrawCommand retryCommand = default;
             bool isRetry = !isUrgent &&
                 _retryQueue.TryPeek(out retryCommand);
-            if (!isUrgent && !isRetry && _nextCommand >= _commands.Length)
+            if (!isUrgent && !isRetry && _nextCommand >= _captureCommands.Count)
                 break;
 
             TerrainLodDrawCommand command = isUrgent
                 ? urgentCommand
                 : isRetry
                     ? retryCommand
-                    : _commands[_nextCommand];
+                    : _captureCommands[_nextCommand];
 
             var inFlightKey = (world.Version, command);
             if (_inFlight.Contains(inFlightKey))
