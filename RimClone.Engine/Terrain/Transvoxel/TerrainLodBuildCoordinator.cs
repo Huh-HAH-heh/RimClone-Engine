@@ -340,7 +340,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
 
             TerrainDiagnostics.Meshing(
                 $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-                $"missing={_missingPackets} affectedPending={affected} " +
+                $"missing={_missingPackets} bootstrap={result.IsCoarseBootstrap} affectedPending={affected} " +
                 $"localSelection={localSelection} patchCoverage=true topologySame=true " +
                 $"evaluated={result.Statistics.EvaluatedNodes} " +
                 $"featureSplits={result.Statistics.FeatureSplitNodes} " +
@@ -476,7 +476,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _meshGenerationSourceVersion = sourceVersion;
         TerrainDiagnostics.Meshing(
             $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-            $"missing={_missingPackets} affectedPending={_urgentEditQueue.Count} " +
+            $"missing={_missingPackets} bootstrap={result.IsCoarseBootstrap} affectedPending={_urgentEditQueue.Count} " +
             $"localSelection={localSelection} patchCoverage={patchExistingCoverage} " +
             $"topologySame={topologySame} " +
             $"evaluated={result.Statistics.EvaluatedNodes} " +
