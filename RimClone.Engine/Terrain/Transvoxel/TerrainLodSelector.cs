@@ -26,6 +26,7 @@ internal sealed class TerrainLodSelector
     // Retain that complete working set; clearing at 65k caused repeated 27-probe
     // SDF evaluations whenever the camera triggered another selection.
     private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new(262_144);
+    private readonly HashSet<TerrainLodNodeKey> _topologyMismatchCache = new();
     private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
     private readonly List<TerrainLodNodeKey> _localBalanceSeeds = new(256);
     private long _fieldErrorSourceVersion = -1;
@@ -44,6 +45,7 @@ internal sealed class TerrainLodSelector
     private int _evaluatedNodes;
     private int _featureSplitNodes;
     private int _projectionSplitNodes;
+    private int _topologySplitNodes;
     private int _cameraCandidateNodes;
     private TerrainLodSelectionResult _lastResult;
     private bool _hasResult;
@@ -60,6 +62,7 @@ internal sealed class TerrainLodSelector
         _maxLod = maximumLod;
         _previousSplitNodes.Clear();
         _fieldErrorCache.Clear();
+        _topologyMismatchCache.Clear();
         _featureLodCache.Clear();
         _maximumPixelDrivenWorldError = 0f;
         _hasSelection = false;
@@ -98,6 +101,7 @@ internal sealed class TerrainLodSelector
         if (_fieldErrorSourceVersion != world.Version)
         {
             _fieldErrorCache.Clear();
+            _topologyMismatchCache.Clear();
             _featureLodCache.Clear();
             _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
@@ -327,6 +331,7 @@ internal sealed class TerrainLodSelector
         _evaluatedNodes = 0;
         _featureSplitNodes = 0;
         _projectionSplitNodes = 0;
+        _topologySplitNodes = 0;
         _cameraCandidateNodes = 0;
     }
 
@@ -416,7 +421,8 @@ internal sealed class TerrainLodSelector
                     EvaluatedNodes = _evaluatedNodes,
                     FeatureSplitNodes = _featureSplitNodes,
                     ProjectionSplitNodes = _projectionSplitNodes,
-                    CameraCandidateNodes = _cameraCandidateNodes
+                    CameraCandidateNodes = _cameraCandidateNodes,
+                    TopologySplitNodes = _topologySplitNodes
                 }
             };
             _hasSelection = true;
@@ -454,6 +460,7 @@ internal sealed class TerrainLodSelector
             EvaluatedNodes = _evaluatedNodes,
             FeatureSplitNodes = _featureSplitNodes,
             ProjectionSplitNodes = _projectionSplitNodes,
+            TopologySplitNodes = _topologySplitNodes,
             CameraCandidateNodes = _cameraCandidateNodes
         };
 
@@ -507,6 +514,7 @@ internal sealed class TerrainLodSelector
             {
                 var node = new TerrainLodNodeKey(lod, x, y, z);
                 _fieldErrorCache.Remove(node);
+                _topologyMismatchCache.Remove(node);
                 _featureLodCache.Remove(node);
             }
         }
@@ -758,6 +766,10 @@ internal sealed class TerrainLodSelector
             _maximumPixelDrivenWorldError,
             _fieldErrorCache[node]);
 
+        bool mustSplitForTopology = _topologyMismatchCache.Contains(node);
+        if (mustSplitForTopology)
+            _topologySplitNodes++;
+
         bool wasPreviouslySplit = _previousSplitNodes.Contains(node);
         float threshold = _camera.TargetErrorPixels *
             (wasPreviouslySplit ? 0.70f : 1.20f);
@@ -765,7 +777,7 @@ internal sealed class TerrainLodSelector
         if (mustSplitForPixels)
             _projectionSplitNodes++;
 
-        return mustSplitForPixels;
+        return mustSplitForTopology || mustSplitForPixels;
     }
 
     private void Visit(
@@ -831,6 +843,7 @@ internal sealed class TerrainLodSelector
         }
 
         float maximumError = 0f;
+        bool topologyMismatch = false;
         for (int iz = 1; iz <= 3; iz++)
         for (int iy = 1; iy <= 3; iy++)
         for (int ix = 1; ix <= 3; ix++)
@@ -844,8 +857,12 @@ internal sealed class TerrainLodSelector
 
             float actual = _world.GetDensity(x, y, z);
             float interpolated = Trilinear(corners, tx, ty, tz);
+            topologyMismatch |= (actual > 0f) != (interpolated > 0f);
             maximumError = Math.Max(maximumError, MathF.Abs(actual - interpolated));
         }
+
+        if (topologyMismatch)
+            _topologyMismatchCache.Add(node);
 
         float minimumError = (1 << node.Lod) *
             TerrainGrid.SampleSpacingMeters * 0.08f;
