@@ -187,6 +187,7 @@ internal static class TerrainAdaptiveChunkMesher
         var materials = new List<ushort>(positions.Count * 2);
         var flags = new List<ushort>(positions.Count * 2);
         bool missingIncidentRing = false;
+        Span<int> adjacentRing = stackalloc int[4];
 
         // A leaf edge may be coarser than its neighbour. Split its primal edge
         // into the global minimum interval so both sides produce the same seam.
@@ -203,7 +204,7 @@ internal static class TerrainAdaptiveChunkMesher
                     leaf.Key.X,
                     leaf.Key.Y + ySide,
                     leaf.Key.Z + zSide,
-                    size);
+                    size, adjacentRing);
 
             for (int xSide = 0; xSide <= size; xSide += size)
             for (int zSide = 0; zSide <= size; zSide += size)
@@ -212,7 +213,7 @@ internal static class TerrainAdaptiveChunkMesher
                     leaf.Key.X + xSide,
                     leaf.Key.Y,
                     leaf.Key.Z + zSide,
-                    size);
+                    size, adjacentRing);
 
             for (int xSide = 0; xSide <= size; xSide += size)
             for (int ySide = 0; ySide <= size; ySide += size)
@@ -221,7 +222,7 @@ internal static class TerrainAdaptiveChunkMesher
                     leaf.Key.X + xSide,
                     leaf.Key.Y + ySide,
                     leaf.Key.Z,
-                    size);
+                    size, adjacentRing);
         }
 
         incompleteTopology = missingIncidentRing;
@@ -245,7 +246,8 @@ internal static class TerrainAdaptiveChunkMesher
             int edgeX,
             int edgeY,
             int edgeZ,
-            int edgeLength)
+            int edgeLength,
+            Span<int> ring)
         {
             for (int offset = 0; offset < edgeLength; offset += minimumCellSamples)
             {
@@ -269,7 +271,6 @@ internal static class TerrainAdaptiveChunkMesher
                 if (startSolid == (b > 0f))
                     continue;
 
-                Span<int> ring = stackalloc int[4];
                 int ringCount = GetAdjacentVertices(
                     hierarchy, vertexByLeaf, axis,
                     x, y, z, minimumCellSamples, ring);
