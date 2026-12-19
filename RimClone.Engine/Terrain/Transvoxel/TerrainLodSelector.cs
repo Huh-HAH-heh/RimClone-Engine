@@ -49,6 +49,7 @@ internal sealed class TerrainLodSelector
     private int _cameraCandidateNodes;
     private TerrainLodSelectionResult _lastResult;
     private bool _hasResult;
+    private bool _hasCameraErrorBaseline;
 
     public int MaximumLod => _maxLod;
 
@@ -67,6 +68,7 @@ internal sealed class TerrainLodSelector
         _maximumPixelDrivenWorldError = 0f;
         _hasSelection = false;
         _hasResult = false;
+        _hasCameraErrorBaseline = false;
     }
 
     public TerrainLodSelector(int chunkCells = 32, int maxLod = 3)
@@ -133,7 +135,9 @@ internal sealed class TerrainLodSelector
 
         LastVisitedRootCount = _rootCount;
         Balance();
-        return CompleteSelection();
+        TerrainLodSelectionResult selection = CompleteSelection();
+        _hasCameraErrorBaseline = true;
+        return selection;
     }
 
     /// <summary>
@@ -187,7 +191,9 @@ internal sealed class TerrainLodSelector
         }
 
         LastVisitedRootCount = _rootCount;
-        return CompleteSelection();
+        TerrainLodSelectionResult selection = CompleteSelection();
+        _hasCameraErrorBaseline = false;
+        return selection;
     }
 
     /// <summary>
@@ -203,7 +209,7 @@ internal sealed class TerrainLodSelector
         ArgumentNullException.ThrowIfNull(world);
         ValidateCamera(camera);
 
-        if (!_hasSelection || !_hasResult ||
+        if (!_hasSelection || !_hasResult || !_hasCameraErrorBaseline ||
             world.Version != _fieldErrorSourceVersion ||
             camera.ViewportHeight != _camera.ViewportHeight ||
             MathF.Abs(camera.VerticalFovRadians - _camera.VerticalFovRadians) > 1e-4f ||

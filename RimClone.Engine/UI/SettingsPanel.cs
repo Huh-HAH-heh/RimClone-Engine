@@ -445,7 +445,7 @@ internal sealed class SettingsPanel
                 "ТЕСТ: крупные уровни отключены, вся карта строится с шагом 1 м.");
 
         float targetError = settings.TerrainLodTargetErrorPixels;
-        if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 6f, "%.1f px"u8))
+        if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 3f, "%.1f px"u8))
             settings.TerrainLodTargetErrorPixels = targetError;
         ImGui.Text("Меньше пикселей — точнее геометрия и выше нагрузка."u8);
 

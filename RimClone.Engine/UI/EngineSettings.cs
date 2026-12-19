@@ -35,11 +35,11 @@ internal sealed class EngineSettings
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
     public int TerrainLodMaximumLevel { get; set; } = 3;
-    public float TerrainLodTargetErrorPixels { get; set; } = 1.5f;
-    public int TerrainLodNodesPerFrame { get; set; } = 16;
-    public float TerrainLodCaptureBudgetMs { get; set; } = 2.0f;
+    public float TerrainLodTargetErrorPixels { get; set; } = 1.0f;
+    public int TerrainLodNodesPerFrame { get; set; } = 32;
+    public float TerrainLodCaptureBudgetMs { get; set; } = 2.5f;
     public bool TerrainFrustumCulling { get; set; } = true;
-    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 3, 1, 4);
+    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
     public bool ShowTerrainEditor { get; set; }
     public bool TerrainEditingEnabled { get; set; }
     public bool ShowTerrainEditMarkers { get; set; } = true;
@@ -233,9 +233,9 @@ internal sealed class EngineSettings
         if (SchemaVersion < 14)
         {
             TerrainLodMaximumLevel = 3;
-            TerrainLodTargetErrorPixels = 1.5f;
-            TerrainLodNodesPerFrame = 16;
-            TerrainLodCaptureBudgetMs = 2.0f;
+            TerrainLodTargetErrorPixels = 1.0f;
+            TerrainLodNodesPerFrame = 32;
+            TerrainLodCaptureBudgetMs = 2.5f;
             TerrainFrustumCulling = true;
             SchemaVersion = 14;
         }
@@ -249,7 +249,7 @@ internal sealed class EngineSettings
         if (SchemaVersion < 16)
         {
             // Leave CPU headroom for the render loop, asynchronous selector and OS.
-            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 3, 1, 4);
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
             SchemaVersion = 16;
         }
 
@@ -299,12 +299,12 @@ internal sealed class EngineSettings
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
         if (!float.IsFinite(TerrainLodTargetErrorPixels))
-            TerrainLodTargetErrorPixels = 1.5f;
+            TerrainLodTargetErrorPixels = 1.0f;
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
-            TerrainLodCaptureBudgetMs = 2.0f;
+            TerrainLodCaptureBudgetMs = 2.5f;
 
         TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
-        TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 6f);
+        TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 3f);
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
         TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);

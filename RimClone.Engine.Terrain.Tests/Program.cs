@@ -1022,6 +1022,24 @@ TerrainLodCamera nearLodCamera = farLodCamera with
 {
     Position = new Vector3(32f, 32f, 32f)
 };
+
+var bootstrapIncrementalSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult bootstrapIncremental = bootstrapIncrementalSelector.SelectCoarseBootstrap(
+    lodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera);
+TerrainLodSelectionResult refinedAfterBootstrap =
+    bootstrapIncrementalSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        nearLodCamera);
+var freshNearSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult freshNearSelection =
+    freshNearSelector.Select(lodWorld.CaptureLodSelectionSnapshot(), nearLodCamera);
+Check(bootstrapIncremental.Chunks.All(command => command.Node.Lod == 2) &&
+      refinedAfterBootstrap.Chunks.Any(command => command.Node.Lod < 2) &&
+      refinedAfterBootstrap.Signature == freshNearSelection.Signature &&
+      TerrainLodSelector.IsBalanced(refinedAfterBootstrap.Chunks, maximumLod: 2),
+    "Camera refinement performs a full first error evaluation after coarse bootstrap");
+ 
 TerrainLodSelectionResult nearLodSelection =
     lodSelector.Select(lodWorld, nearLodCamera);
 Check(nearLodSelection.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
