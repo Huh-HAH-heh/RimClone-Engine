@@ -10,7 +10,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
-    private const int MaxLodGpuUploadsPerFrame = 2;
+    private const int MaxLodGpuUploadsPerFrame = 4;
     private const int MaxTilesPerBuildBatch = 128;
     private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
@@ -24,6 +24,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
     private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
     private readonly Dictionary<TerrainLodRootKey, List<TerrainLodDrawCommand>> _lodCommandsByRoot = new();
+    private readonly Dictionary<TerrainLodRootKey, TerrainLodRootKey> _lodPublicationParents = new();
+    private readonly Dictionary<TerrainLodRootKey, int> _lodPublicationGroupIndices = new();
+    private readonly List<List<TerrainLodRootKey>> _lodPublicationGroups = new();
+    private readonly Dictionary<TerrainLodRootKey, List<TerrainChunkCoord>> _activeLodKeysByRoot = new();
     private readonly Dictionary<TerrainLodRootKey, (long Revision, int PacketGeneration)> _lodAppliedRootTokens = new();
     private readonly List<TerrainChunkCoord> _rootActiveKeys = new();
     private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
@@ -313,6 +317,102 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
 
         _lodGroupedRevision = revision;
+        RebuildRootPublicationGroups(maximumLod);
+    }
+
+    private void RebuildRootPublicationGroups(int maximumLod)
+    {
+        _lodPublicationParents.Clear();
+        _lodPublicationGroupIndices.Clear();
+        _lodPublicationGroups.Clear();
+
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+            _lodPublicationParents.Add(root, root);
+
+        if (_lodPublicationParents.Count == 0)
+            return;
+
+        int transitionDependencies = 0;
+
+        TerrainLodRootKey FindRoot(TerrainLodRootKey root)
+        {
+            TerrainLodRootKey parent = _lodPublicationParents[root];
+            if (parent == root)
+                return root;
+
+            parent = FindRoot(parent);
+            _lodPublicationParents[root] = parent;
+            return parent;
+        }
+
+        void JoinRoots(TerrainLodRootKey a, TerrainLodRootKey b)
+        {
+            if (!_lodPublicationParents.ContainsKey(a) ||
+                !_lodPublicationParents.ContainsKey(b))
+                return;
+
+            TerrainLodRootKey rootA = FindRoot(a);
+            TerrainLodRootKey rootB = FindRoot(b);
+            if (rootA != rootB)
+                _lodPublicationParents[rootB] = rootA;
+        }
+
+        void AddTransitionDependencies(in TerrainLodDrawCommand command)
+        {
+            TerrainLodRootKey root =
+                TerrainLodPacketAdapter.GetRootKey(command.Node, maximumLod);
+
+            for (int faceIndex = 0; faceIndex < 6; faceIndex++)
+            {
+                if (!TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+                        command, maximumLod, (TerrainCubeFace)faceIndex,
+                        out TerrainLodRootKey neighbour))
+                    continue;
+
+                if (!_lodPublicationParents.ContainsKey(neighbour))
+                    continue;
+
+                JoinRoots(root, neighbour);
+                transitionDependencies++;
+            }
+        }
+
+        // Target transitions must be published with both sides of their seam.
+        foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
+            foreach (TerrainLodDrawCommand command in commands)
+                AddTransitionDependencies(command);
+
+        // Keep old transition neighbours together while replacing a camera LOD
+        // selection. Otherwise one side could switch first and expose a seam.
+        foreach (TerrainChunkCoord key in _activeLodChunks)
+        {
+            if (TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    key, out TerrainLodDrawCommand activeCommand))
+                AddTransitionDependencies(activeCommand);
+        }
+
+        int maximumGroupSize = 0;
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
+            TerrainLodRootKey representative = FindRoot(root);
+            if (!_lodPublicationGroupIndices.TryGetValue(
+                    representative, out int groupIndex))
+            {
+                groupIndex = _lodPublicationGroups.Count;
+                _lodPublicationGroupIndices.Add(representative, groupIndex);
+                _lodPublicationGroups.Add(new List<TerrainLodRootKey>(2));
+            }
+
+            _lodPublicationGroupIndices[root] = groupIndex;
+            List<TerrainLodRootKey> group = _lodPublicationGroups[groupIndex];
+            group.Add(root);
+            maximumGroupSize = Math.Max(maximumGroupSize, group.Count);
+        }
+
+        TerrainDiagnostics.Meshing(
+            $"LOD_ROOT_PUBLICATION_GROUPS revision={_lodGroupedRevision} " +
+            $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
+            $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
     }
 
     private bool ApplyReadyRootCoverage(
@@ -384,59 +484,101 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
 
         HashSet<TerrainChunkCoord>? activeKeys = null;
+        bool activeIndexBuilt = false;
         bool changed = false;
 
-        foreach ((TerrainLodRootKey root, List<TerrainLodDrawCommand> commands) in _lodCommandsByRoot)
+        foreach (List<TerrainLodRootKey> roots in _lodPublicationGroups)
         {
-            if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
-                applied.Revision == revision &&
-                applied.PacketGeneration == packetGeneration)
+            bool alreadyApplied = true;
+            foreach (TerrainLodRootKey root in roots)
+            {
+                if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
+                    applied.Revision == revision &&
+                    applied.PacketGeneration == packetGeneration)
+                    continue;
+
+                alreadyApplied = false;
+                break;
+            }
+
+            if (alreadyApplied)
                 continue;
 
             bool ready = true;
-            foreach (TerrainLodDrawCommand command in commands)
+            foreach (TerrainLodRootKey root in roots)
             {
-                if (_lodCoordinator.TryGetCachedGeometry(command, out _))
-                    continue;
+                foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
+                {
+                    if (_lodCoordinator.TryGetCachedGeometry(command, out _))
+                        continue;
 
-                ready = false;
-                break;
+                    ready = false;
+                    break;
+                }
+
+                if (!ready)
+                    break;
             }
 
             if (!ready)
                 continue;
 
             _rootDesiredKeys.Clear();
-            foreach (TerrainLodDrawCommand command in commands)
+            foreach (TerrainLodRootKey root in roots)
+            foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
             {
-                if (!_lodCoordinator.TryGetCachedGeometry(
-                        command, out TerrainLodCachedGeometry geometry) ||
-                    !geometry.HasSurface)
-                    continue;
+                if (_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry geometry) &&
+                    geometry.HasSurface)
+                    _rootDesiredKeys.Add(geometry.RendererKey);
+            }
 
-                _rootDesiredKeys.Add(geometry.RendererKey);
+            HashSet<TerrainChunkCoord> currentActive =
+                activeKeys ??= new HashSet<TerrainChunkCoord>(_activeLodChunks);
+
+            // Build this index once per publication pass. It changes the old
+            // O(readyRoots * activeChunks) scan into O(activeChunks + readyChunks).
+            if (!activeIndexBuilt)
+            {
+                foreach (List<TerrainChunkCoord> bucket in _activeLodKeysByRoot.Values)
+                    bucket.Clear();
+
+                foreach (TerrainChunkCoord activeKey in currentActive)
+                {
+                    if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                            activeKey, out TerrainLodDrawCommand activeCommand))
+                        continue;
+
+                    TerrainLodRootKey activeRoot =
+                        TerrainLodPacketAdapter.GetRootKey(
+                            activeCommand.Node, maximumLod);
+                    if (!_activeLodKeysByRoot.TryGetValue(
+                            activeRoot, out List<TerrainChunkCoord>? bucket))
+                    {
+                        bucket = new List<TerrainChunkCoord>(8);
+                        _activeLodKeysByRoot.Add(activeRoot, bucket);
+                    }
+
+                    bucket.Add(activeKey);
+                }
+
+                activeIndexBuilt = true;
             }
 
             _rootActiveKeys.Clear();
-            HashSet<TerrainChunkCoord> currentActive =
-                activeKeys ??= new HashSet<TerrainChunkCoord>(_activeLodChunks);
-            foreach (TerrainChunkCoord activeKey in currentActive)
+            foreach (TerrainLodRootKey root in roots)
             {
-                if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
-                        activeKey, out TerrainLodDrawCommand activeCommand))
-                    continue;
-
-                if (TerrainLodPacketAdapter.GetRootKey(
-                        activeCommand.Node, maximumLod) == root)
-                    _rootActiveKeys.Add(activeKey);
+                if (_activeLodKeysByRoot.TryGetValue(
+                        root, out List<TerrainChunkCoord>? bucket))
+                    _rootActiveKeys.AddRange(bucket);
             }
 
             foreach (TerrainChunkCoord oldKey in _rootActiveKeys)
             {
-                if (_rootDesiredKeys.Contains(oldKey))
+                if (_rootDesiredKeys.Contains(oldKey) ||
+                    !currentActive.Remove(oldKey))
                     continue;
 
-                currentActive.Remove(oldKey);
                 _lodActiveHashes.Remove(oldKey);
                 if (_lodActiveGeometryStats.Remove(
                         oldKey, out (int Vertices, int Triangles) oldStats))
@@ -450,7 +592,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 changed = true;
             }
 
-            foreach (TerrainLodDrawCommand command in commands)
+            foreach (TerrainLodRootKey root in roots)
+            foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
             {
                 if (!_lodCoordinator.TryGetCachedGeometry(
                         command, out TerrainLodCachedGeometry geometry) ||
@@ -478,7 +621,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodActiveTriangles += geometry.TriangleCount;
             }
 
-            _lodAppliedRootTokens[root] = (revision, packetGeneration);
+            foreach (TerrainLodRootKey root in roots)
+                _lodAppliedRootTokens[root] = (revision, packetGeneration);
+
             foreach (TerrainChunkCoord activeKey in _rootDesiredKeys)
                 _lodStagedKeys.Remove(activeKey);
         }
