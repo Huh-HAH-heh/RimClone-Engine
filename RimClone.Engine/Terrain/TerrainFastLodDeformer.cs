@@ -4,7 +4,8 @@ namespace RimClone.Engine.Terrain;
 
 /// <summary>
 /// Applies temporary, render-only edits to immutable LOD packets. Packets newer
-/// than an edit's commit version already contain that edit.
+/// than an edit's commit version already contain that edit. Low-resolution meshes
+/// receive a stride-scaled influence radius so a small brush can still move vertices.
 /// </summary>
 internal static class TerrainFastLodDeformer
 {
@@ -31,8 +32,8 @@ internal static class TerrainFastLodDeformer
                 continue;
 
             TerrainBrushStroke stroke = edit.Stroke;
-            float radius = stroke.RadiusMeters;
-            float radiusSquared = radius * radius;
+            float influenceRadius = GetInfluenceRadius(source, stroke.RadiusMeters);
+            float radiusSquared = influenceRadius * influenceRadius;
 
             if (edit.Mode == TerrainLodFastEditMode.Paint)
             {
@@ -58,7 +59,7 @@ internal static class TerrainFastLodDeformer
             positions ??= (Vector3[])source.Positions.Clone();
             if (edit.Mode == TerrainLodFastEditMode.Smooth)
             {
-                geometryChanged |= Smooth(positions, source.Indices, stroke);
+                geometryChanged |= Smooth(positions, source.Indices, stroke, influenceRadius);
                 continue;
             }
 
@@ -71,7 +72,7 @@ internal static class TerrainFastLodDeformer
                     continue;
 
                 float distance = MathF.Sqrt(distanceSquared);
-                float t = distance / radius;
+                float t = distance / influenceRadius;
                 float inverse = 1f - t;
                 float falloff = inverse * inverse * (1f + 2f * t);
                 float blend = Math.Clamp(stroke.Strength * falloff, 0f, 1f);
@@ -89,10 +90,10 @@ internal static class TerrainFastLodDeformer
                         next -= normal * (stroke.Strength * falloff);
                         break;
                     case TerrainLodFastEditMode.Carve:
-                        next -= normal * (Math.Max(0f, radius - distance) * blend);
+                        next -= normal * (Math.Max(0f, influenceRadius - distance) * blend);
                         break;
                     case TerrainLodFastEditMode.Fill:
-                        next += normal * (Math.Max(0f, radius - distance) * blend);
+                        next += normal * (Math.Max(0f, influenceRadius - distance) * blend);
                         break;
                     case TerrainLodFastEditMode.Flatten:
                         next.Y += (stroke.Center.Y - next.Y) * blend;
@@ -130,7 +131,7 @@ internal static class TerrainFastLodDeformer
         TerrainSurfacePacket packet,
         in TerrainFastLodEdit edit)
     {
-        float radius = edit.Stroke.RadiusMeters;
+        float radius = GetInfluenceRadius(packet, edit.Stroke.RadiusMeters);
         Vector3 expansion = new(radius);
         Vector3 minimum = edit.Stroke.Center - expansion;
         Vector3 maximum = edit.Stroke.Center + expansion;
@@ -139,13 +140,22 @@ internal static class TerrainFastLodDeformer
                packet.BoundsMin.Z <= maximum.Z && packet.BoundsMax.Z >= minimum.Z;
     }
 
+    private static float GetInfluenceRadius(TerrainSurfacePacket packet, float radius)
+    {
+        if (!TerrainLodPacketAdapter.TryDecodeRendererKey(packet.Chunk, out TerrainLodDrawCommand command))
+            return radius;
+
+        return radius + command.Node.Step * TerrainGrid.SampleSpacingMeters * 0.75f;
+    }
+
     private static Vector3 GetPosition(Vector3[]? changed, Vector3[] source, uint index) =>
         changed is null ? source[(int)index] : changed[(int)index];
 
     private static bool Smooth(
         Vector3[] positions,
         uint[] indices,
-        in TerrainBrushStroke stroke)
+        in TerrainBrushStroke stroke,
+        float influenceRadius)
     {
         var neighbourSums = new Vector3[positions.Length];
         var neighbourCounts = new int[positions.Length];
@@ -156,7 +166,7 @@ internal static class TerrainFastLodDeformer
             AddPair((int)indices[i + 2], (int)indices[i]);
         }
 
-        float radiusSquared = stroke.RadiusMeters * stroke.RadiusMeters;
+        float radiusSquared = influenceRadius * influenceRadius;
         bool changed = false;
         for (int i = 0; i < positions.Length; i++)
         {
@@ -164,7 +174,7 @@ internal static class TerrainFastLodDeformer
                 Vector3.DistanceSquared(positions[i], stroke.Center) > radiusSquared)
                 continue;
             float distance = Vector3.Distance(positions[i], stroke.Center);
-            float t = distance / stroke.RadiusMeters;
+            float t = distance / influenceRadius;
             float inverse = 1f - t;
             float falloff = inverse * inverse * (1f + 2f * t);
             float blend = Math.Clamp(stroke.Strength * falloff, 0f, 1f);

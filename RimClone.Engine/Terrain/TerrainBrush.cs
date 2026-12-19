@@ -10,7 +10,13 @@ internal readonly record struct TerrainBrushStroke(
 
 internal enum TerrainLodFastEditMode : byte
 {
-    Raise, Lower, Carve, Fill, Smooth, Flatten, Paint
+    Raise,
+    Lower,
+    Carve,
+    Fill,
+    Smooth,
+    Flatten,
+    Paint
 }
 
 internal readonly record struct TerrainFastLodEdit(
@@ -36,9 +42,6 @@ internal interface ITerrainBrush
     string Name { get; }
     string Description { get; }
     TerrainLodFastEditMode FastLodMode { get; }
-    TerrainSampleBounds Apply(TerrainWorldData world, in TerrainBrushStroke stroke);
-}
-string Description { get; }
     TerrainSampleBounds Apply(TerrainWorldData world, in TerrainBrushStroke stroke);
 }
 
