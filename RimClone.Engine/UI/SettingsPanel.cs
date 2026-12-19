@@ -436,9 +436,13 @@ internal sealed class SettingsPanel
         ImGui.Text("Детализация выбирается по экранной ошибке. Дальность мира не ограничивается."u8);
 
         int maximumLod = settings.TerrainLodMaximumLevel;
-        if (ImGui.SliderInt("Максимальный уровень LOD"u8, ref maximumLod, 1, 3))
+        if (ImGui.SliderInt("Максимальный уровень LOD"u8, ref maximumLod, 0, 3))
             settings.TerrainLodMaximumLevel = maximumLod;
-        ImGui.Text($"Шаги поверхности: 1 / 2 / 4 / {1 << maximumLod} м");
+        ImGui.Text($"Максимальный шаг поверхности: {1 << maximumLod} м");
+        if (maximumLod == 0)
+            ImGui.TextColored(
+                new float4(1f, 0.64f, 0.24f, 1f),
+                "ТЕСТ: крупные уровни отключены, вся карта строится с шагом 1 м.");
 
         float targetError = settings.TerrainLodTargetErrorPixels;
         if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 6f, "%.1f px"u8))
@@ -466,6 +470,7 @@ internal sealed class SettingsPanel
 
         string lodSteps = maximumLod switch
         {
+            0 => "только 1",
             1 => "1 / 2",
             2 => "1 / 2 / 4",
             _ => "1 / 2 / 4 / 8"
