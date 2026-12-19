@@ -1187,6 +1187,23 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
           TerrainLodPacketAdapter.GetRootKey(decodedCommand.Node, 3) ==
               new TerrainLodRootKey(1, 1, 1),
         "Renderer keys decode to their LOD node and root coverage group");
+
+    var boundaryTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(2, 1, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+            boundaryTransition, maximumLod: 3,
+            TerrainCubeFace.PositiveX, out TerrainLodRootKey positiveRoot) &&
+          positiveRoot == new TerrainLodRootKey(1, 0, 0),
+        "A transition on a root's positive face links publication to the adjacent root");
+
+    var interiorTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(2, 0, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(!TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+            interiorTransition, maximumLod: 3,
+            TerrainCubeFace.PositiveX, out _),
+        "An internal LOD transition does not add an unnecessary cross-root dependency");
 }
 
 // Edited sparse storage is never allowed to collapse to a coarser representation.
