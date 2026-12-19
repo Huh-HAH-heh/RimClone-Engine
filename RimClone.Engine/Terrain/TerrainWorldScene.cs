@@ -27,6 +27,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly Dictionary<TerrainLodRootKey, List<TerrainLodDrawCommand>> _lodCommandsByRoot = new();
     private readonly List<List<TerrainLodDrawCommand>> _lodCommandListPool = new(512);
     private readonly Dictionary<TerrainLodRootKey, TerrainLodRootKey> _lodPublicationParents = new();
+    private readonly Dictionary<TerrainLodRootKey, byte> _lodPublicationRanks = new();
+    private bool _rootGroupCheckpointWritten;
     private readonly Dictionary<TerrainLodRootKey, int> _lodPublicationGroupIndices = new();
     private readonly List<List<TerrainLodRootKey>> _lodPublicationGroups = new();
     private readonly List<List<TerrainLodRootKey>> _lodPublicationGroupPool = new(512);
@@ -377,6 +379,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private void RebuildRootPublicationGroups(int maximumLod)
     {
         _lodPublicationParents.Clear();
+        _lodPublicationRanks.Clear();
         _lodPublicationGroupIndices.Clear();
         foreach (List<TerrainLodRootKey> group in _lodPublicationGroups)
         {
@@ -386,22 +389,37 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _lodPublicationGroups.Clear();
 
         foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
             _lodPublicationParents.Add(root, root);
+            _lodPublicationRanks.Add(root, 0);
+        }
 
         if (_lodPublicationParents.Count == 0)
             return;
+
+        bool checkpointRootGrouping = !_rootGroupCheckpointWritten;
+        if (checkpointRootGrouping)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_ROOT_GROUPS_BEGIN revision={_lodGroupedRevision} " +
+                $"roots={_lodCommandsByRoot.Count} active={_activeLodChunks.Length}");
+        }
 
         int transitionDependencies = 0;
 
         TerrainLodRootKey FindRoot(TerrainLodRootKey root)
         {
-            TerrainLodRootKey parent = _lodPublicationParents[root];
-            if (parent == root)
-                return root;
+            TerrainLodRootKey current = root;
+            while (true)
+            {
+                TerrainLodRootKey parent = _lodPublicationParents[current];
+                if (parent == current)
+                    return current;
 
-            parent = FindRoot(parent);
-            _lodPublicationParents[root] = parent;
-            return parent;
+                TerrainLodRootKey grandParent = _lodPublicationParents[parent];
+                _lodPublicationParents[current] = grandParent;
+                current = grandParent;
+            }
         }
 
         void JoinRoots(TerrainLodRootKey a, TerrainLodRootKey b)
@@ -412,8 +430,20 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
             TerrainLodRootKey rootA = FindRoot(a);
             TerrainLodRootKey rootB = FindRoot(b);
-            if (rootA != rootB)
-                _lodPublicationParents[rootB] = rootA;
+            if (rootA == rootB)
+                return;
+
+            byte rankA = _lodPublicationRanks[rootA];
+            byte rankB = _lodPublicationRanks[rootB];
+            if (rankA < rankB)
+            {
+                (rootA, rootB) = (rootB, rootA);
+                (rankA, rankB) = (rankB, rankA);
+            }
+
+            _lodPublicationParents[rootB] = rootA;
+            if (rankA == rankB)
+                _lodPublicationRanks[rootA] = (byte)(rankA + 1);
         }
 
         void AddTransitionDependencies(TerrainLodDrawCommand command)
@@ -480,6 +510,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             $"LOD_ROOT_PUBLICATION_GROUPS revision={_lodGroupedRevision} " +
             $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
             $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+
+        if (checkpointRootGrouping)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_ROOT_GROUPS_END revision={_lodGroupedRevision} " +
+                $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
+                $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+            _rootGroupCheckpointWritten = true;
+        }
     }
 
     private bool ApplyReadyRootCoverage(
