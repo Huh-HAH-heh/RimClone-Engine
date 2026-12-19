@@ -108,6 +108,7 @@ internal readonly record struct TerrainLodSelectionStatistics(
     public int EvaluatedNodes { get; init; }
     public int FeatureSplitNodes { get; init; }
     public int ProjectionSplitNodes { get; init; }
+    public int TopologySplitNodes { get; init; }
     public int CameraCandidateNodes { get; init; }
 }
 
