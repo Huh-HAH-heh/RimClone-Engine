@@ -990,6 +990,7 @@ internal sealed class TerrainLodSelector
         int maxX = minX + size;
         int maxY = minY + size;
         int maxZ = minZ + size;
+        float spacing = TerrainGrid.SampleSpacingMeters;
 
         Span<float> corners = stackalloc float[8];
         for (int corner = 0; corner < 8; corner++)
@@ -1000,7 +1001,22 @@ internal sealed class TerrainLodSelector
             corners[corner] = _world.GetDensity(x, y, z);
         }
 
-        float maximumError = 0f;
+        var cornerData = new TerrainDensityCorners(
+            TerrainWorldData.QuantizeDensity(corners[0]),
+            TerrainWorldData.QuantizeDensity(corners[1]),
+            TerrainWorldData.QuantizeDensity(corners[3]),
+            TerrainWorldData.QuantizeDensity(corners[2]),
+            TerrainWorldData.QuantizeDensity(corners[4]),
+            TerrainWorldData.QuantizeDensity(corners[5]),
+            TerrainWorldData.QuantizeDensity(corners[7]),
+            TerrainWorldData.QuantizeDensity(corners[6]));
+
+        var sourceKey = new TerrainSourceNodeKey(
+            minX, minY, minZ,
+            (byte)BitOperations.Log2((uint)size));
+        bool hasStoredData = _world.IntersectsStoredBlocks(sourceKey);
+
+        float maximumSurfaceError = 0f;
         bool topologyMismatch = false;
         for (int iz = 1; iz <= 3; iz++)
         for (int iy = 1; iy <= 3; iy++)
@@ -1009,24 +1025,47 @@ internal sealed class TerrainLodSelector
             float tx = ix * 0.25f;
             float ty = iy * 0.25f;
             float tz = iz * 0.25f;
-            int x = minX + size * ix / 4;
-            int y = minY + size * iy / 4;
-            int z = minZ + size * iz / 4;
+            float x = minX + size * tx;
+            float y = minY + size * ty;
+            float z = minZ + size * tz;
 
-            float actual = _world.GetDensity(x, y, z);
+            float actual;
+            if (hasStoredData)
+            {
+                actual = _world.GetDensity(
+                    (int)MathF.Round(x),
+                    (int)MathF.Round(y),
+                    (int)MathF.Round(z));
+            }
+            else if (x < 0f || x > _world.WidthSamples - 1 ||
+                     y < 0f || y > _world.HeightSamples - 1 ||
+                     z < 0f || z > _world.DepthSamples - 1)
+            {
+                actual = y < 0f ? 8f : -1f;
+            }
+            else
+            {
+                Vector3 worldPosition = _world.OriginMeters +
+                    new Vector3(x, y, z) * spacing;
+                actual = TerrainDensitySource.GetDensity(
+                    worldPosition,
+                    _world.OriginMeters,
+                    _world.WidthMeters,
+                    _world.DepthMeters);
+            }
+
             float interpolated = Trilinear(corners, tx, ty, tz);
             topologyMismatch |= (actual > 0f) != (interpolated > 0f);
-            maximumError = Math.Max(maximumError, MathF.Abs(actual - interpolated));
+            float surfaceError = cornerData.SurfaceError(
+                actual, interpolated, tx, ty, tz, size * spacing);
+            maximumSurfaceError = Math.Max(maximumSurfaceError, surfaceError);
         }
 
         if (topologyMismatch)
             _topologyMismatchCache.Add(node);
 
-        float minimumError = (1 << node.Lod) *
-            TerrainGrid.SampleSpacingMeters * 0.08f;
-        float error = Math.Max(maximumError, minimumError);
-        _fieldErrorCache.Add(node, error);
-        return error;
+        _fieldErrorCache.Add(node, maximumSurfaceError);
+        return maximumSurfaceError;
     }
 
     private static float Trilinear(

@@ -466,6 +466,42 @@ Check(BitConverter.SingleToInt32Bits(worldQueryDensity) ==
       cacheAfterWorldQuery.SampleHits > cacheAfterNeighbor.SampleHits,
     "World density queries share the same cached samples");
 
+Vector3 latticeWorldPosition = world.OriginMeters +
+    new Vector3(32, 30, 8) * TerrainGrid.SampleSpacingMeters;
+float continuousLatticeDensity = TerrainDensitySource.GetDensity(
+    latticeWorldPosition, world.OriginMeters, world.WidthMeters, world.DepthMeters);
+Check(BitConverter.SingleToInt32Bits(continuousLatticeDensity) ==
+      BitConverter.SingleToInt32Bits(world.GetBaseDensity(32, 30, 8)),
+    "Continuous density evaluation is bit-identical on the canonical source lattice");
+
+Vector3 continuousProbe = world.OriginMeters + new Vector3(5f, 0f, 5f);
+float densityAtZero = TerrainDensitySource.GetDensity(
+    continuousProbe, world.OriginMeters, world.WidthMeters, world.DepthMeters);
+float densityAtQuarter = TerrainDensitySource.GetDensity(
+    continuousProbe + new Vector3(0f, 0.25f, 0f),
+    world.OriginMeters, world.WidthMeters, world.DepthMeters);
+Check(MathF.Abs((densityAtZero - densityAtQuarter) - 0.25f) < 1e-4f,
+    "Continuous source evaluation preserves sub-metre vertical density changes");
+
+var planeCorners = new TerrainDensityCorners(
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(4f));
+float planeSurfaceError = planeCorners.SurfaceError(
+    actual: 4.25f, interpolated: 4f,
+    x: 0.5f, y: 0.5f, z: 0.5f, intervalMeters: 8f);
+Vector3 planeGradient = planeCorners.Gradient(0.5f, 0.5f, 0.5f, 8f);
+Check(MathF.Abs(planeGradient.Y + 1f) < 1e-4f &&
+      MathF.Abs(planeGradient.X) < 1e-4f &&
+      MathF.Abs(planeGradient.Z) < 1e-4f &&
+      MathF.Abs(planeSurfaceError - 0.25f) < 1e-4f,
+    "A linear SDF maps density residual directly to geometric surface displacement");
+
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
     world, new TerrainSourceNodeKey(0, 0, 0, 4), bottomBounds);

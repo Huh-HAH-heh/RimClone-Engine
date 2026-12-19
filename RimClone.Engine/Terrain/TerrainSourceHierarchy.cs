@@ -391,7 +391,8 @@ internal static class TerrainSourceHierarchy
         in TerrainSourceNodeKey key)
     {
         int size = key.IntervalSize;
-        int half = size >> 1;
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        bool hasStoredData = source.IntersectsStoredBlocks(key);
 
         float d000 = source.GetDensity(key.X, key.Y, key.Z);
         float d100 = source.GetDensity(key.X + size, key.Y, key.Z);
@@ -412,7 +413,7 @@ internal static class TerrainSourceHierarchy
             TerrainWorldData.QuantizeDensity(d111),
             TerrainWorldData.QuantizeDensity(d011));
 
-        float maxError = 0f;
+        float maxSurfaceError = 0f;
         float minDensity = Math.Min(
             Math.Min(Math.Min(d000, d100), Math.Min(d110, d010)),
             Math.Min(Math.Min(d001, d101), Math.Min(d111, d011)));
@@ -427,34 +428,66 @@ internal static class TerrainSourceHierarchy
 
         if (size >= 2)
         {
-            for (int iz = 0; iz < 3; iz++)
-            for (int iy = 0; iy < 3; iy++)
-            for (int ix = 0; ix < 3; ix++)
+            for (int iz = 1; iz <= 3; iz++)
+            for (int iy = 1; iy <= 3; iy++)
+            for (int ix = 1; ix <= 3; ix++)
             {
-                bool isCorner = (ix is 0 or 2) &&
-                                (iy is 0 or 2) &&
-                                (iz is 0 or 2);
-                if (isCorner)
-                    continue;
+                float tx = ix * 0.25f;
+                float ty = iy * 0.25f;
+                float tz = iz * 0.25f;
+                float sampleX = key.X + size * tx;
+                float sampleY = key.Y + size * ty;
+                float sampleZ = key.Z + size * tz;
 
-                int sampleX = key.X + ix * half;
-                int sampleY = key.Y + iy * half;
-                int sampleZ = key.Z + iz * half;
-                float actual = source.GetDensity(sampleX, sampleY, sampleZ);
-                float interpolated = corners.Evaluate(ix * 0.5f, iy * 0.5f, iz * 0.5f);
+                float actual;
+                ushort material;
+                ushort flags;
+                if (hasStoredData)
+                {
+                    int x = (int)MathF.Round(sampleX);
+                    int y = (int)MathF.Round(sampleY);
+                    int z = (int)MathF.Round(sampleZ);
+                    actual = source.GetDensity(x, y, z);
+                    material = actual > 0f
+                        ? source.GetMaterialId(x, y, z, knownSolid: true)
+                        : (ushort)0;
+                    flags = actual > 0f ? source.GetFlags(x, y, z) : (ushort)0;
+                }
+                else if (sampleX < 0f || sampleX > source.WidthSamples - 1 ||
+                         sampleY < 0f || sampleY > source.HeightSamples - 1 ||
+                         sampleZ < 0f || sampleZ > source.DepthSamples - 1)
+                {
+                    actual = sampleY < 0f ? 8f : -1f;
+                    material = 0;
+                    flags = 0;
+                }
+                else
+                {
+                    Vector3 worldPosition = source.OriginMeters +
+                        new Vector3(sampleX, sampleY, sampleZ) * spacing;
+                    actual = TerrainDensitySource.GetDensity(
+                        worldPosition, source.OriginMeters,
+                        source.WidthMeters, source.DepthMeters);
+                    material = actual > 0f
+                        ? TerrainDensitySource.GetMaterialId(
+                            worldPosition, source.OriginMeters,
+                            source.WidthMeters, source.DepthMeters)
+                        : (ushort)0;
+                    flags = 0;
+                }
 
+                float interpolated = corners.Evaluate(tx, ty, tz);
                 minDensity = Math.Min(minDensity, actual);
                 maxDensity = Math.Max(maxDensity, actual);
-                maxError = Math.Max(maxError, MathF.Abs(actual - interpolated));
+                float surfaceError = corners.SurfaceError(
+                    actual, interpolated, tx, ty, tz, size * spacing);
+                maxSurfaceError = Math.Max(maxSurfaceError, surfaceError);
+
                 if ((actual > 0f) != (interpolated > 0f))
                     signMismatch = true;
 
                 if (actual <= 0f)
                     continue;
-
-                ushort material = source.GetMaterialId(
-                    sampleX, sampleY, sampleZ, knownSolid: true);
-                ushort flags = source.GetFlags(sampleX, sampleY, sampleZ);
 
                 if (hasSolidMetadata &&
                     (material != firstMaterial || flags != firstFlags))
@@ -468,7 +501,6 @@ internal static class TerrainSourceHierarchy
             }
         }
 
-        // Material changes at the cube corners also require a boundary-safe leaf.
         Span<ushort> cornerMaterials = stackalloc ushort[8];
         Span<ushort> cornerFlags = stackalloc ushort[8];
         Span<float> cornerDensity = stackalloc float[8]
@@ -498,7 +530,8 @@ internal static class TerrainSourceHierarchy
 
             cornerMaterials[i] = source.GetMaterialId(
                 cornerX[i], cornerY[i], cornerZ[i], knownSolid: true);
-            cornerFlags[i] = source.GetFlags(cornerX[i], cornerY[i], cornerZ[i]);
+            cornerFlags[i] = source.GetFlags(
+                cornerX[i], cornerY[i], cornerZ[i]);
         }
 
         ushort referenceMaterial = 0;
@@ -530,7 +563,7 @@ internal static class TerrainSourceHierarchy
 
         return new TerrainAdaptiveSampleAnalysis(
             corners,
-            maxError,
+            maxSurfaceError,
             signMismatch,
             hasMaterialBoundary,
             minDensity,

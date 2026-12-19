@@ -1,6 +1,6 @@
 # Adaptive source grid and terrain pipeline redesign
 
-**Status: investigation and proposed architecture. This document is not an implementation or a validation claim.**
+**Status: Phase A started on `feature/adaptive-source-grid`. Continuous source evaluation and surface-space subdivision error are implemented; persistent hierarchy, adaptive extraction and renderer migration remain incomplete and unvalidated.**
 
 Inspected branch: `feature/incremental-terrain-lod-selection`  
 Inspected HEAD: `3fd864a45c9d751e8370590b79f3cf6fccaa32e6`
@@ -16,6 +16,18 @@ The terrain currently has three different concepts coupled together:
 Changing the LOD of a regular mesh chunk does not solve the first two problems. It only changes the sample pitch of an entire chunk. The target is a genuinely adaptive 3D representation: a flat plateau should use large cells, a ridge should refine locally, and a cave or edited feature should refine only where required. A render region must not force every cell inside it to have the same resolution.
 
 The source field remains authoritative. Meshes are disposable derived data. No geometry may be silently dropped, and unchanged geometry must not be uploaded again.
+
+## Phase A implementation on `feature/adaptive-source-grid`
+
+The first code slice now adds:
+- continuous procedural density and material evaluators in world-space coordinates; the existing integer API remains a wrapper at canonical sample positions;
+- quarter-position probes in the adaptive hierarchy for unedited source nodes, avoiding a dense finest-resolution volume;
+- the same continuous probes in the active camera selector;
+- a trilinear gradient estimate that converts density interpolation residual into an approximate zero-surface displacement in metres before projection;
+- a separate integer-sample path for nodes intersecting edited storage pages, which remain protected from coarse collapse;
+- regression checks for exact lattice equivalence, sub-metre vertical variation and the plane gradient/error conversion.
+
+The error estimate remains sampled rather than mathematically conservative. Authored cave/cliff bounds and edit-page occupancy still provide hard refinement gates. The active mesh worker still constructs one regular Transvoxel grid per selected node; this phase does not yet provide locally variable cell sizes inside a rendered packet. No build or test result is claimed until the local .NET harness is run.
 
 ## 2. What the current code is actually doing
 
