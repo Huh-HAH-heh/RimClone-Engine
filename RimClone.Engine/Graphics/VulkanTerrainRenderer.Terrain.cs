@@ -13,14 +13,87 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
+    private TerrainFastLodEdit[] _fastLodEdits = [];
+    private long _fastLodEditRevision = -1;
+    private readonly List<TerrainFastLodEdit> _fastEditChangedEdits = new();
+    private readonly List<TerrainSurfacePacket> _fastEditRefreshPackets = new();
+
+    public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
+    {
+        ArgumentNullException.ThrowIfNull(edits);
+        if (_fastLodEditRevision == revision)
+            return;
+
+        _fastEditChangedEdits.Clear();
+        foreach (TerrainFastLodEdit previous in _fastLodEdits)
+        {
+            bool stillPresent = false;
+            foreach (TerrainFastLodEdit next in edits)
+                if (next.Id == previous.Id)
+                {
+                    stillPresent = true;
+                    break;
+                }
+            if (!stillPresent)
+                _fastEditChangedEdits.Add(previous);
+        }
+
+        foreach (TerrainFastLodEdit next in edits)
+        {
+            bool alreadyPresent = false;
+            foreach (TerrainFastLodEdit previous in _fastLodEdits)
+                if (previous.Id == next.Id)
+                {
+                    alreadyPresent = true;
+                    break;
+                }
+            if (!alreadyPresent)
+                _fastEditChangedEdits.Add(next);
+        }
+
+        _fastLodEdits = edits;
+        _fastLodEditRevision = revision;
+        if (_fastEditChangedEdits.Count == 0)
+            return;
+
+        _fastEditRefreshPackets.Clear();
+        foreach (GpuChunk chunk in _terrainChunks.Values)
+        {
+            foreach (TerrainFastLodEdit edit in _fastEditChangedEdits)
+            {
+                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, edit))
+                    continue;
+                _fastEditRefreshPackets.Add(chunk.BasePacket);
+                break;
+            }
+        }
+
+        int refreshed = _fastEditRefreshPackets.Count;
+        foreach (TerrainSurfacePacket packet in _fastEditRefreshPackets)
+            UploadTerrainChunk(packet);
+        _fastEditRefreshPackets.Clear();
+
+        TerrainDiagnostics.Gpu(
+            $"FAST_LOD_OVERLAY revision={revision} edits={edits.Length} refreshed={refreshed}");
+    }
+
     public void UploadTerrainChunk(TerrainSurfacePacket packet)
     {
         ArgumentNullException.ThrowIfNull(packet);
+        TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(packet, _fastLodEdits);
+        UploadTerrainVisual(packet, visual);
+    }
+
+    private void UploadTerrainVisual(
+        TerrainSurfacePacket basePacket,
+        TerrainSurfacePacket packet)
+    {
         long started = Stopwatch.GetTimestamp();
 
         if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
             previous.GeometryHash == packet.GeometryHash)
         {
+            previous.BasePacket = basePacket;
             TerrainDiagnostics.Gpu(
                 $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
                 $"triangles={packet.TriangleCount} reason=unchanged");
@@ -116,7 +189,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             mesh.IndexCount,
             mesh.Indices16,
             mesh.Indices32,
-            packet);
+            packet,
+            basePacket);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
@@ -365,6 +439,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private sealed class GpuChunk
     {
+        public TerrainSurfacePacket BasePacket { get; set; }
         public VkBuffer Buffer { get; }
         public VmaAllocation Allocation { get; }
         public VkBuffer IndexBuffer { get; }
@@ -405,8 +480,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int indexCount,
             ushort[]? cpuIndices16,
             uint[]? cpuIndices32,
-            TerrainSurfacePacket packet)
+            TerrainSurfacePacket packet,
+            TerrainSurfacePacket basePacket)
         {
+            BasePacket = basePacket;
             Buffer = buffer;
             Allocation = allocation;
             IndexBuffer = indexBuffer;

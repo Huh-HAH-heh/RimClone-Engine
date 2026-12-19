@@ -20,7 +20,9 @@ internal sealed class TerrainEditorPanel
         int recentMarkerCount,
         bool canEdit,
         bool buildingDetail,
-        bool buildingOverview)
+        bool buildingOverview,
+        int fastLodEditCount,
+        bool synchronizingEdits)
     {
         if (!settings.ShowTerrainEditor)
             return;
@@ -47,6 +49,10 @@ internal sealed class TerrainEditorPanel
                 settings.ShowTerrainEditMarkers = showMarkers;
 
             ImGui.Text($"Последних областей: {recentMarkerCount}");
+            ImGui.Text($"Временных LOD-правок: {fastLodEditCount}");
+            ImGui.Text(synchronizingEdits
+                ? "Согласование с исходным SDF: выполняется"
+                : "Согласование с исходным SDF: завершено");
             ImGui.Separator();
             ReadOnlySpan<ITerrainBrush> brushes = TerrainBrushCatalog.All;
             settings.TerrainBrushIndex = Math.Clamp(
@@ -132,7 +138,8 @@ internal sealed class TerrainEditorPanel
             ImGui.Text("Одиночный клик создаёт один мазок; удержание продолжает рисовать."u8);
             ImGui.Text("До клика зелёным выделяется поверхность внутри сферы кисти; светлый контур показывает её границу."u8);
             ImGui.Text("Маркеры истории: рамка — изменённый объём, метка — центр прошлого мазка."u8);
-            ImGui.Text("Данные изменяются в едином SDF; затронутые тайлы перестраиваются отдельно."u8);
+            ImGui.Text("Кисть сначала меняет видимые LOD-пакеты; исходный SDF обновляется в фоне."u8);
+            ImGui.Text("После публикации согласованной геометрии временная правка автоматически снимается."u8);
             ImGui.Text("F4 — показать или скрыть редактор."u8);
         }
 

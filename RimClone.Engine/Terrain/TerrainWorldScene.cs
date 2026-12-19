@@ -64,6 +64,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private int _detailRadiusTiles = int.MinValue;
     private long _nextTileGeneration;
 
+    private readonly LinkedList<TerrainPendingBrushEdit> _pendingBrushEdits = new();
+    private readonly List<TerrainFastLodEdit> _fastLodEdits = new(64);
+    private readonly List<long> _fastLodRetireIds = new(16);
+    private TerrainFastLodEdit[] _fastLodEditsSnapshot = [];
+    private Task<TerrainBrushEditBuildResult>? _pendingBrushBuild;
+    private TerrainPendingBrushEdit _activeBrushEdit;
+    private long _nextFastLodEditId;
+    private long _fastLodEditRevision;
+
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
     public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics => _world.BaseDensityCacheStatistics;
     internal TerrainWorldData WorldForRaycast => _world;
@@ -88,6 +97,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
     public bool IsBuildingOverview => false;
     public bool CanEdit => true;
+    public int FastLodEditCount => _fastLodEdits.Count;
+    public bool IsSynchronizingEdits =>
+        _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0 || _fastLodEdits.Count > 0;
+    public long FastLodEditRevision => _fastLodEditRevision;
+    public TerrainFastLodEdit[] FastLodEdits => _fastLodEditsSnapshot;
     public long EditMarkerRevision => _editMarkerRevision;
     public TerrainSurfacePacket? EditMarkerPacket
     {
@@ -186,7 +200,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             queueCapacity: 32);
     }
 
-    public ValueTask DisposeAsync() => _lodCoordinator.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        if (_pendingBrushBuild is not null)
+        {
+            try { await _pendingBrushBuild.ConfigureAwait(false); }
+            catch { /* Pending edit errors are reported during normal frame processing. */ }
+        }
+
+        await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
+    }
 
     public void Dispose() =>
         DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -210,6 +233,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         int maxNodesPerFrame,
         double captureBudgetMs)
     {
+        ProcessPendingBrushEdits();
         _lodCoordinator.SetMaximumLod(maximumLod);
         _lastMaximumLod = maximumLod;
 
@@ -287,6 +311,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             _lodCoordinator.SelectedSourceVersion == _world.Version &&
             ApplyReadyRootCoverage(
                 revision, packetGeneration, maximumLod, removed);
+
+        RetireSynchronizedFastLodEdits(revision, packetGeneration, maximumLod);
 
         if (coverageChanged)
             TerrainDiagnostics.Meshing(
@@ -724,40 +750,213 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         out TerrainSampleBounds changedBounds)
     {
         ArgumentNullException.ThrowIfNull(brush);
-        changedBounds = TerrainSampleBounds.Empty;
-
         long started = Stopwatch.GetTimestamp();
-        long beforeVersion = _world.Version;
-        changedBounds = brush.Apply(_world, stroke);
-        double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        changedBounds = _world.GetBrushSampleBounds(stroke);
         if (changedBounds.IsEmpty)
-        {
-            TerrainDiagnostics.Editor(
-                $"STROKE_NO_CHANGE brush={brush.Name} version={beforeVersion} elapsed={elapsedMs:0.###}ms");
-            return true;
-        }
+            return false;
 
-        InvalidateVisibleTiles(changedBounds);
-        _pendingLodRootInvalidationBounds = MergeSampleBounds(
-            _pendingLodRootInvalidationBounds, changedBounds);
-        _lodCoordinator.InvalidateBounds(changedBounds, _world.Version, _lodActiveHashes);
-        _recentEditMarkers.Add(new TerrainEditMarker(
-            stroke.Center,
-            stroke.RadiusMeters,
-            changedBounds,
-            brush.Name,
-            _world.Version));
-        if (_recentEditMarkers.Count > 12)
-            _recentEditMarkers.RemoveAt(0);
-
-        _editMarkerRevision++;
-        _editMarkerPacket = null;
+        long id = ++_nextFastLodEditId;
+        var operation = new TerrainPendingBrushEdit(id, brush, stroke);
+        _pendingBrushEdits.AddLast(operation);
+        _fastLodEdits.Add(new TerrainFastLodEdit(
+            id, brush.FastLodMode, stroke, changedBounds, CommittedSourceVersion: 0));
+        PublishFastLodEdits();
 
         TerrainDiagnostics.Editor(
-            $"STROKE_COMMITTED brush={brush.Name} version={beforeVersion}->{_world.Version} " +
-            $"bounds={changedBounds} edit={elapsedMs:0.###}ms dirtyTiles={_dirtyDetailTiles.Count} " +
-            $"markerRevision={_editMarkerRevision} recentMarkers={_recentEditMarkers.Count}");
+            $"FAST_LOD_EDIT_QUEUED id={id} brush={brush.Name} sourceVersion={_world.Version} " +
+            $"bounds={changedBounds} queued={_pendingBrushEdits.Count + (_pendingBrushBuild is null ? 0 : 1)} " +
+            $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         return true;
+    }
+
+    private void PublishFastLodEdits()
+    {
+        _fastLodEditsSnapshot = _fastLodEdits.ToArray();
+        _fastLodEditRevision++;
+    }
+
+    private void ProcessPendingBrushEdits()
+    {
+        if (_pendingBrushBuild is { IsCompleted: true } completed)
+        {
+            _pendingBrushBuild = null;
+            bool hasResult = false;
+            TerrainBrushEditBuildResult result = default;
+            try
+            {
+                result = completed.GetAwaiter().GetResult();
+                hasResult = true;
+            }
+            catch (Exception exception)
+            {
+                RemoveFastLodEdit(_activeBrushEdit.Id);
+                PublishFastLodEdits();
+                TerrainDiagnostics.Editor(
+                    $"FAST_LOD_EDIT_FAILED id={_activeBrushEdit.Id} " +
+                    $"brush={_activeBrushEdit.Brush.Name} error={exception.Message}");
+            }
+
+            if (hasResult)
+            {
+                if (result.ExpectedVersion != _world.Version)
+                {
+                    _pendingBrushEdits.AddFirst(_activeBrushEdit);
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_REBASE id={_activeBrushEdit.Id} " +
+                        $"expected={result.ExpectedVersion} actual={_world.Version}");
+                }
+                else if (result.ChangedBounds.IsEmpty)
+                {
+                    RemoveFastLodEdit(result.Id);
+                    PublishFastLodEdits();
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_NO_CHANGE id={result.Id} brush={_activeBrushEdit.Brush.Name}");
+                }
+                else if (!_world.TryCommitEditFork(
+                    result.Fork,
+                    result.ChangedBounds,
+                    result.ExpectedVersion,
+                    out long committedVersion))
+                {
+                    _pendingBrushEdits.AddFirst(_activeBrushEdit);
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_REBASE id={_activeBrushEdit.Id} " +
+                        $"expected={result.ExpectedVersion} actual={_world.Version}");
+                }
+                else
+                {
+                    for (int i = 0; i < _fastLodEdits.Count; i++)
+                    {
+                        if (_fastLodEdits[i].Id != result.Id)
+                            continue;
+
+                        _fastLodEdits[i] = _fastLodEdits[i] with
+                        {
+                            SampleBounds = result.ChangedBounds,
+                            CommittedSourceVersion = committedVersion
+                        };
+                        break;
+                    }
+
+                    InvalidateVisibleTiles(result.ChangedBounds);
+                    _pendingLodRootInvalidationBounds = MergeSampleBounds(
+                        _pendingLodRootInvalidationBounds, result.ChangedBounds);
+                    _lodCoordinator.InvalidateBounds(
+                        result.ChangedBounds, committedVersion, _lodActiveHashes);
+
+                    _recentEditMarkers.Add(new TerrainEditMarker(
+                        _activeBrushEdit.Stroke.Center,
+                        _activeBrushEdit.Stroke.RadiusMeters,
+                        result.ChangedBounds,
+                        _activeBrushEdit.Brush.Name,
+                        committedVersion));
+                    if (_recentEditMarkers.Count > 12)
+                        _recentEditMarkers.RemoveAt(0);
+
+                    _editMarkerRevision++;
+                    _editMarkerPacket = null;
+                    PublishFastLodEdits();
+
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
+                        $"version={result.ExpectedVersion}->{committedVersion} bounds={result.ChangedBounds}; " +
+                        "waiting for LOD coverage");
+                }
+            }
+
+            _activeBrushEdit = default;
+        }
+
+        if (_pendingBrushBuild is not null || _pendingBrushEdits.First is null)
+            return;
+
+        _activeBrushEdit = _pendingBrushEdits.First.Value;
+        _pendingBrushEdits.RemoveFirst();
+        long expectedVersion = _world.Version;
+        TerrainWorldData fork = _world.CreateEditFork();
+        TerrainPendingBrushEdit operation = _activeBrushEdit;
+
+        // Only the fork is mutated on the worker; live world reads remain stable.
+        _pendingBrushBuild = Task.Run(() =>
+            new TerrainBrushEditBuildResult(
+                operation.Id,
+                expectedVersion,
+                fork,
+                operation.Brush.Apply(fork, operation.Stroke)));
+    }
+
+    private void RemoveFastLodEdit(long id)
+    {
+        for (int i = _fastLodEdits.Count - 1; i >= 0; i--)
+            if (_fastLodEdits[i].Id == id)
+                _fastLodEdits.RemoveAt(i);
+    }
+
+    private void RetireSynchronizedFastLodEdits(
+        long revision,
+        int packetGeneration,
+        int maximumLod)
+    {
+        if (_fastLodEdits.Count == 0 || _lodCommandsByRoot.Count == 0)
+            return;
+
+        int rootSize = 32 << maximumLod;
+        int padding = 2 << maximumLod;
+        _fastLodRetireIds.Clear();
+
+        foreach (TerrainFastLodEdit edit in _fastLodEdits)
+        {
+            if (edit.CommittedSourceVersion <= 0 || edit.SampleBounds.IsEmpty)
+                continue;
+
+            TerrainSampleBounds bounds = edit.SampleBounds;
+            int minX = Math.Max(0, bounds.MinX - padding) / rootSize;
+            int minY = Math.Max(0, bounds.MinY - padding) / rootSize;
+            int minZ = Math.Max(0, bounds.MinZ - padding) / rootSize;
+            int maxX = (int)Math.Max(0L, ((long)bounds.MaxX + padding) / rootSize);
+            int maxY = (int)Math.Max(0L, ((long)bounds.MaxY + padding) / rootSize);
+            int maxZ = (int)Math.Max(0L, ((long)bounds.MaxZ + padding) / rootSize);
+
+            bool foundRoot = false;
+            bool ready = true;
+            for (int z = minZ; z <= maxZ && ready; z++)
+            for (int y = minY; y <= maxY && ready; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                var root = new TerrainLodRootKey(x, y, z);
+                if (!_lodCommandsByRoot.ContainsKey(root))
+                    continue;
+
+                foundRoot = true;
+                if (!_lodAppliedRootTokens.TryGetValue(root, out var token) ||
+                    token.Revision != revision ||
+                    token.PacketGeneration != packetGeneration)
+                {
+                    ready = false;
+                    break;
+                }
+            }
+
+            if (ready && (foundRoot || _lodCoordinator.IsReady))
+                _fastLodRetireIds.Add(edit.Id);
+        }
+
+        if (_fastLodRetireIds.Count == 0)
+            return;
+
+        for (int i = _fastLodEdits.Count - 1; i >= 0; i--)
+        {
+            TerrainFastLodEdit edit = _fastLodEdits[i];
+            if (!_fastLodRetireIds.Contains(edit.Id))
+                continue;
+
+            _fastLodEdits.RemoveAt(i);
+            TerrainDiagnostics.Editor(
+                $"FAST_LOD_EDIT_RECONCILED id={edit.Id} " +
+                $"sourceVersion={edit.CommittedSourceVersion} coverageRevision={revision}");
+        }
+
+        PublishFastLodEdits();
     }
 
     public TerrainSurfaceChangeSet UpdateDetail(

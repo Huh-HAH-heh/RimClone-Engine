@@ -75,6 +75,8 @@ internal sealed class TerrainSurfacePacket
     public ushort[] Flags { get; }
     public long SourceVersion { get; }
     public ulong GeometryHash { get; }
+    public Vector3 BoundsMin { get; }
+    public Vector3 BoundsMax { get; }
     public int TriangleCount => Indices.Length / 3;
 
     public TerrainSurfacePacket(
@@ -93,6 +95,24 @@ internal sealed class TerrainSurfacePacket
         Flags = flags;
         SourceVersion = sourceVersion;
         Validate();
+        if (Positions.Length == 0)
+        {
+            BoundsMin = Vector3.Zero;
+            BoundsMax = Vector3.Zero;
+        }
+        else
+        {
+            Vector3 minimum = Positions[0];
+            Vector3 maximum = minimum;
+            for (int i = 1; i < Positions.Length; i++)
+            {
+                minimum = Vector3.Min(minimum, Positions[i]);
+                maximum = Vector3.Max(maximum, Positions[i]);
+            }
+
+            BoundsMin = minimum;
+            BoundsMax = maximum;
+        }
         GeometryHash = geometryHash ?? CalculateGeometryHash();
     }
 

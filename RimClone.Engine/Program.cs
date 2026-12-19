@@ -549,7 +549,9 @@ internal static class Program
                 worldScene.RecentEditMarkerCount,
                 worldScene.CanEdit,
                 worldScene.IsBuildingDetail,
-                worldScene.IsBuildingOverview);
+                worldScene.IsBuildingOverview,
+                worldScene.FastLodEditCount,
+                worldScene.IsSynchronizingEdits);
 
             terrainEditor.Update(
                 worldScene,
@@ -585,6 +587,9 @@ internal static class Program
                 captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
             double lodUpdateMs =
                 System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
+            renderer.SetFastLodEdits(
+                worldScene.FastLodEdits,
+                worldScene.FastLodEditRevision);
             // Stage replacements first. The previous active cover stays resident
             // until every replacement buffer has been created successfully.
             long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();

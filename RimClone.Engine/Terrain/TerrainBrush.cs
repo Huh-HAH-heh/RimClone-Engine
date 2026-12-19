@@ -8,10 +8,37 @@ internal readonly record struct TerrainBrushStroke(
     float Strength,
     ushort MaterialId);
 
+internal enum TerrainLodFastEditMode : byte
+{
+    Raise, Lower, Carve, Fill, Smooth, Flatten, Paint
+}
+
+internal readonly record struct TerrainFastLodEdit(
+    long Id,
+    TerrainLodFastEditMode Mode,
+    TerrainBrushStroke Stroke,
+    TerrainSampleBounds SampleBounds,
+    long CommittedSourceVersion);
+
+internal readonly record struct TerrainPendingBrushEdit(
+    long Id,
+    ITerrainBrush Brush,
+    TerrainBrushStroke Stroke);
+
+internal readonly record struct TerrainBrushEditBuildResult(
+    long Id,
+    long ExpectedVersion,
+    TerrainWorldData Fork,
+    TerrainSampleBounds ChangedBounds);
+
 internal interface ITerrainBrush
 {
     string Name { get; }
     string Description { get; }
+    TerrainLodFastEditMode FastLodMode { get; }
+    TerrainSampleBounds Apply(TerrainWorldData world, in TerrainBrushStroke stroke);
+}
+string Description { get; }
     TerrainSampleBounds Apply(TerrainWorldData world, in TerrainBrushStroke stroke);
 }
 

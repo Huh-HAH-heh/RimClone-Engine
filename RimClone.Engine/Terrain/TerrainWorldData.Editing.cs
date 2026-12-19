@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading;
 using System.Numerics;
 
 using RimClone.Engine.Diagnostics;
@@ -7,6 +8,74 @@ namespace RimClone.Engine.Terrain;
 
 internal sealed partial class TerrainWorldData
 {
+    internal TerrainSampleBounds GetBrushSampleBounds(in TerrainBrushStroke stroke)
+    {
+        ValidateBrush(stroke);
+        GetBrushBounds(stroke.Center, stroke.RadiusMeters,
+            out int minX, out int minY, out int minZ,
+            out int maxX, out int maxY, out int maxZ);
+        return new TerrainSampleBounds(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    internal TerrainWorldData CreateEditFork()
+    {
+        var fork = new TerrainWorldData(
+            WidthSamples, HeightSamples, DepthSamples, OriginMeters);
+
+        foreach ((TerrainStorageCoord coordinate, TerrainStorageBlock block) in _blocks)
+            fork._blocks.Add(coordinate, block);
+        foreach ((TerrainChunkColumnCoord coordinate, ulong mask) in _editedVerticalTileMasks)
+            fork._editedVerticalTileMasks.Add(coordinate, mask);
+
+        Interlocked.Exchange(ref fork._version, Version);
+        return fork;
+    }
+
+    internal bool TryCommitEditFork(
+        TerrainWorldData fork,
+        in TerrainSampleBounds changedBounds,
+        long expectedVersion,
+        out long committedVersion)
+    {
+        ArgumentNullException.ThrowIfNull(fork);
+        committedVersion = Version;
+        if (Version != expectedVersion)
+            return false;
+        if (changedBounds.IsEmpty)
+            return true;
+
+        if (fork.WidthSamples != WidthSamples ||
+            fork.HeightSamples != HeightSamples ||
+            fork.DepthSamples != DepthSamples ||
+            fork.OriginMeters != OriginMeters)
+            throw new ArgumentException("Edit fork belongs to another terrain world.", nameof(fork));
+
+        int minBlockX = Math.Max(0, changedBounds.MinX) / TerrainGrid.StorageBlockSize;
+        int minBlockY = Math.Max(0, changedBounds.MinY) / TerrainGrid.StorageBlockSize;
+        int minBlockZ = Math.Max(0, changedBounds.MinZ) / TerrainGrid.StorageBlockSize;
+        int maxBlockX = Math.Min(WidthSamples - 1, changedBounds.MaxX) / TerrainGrid.StorageBlockSize;
+        int maxBlockY = Math.Min(HeightSamples - 1, changedBounds.MaxY) / TerrainGrid.StorageBlockSize;
+        int maxBlockZ = Math.Min(DepthSamples - 1, changedBounds.MaxZ) / TerrainGrid.StorageBlockSize;
+
+        for (int z = minBlockZ; z <= maxBlockZ; z++)
+        for (int y = minBlockY; y <= maxBlockY; y++)
+        for (int x = minBlockX; x <= maxBlockX; x++)
+        {
+            var coordinate = new TerrainStorageCoord(x, y, z);
+            if (!fork._blocks.TryGetValue(coordinate, out TerrainStorageBlock? changed))
+                continue;
+            if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? current) &&
+                ReferenceEquals(current, changed))
+                continue;
+
+            SetBlock(coordinate, changed);
+        }
+
+        Interlocked.Exchange(ref _version, fork.Version);
+        committedVersion = Version;
+        return true;
+    }
+
     internal TerrainSampleBounds ApplyDensityBrush<T>(
         in TerrainBrushStroke stroke,
         in T operation)
