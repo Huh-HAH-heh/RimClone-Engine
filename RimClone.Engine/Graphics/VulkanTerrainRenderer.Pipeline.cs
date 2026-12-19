@@ -660,6 +660,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                        } scene;
 
                         vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
                         {
