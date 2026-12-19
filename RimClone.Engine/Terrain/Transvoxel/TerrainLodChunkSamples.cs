@@ -103,19 +103,21 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
         try
         {
-            // x,z are outer loops; y is the innermost loop to keep each column's
-            // procedural and cached page reads coherent.
+            // Keep X contiguous in both the destination buffer and 16³ source pages.
+            // The old Y-inner traversal wrote every p-th float and jumped between
+            // storage rows, reducing cache locality during every node capture.
             for (int z = 0; z < p; z++)
-            for (int x = 0; x < p; x++)
             {
-                int voxelX = minX + (x - 1) * step;
                 int voxelZ = minZ + (z - 1) * step;
-                int row = x + p * p * z;
-
                 for (int y = 0; y < p; y++)
                 {
                     int voxelY = minY + (y - 1) * step;
-                    main[row + p * y] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                    int row = p * (y + p * z);
+                    for (int x = 0; x < p; x++)
+                    {
+                        int voxelX = minX + (x - 1) * step;
+                        main[row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                    }
                 }
             }
 
