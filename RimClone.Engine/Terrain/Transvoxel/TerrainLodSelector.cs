@@ -137,6 +137,60 @@ internal sealed class TerrainLodSelector
     }
 
     /// <summary>
+    /// Fast initial full-world cover. It deliberately emits only maximum-LOD roots;
+    /// the camera-driven selector replaces this temporary cover after it is visible.
+    /// No feature data is discarded: this path is only the startup bootstrap.
+    /// </summary>
+    public TerrainLodSelectionResult SelectCoarseBootstrap(
+        TerrainLodSelectionSnapshot world,
+        in TerrainLodCamera camera)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ValidateCamera(camera);
+
+        _world = world;
+        if (_fieldErrorSourceVersion != world.Version)
+        {
+            _fieldErrorCache.Clear();
+            _topologyMismatchCache.Clear();
+            _featureLodCache.Clear();
+            _maximumPixelDrivenWorldError = 0f;
+            _fieldErrorSourceVersion = world.Version;
+        }
+
+        ConfigureCamera(camera, null);
+        ResetSelectionCounters();
+        _balancedSplits = 0;
+        _maximumProjectedError = 0d;
+        _maximumPixelDrivenWorldError = 0f;
+        _previousSplitNodes.Clear();
+        _leaves.Clear();
+        _commands.Clear();
+        _balanceQueue.Clear();
+        _localBalanceSeeds.Clear();
+        _cameraCandidates.Clear();
+
+        int rootSize = checked(_chunkCells << _maxLod);
+        int rootMaxX = (world.WidthCells - 1) / rootSize;
+        int rootMaxY = (world.HeightCells - 1) / rootSize;
+        int rootMaxZ = (world.DepthCells - 1) / rootSize;
+        _rootCount = 0;
+
+        for (int z = 0; z <= rootMaxZ; z++)
+        for (int y = 0; y <= rootMaxY; y++)
+        for (int x = 0; x <= rootMaxX; x++)
+        {
+            TerrainLodNodeKey root = new(_maxLod, x, y, z);
+            if (IntersectsWorld(root.Bounds(_chunkCells)))
+                _leaves.Add(root);
+            _rootCount++;
+        }
+
+        LastVisitedRootCount = _rootCount;
+        return CompleteSelection();
+    }
+
+    /// <summary>
     /// Applies camera movement to the retained octree without revisiting the world.
     /// Only previously split nodes and current leaves whose AABBs enter the
     /// conservative projected-error influence radius are reconsidered.
