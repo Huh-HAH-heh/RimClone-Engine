@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
@@ -15,6 +17,8 @@ internal sealed class TerrainLodSelector
 {
     private readonly int _chunkCells;
     private int _maxLod;
+    private bool _bootstrapCheckpointWritten;
+    private bool _selectCheckpointWritten;
     private readonly HashSet<TerrainLodNodeKey> _leaves = new();
     private readonly HashSet<TerrainLodNodeKey> _previousSplitNodes = new();
     private readonly Queue<TerrainLodNodeKey> _balanceQueue = new();
@@ -105,6 +109,10 @@ internal sealed class TerrainLodSelector
         ArgumentNullException.ThrowIfNull(world);
         ValidateCamera(camera);
 
+        bool checkpointSelection = !_selectCheckpointWritten;
+        if (checkpointSelection)
+            TerrainDiagnostics.Checkpoint($"LOD_SELECTOR_SELECT_BEGIN version={world.Version}");
+
         _world = world;
         if (_fieldErrorSourceVersion != world.Version)
         {
@@ -147,6 +155,13 @@ internal sealed class TerrainLodSelector
         ClassifyUnvisitedLeaves();
         TerrainLodSelectionResult selection = CompleteSelection();
         _hasCameraErrorBaseline = true;
+        if (checkpointSelection)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_SELECTOR_SELECT_END version={world.Version} roots={_rootCount} " +
+                $"leaves={_leaves.Count} commands={_commands.Count}");
+            _selectCheckpointWritten = true;
+        }
         return selection;
     }
 
@@ -161,6 +176,10 @@ internal sealed class TerrainLodSelector
     {
         ArgumentNullException.ThrowIfNull(world);
         ValidateCamera(camera);
+
+        bool checkpointBootstrap = !_bootstrapCheckpointWritten;
+        if (checkpointBootstrap)
+            TerrainDiagnostics.Checkpoint($"LOD_SELECTOR_BOOTSTRAP_BEGIN version={world.Version}");
 
         _world = world;
         if (_fieldErrorSourceVersion != world.Version)
@@ -209,6 +228,13 @@ internal sealed class TerrainLodSelector
         LastVisitedRootCount = _rootCount;
         TerrainLodSelectionResult selection = CompleteSelection();
         _hasCameraErrorBaseline = false;
+        if (checkpointBootstrap)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_SELECTOR_BOOTSTRAP_END version={world.Version} roots={_rootCount} " +
+                $"leaves={_leaves.Count} commands={_commands.Count}");
+            _bootstrapCheckpointWritten = true;
+        }
         return selection;
     }
 
@@ -320,36 +346,40 @@ internal sealed class TerrainLodSelector
     }
 
     private void CollectCameraCandidates(
-        in TerrainLodNodeKey node,
+        in TerrainLodNodeKey root,
         Vector3 previousPosition,
         Vector3 currentPosition,
         float radiusSquared)
     {
-        if (!IntersectsWorld(node.Bounds(_chunkCells)) ||
-            !IsWithinCameraInfluence(
-                node, previousPosition, currentPosition, radiusSquared))
-            return;
+        Span<TerrainLodNodeKey> pending = stackalloc TerrainLodNodeKey[1 + 7 * _maxLod];
+        int pendingCount = 0;
+        pending[pendingCount++] = root;
 
-        bool isLeaf = _leaves.Contains(node);
-        bool isSplit = _previousSplitNodes.Contains(node);
-        if (!isLeaf && !isSplit)
-            return;
-
-        if (node.Lod > 0 && !IsFeatureForced(node))
+        while (pendingCount > 0)
         {
-            _cameraCandidates.Add(node);
-            _cameraCandidateNodes++;
+            TerrainLodNodeKey node = pending[--pendingCount];
+            if (!IntersectsWorld(node.Bounds(_chunkCells)) ||
+                !IsWithinCameraInfluence(
+                    node, previousPosition, currentPosition, radiusSquared))
+                continue;
+
+            bool isLeaf = _leaves.Contains(node);
+            bool isSplit = _previousSplitNodes.Contains(node);
+            if (!isLeaf && !isSplit)
+                continue;
+
+            if (node.Lod > 0 && !IsFeatureForced(node))
+            {
+                _cameraCandidates.Add(node);
+                _cameraCandidateNodes++;
+            }
+
+            if (!isSplit)
+                continue;
+
+            for (int child = 7; child >= 0; child--)
+                pending[pendingCount++] = node.Child(child);
         }
-
-        if (!isSplit)
-            return;
-
-        for (int child = 0; child < 8; child++)
-            CollectCameraCandidates(
-                node.Child(child),
-                previousPosition,
-                currentPosition,
-                radiusSquared);
     }
 
     private bool IsFeatureForced(in TerrainLodNodeKey node) =>
@@ -939,22 +969,31 @@ internal sealed class TerrainLodSelector
     }
 
     private void Visit(
-        in TerrainLodNodeKey node,
+        in TerrainLodNodeKey root,
         bool collectLocalSeeds = false)
     {
-        if (!IntersectsWorld(node.Bounds(_chunkCells)))
-            return;
+        Span<TerrainLodNodeKey> pending = stackalloc TerrainLodNodeKey[1 + 7 * _maxLod];
+        int pendingCount = 0;
+        pending[pendingCount++] = root;
 
-        if (ShouldSplit(node))
+        while (pendingCount > 0)
         {
-            for (int child = 0; child < 8; child++)
-                Visit(node.Child(child), collectLocalSeeds);
-            return;
-        }
+            TerrainLodNodeKey node = pending[--pendingCount];
+            if (!IntersectsWorld(node.Bounds(_chunkCells)))
+                continue;
 
-        _leaves.Add(node);
-        if (collectLocalSeeds)
-            _localBalanceSeeds.Add(node);
+            if (ShouldSplit(node))
+            {
+                // Reverse push preserves the original recursive child order (0..7).
+                for (int child = 7; child >= 0; child--)
+                    pending[pendingCount++] = node.Child(child);
+                continue;
+            }
+
+            _leaves.Add(node);
+            if (collectLocalSeeds)
+                _localBalanceSeeds.Add(node);
+        }
     }
 
     private float EstimateProjectedError(in TerrainLodNodeKey node)
