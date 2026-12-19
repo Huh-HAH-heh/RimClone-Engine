@@ -191,8 +191,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public void Dispose() =>
         DisposeAsync().AsTask().GetAwaiter().GetResult();
 
-    // BuildInitial returns no legacy uniform mesh. UpdateCameraLod creates the
-    // coarse full-world fallback and the camera-selected Transvoxel surface.
+    // Initial coverage is emitted asynchronously as one maximum-LOD mesh per root.
+    // The camera-selected Transvoxel surface replaces it after the full cover is active.
     public TerrainSurfacePacket[] BuildInitial() => [];
 
     /// <summary>
@@ -223,7 +223,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             2f * MathF.Atan(1f / 2.25f),
             selectionErrorPixels);
 
-        _lodCoordinator.UpdateSelection(_world, lodCamera);
+        _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
 
         // Do not invalidate root tokens at stroke time: before the background
         // selector applies the new source version, a frame could mark old cached
