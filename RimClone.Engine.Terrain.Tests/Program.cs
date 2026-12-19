@@ -1192,8 +1192,8 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
         new TerrainLodNodeKey(2, 1, 0, 0),
         (byte)(1 << (int)TerrainCubeFace.PositiveX));
     Check(TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
-            boundaryTransition, maximumLod: 3,
-            TerrainCubeFace.PositiveX, out TerrainLodRootKey positiveRoot) &&
+            boundaryTransition, 3, TerrainCubeFace.PositiveX,
+            out TerrainLodRootKey positiveRoot) &&
           positiveRoot == new TerrainLodRootKey(1, 0, 0),
         "A transition on a root's positive face links publication to the adjacent root");
 
@@ -1201,8 +1201,7 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
         new TerrainLodNodeKey(2, 0, 0, 0),
         (byte)(1 << (int)TerrainCubeFace.PositiveX));
     Check(!TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
-            interiorTransition, maximumLod: 3,
-            TerrainCubeFace.PositiveX, out _),
+            interiorTransition, 3, TerrainCubeFace.PositiveX, out _),
         "An internal LOD transition does not add an unnecessary cross-root dependency");
 }
 
