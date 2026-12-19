@@ -59,9 +59,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
             yaw, pitch, cameraDistance, aspectRatio);
 
+        float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
+        float maximumRegionDistance =
+            MathF.Sqrt(2f) * TerrainWorldData.WorldHalfSizeMeters;
+        float curvatureAngle = maximumRegionDistance / planetRadius;
+        float halfCurvatureSine = MathF.Sin(curvatureAngle * 0.5f);
+        float curvatureSag =
+            2f * planetRadius * halfCurvatureSine * halfCurvatureSine;
+        float horizontalCompression =
+            maximumRegionDistance - planetRadius * MathF.Sin(curvatureAngle);
+        float altitudeDrift =
+            TerrainWorldData.WorldHeightMeters * maximumRegionDistance / planetRadius;
+        float curvatureCullingExpansion =
+            MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
+
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(
-                useDetailedSurface, frustum, _terrainFrustumCulling);
+                useDetailedSurface, frustum, _terrainFrustumCulling,
+                curvatureCullingExpansion);
         _device.ResetFences([_frameFence]);
 
         _device.AcquireNextImageKHR(
@@ -120,7 +135,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             detailBounds.W,
             detailYBounds.X,
             detailYBounds.Y,
-            0f,
+            environment.RegionFrame.RadiusMeters,
             0f,
             brushPreview.X,
             brushPreview.Y,
@@ -169,7 +184,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             foreach (TerrainChunkCoord coordinate in activeChunks)
             {
                 if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
                     continue;
 
                 terrainDrawCalls += DrawTerrainChunk(
@@ -184,7 +199,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 TerrainChunkCoord coordinate = pair.Key;
                 GpuChunk chunk = pair.Value;
                 if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
                     continue;
 
                 terrainDrawCalls += DrawTerrainChunk(
@@ -236,7 +251,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(
                 _terrainWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -246,7 +261,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(
                 _terrainWireVisiblePipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
         }
 
         guiBackend.RenderDrawData(drawData, _commandBuffer);

@@ -8,12 +8,14 @@ internal readonly record struct EnvironmentConfiguration(
     double TimeScale,
     float LatitudeDegrees,
     float LongitudeDegrees,
-    EnvironmentWeatherSample InitialWeather);
+    EnvironmentWeatherSample InitialWeather,
+    float PlanetRadiusMeters);
 
 internal readonly record struct EnvironmentFrameState(
     DateTimeOffset UtcTime,
     SolarLighting Sun,
-    EnvironmentWeatherSample Weather);
+    EnvironmentWeatherSample Weather,
+    PlanetRegionFrame RegionFrame);
 
 /// <summary>
 /// Main-thread environment facade. The clock and solar ephemeris are updated
@@ -24,18 +26,27 @@ internal sealed class EnvironmentSimulation
 {
     private readonly EnvironmentClock _clock;
     private readonly RegionalWeatherField _weather;
-    private readonly float _latitudeDegrees;
-    private readonly float _longitudeDegrees;
+    private PlanetRegionFrame _regionFrame;
 
     public EnvironmentFrameState State { get; private set; }
+
+    public void SetRegionFrame(in PlanetRegionFrame regionFrame)
+    {
+        if (_regionFrame == regionFrame)
+            return;
+
+        _regionFrame = regionFrame;
+    }
 
     public EnvironmentSimulation(
         in EnvironmentConfiguration configuration,
         float worldSizeMeters)
     {
         _clock = new EnvironmentClock(configuration.StartUtc, configuration.TimeScale);
-        _latitudeDegrees = Math.Clamp(configuration.LatitudeDegrees, -89.9f, 89.9f);
-        _longitudeDegrees = Math.Clamp(configuration.LongitudeDegrees, -180f, 180f);
+        _regionFrame = PlanetRegionFrame.Create(
+            configuration.PlanetRadiusMeters,
+            configuration.LatitudeDegrees,
+            configuration.LongitudeDegrees);
         _weather = new RegionalWeatherField(
             worldSizeMeters,
             RegionalWeatherField.DefaultCellSizeMeters,
@@ -48,14 +59,17 @@ internal sealed class EnvironmentSimulation
     {
         _clock.Advance(realDeltaSeconds);
         DateTimeOffset utc = _clock.UtcNow;
-        SolarLighting sun = SolarModel.Evaluate(utc, _latitudeDegrees, _longitudeDegrees);
+        SolarLighting sun = SolarModel.Evaluate(
+            utc,
+            _regionFrame.LatitudeDegrees,
+            _regionFrame.LongitudeDegrees);
         EnvironmentWeatherSample weather = _weather.Sample(worldPosition.X, worldPosition.Y);
 
         // Keep the solar source global and camera-independent. Cloud attenuation
         // must be evaluated locally in world space by the future cloud/shadow pass;
         // sampling the camera cell here would make the entire terrain brighten/darken
         // as the camera crossed weather cells.
-        State = new EnvironmentFrameState(utc, sun, weather);
+        State = new EnvironmentFrameState(utc, sun, weather, _regionFrame);
         return State;
     }
 }

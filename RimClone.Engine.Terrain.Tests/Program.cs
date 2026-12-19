@@ -3,6 +3,7 @@ using System.Numerics;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
+using RimClone.Engine.WorldEnvironment;
 
 int passed = 0;
 
@@ -1316,6 +1317,60 @@ Check(ReferenceEquals(localLodAfter.Chunks, stableLocalLod.Chunks) &&
       ReferenceEquals(localLodAfter.CommandSet, stableLocalLod.CommandSet) &&
       ReferenceEquals(localLodAfter.NodeLookup, stableLocalLod.NodeLookup),
     "Local LOD updates with unchanged topology reuse full-world command, set and lookup arrays");
+
+var earthLikeRegion = PlanetRegionFrame.Create(
+    PlanetRegionFrame.DefaultRadiusMeters,
+    latitudeDegrees: 0f,
+    longitudeDegrees: 0f);
+Vector3 regionEastPoint = new(1_200f, 0f, 0f);
+PlanetPosition eastPlanetPosition = earthLikeRegion.ToPlanetPosition(regionEastPoint);
+Vector3 eastRoundTrip = earthLikeRegion.ToRegionCoordinates(eastPlanetPosition);
+Check(Math.Abs(eastPlanetPosition.Length - PlanetRegionFrame.DefaultRadiusMeters) < 0.001d,
+    "A region surface point remains on the configured planetary sphere");
+Check(Vector3.Distance(eastRoundTrip, regionEastPoint) < 0.001f,
+    "Double-precision ECEF coordinates round-trip back to exact local metre coordinates");
+
+Vector3 curvedEastPoint = earthLikeRegion.ToCurvedLocalPosition(regionEastPoint);
+Check(curvedEastPoint.X < regionEastPoint.X && curvedEastPoint.Y < 0f,
+    "A flat local region maps to the correctly curved spherical surface without stretching its geodesic distance");
+Check(MathF.Abs(
+        PlanetRegionFrame.SurfaceDistanceMeters(regionEastPoint) - 1_200f) < 0.001f,
+    "Local terrain distances remain measured in real metres along the planetary surface");
+
+PlanetGeographicCoordinates eastCoordinates = earthLikeRegion.CoordinatesAt(regionEastPoint);
+Check(eastCoordinates.LongitudeDegrees > 0f &&
+      MathF.Abs(eastCoordinates.LatitudeDegrees) < 0.001f,
+    "Positive local X moves eastward along the equator");
+
+Vector3 transportedUp = earthLikeRegion.DirectionAt(
+    Vector3.UnitY, regionEastPoint);
+Check(transportedUp.X > 0f && transportedUp.Y < 1f &&
+      MathF.Abs(transportedUp.Length() - 1f) < 1e-5f,
+    "Local up is parallel-transported as the region follows planetary curvature");
+
+Check(MathF.Abs(PlanetCompass.CameraHeadingDegrees(0f) - 180f) < 0.001f &&
+      MathF.Abs(PlanetCompass.CameraHeadingDegrees(MathF.PI * 0.5f) - 90f) < 0.001f,
+    "Camera orbit yaw maps to compass headings using the +Z north / +X east convention");
+Check(PlanetCompass.CardinalName(0f) == "С" &&
+      PlanetCompass.CardinalName(90f) == "В" &&
+      PlanetCompass.CardinalName(180f) == "Ю" &&
+      PlanetCompass.CardinalName(270f) == "З",
+    "Compass bearings resolve to the four cardinal directions");
+
+Check(MathF.Abs(
+        new SolarLighting(Vector3.UnitZ, Vector3.One, 0f, 0f, 0f).AzimuthDegrees) < 0.001f &&
+      MathF.Abs(
+        new SolarLighting(Vector3.UnitX, Vector3.One, 0f, 0f, 0f).AzimuthDegrees - 90f) < 0.001f,
+    "Solar azimuth is clockwise from north and increases toward east");
+
+SolarLighting equinoxNoon = SolarModel.Evaluate(
+    new DateTimeOffset(2026, 3, 20, 12, 0, 0, TimeSpan.Zero),
+    latitudeDegrees: 0f,
+    longitudeDegrees: 0f);
+Check(equinoxNoon.ElevationRadians > 1.4f &&
+      equinoxNoon.DirectIntensity > 0f &&
+      equinoxNoon.Daylight > 0.9f,
+    "Solar ephemeris produces high daylight and direct light near equatorial equinox noon");
 
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +

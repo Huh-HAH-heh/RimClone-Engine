@@ -8,7 +8,17 @@ internal readonly record struct SolarLighting(
     Vector3 Color,
     float ElevationRadians,
     float DirectIntensity,
-    float Daylight);
+    float Daylight)
+{
+    public float AzimuthDegrees
+    {
+        get
+        {
+            float azimuth = MathF.Atan2(DirectionToSun.X, DirectionToSun.Z) * (180f / MathF.PI);
+            return azimuth < 0f ? azimuth + 360f : azimuth;
+        }
+    }
+}
 
 /// <summary>
 /// Approximate solar ephemeris. World convention: +X east, +Y up, +Z north.

@@ -17,6 +17,49 @@ using RimClone.Engine.UI;
 
 internal static class Program
 {
+    private static bool _showPlanetCompass = true;
+
+    private static void DrawPlanetCompass(
+        int2 viewportSize,
+        float cameraYaw,
+        Vector3 cameraTarget,
+        in EnvironmentFrameState environment)
+    {
+        PlanetGeographicCoordinates cameraCoordinates =
+            environment.RegionFrame.CoordinatesAt(cameraTarget);
+
+        ImGui.SetNextWindowPos(
+            new float2(Math.Max(12f, viewportSize.X - 310f), 18f),
+            ImGuiCond.Always);
+
+        if (ImGui.Begin(
+                "Компас и Солнце"u8,
+                ref _showPlanetCompass,
+                ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        {
+            float cameraHeading = PlanetCompass.CameraHeadingDegrees(cameraYaw);
+            ImGui.Text("СЕВЕР ↑ (+Z)        ВОСТОК → (+X)"u8);
+            ImGui.Separator();
+            ImGui.Text(
+                $"Камера: {PlanetCompass.CardinalName(cameraHeading)}  {cameraHeading:000.0}°");
+            ImGui.Text(
+                $"Солнце: {PlanetCompass.CardinalName(environment.Sun.AzimuthDegrees)}  " +
+                $"{environment.Sun.AzimuthDegrees:000.0}°");
+            ImGui.Text(
+                $"Высота Солнца: {environment.Sun.ElevationRadians * (180f / MathF.PI):0.0}°");
+            ImGui.Text(
+                $"Позиция: {cameraCoordinates.LatitudeDegrees:0.000}°, " +
+                $"{cameraCoordinates.LongitudeDegrees:0.000}°");
+            ImGui.Text(
+                $"Центр региона: {environment.RegionFrame.LatitudeDegrees:0.000}°, " +
+                $"{environment.RegionFrame.LongitudeDegrees:0.000}°");
+            ImGui.Text(
+                $"Радиус: {environment.RegionFrame.RadiusMeters / 1000f:0.0} км | " +
+                $"{environment.UtcTime:HH:mm:ss} UTC");
+        }
+        ImGui.End();
+    }
+
     private static void Main()
     {
         if (!Glfw.Init())
@@ -50,7 +93,8 @@ internal static class Program
                     settings.EnvironmentCloudCoverage,
                     settings.EnvironmentCloudBaseMeters,
                     settings.EnvironmentCloudTopMeters,
-                    settings.EnvironmentPrecipitationMillimetersPerHour)),
+                    settings.EnvironmentPrecipitationMillimetersPerHour),
+                settings.PlanetRadiusMeters),
             TerrainWorldData.WorldSizeMeters);
 
         var imguiContext = ImGui.CreateContext();
@@ -580,6 +624,15 @@ internal static class Program
                 TerrainDiagnostics.Editor("MARKERS_HIDDEN");
             }
 
+            environment.SetRegionFrame(PlanetRegionFrame.Create(
+                settings.PlanetRadiusMeters,
+                settings.EnvironmentLatitudeDegrees,
+                settings.EnvironmentLongitudeDegrees));
+            EnvironmentFrameState environmentFrame = environment.Advance(
+                deltaTime,
+                new Vector2(cameraState.Target.X, cameraState.Target.Z));
+            DrawPlanetCompass(window.Size, cameraState.Yaw, cameraState.Target, environmentFrame);
+
             UiTheme.Pop();
             ImGui.Render();
 
@@ -589,10 +642,6 @@ internal static class Program
                 terrainEditor.HasHit
                     ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
-
-            EnvironmentFrameState environmentFrame = environment.Advance(
-                deltaTime,
-                new Vector2(cameraState.Target.X, cameraState.Target.Z));
 
             renderer.RenderFrame(
                 cameraState.Yaw,

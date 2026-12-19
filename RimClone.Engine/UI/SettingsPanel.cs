@@ -22,6 +22,7 @@ internal sealed class SettingsPanel
         Display,
         Camera,
         Terrain,
+        Planet,
         Colors,
         Interface,
         Performance
@@ -130,6 +131,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Экран и графика"u8, Section.Display);
                 DrawSectionButton("Камера и управление"u8, Section.Camera);
                 DrawSectionButton("Рельеф и срезы"u8, Section.Terrain);
+                DrawSectionButton("Планета и свет"u8, Section.Planet);
                 DrawSectionButton("Цвета окружения"u8, Section.Colors);
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
@@ -150,6 +152,9 @@ internal sealed class SettingsPanel
                         break;
                     case Section.Terrain:
                         DrawTerrain(settings);
+                        break;
+                    case Section.Planet:
+                        DrawPlanet(settings);
                         break;
                     case Section.Colors:
                         DrawColors(settings);
@@ -478,6 +483,30 @@ internal sealed class SettingsPanel
         }
         ImGui.Text("Режим сетки использует готовые треугольники и не перестраивает меш."u8);
         ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
+    }
+
+    private static void DrawPlanet(EngineSettings settings)
+    {
+        ImGui.Text("ТЕКУЩИЙ РЕГИОН ПЛАНЕТЫ"u8);
+        ImGui.Text("Карта хранит расстояния в метрах и размещается на сфере геодезической проекцией."u8);
+        ImGui.Separator();
+
+        float latitude = settings.EnvironmentLatitudeDegrees;
+        if (ImGui.SliderFloat("Широта региона"u8, ref latitude, -89.9f, 89.9f, "%.3f°"u8))
+            settings.EnvironmentLatitudeDegrees = latitude;
+
+        float longitude = settings.EnvironmentLongitudeDegrees;
+        if (ImGui.SliderFloat("Долгота региона"u8, ref longitude, -180f, 180f, "%.3f°"u8))
+            settings.EnvironmentLongitudeDegrees = longitude;
+
+        float radius = settings.PlanetRadiusMeters;
+        if (ImGui.SliderFloat("Радиус планеты"u8, ref radius, 100_000f, 20_000_000f, "%.0f м"u8))
+            settings.PlanetRadiusMeters = radius;
+
+        ImGui.Text($"Окружность экватора: {2d * Math.PI * settings.PlanetRadiusMeters / 1000d:0} км");
+        ImGui.Text("Оси региона: +X восток, +Y высота от поверхности, +Z север."u8);
+        ImGui.Text("Направление Солнца вычисляется по UTC, дате и координатам региона."u8);
+        ImGui.Text("Соседние регионы связываются через двойные ECEF-координаты."u8);
     }
 
     private static void DrawColors(EngineSettings settings)

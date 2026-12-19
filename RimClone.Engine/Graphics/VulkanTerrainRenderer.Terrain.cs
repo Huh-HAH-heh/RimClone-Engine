@@ -183,7 +183,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private void EnsureTerrainWireBuffers(
         bool useDetailedSurface,
         in TerrainCameraFrustum frustum,
-        bool useFrustumCulling)
+        bool useFrustumCulling,
+        float curvatureCullingExpansionMeters)
     {
         if (!useDetailedSurface)
             return;
@@ -193,7 +194,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             foreach (TerrainChunkCoord coordinate in active)
             {
                 if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters)))
                     continue;
 
                 EnsureWireBuffer(chunk);
@@ -203,7 +204,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         foreach (GpuChunk chunk in _terrainChunks.Values)
         {
-            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax))
+            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
                 continue;
             EnsureWireBuffer(chunk);
         }
@@ -267,7 +268,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         VkPipeline pipeline,
         bool useDetailedSurface,
         in TerrainCameraFrustum frustum,
-        bool useFrustumCulling)
+        bool useFrustumCulling,
+        float curvatureCullingExpansionMeters)
     {
         if (!useDetailedSurface)
             return;
@@ -279,7 +281,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             foreach (TerrainChunkCoord coordinate in active)
             {
                 if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax)))
+                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters)))
                     continue;
                 DrawWireChunk(chunk);
             }
@@ -288,7 +290,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         foreach (GpuChunk chunk in _terrainChunks.Values)
         {
-            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax))
+            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
                 continue;
             DrawWireChunk(chunk);
         }

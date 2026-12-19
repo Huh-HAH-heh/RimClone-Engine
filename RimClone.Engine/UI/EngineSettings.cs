@@ -3,12 +3,13 @@ using System.Text.Json.Serialization;
 using Brutal.Numerics;
 using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
+using RimClone.Engine.WorldEnvironment;
 
 namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 18;
+    private const int CurrentSchemaVersion = 19;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -53,6 +54,7 @@ internal sealed class EngineSettings
     public float EnvironmentTimeScale { get; set; } = 60f;
     public float EnvironmentLatitudeDegrees { get; set; } = 45f;
     public float EnvironmentLongitudeDegrees { get; set; }
+    public float PlanetRadiusMeters { get; set; } = PlanetRegionFrame.DefaultRadiusMeters;
     public float EnvironmentWindEastMetersPerSecond { get; set; } = 2f;
     public float EnvironmentWindNorthMetersPerSecond { get; set; } = 1f;
     public float EnvironmentTemperatureCelsius { get; set; } = 16f;
@@ -279,6 +281,12 @@ internal sealed class EngineSettings
             SchemaVersion = 18;
         }
 
+        if (SchemaVersion < 19)
+        {
+            PlanetRadiusMeters = PlanetRegionFrame.DefaultRadiusMeters;
+            SchemaVersion = 19;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -321,6 +329,8 @@ internal sealed class EngineSettings
             EnvironmentLatitudeDegrees = 45f;
         if (!float.IsFinite(EnvironmentLongitudeDegrees))
             EnvironmentLongitudeDegrees = 0f;
+        if (!float.IsFinite(PlanetRadiusMeters))
+            PlanetRadiusMeters = PlanetRegionFrame.DefaultRadiusMeters;
         if (!float.IsFinite(EnvironmentWindEastMetersPerSecond))
             EnvironmentWindEastMetersPerSecond = 2f;
         if (!float.IsFinite(EnvironmentWindNorthMetersPerSecond))
@@ -343,6 +353,7 @@ internal sealed class EngineSettings
         EnvironmentTimeScale = Math.Clamp(EnvironmentTimeScale, 0f, 3600f);
         EnvironmentLatitudeDegrees = Math.Clamp(EnvironmentLatitudeDegrees, -89.9f, 89.9f);
         EnvironmentLongitudeDegrees = Math.Clamp(EnvironmentLongitudeDegrees, -180f, 180f);
+        PlanetRadiusMeters = Math.Clamp(PlanetRadiusMeters, 100_000f, 100_000_000f);
         EnvironmentWindEastMetersPerSecond =
             Math.Clamp(EnvironmentWindEastMetersPerSecond, -80f, 80f);
         EnvironmentWindNorthMetersPerSecond =
