@@ -87,14 +87,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         int queueCapacity = 32)
     {
         _chunkCells = chunkCells;
-        _maximumLod = Math.Clamp(maximumLod, 1, 3);
+        _maximumLod = Math.Clamp(maximumLod, 0, 3);
         _selectionWorker = new TerrainLodSelectionWorker(chunkCells);
         _workers = new TerrainLodMeshWorkerPool(workerCount, queueCapacity, chunkCells);
     }
 
     public void SetMaximumLod(int maximumLod)
     {
-        if (maximumLod is < 1 or > 3)
+        if (maximumLod is < 0 or > 3)
             throw new ArgumentOutOfRangeException(nameof(maximumLod));
         if (_maximumLod == maximumLod)
             return;
