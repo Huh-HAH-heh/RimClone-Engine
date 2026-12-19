@@ -56,6 +56,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private int _lastRequestedMaximumLod = -1;
     private TerrainLodCamera _lastRequestedCamera;
     private bool _hasRequestedCamera;
+    private bool _lastRequestedCoarseBootstrap;
 
     public TerrainLodSelectionStatistics Statistics { get; private set; }
     public long SelectionRevision => _selectionRevision;
@@ -162,7 +163,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     public bool UpdateSelection(
         TerrainWorldData world,
         in TerrainLodCamera camera,
-        Func<TerrainSampleBounds, int>? maximumAllowedLod = null)
+        Func<TerrainSampleBounds, int>? maximumAllowedLod = null,
+        bool coarseBootstrap = false)
     {
         ArgumentNullException.ThrowIfNull(world);
 
@@ -184,11 +186,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             MathF.Abs(camera.VerticalFovRadians - _lastRequestedCamera.VerticalFovRadians) > 1e-4f ||
             MathF.Abs(camera.TargetErrorPixels - _lastRequestedCamera.TargetErrorPixels) > 1e-4f;
         bool cameraMoved = !_hasRequestedCamera || CameraMovedEnough(camera);
+        bool bootstrapModeChanged = !_hasRequestedCamera ||
+            coarseBootstrap != _lastRequestedCoarseBootstrap;
         bool intervalElapsed = _lastRequestTimestamp == 0 ||
             Stopwatch.GetElapsedTime(_lastRequestTimestamp).TotalMilliseconds >= 250d;
 
         bool hasPendingEdit = !_pendingEditBounds.IsEmpty;
         bool canSelectLocally =
+            !coarseBootstrap &&
             hasPendingEdit &&
             _pendingEditCanPatch &&
             _selectedSourceVersion >= 0 &&
@@ -198,6 +203,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             !cameraMoved;
 
         bool requestFull =
+            bootstrapModeChanged ||
             maximumChanged ||
             projectionChanged ||
             !_hasRequestedCamera ||
@@ -207,6 +213,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             intervalElapsed &&
             sourceChanged;
         bool requestCameraIncremental =
+            !coarseBootstrap &&
             intervalElapsed &&
             cameraMoved &&
             !sourceChanged &&
@@ -228,7 +235,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 maximumAllowedLod,
                 IsLocalUpdate: requestLocal,
                 IsCameraIncremental: requestCameraIncremental,
-                ChangedBounds: requestLocal ? _pendingEditBounds : default);
+                ChangedBounds: requestLocal ? _pendingEditBounds : default,
+                IsCoarseBootstrap: coarseBootstrap);
 
             if (_selectionWorker.TryRequest(request))
             {
@@ -238,8 +246,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 _lastRequestedSourceVersion = sourceVersion;
                 _lastRequestedMaximumLod = _maximumLod;
                 _hasRequestedCamera = true;
+                _lastRequestedCoarseBootstrap = coarseBootstrap;
 
-                string kind = requestLocal
+                string kind = coarseBootstrap
+                    ? "coarse-bootstrap"
+                    : requestLocal
                     ? "local-edit"
                     : requestCameraIncremental ? "camera-incremental" : "full";
                 TerrainDiagnostics.Meshing(
