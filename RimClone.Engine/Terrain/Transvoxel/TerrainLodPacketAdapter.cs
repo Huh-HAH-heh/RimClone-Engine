@@ -50,6 +50,59 @@ internal static class TerrainLodPacketAdapter
         return true;
     }
 
+    public static bool TryGetTransitionNeighbourRoot(
+        in TerrainLodDrawCommand command,
+        int maximumLod,
+        TerrainCubeFace face,
+        out TerrainLodRootKey neighbour)
+    {
+        neighbour = default;
+        TerrainLodNodeKey node = command.Node;
+        if ((command.TransitionMask & (1 << (int)face)) == 0 ||
+            node.Lod < 0 || node.Lod > maximumLod)
+            return false;
+
+        int shift = maximumLod - node.Lod;
+        int scale = 1 << shift;
+        int mask = scale - 1;
+        int rootX = node.X >> shift;
+        int rootY = node.Y >> shift;
+        int rootZ = node.Z >> shift;
+
+        switch (face)
+        {
+            case TerrainCubeFace.NegativeX:
+                if ((node.X & mask) != 0) return false;
+                rootX--;
+                break;
+            case TerrainCubeFace.PositiveX:
+                if ((node.X & mask) != mask) return false;
+                rootX++;
+                break;
+            case TerrainCubeFace.NegativeY:
+                if ((node.Y & mask) != 0) return false;
+                rootY--;
+                break;
+            case TerrainCubeFace.PositiveY:
+                if ((node.Y & mask) != mask) return false;
+                rootY++;
+                break;
+            case TerrainCubeFace.NegativeZ:
+                if ((node.Z & mask) != 0) return false;
+                rootZ--;
+                break;
+            case TerrainCubeFace.PositiveZ:
+                if ((node.Z & mask) != mask) return false;
+                rootZ++;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(face));
+        }
+
+        neighbour = new TerrainLodRootKey(rootX, rootY, rootZ);
+        return true;
+    }
+
     public static TerrainLodRootKey GetRootKey(
         in TerrainLodNodeKey node,
         int maximumLod)
