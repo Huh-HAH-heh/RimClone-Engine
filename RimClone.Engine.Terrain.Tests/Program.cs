@@ -919,6 +919,16 @@ Check(bootstrapSelection.Statistics.RootCount == 8 &&
       TerrainLodSelector.IsBalanced(bootstrapSelection.Chunks, maximumLod: 2),
     "Initial coarse bootstrap covers every world root without cross-root transitions");
 
+var oneMeterSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 0);
+TerrainLodSelectionResult oneMeterSelection =
+    oneMeterSelector.Select(lodWorld, farLodCamera);
+Check(oneMeterSelection.Statistics.RootCount == 512 &&
+      oneMeterSelection.Chunks.Length == 512 &&
+      oneMeterSelection.Chunks.All(command =>
+          command.Node.Lod == 0 && command.TransitionMask == 0) &&
+      TerrainLodSelector.IsBalanced(oneMeterSelection.Chunks, maximumLod: 0),
+    "One-metre-only LOD covers the full world without coarse nodes or transition seams");
+
 TerrainLodSelectionResult farLodSelection =
     lodSelector.Select(lodWorld, farLodCamera);
 
