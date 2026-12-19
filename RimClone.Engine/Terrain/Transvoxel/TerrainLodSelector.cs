@@ -54,7 +54,7 @@ internal sealed class TerrainLodSelector
 
     public void SetMaximumLod(int maximumLod)
     {
-        if (maximumLod is < 1 or > 3)
+        if (maximumLod is < 0 or > 3)
             throw new ArgumentOutOfRangeException(nameof(maximumLod));
         if (_maxLod == maximumLod)
             return;
@@ -73,7 +73,7 @@ internal sealed class TerrainLodSelector
     {
         if (chunkCells is < 4 or > 32 || (chunkCells & (chunkCells - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(chunkCells), "Chunk cells must be a power of two from 4 through 32.");
-        if (maxLod is < 1 or > 3)
+        if (maxLod is < 0 or > 3)
             throw new ArgumentOutOfRangeException(nameof(maxLod), "This prototype supports 1/2/4/8 m surface steps.");
 
         _chunkCells = chunkCells;
