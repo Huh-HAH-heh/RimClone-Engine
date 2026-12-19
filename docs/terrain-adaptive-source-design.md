@@ -193,7 +193,7 @@ The current code already has root coverage publication and safe buffer retiremen
 
 The active `TerrainLodMeshWorkerPool` now uses `TerrainLodAdaptiveMesher`:
 - camera selection still defines bounded page/root coverage and atomic publication;
-- each selected node builds a globally aligned adaptive source hierarchy with a one-metre minimum interval and one geometric error tolerance;
+- each selected node builds a globally aligned adaptive source hierarchy with a one-metre minimum interval; interior surface-error tolerance scales with the camera-selected node LOD (0.35 m × 2^LOD), while boundary-touching surface leaves refine to the shared minimum;
 - each node query includes an overlap halo; surface leaves touching a node boundary are refined to the shared minimum so adjacent packets sample the same boundary;
 - a bounded shared hierarchy cache is reused across workers and the full-world detail builder;
 - a node falls back to the original Transvoxel mesher when the hierarchy exceeds its node budget or a sign-changing edge has fewer than three incident dual vertices;

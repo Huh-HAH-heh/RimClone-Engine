@@ -6,7 +6,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainLodAdaptiveMesher
 {
     private const int MaximumHierarchyNodes = 32_768;
-    private const float MaximumSurfaceErrorMeters = 0.35f;
+    private const float BaseSurfaceErrorMeters = 0.35f;
     private readonly TerrainSourceHierarchy.SharedNodeCache _sharedNodeCache;
     private readonly TerrainLodTransvoxelMesher _uniformFallback = new();
 
@@ -35,12 +35,20 @@ internal sealed class TerrainLodAdaptiveMesher
 
         TerrainSampleBounds query = core.Expand(
             Math.Max(TerrainGrid.MesherHalo, TerrainGrid.AdaptiveHierarchyHaloSamples));
+
+        // The camera selector already chose this node's projected-error LOD.
+        // Use that choice as the interior source-cell error budget: distant nodes
+        // may retain larger adaptive leaves, while the hierarchy keeps its shared
+        // one-metre surface band along page boundaries.
+        int selectedStep = 1 << Math.Clamp(command.Node.Lod, 0, 3);
+        float maximumSurfaceErrorMeters = BaseSurfaceErrorMeters * selectedStep;
+
         long started = Stopwatch.GetTimestamp();
         TerrainHierarchyBuildResult hierarchy = TerrainSourceHierarchy.Build(
             source, query,
             maxNodeCount: MaximumHierarchyNodes,
             minimumLevel: TerrainGrid.AdaptiveMinimumLevel,
-            maximumInterpolationErrorMeters: MaximumSurfaceErrorMeters,
+            maximumInterpolationErrorMeters: maximumSurfaceErrorMeters,
             forceFineTileBounds: core,
             sharedNodeCache: _sharedNodeCache);
         double hierarchyMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -53,7 +61,7 @@ internal sealed class TerrainLodAdaptiveMesher
             TerrainLodMeshPacket? fallback = _uniformFallback.Build(source, command, chunkCells);
             if (hierarchyMs >= 20d)
                 TerrainDiagnostics.Meshing(
-                    $"ADAPTIVE_LOD_FALLBACK node={command.Node} " +
+                    $"ADAPTIVE_LOD_FALLBACK node={command.Node} tolerance={maximumSurfaceErrorMeters:0.###}m " +
                     $"nodes={hierarchy.Statistics.GeneratedNodes} " +
                     $"budgetLeaves={hierarchy.Statistics.BudgetLimitedLeaves} " +
                     $"hierarchy={hierarchyMs:0.###}ms");
@@ -69,7 +77,7 @@ internal sealed class TerrainLodAdaptiveMesher
             TerrainLodMeshPacket? fallback = _uniformFallback.Build(source, command, chunkCells);
             if (hierarchyMs >= 20d)
                 TerrainDiagnostics.Meshing(
-                    $"ADAPTIVE_LOD_TOPOLOGY_FALLBACK node={command.Node} " +
+                    $"ADAPTIVE_LOD_TOPOLOGY_FALLBACK node={command.Node} tolerance={maximumSurfaceErrorMeters:0.###}m " +
                     $"nodes={hierarchy.Statistics.GeneratedNodes} hierarchy={hierarchyMs:0.###}ms");
             return fallback;
         }
@@ -78,7 +86,7 @@ internal sealed class TerrainLodAdaptiveMesher
 
         if (hierarchyMs >= 20d)
             TerrainDiagnostics.Meshing(
-                $"ADAPTIVE_LOD_NODE node={command.Node} " +
+                $"ADAPTIVE_LOD_NODE node={command.Node} tolerance={maximumSurfaceErrorMeters:0.###}m " +
                 $"nodes={hierarchy.Statistics.GeneratedNodes} leaves={hierarchy.Statistics.LeafNodes} " +
                 $"surfaceLeaves={hierarchy.Statistics.SurfaceCandidateLeaves + hierarchy.Statistics.UncertainLeaves} " +
                 $"triangles={surface.TriangleCount} hierarchy={hierarchyMs:0.###}ms");
