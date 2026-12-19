@@ -334,6 +334,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 $"evaluated={result.Statistics.EvaluatedNodes} " +
                 $"featureSplits={result.Statistics.FeatureSplitNodes} " +
                 $"projectionSplits={result.Statistics.ProjectionSplitNodes} " +
+                $"topologySplits={result.Statistics.TopologySplitNodes} " +
                 $"cameraCandidates={result.Statistics.CameraCandidateNodes} fastPatch=true");
             return true;
         }
@@ -470,6 +471,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             $"evaluated={result.Statistics.EvaluatedNodes} " +
             $"featureSplits={result.Statistics.FeatureSplitNodes} " +
             $"projectionSplits={result.Statistics.ProjectionSplitNodes} " +
+            $"topologySplits={result.Statistics.TopologySplitNodes} " +
             $"cameraCandidates={result.Statistics.CameraCandidateNodes}");
         return true;
     }
