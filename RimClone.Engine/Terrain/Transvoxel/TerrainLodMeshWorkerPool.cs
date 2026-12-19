@@ -31,7 +31,6 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     private readonly Task[] _workers;
     private readonly int _chunkCells;
     private readonly int _queueCapacity;
-    private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache;
     private int _pendingRequests;
     private static int _diagnosticBuildSequence;
     private ActiveGeneration? _activeGeneration;
@@ -47,8 +46,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     public TerrainLodMeshWorkerPool(
         int workerCount = 4,
         int queueCapacity = 128,
-        int chunkCells = 32,
-        TerrainSourceHierarchy.SharedNodeCache? adaptiveHierarchyCache = null)
+        int chunkCells = 32)
     {
         if (workerCount < 1 || workerCount > 16)
             throw new ArgumentOutOfRangeException(nameof(workerCount));
@@ -59,7 +57,6 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
 
         _chunkCells = chunkCells;
         _queueCapacity = queueCapacity;
-        _adaptiveHierarchyCache = adaptiveHierarchyCache ?? new TerrainSourceHierarchy.SharedNodeCache();
         _requests = Channel.CreateBounded<TerrainLodBuildRequest>(
             new BoundedChannelOptions(queueCapacity)
             {
@@ -117,7 +114,9 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
 
     private async Task WorkerLoopAsync()
     {
-        var mesher = new TerrainLodAdaptiveMesher(_adaptiveHierarchyCache);
+        // Keep camera LOD jobs on the established bounded Transvoxel path.
+        // Adaptive source extraction remains in the full-world detail builder.
+        var mesher = new TerrainLodTransvoxelMesher();
 
         try
         {
