@@ -118,6 +118,36 @@ CheckAdjacentRing(2,
     new TerrainSourceNodeKey(1, 2, 2, 0)
 ]);
 
+var mixedRingKeys = new[]
+{
+    new TerrainSourceNodeKey(0, 0, 0, 3),
+    new TerrainSourceNodeKey(4, 8, 4, 2),
+    new TerrainSourceNodeKey(4, 8, 8, 2),
+    new TerrainSourceNodeKey(4, 4, 8, 2)
+};
+var mixedRingLeaves = new TerrainNodeSummary[4];
+var mixedRingLookup = new Dictionary<TerrainSourceNodeKey, int>(4);
+for (int i = 0; i < mixedRingKeys.Length; i++)
+{
+    mixedRingLeaves[i] = new TerrainNodeSummary(
+        mixedRingKeys[i], TerrainNodeClassification.SurfaceCandidate,
+        TerrainNodeRefinementReason.None, 0, i);
+    mixedRingLookup.Add(mixedRingKeys[i], i);
+}
+var mixedRingHierarchy = new TerrainHierarchyBuildResult(
+    mixedRingLeaves, new TerrainDensityCorners[4],
+    new TerrainHierarchyStatistics(5, 4, 0, 0, 4, 0, 0, 2, 32, 128, 0f),
+    sourceVersion: 0, isStale: false,
+    rootKey: new TerrainSourceNodeKey(0, 0, 0, 4), minimumLevel: 2);
+Span<int> mixedRing = stackalloc int[4];
+int mixedRingCount = TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+    mixedRingHierarchy, mixedRingLookup, axis: 0,
+    x: 4, y: 8, z: 8, segmentLength: 4, ring: mixedRing);
+Check(mixedRingCount == 4 &&
+      mixedRing[0] == 0 && mixedRing[1] == 1 &&
+      mixedRing[2] == 2 && mixedRing[3] == 3,
+    "Adaptive primal-edge lookup supports a 2:1 ring with a four-metre segment");
+
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
 

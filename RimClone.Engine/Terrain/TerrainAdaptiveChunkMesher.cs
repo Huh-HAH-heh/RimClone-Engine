@@ -35,17 +35,34 @@ internal static class TerrainAdaptiveChunkMesher
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(hierarchy);
-
         if (hierarchy.IsStale || hierarchy.SourceVersion != source.Version)
             return null;
-
-        // Budget fallback is intentionally local to this bounded 3D tile.
-        // It must never rebuild neighbouring vertical layers or a whole column.
         if (hierarchy.Statistics.BudgetLimitedLeaves > 0)
             return TerrainChunkMesher.Build(source, chunk);
 
+        return BuildRegion(
+            source, hierarchy, GetCoreBounds(source, chunk), chunk, out _);
+    }
+
+    internal static TerrainSurfacePacket? BuildRegion(
+        TerrainTileSnapshot source,
+        TerrainHierarchyBuildResult hierarchy,
+        in TerrainSampleBounds coreBounds,
+        TerrainChunkCoord rendererKey,
+        out bool incompleteTopology)
+    {
+        incompleteTopology = false;
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(hierarchy);
+        if (coreBounds.IsEmpty ||
+            hierarchy.IsStale ||
+            hierarchy.SourceVersion != source.Version ||
+            hierarchy.Statistics.BudgetLimitedLeaves > 0)
+            return null;
+
+        TerrainChunkCoord chunk = rendererKey;
         int minimumCellSamples = 1 << hierarchy.MinimumLevel;
-        TerrainSampleBounds core = GetCoreBounds(source, chunk);
+        TerrainSampleBounds core = coreBounds;
         Vector3 worldOrigin = source.OriginMeters;
         float sampleSpacing = TerrainGrid.SampleSpacingMeters;
 
@@ -169,6 +186,7 @@ internal static class TerrainAdaptiveChunkMesher
         var indices = new List<uint>(positions.Count * 6);
         var materials = new List<ushort>(positions.Count * 2);
         var flags = new List<ushort>(positions.Count * 2);
+        bool missingIncidentRing = false;
 
         // A leaf edge may be coarser than its neighbour. Split its primal edge
         // into the global minimum interval so both sides produce the same seam.
@@ -206,7 +224,8 @@ internal static class TerrainAdaptiveChunkMesher
                     size);
         }
 
-        if (indices.Count == 0)
+        incompleteTopology = missingIncidentRing;
+        if (incompleteTopology || indices.Count == 0)
             return null;
 
         return new TerrainSurfacePacket(
@@ -256,7 +275,10 @@ internal static class TerrainAdaptiveChunkMesher
                     x, y, z, minimumCellSamples, ring);
 
                 if (ringCount < 3)
+                {
+                    missingIncidentRing = true;
                     continue;
+                }
 
                 int solidX = x + (!startSolid && axis == 0 ? minimumCellSamples : 0);
                 int solidY = y + (!startSolid && axis == 1 ? minimumCellSamples : 0);
@@ -318,35 +340,35 @@ internal static class TerrainAdaptiveChunkMesher
         if (axis == 0)
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y - 1, z - 1, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y - segmentLength, z - segmentLength, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y, z - 1, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y, z - segmentLength, ring, count);
             count = AppendAdjacent(
                 hierarchy, vertexByLeaf, midpointX, y, z, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, midpointX, y - 1, z, ring, count);
+                hierarchy, vertexByLeaf, midpointX, y - segmentLength, z, ring, count);
         }
         else if (axis == 1)
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - 1, midpointY, z - 1, ring, count);
+                hierarchy, vertexByLeaf, x - segmentLength, midpointY, z - segmentLength, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - 1, midpointY, z, ring, count);
+                hierarchy, vertexByLeaf, x - segmentLength, midpointY, z, ring, count);
             count = AppendAdjacent(
                 hierarchy, vertexByLeaf, x, midpointY, z, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x, midpointY, z - 1, ring, count);
+                hierarchy, vertexByLeaf, x, midpointY, z - segmentLength, ring, count);
         }
         else
         {
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - 1, y - 1, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x - segmentLength, y - segmentLength, midpointZ, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x, y - 1, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x, y - segmentLength, midpointZ, ring, count);
             count = AppendAdjacent(
                 hierarchy, vertexByLeaf, x, y, midpointZ, ring, count);
             count = AppendAdjacent(
-                hierarchy, vertexByLeaf, x - 1, y, midpointZ, ring, count);
+                hierarchy, vertexByLeaf, x - segmentLength, y, midpointZ, ring, count);
         }
 
         if (count > 1 && ring[0] == ring[count - 1])

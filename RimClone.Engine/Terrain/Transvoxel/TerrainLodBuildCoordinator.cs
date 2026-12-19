@@ -84,12 +84,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         int chunkCells = 32,
         int maximumLod = 3,
         int workerCount = 4,
-        int queueCapacity = 32)
+        int queueCapacity = 32,
+        TerrainSourceHierarchy.SharedNodeCache? adaptiveHierarchyCache = null)
     {
         _chunkCells = chunkCells;
         _maximumLod = Math.Clamp(maximumLod, 0, 3);
         _selectionWorker = new TerrainLodSelectionWorker(chunkCells);
-        _workers = new TerrainLodMeshWorkerPool(workerCount, queueCapacity, chunkCells);
+        _workers = new TerrainLodMeshWorkerPool(
+            workerCount, queueCapacity, chunkCells, adaptiveHierarchyCache);
     }
 
     public void SetMaximumLod(int maximumLod)

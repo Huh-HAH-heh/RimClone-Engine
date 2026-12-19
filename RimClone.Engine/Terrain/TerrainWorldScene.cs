@@ -199,7 +199,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             chunkCells: 32,
             maximumLod: 3,
             workerCount: Math.Clamp(lodWorkerCount, 1, 16),
-            queueCapacity: 96);
+            queueCapacity: 96,
+            adaptiveHierarchyCache: _adaptiveHierarchyCache);
     }
 
     public async ValueTask DisposeAsync()
