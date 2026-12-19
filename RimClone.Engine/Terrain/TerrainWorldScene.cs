@@ -422,12 +422,12 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 groupIndex = _lodPublicationGroups.Count;
                 _lodPublicationGroupIndices.Add(representative, groupIndex);
                 int lastPooled = _lodPublicationGroupPool.Count - 1;
-                List<TerrainLodRootKey> group = lastPooled >= 0
+                List<TerrainLodRootKey> createdGroup = lastPooled >= 0
                     ? _lodPublicationGroupPool[lastPooled]
                     : new List<TerrainLodRootKey>(2);
                 if (lastPooled >= 0)
                     _lodPublicationGroupPool.RemoveAt(lastPooled);
-                _lodPublicationGroups.Add(group);
+                _lodPublicationGroups.Add(createdGroup);
             }
 
             _lodPublicationGroupIndices[root] = groupIndex;
