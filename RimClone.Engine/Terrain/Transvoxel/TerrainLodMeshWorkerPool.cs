@@ -1,5 +1,7 @@
 using System.Threading.Channels;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 internal readonly record struct TerrainLodBuildRequest(
@@ -31,6 +33,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     private readonly int _queueCapacity;
     private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache;
     private int _pendingRequests;
+    private static int _diagnosticBuildSequence;
     private ActiveGeneration? _activeGeneration;
 
     private sealed record ActiveGeneration(
@@ -144,6 +147,16 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 TerrainLodMeshPacket? packet = null;
                 Exception? error = null;
 
+                int diagnosticId = Interlocked.Increment(ref _diagnosticBuildSequence);
+                bool traceBuild = diagnosticId <= 8;
+                if (traceBuild)
+                {
+                    TerrainDiagnostics.Checkpoint(
+                        $"LOD_WORKER_BUILD_BEGIN id={diagnosticId} thread={Environment.CurrentManagedThreadId} " +
+                        $"version={request.Snapshot.Version} node={request.Command.Node} " +
+                        $"mask={request.Command.TransitionMask}");
+                }
+
                 try
                 {
                     packet = mesher.Build(
@@ -154,6 +167,20 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 catch (Exception exception)
                 {
                     error = exception;
+                    if (traceBuild)
+                    {
+                        TerrainDiagnostics.Checkpoint(
+                            $"LOD_WORKER_BUILD_ERROR id={diagnosticId} type={exception.GetType().FullName} " +
+                            $"message={exception.Message}");
+                    }
+                }
+
+                if (traceBuild)
+                {
+                    TerrainDiagnostics.Checkpoint(
+                        $"LOD_WORKER_BUILD_END id={diagnosticId} " +
+                        $"packet={(packet is null ? "null" : "surface")} " +
+                        $"triangles={packet?.TriangleCount ?? 0}");
                 }
 
                 await _completed.Writer.WriteAsync(
