@@ -139,7 +139,7 @@ internal sealed class TerrainLodSelector
     /// <summary>
     /// Fast initial full-world cover. It deliberately emits only maximum-LOD roots;
     /// the camera-driven selector replaces this temporary cover after it is visible.
-    /// No feature data is discarded: this path is only the startup bootstrap.
+    /// Source data is unchanged; this temporary cover is replaced by detailed meshes.
     /// </summary>
     public TerrainLodSelectionResult SelectCoarseBootstrap(
         TerrainLodSelectionSnapshot world,
