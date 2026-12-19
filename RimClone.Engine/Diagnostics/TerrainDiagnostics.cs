@@ -37,6 +37,7 @@ internal static class TerrainDiagnostics
     private static readonly int[] _uploadHistogram = new int[HistogramLimits.Length];
 
     private static Channel<Entry>? _channel;
+    private static readonly object _checkpointGate = new();
     private static FileStream? _checkpointStream;
     private static Task? _writerTask;
     private static string? _directory;
@@ -167,8 +168,14 @@ internal static class TerrainDiagnostics
                 CultureInfo.InvariantCulture,
                 $"{DateTimeOffset.UtcNow:O} [T{Environment.CurrentManagedThreadId:D2}] {message}{Environment.NewLine}");
             byte[] bytes = Encoding.UTF8.GetBytes(line);
-            stream.Write(bytes);
-            stream.Flush(flushToDisk: true);
+            lock (_checkpointGate)
+            {
+                if (!ReferenceEquals(stream, Volatile.Read(ref _checkpointStream)))
+                    return;
+
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
         }
         catch (Exception exception)
         {
@@ -332,17 +339,20 @@ internal static class TerrainDiagnostics
         Volatile.Write(ref _channel, null);
         _writerTask = null;
 
-        FileStream? checkpointStream = Interlocked.Exchange(ref _checkpointStream, null);
-        if (checkpointStream is not null)
+        lock (_checkpointGate)
         {
-            try
+            FileStream? checkpointStream = Interlocked.Exchange(ref _checkpointStream, null);
+            if (checkpointStream is not null)
             {
-                checkpointStream.Flush(flushToDisk: true);
-                checkpointStream.Dispose();
-            }
-            catch (Exception exception)
-            {
-                Console.Error.WriteLine($"Diagnostic checkpoint close failed: {exception.Message}");
+                try
+                {
+                    checkpointStream.Flush(flushToDisk: true);
+                    checkpointStream.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    Console.Error.WriteLine($"Diagnostic checkpoint close failed: {exception.Message}");
+                }
             }
         }
 
