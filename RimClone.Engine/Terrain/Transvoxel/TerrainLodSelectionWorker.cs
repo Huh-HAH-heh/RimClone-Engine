@@ -127,7 +127,8 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                         error,
                         request.IsLocalUpdate,
                         request.IsCameraIncremental,
-                        request.ChangedBounds));
+                        request.ChangedBounds,
+                        request.IsCoarseBootstrap));
                 }
                 finally
                 {
