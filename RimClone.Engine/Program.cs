@@ -460,6 +460,7 @@ internal static class Program
             ImGui.Text(
                 $"LOD: 1м {lodStats.Lod0:N0} | 2м {lodStats.Lod1:N0} | " +
                 $"4м {lodStats.Lod2:N0} | 8м {lodStats.Lod3:N0} | " +
+                $"топология {lodStats.TopologySplitNodes:N0} | " +
                 $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
                 $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
                 $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
