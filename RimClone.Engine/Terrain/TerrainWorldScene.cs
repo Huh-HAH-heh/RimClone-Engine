@@ -24,6 +24,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
     private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
     private readonly Dictionary<TerrainLodRootKey, List<TerrainLodDrawCommand>> _lodCommandsByRoot = new();
+    private readonly List<List<TerrainLodDrawCommand>> _lodCommandListPool = new(512);
     private readonly Dictionary<TerrainLodRootKey, TerrainLodRootKey> _lodPublicationParents = new();
     private readonly Dictionary<TerrainLodRootKey, int> _lodPublicationGroupIndices = new();
     private readonly List<List<TerrainLodRootKey>> _lodPublicationGroups = new();
@@ -301,7 +302,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private void RebuildRootCommandGroups(long revision, int maximumLod)
     {
         foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
+        {
             commands.Clear();
+            _lodCommandListPool.Add(commands);
+        }
+        _lodCommandsByRoot.Clear();
 
         foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
         {
@@ -309,7 +314,17 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 command.Node, maximumLod);
             if (!_lodCommandsByRoot.TryGetValue(root, out List<TerrainLodDrawCommand>? commands))
             {
-                commands = new List<TerrainLodDrawCommand>(16);
+                int lastPooled = _lodCommandListPool.Count - 1;
+                if (lastPooled >= 0)
+                {
+                    commands = _lodCommandListPool[lastPooled];
+                    _lodCommandListPool.RemoveAt(lastPooled);
+                }
+                else
+                {
+                    commands = new List<TerrainLodDrawCommand>(16);
+                }
+
                 _lodCommandsByRoot.Add(root, commands);
             }
 
