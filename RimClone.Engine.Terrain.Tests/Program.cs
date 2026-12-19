@@ -1279,6 +1279,15 @@ if (planePacket is TerrainLodMeshPacket validPlanePacket)
           positiveRoot == new TerrainLodRootKey(1, 0, 0),
         "A transition on a root's positive face links publication to the adjacent root");
 
+    var staleActiveTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(3, 0, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(!TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+              staleActiveTransition.Node, maximumLod: 0) &&
+          !TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+              staleActiveTransition, 0, TerrainCubeFace.PositiveX, out _),
+        "Old active LOD 3 transitions are ignored while replacing coverage with maximum LOD 0");
+
     var interiorTransition = new TerrainLodDrawCommand(
         new TerrainLodNodeKey(2, 0, 0, 0),
         (byte)(1 << (int)TerrainCubeFace.PositiveX));

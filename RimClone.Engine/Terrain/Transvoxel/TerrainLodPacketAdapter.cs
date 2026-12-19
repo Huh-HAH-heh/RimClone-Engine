@@ -50,6 +50,11 @@ internal static class TerrainLodPacketAdapter
         return true;
     }
 
+    public static bool IsNodeWithinMaximumLod(
+        in TerrainLodNodeKey node,
+        int maximumLod) =>
+        node.Lod >= 0 && node.Lod <= maximumLod;
+
     public static bool TryGetTransitionNeighbourRoot(
         in TerrainLodDrawCommand command,
         int maximumLod,
@@ -59,7 +64,7 @@ internal static class TerrainLodPacketAdapter
         neighbour = default;
         TerrainLodNodeKey node = command.Node;
         if ((command.TransitionMask & (1 << (int)face)) == 0 ||
-            node.Lod < 0 || node.Lod > maximumLod)
+            !IsNodeWithinMaximumLod(node, maximumLod))
             return false;
 
         int shift = maximumLod - node.Lod;

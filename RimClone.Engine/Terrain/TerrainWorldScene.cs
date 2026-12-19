@@ -444,7 +444,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         foreach (TerrainChunkCoord key in _activeLodChunks)
         {
             if (TerrainLodPacketAdapter.TryDecodeRendererKey(
-                    key, out TerrainLodDrawCommand activeCommand))
+                    key, out TerrainLodDrawCommand activeCommand) &&
+                TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+                    activeCommand.Node, maximumLod))
                 AddTransitionDependencies(activeCommand);
         }
 
