@@ -906,6 +906,18 @@ TerrainLodCamera farLodCamera = new(
     ViewportHeight: 1080,
     VerticalFovRadians: MathF.PI / 3f,
     TargetErrorPixels: 1.5f);
+
+var bootstrapSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult bootstrapSelection =
+    bootstrapSelector.SelectCoarseBootstrap(
+        lodWorld.CaptureLodSelectionSnapshot(), farLodCamera);
+Check(bootstrapSelection.Statistics.RootCount == 8 &&
+      bootstrapSelection.Chunks.Length == 8 &&
+      bootstrapSelection.Chunks.All(command =>
+          command.Node.Lod == 2 && command.TransitionMask == 0) &&
+      TerrainLodSelector.IsBalanced(bootstrapSelection.Chunks, maximumLod: 2),
+    "Initial coarse bootstrap covers every world root without cross-root transitions");
+
 TerrainLodSelectionResult farLodSelection =
     lodSelector.Select(lodWorld, farLodCamera);
 
