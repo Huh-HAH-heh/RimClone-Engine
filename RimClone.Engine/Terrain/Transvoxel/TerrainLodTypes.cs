@@ -117,7 +117,10 @@ internal readonly record struct TerrainLodSelectionResult(
     TerrainLodSelectionStatistics Statistics,
     ulong Signature = 0,
     HashSet<TerrainLodDrawCommand>? CommandSet = null,
-    Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand>? NodeLookup = null);
+    Dictionary<TerrainLodNodeKey, TerrainLodDrawCommand>? NodeLookup = null)
+{
+    public HashSet<TerrainLodNodeKey>? SurfaceFreeNodes { get; init; }
+}
 
 internal readonly record struct TerrainLodMeshPacket(
     TerrainLodNodeKey Node,

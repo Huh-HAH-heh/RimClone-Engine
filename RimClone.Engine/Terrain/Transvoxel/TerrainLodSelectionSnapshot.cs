@@ -7,7 +7,7 @@ namespace RimClone.Engine.Terrain;
 /// Storage blocks are copy-on-write and remain alive through this snapshot.
 /// The procedural density page cache is concurrent and computes only base density.
 /// </summary>
-internal sealed class TerrainLodSelectionSnapshot
+internal sealed class TerrainLodSelectionSnapshot : ITerrainDensityView
 {
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
@@ -16,6 +16,9 @@ internal sealed class TerrainLodSelectionSnapshot
     public int WidthCells { get; }
     public int HeightCells { get; }
     public int DepthCells { get; }
+    public int WidthSamples => WidthCells + 1;
+    public int HeightSamples => HeightCells + 1;
+    public int DepthSamples => DepthCells + 1;
     public float WidthMeters { get; }
     public float DepthMeters { get; }
     public Vector3 OriginMeters { get; }
@@ -62,6 +65,49 @@ internal sealed class TerrainLodSelectionSnapshot
         }
 
         return _baseDensityCache.Get(coordinate).GetDensity(localIndex, x, y, z);
+    }
+
+    public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
+    {
+        if (!knownSolid ||
+            (uint)x > (uint)WidthCells ||
+            (uint)y > (uint)HeightCells ||
+            (uint)z > (uint)DepthCells)
+            return 0;
+
+        TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
+        if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
+            block.Materials is not null)
+            return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+
+        return TerrainDensitySource.GetMaterialId(
+            x, y, z, OriginMeters, WidthMeters, DepthMeters);
+    }
+
+    public ushort GetFlags(int x, int y, int z)
+    {
+        if ((uint)x > (uint)WidthCells ||
+            (uint)y > (uint)HeightCells ||
+            (uint)z > (uint)DepthCells)
+            return 0;
+
+        TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
+        return _blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
+               block.Flags is not null
+            ? block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)]
+            : (ushort)0;
+    }
+
+    public bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
+    {
+        int level = Math.Max((int)key.Level, 4);
+        int size = 1 << level;
+        var lookup = new TerrainSourceNodeKey(
+            key.X / size * size,
+            key.Y / size * size,
+            key.Z / size * size,
+            (byte)level);
+        return GetStoredNodeIndex().Contains(lookup);
     }
 
     public int GetMaximumAllowedLod(

@@ -28,6 +28,9 @@ internal sealed class TerrainLodSelector
     private readonly Dictionary<TerrainLodNodeKey, float> _fieldErrorCache = new(262_144);
     private readonly HashSet<TerrainLodNodeKey> _topologyMismatchCache = new();
     private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
+    private readonly HashSet<TerrainLodNodeKey> _uniformEvaluatedNodes = new();
+    private readonly HashSet<TerrainLodNodeKey> _surfaceFreeNodes = new();
+    private bool _surfaceFreeSetDirty = true;
     private readonly List<TerrainLodNodeKey> _localBalanceSeeds = new(256);
     private long _fieldErrorSourceVersion = -1;
     private int _rootCount;
@@ -65,6 +68,9 @@ internal sealed class TerrainLodSelector
         _fieldErrorCache.Clear();
         _topologyMismatchCache.Clear();
         _featureLodCache.Clear();
+        _uniformEvaluatedNodes.Clear();
+        _surfaceFreeNodes.Clear();
+        _surfaceFreeSetDirty = true;
         _maximumPixelDrivenWorldError = 0f;
         _hasSelection = false;
         _hasResult = false;
@@ -105,6 +111,9 @@ internal sealed class TerrainLodSelector
             _fieldErrorCache.Clear();
             _topologyMismatchCache.Clear();
             _featureLodCache.Clear();
+            _uniformEvaluatedNodes.Clear();
+            _surfaceFreeNodes.Clear();
+            _surfaceFreeSetDirty = true;
             _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
         }
@@ -135,6 +144,7 @@ internal sealed class TerrainLodSelector
 
         LastVisitedRootCount = _rootCount;
         Balance();
+        ClassifyUnvisitedLeaves();
         TerrainLodSelectionResult selection = CompleteSelection();
         _hasCameraErrorBaseline = true;
         return selection;
@@ -158,10 +168,16 @@ internal sealed class TerrainLodSelector
             _fieldErrorCache.Clear();
             _topologyMismatchCache.Clear();
             _featureLodCache.Clear();
+            _uniformEvaluatedNodes.Clear();
+            _surfaceFreeNodes.Clear();
+            _surfaceFreeSetDirty = true;
             _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
         }
 
+        _uniformEvaluatedNodes.Clear();
+        _surfaceFreeNodes.Clear();
+        _surfaceFreeSetDirty = true;
         ConfigureCamera(camera, null);
         ResetSelectionCounters();
         _balancedSplits = 0;
@@ -454,6 +470,7 @@ internal sealed class TerrainLodSelector
 
         BalanceLocal();
         topologyChanged |= _balancedSplits > 0;
+        ClassifyUnvisitedLeaves();
         return CompleteSelection(rebuildCommands: topologyChanged);
     }
 
@@ -473,6 +490,13 @@ internal sealed class TerrainLodSelector
         if (!rebuildCommands && _hasResult)
         {
             TerrainLodSelectionStatistics previous = _lastResult.Statistics;
+                HashSet<TerrainLodNodeKey>? surfaceFreeNodes = _lastResult.SurfaceFreeNodes;
+            if (_surfaceFreeSetDirty)
+            {
+                surfaceFreeNodes = BuildSurfaceFreeLeafSet();
+                _surfaceFreeSetDirty = false;
+            }
+
             _lastResult = _lastResult with
             {
                 Statistics = previous with
@@ -483,7 +507,8 @@ internal sealed class TerrainLodSelector
                     ProjectionSplitNodes = _projectionSplitNodes,
                     CameraCandidateNodes = _cameraCandidateNodes,
                     TopologySplitNodes = _topologySplitNodes
-                }
+                },
+                SurfaceFreeNodes = surfaceFreeNodes
             };
             _hasSelection = true;
             return _lastResult;
@@ -491,6 +516,7 @@ internal sealed class TerrainLodSelector
 
         if (rebuildCommands)
         {
+            _surfaceFreeSetDirty = true;
             BuildCommands();
             BuildPreviousSplitSet();
         }
@@ -525,14 +551,56 @@ internal sealed class TerrainLodSelector
         };
 
         _hasSelection = true;
+        HashSet<TerrainLodNodeKey>? currentSurfaceFreeNodes = BuildSurfaceFreeLeafSet();
+        _surfaceFreeSetDirty = false;
         _lastResult = new TerrainLodSelectionResult(
             _commands.ToArray(),
             statistics,
             ComputeSelectionSignature(_commands),
             new HashSet<TerrainLodDrawCommand>(_commands),
-            BuildNodeLookup(_commands));
+            BuildNodeLookup(_commands))
+        {
+            SurfaceFreeNodes = currentSurfaceFreeNodes
+        };
         _hasResult = true;
         return _lastResult;
+    }
+
+    private void ClassifyUnvisitedLeaves()
+    {
+        foreach (TerrainLodNodeKey node in _leaves)
+        {
+            if (!_uniformEvaluatedNodes.Add(node))
+                continue;
+
+            int size = node.SizeCells(_chunkCells);
+            var sourceKey = new TerrainSourceNodeKey(
+                checked(node.X * size),
+                checked(node.Y * size),
+                checked(node.Z * size),
+                (byte)BitOperations.Log2((uint)size));
+
+            if (TerrainSourceHierarchy.TryClassifyUniformForLod(
+                    _world, sourceKey, out _))
+            {
+                _surfaceFreeNodes.Add(node);
+                _surfaceFreeSetDirty = true;
+            }
+        }
+    }
+
+    private HashSet<TerrainLodNodeKey>? BuildSurfaceFreeLeafSet()
+    {
+        HashSet<TerrainLodNodeKey>? result = null;
+        foreach (TerrainLodNodeKey node in _leaves)
+        {
+            if (!_surfaceFreeNodes.Contains(node))
+                continue;
+
+            (result ??= new HashSet<TerrainLodNodeKey>()).Add(node);
+        }
+
+        return result;
     }
 
     private TerrainSampleBounds ExpandLocalBounds(
@@ -576,6 +644,10 @@ internal sealed class TerrainLodSelector
                 _fieldErrorCache.Remove(node);
                 _topologyMismatchCache.Remove(node);
                 _featureLodCache.Remove(node);
+                bool removedUniformState =
+                    _uniformEvaluatedNodes.Remove(node) |
+                    _surfaceFreeNodes.Remove(node);
+                _surfaceFreeSetDirty |= removedUniformState;
             }
         }
     }
@@ -809,8 +881,31 @@ internal sealed class TerrainLodSelector
     private bool ShouldSplit(in TerrainLodNodeKey node)
     {
         _evaluatedNodes++;
-        // Terminal 1 m nodes cannot split, so do not read 27 density probes for them.
-        if (node.Lod == 0 || !IntersectsWorld(node.Bounds(_chunkCells)))
+        if (!IntersectsWorld(node.Bounds(_chunkCells)) ||
+            _surfaceFreeNodes.Contains(node))
+            return false;
+
+        if (_uniformEvaluatedNodes.Add(node))
+        {
+            int size = node.SizeCells(_chunkCells);
+            var sourceKey = new TerrainSourceNodeKey(
+                checked(node.X * size),
+                checked(node.Y * size),
+                checked(node.Z * size),
+                (byte)BitOperations.Log2((uint)size));
+
+            if (TerrainSourceHierarchy.TryClassifyUniformForLod(
+                    _world, sourceKey, out _))
+            {
+                _surfaceFreeNodes.Add(node);
+                _surfaceFreeSetDirty = true;
+                return false;
+            }
+        }
+
+        // Terminal 1 m nodes cannot split. They are still classified above so
+        // proven solid/air nodes never enter the mesh capture and worker queues.
+        if (node.Lod == 0)
             return false;
 
         int allowedLod = GetAllowedLod(node);

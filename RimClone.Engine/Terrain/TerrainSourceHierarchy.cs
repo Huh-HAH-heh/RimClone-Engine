@@ -252,6 +252,55 @@ internal static class TerrainSourceHierarchy
             minimumLevel);
     }
 
+    internal static bool TryClassifyUniformForLod(
+        ITerrainDensityView source,
+        in TerrainSourceNodeKey key,
+        out short uniformDensity)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        uniformDensity = 0;
+
+        int size = key.IntervalSize;
+        if (key.X < 0 || key.Y < 0 || key.Z < 0 ||
+            key.X + size > source.WidthSamples - 1 ||
+            key.Y + size > source.HeightSamples - 1 ||
+            key.Z + size > source.DepthSamples - 1)
+            return false;
+
+        CachedNodeEvaluation evaluation = EvaluateNode(source, key, source.Version);
+        TerrainNodeSummary summary = evaluation.Summary;
+        if (summary.Classification is TerrainNodeClassification.ProvenSolid or
+            TerrainNodeClassification.ProvenAir)
+        {
+            uniformDensity = summary.UniformDensity;
+            return true;
+        }
+
+        TerrainAdaptiveSampleAnalysis analysis = evaluation.Analysis;
+        bool edited = (summary.RefinementReason &
+                       TerrainNodeRefinementReason.EditedData) != 0;
+        bool potentialFeature = (summary.RefinementReason &
+            (TerrainNodeRefinementReason.PotentialCave |
+             TerrainNodeRefinementReason.PotentialCliff)) != 0;
+
+        bool canCollapse =
+            !edited &&
+            !analysis.HasMaterialBoundary &&
+            (!potentialFeature || size <= FeatureProbeSpanSamples) &&
+            !analysis.HasMixedSigns &&
+            !analysis.SignMismatch &&
+            analysis.NearestSurfaceDistance > analysis.MaxErrorMeters + 0.35f;
+
+        if (!canCollapse)
+            return false;
+
+        uniformDensity = TerrainWorldData.QuantizeDensity(
+            analysis.MinDensity > 0f
+                ? analysis.MinDensity
+                : analysis.MaxDensity);
+        return true;
+    }
+
     private static CachedNodeEvaluation EvaluateNode(
         ITerrainDensityView source,
         in TerrainSourceNodeKey key,

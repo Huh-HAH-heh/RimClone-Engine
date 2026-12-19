@@ -481,6 +481,10 @@ Check(topSummary.Classification == TerrainNodeClassification.ProvenAir,
     "Global upper bound proves air");
 Check(world.GetDensity(0, 497, 0) < 0f,
     "Upper-bound proof agrees with source samples");
+Check(TerrainSourceHierarchy.TryClassifyUniformForLod(
+        world, new TerrainSourceNodeKey(0, 496, 0, 2), out short uniformAirDensity) &&
+      uniformAirDensity < 0,
+    "LOD selector can prove an interior air node has no surface before mesh capture");
 
 var solidTree = TerrainSourceHierarchy.Build(
     world, bottomBounds, maxNodeCount: 64, minimumLevel: 0);
@@ -1310,7 +1314,9 @@ editProtectedWorld.LoadBlock(
     0, 0, 0, editedLodBlock,
     ReadOnlySpan<ushort>.Empty,
     ReadOnlySpan<ushort>.Empty);
-Check(editProtectedWorld.GetMaximumAllowedLod(
+Check(!TerrainSourceHierarchy.TryClassifyUniformForLod(
+        editProtectedWorld, new TerrainSourceNodeKey(0, 0, 0, 4), out _) &&
+      editProtectedWorld.GetMaximumAllowedLod(
         new TerrainLodNodeKey(0, 0, 0, 0),
         chunkCells: 32,
         requestedMaximum: 3) == 0 &&

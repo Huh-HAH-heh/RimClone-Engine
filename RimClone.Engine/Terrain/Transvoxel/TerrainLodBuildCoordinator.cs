@@ -264,6 +264,33 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         return selectionChanged;
     }
 
+    private int CacheSurfaceFreePackets(
+        HashSet<TerrainLodNodeKey>? surfaceFreeNodes,
+        long sourceVersion)
+    {
+        if (surfaceFreeNodes is null || surfaceFreeNodes.Count == 0)
+            return 0;
+
+        int cached = 0;
+        foreach (TerrainLodDrawCommand command in _commands)
+        {
+            if (!surfaceFreeNodes.Contains(command.Node))
+                continue;
+
+            TerrainChunkCoord rendererKey = TerrainLodPacketAdapter.GetRendererKey(
+                command.Node, command.TransitionMask);
+            _packetCache[command] = new TerrainLodCachedGeometry(
+                false, 0UL, rendererKey, 0, 0, sourceVersion);
+            _missingSet.Remove(command);
+            _retryAttempts.Remove(command);
+            _previousPatchGeometry.Remove(command.Node);
+            cached++;
+        }
+
+        _missingPackets = _missingSet.Count;
+        return cached;
+    }
+
     private bool DrainSelectionResults(long currentSourceVersion)
     {
         bool changed = false;
@@ -337,13 +364,16 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             _pendingEditBounds = TerrainSampleBounds.Empty;
             _pendingEditCanPatch = false;
             _activeGeometryAtEdit = null;
+            int surfaceFreePackets = CacheSurfaceFreePackets(
+                result.SurfaceFreeNodes, sourceVersion);
             _workers.SetActiveGeneration(sourceVersion, _desiredSet);
             _meshGenerationSourceVersion = sourceVersion;
             LastBuildError = null;
 
             TerrainDiagnostics.Meshing(
                 $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-                $"missing={_missingPackets} bootstrap={isCoarseBootstrap} affectedPending={affected} " +
+                $"missing={_missingPackets} surfaceFree={surfaceFreePackets} " +
+                $"bootstrap={isCoarseBootstrap} affectedPending={affected} " +
                 $"localSelection={localSelection} patchCoverage=true topologySame=true " +
                 $"evaluated={result.Statistics.EvaluatedNodes} " +
                 $"featureSplits={result.Statistics.FeatureSplitNodes} " +
@@ -475,11 +505,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _pendingEditCanPatch = false;
         _activeGeometryAtEdit = null;
 
+        int cachedSurfaceFree = CacheSurfaceFreePackets(
+            result.SurfaceFreeNodes, sourceVersion);
         _workers.SetActiveGeneration(sourceVersion, _desiredSet);
         _meshGenerationSourceVersion = sourceVersion;
         TerrainDiagnostics.Meshing(
             $"LOD_SELECTION_APPLIED version={sourceVersion} nodes={_commands.Length} " +
-            $"missing={_missingPackets} bootstrap={isCoarseBootstrap} affectedPending={_urgentEditQueue.Count} " +
+            $"missing={_missingPackets} surfaceFree={cachedSurfaceFree} " +
+            $"bootstrap={isCoarseBootstrap} affectedPending={_urgentEditQueue.Count} " +
             $"localSelection={localSelection} patchCoverage={patchExistingCoverage} " +
             $"topologySame={topologySame} " +
             $"evaluated={result.Statistics.EvaluatedNodes} " +
@@ -726,6 +759,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 result.SourceVersion != _selectedSourceVersion ||
                 _selectedMaximumLod != _maximumLod ||
                 !_desiredSet.Contains(result.Command))
+                continue;
+
+            // A late worker completion must not replace a same-version
+            // surface-free classification with a redundant mesh packet.
+            if (_packetCache.TryGetValue(
+                    result.Command, out TerrainLodCachedGeometry cachedGeometry) &&
+                !cachedGeometry.HasSurface &&
+                cachedGeometry.SourceVersion == result.SourceVersion)
                 continue;
 
             if (result.Skipped)
