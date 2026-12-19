@@ -37,8 +37,8 @@ internal static class TerrainDiagnostics
     private static readonly int[] _uploadHistogram = new int[HistogramLimits.Length];
 
     private static Channel<Entry>? _channel;
-    private static readonly object _checkpointGate = new();
     private static FileStream? _checkpointStream;
+    private static long _checkpointOffset;
     private static Task? _writerTask;
     private static string? _directory;
     private static long _sequence;
@@ -106,11 +106,12 @@ internal static class TerrainDiagnostics
         {
             _checkpointStream = new FileStream(
                 Path.Combine(_directory, "checkpoints.log"),
-                FileMode.Append,
-                FileAccess.Write,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
                 FileShare.Read,
                 1024,
                 FileOptions.WriteThrough);
+            _checkpointOffset = _checkpointStream.Length;
         }
         catch (Exception exception)
         {
@@ -168,14 +169,9 @@ internal static class TerrainDiagnostics
                 CultureInfo.InvariantCulture,
                 $"{DateTimeOffset.UtcNow:O} [T{Environment.CurrentManagedThreadId:D2}] {message}{Environment.NewLine}");
             byte[] bytes = Encoding.UTF8.GetBytes(line);
-            lock (_checkpointGate)
-            {
-                if (!ReferenceEquals(stream, Volatile.Read(ref _checkpointStream)))
-                    return;
-
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
+            long end = Interlocked.Add(ref _checkpointOffset, bytes.LongLength);
+            RandomAccess.Write(stream.SafeFileHandle, bytes, end - bytes.LongLength);
+            RandomAccess.FlushToDisk(stream.SafeFileHandle);
         }
         catch (Exception exception)
         {
@@ -339,20 +335,17 @@ internal static class TerrainDiagnostics
         Volatile.Write(ref _channel, null);
         _writerTask = null;
 
-        lock (_checkpointGate)
+        FileStream? checkpointStream = Interlocked.Exchange(ref _checkpointStream, null);
+        if (checkpointStream is not null)
         {
-            FileStream? checkpointStream = Interlocked.Exchange(ref _checkpointStream, null);
-            if (checkpointStream is not null)
+            try
             {
-                try
-                {
-                    checkpointStream.Flush(flushToDisk: true);
-                    checkpointStream.Dispose();
-                }
-                catch (Exception exception)
-                {
-                    Console.Error.WriteLine($"Diagnostic checkpoint close failed: {exception.Message}");
-                }
+                RandomAccess.FlushToDisk(checkpointStream.SafeFileHandle);
+                checkpointStream.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine($"Diagnostic checkpoint close failed: {exception.Message}");
             }
         }
 
