@@ -289,7 +289,7 @@ internal static class TerrainSourceHierarchy
             (!potentialFeature || size <= FeatureProbeSpanSamples) &&
             !analysis.HasMixedSigns &&
             !analysis.SignMismatch &&
-            analysis.NearestSurfaceDistance > analysis.MaxSurfaceErrorMeters + 0.35f;
+            analysis.NearestSurfaceDistance > analysis.MaxDensityResidual + 0.35f;
 
         if (!canCollapse)
             return false;

@@ -24,6 +24,7 @@ The first code slice now adds:
 - quarter-position probes in the adaptive hierarchy for unedited source nodes, avoiding a dense finest-resolution volume;
 - the same continuous probes in the active camera selector;\n- Hermite edge intersection samples with trilinear SDF normals;\n- a regularized 3×3 QEF solve for adaptive dual vertices instead of averaging edge crossings;
 - a trilinear gradient estimate that converts density interpolation residual into an approximate zero-surface displacement in metres before projection;
+- the early camera-LOD uniform-node classifier retains the raw density residual for its sign-uniform collapse proof, so it does not compare density units with geometric metres;
 - a separate integer-sample path for nodes intersecting edited storage pages, which remain protected from coarse collapse;
 - regression checks for exact lattice equivalence, sub-metre vertical variation and the plane gradient/error conversion.
 
