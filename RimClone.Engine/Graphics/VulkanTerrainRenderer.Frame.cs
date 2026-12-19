@@ -7,7 +7,7 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using RimClone.Engine.Diagnostics;
-using RimClone.Engine.Environment;
+using RimClone.Engine.WorldEnvironment;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
