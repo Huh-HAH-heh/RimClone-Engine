@@ -16,6 +16,47 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+var fastLodSourcePositions = new[]
+{
+    Vector3.Zero,
+    Vector3.UnitX,
+    Vector3.UnitZ
+};
+var fastLodSource = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    fastLodSourcePositions,
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u],
+    [1],
+    [0],
+    sourceVersion: 0);
+var fastLodEdit = new TerrainFastLodEdit(
+    1,
+    TerrainLodFastEditMode.Raise,
+    new TerrainBrushStroke(Vector3.Zero, 1f, 1f, 1),
+    TerrainSampleBounds.Empty,
+    CommittedSourceVersion: 0);
+TerrainSurfacePacket fastLodPreview =
+    TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodEdit]);
+Check(!ReferenceEquals(fastLodPreview, fastLodSource) &&
+      fastLodPreview.Positions[0].Y > 0.9f &&
+      fastLodSource.Positions[0].Y == 0f,
+    "Fast LOD deformation creates a separate visual packet without mutating canonical data");
+
+TerrainFastLodEdit committedFastLodEdit = fastLodEdit with { CommittedSourceVersion = 1 };
+var committedFastLodSource = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    fastLodSourcePositions,
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u],
+    [1],
+    [0],
+    sourceVersion: 1);
+Check(ReferenceEquals(
+        committedFastLodSource,
+        TerrainFastLodDeformer.ApplyAll(committedFastLodSource, [committedFastLodEdit])),
+    "Fast LOD edit is not applied twice after the source version contains it");
+
 void CheckAdjacentRing(int axis, TerrainSourceNodeKey[] keys)
 {
     var leaves = new TerrainNodeSummary[4];
