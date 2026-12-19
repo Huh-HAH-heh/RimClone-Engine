@@ -35,6 +35,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
     private long _lodGroupedRevision = long.MinValue;
     private int _lastMaximumLod = 3;
+    private bool _lodBootstrapCompleted;
     private TerrainSampleBounds _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
@@ -237,7 +238,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _lodCoordinator.SetMaximumLod(maximumLod);
         _lastMaximumLod = maximumLod;
 
-        bool bootstrap = _appliedLodRevision < 0;
+        if (!_lodBootstrapCompleted &&
+            (_appliedLodRevision >= 0 || _lodCoordinator.IsReady))
+        {
+            _lodBootstrapCompleted = true;
+            TerrainDiagnostics.Meshing(
+                $"LOD_BOOTSTRAP_HANDOFF sourceVersion={_lodCoordinator.SelectedSourceVersion} " +
+                $"ready={_lodCoordinator.IsReady} desired={_lodCoordinator.DesiredChunkCount}");
+        }
+
+        bool bootstrap = !_lodBootstrapCompleted;
         float selectionErrorPixels = bootstrap ? 1_000_000f : targetErrorPixels;
         Vector3 cameraPosition = GetCameraPosition(
             cameraTarget, cameraYaw, cameraPitch, cameraDistance);
