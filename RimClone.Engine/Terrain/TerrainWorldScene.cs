@@ -372,7 +372,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 _lodPublicationParents[rootB] = rootA;
         }
 
-        void AddTransitionDependencies(in TerrainLodDrawCommand command)
+        void AddTransitionDependencies(TerrainLodDrawCommand command)
         {
             TerrainLodRootKey root =
                 TerrainLodPacketAdapter.GetRootKey(command.Node, maximumLod);
