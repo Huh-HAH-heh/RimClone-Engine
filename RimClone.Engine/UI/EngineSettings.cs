@@ -303,7 +303,7 @@ internal sealed class EngineSettings
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
             TerrainLodCaptureBudgetMs = 2.0f;
 
-        TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 1, 3);
+        TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
         TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 6f);
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
