@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -157,12 +158,30 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                         $"mask={request.Command.TransitionMask}");
                 }
 
+                double meshBuildMs = 0d;
+                double gpuPrepareMs = 0d;
                 try
                 {
+                    long meshStarted = Stopwatch.GetTimestamp();
                     packet = mesher.Build(
                         request.Snapshot,
                         request.Command,
                         request.ChunkCells);
+                    meshBuildMs = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+
+                    // Meshoptimizer is CPU work. Run it beside meshing, not in the
+                    // frame thread immediately before VMA buffer creation.
+                    if (packet is TerrainLodMeshPacket built && built.TriangleCount > 0)
+                    {
+                        long prepareStarted = Stopwatch.GetTimestamp();
+                        TerrainChunkCoord rendererKey =
+                            TerrainLodPacketAdapter.GetRendererKey(built);
+                        TerrainSurfacePacket surface =
+                            TerrainLodPacketAdapter.ToSurfacePacket(built, rendererKey);
+                        TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(surface);
+                        packet = built with { PreparedGpuMesh = prepared };
+                        gpuPrepareMs = Stopwatch.GetElapsedTime(prepareStarted).TotalMilliseconds;
+                    }
                 }
                 catch (Exception exception)
                 {
@@ -180,7 +199,8 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                     TerrainDiagnostics.Checkpoint(
                         $"LOD_WORKER_BUILD_END id={diagnosticId} " +
                         $"packet={(packet is null ? "null" : "surface")} " +
-                        $"triangles={packet?.TriangleCount ?? 0}");
+                        $"triangles={packet?.TriangleCount ?? 0} " +
+                        $"mesher={meshBuildMs:0.###}ms gpuPrepare={gpuPrepareMs:0.###}ms");
                 }
 
                 await _completed.Writer.WriteAsync(
