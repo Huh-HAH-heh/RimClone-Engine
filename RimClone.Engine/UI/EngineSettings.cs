@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 19;
+    private const int CurrentSchemaVersion = 20;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -289,6 +289,19 @@ internal sealed class EngineSettings
 
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
+
+        if (SchemaVersion < 20)
+        {
+            // Diagnostic-safe startup profile: reduce concurrent mesh pressure
+            // while keeping the full 3-level camera LOD range available.
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 2.5f;
+            TerrainLodNodesPerFrame = 8;
+            TerrainLodCaptureBudgetMs = 1.0f;
+            TerrainFrustumCulling = true;
+            TerrainLodWorkerCount = 1;
+            SchemaVersion = 20;
+        }
 
         if (!float.IsFinite(CameraRotation))
             CameraRotation = 0.45f;
