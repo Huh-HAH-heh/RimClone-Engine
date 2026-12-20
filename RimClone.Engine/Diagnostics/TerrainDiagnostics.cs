@@ -413,7 +413,10 @@ internal static class TerrainDiagnostics
     /// </summary>
     public static void RecordSnapshot(
         TerrainLodSelectionStatistics lod,
-        int pendingCaptures,
+        int missingPackets,
+        int regularCaptureBacklog,
+        int urgentCaptureBacklog,
+        int retryCaptureBacklog,
         int queuedRequests,
         int inFlight,
         int desiredNodes,
@@ -442,7 +445,7 @@ internal static class TerrainDiagnostics
             lod.Lod1,
             lod.Lod2,
             lod.Lod3,
-            pendingCaptures,
+            missingPackets,
             queuedRequests,
             inFlight,
             desiredNodes,
@@ -465,6 +468,9 @@ internal static class TerrainDiagnostics
             _pendingWorkingSetBytes / 1048576d,
             _pendingManagedBytes / 1048576d));
 
+        row.Append(',').Append(regularCaptureBacklog.ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(urgentCaptureBacklog.ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(retryCaptureBacklog.ToString(CultureInfo.InvariantCulture));
         row.Append(',').Append(_processCpuPercent.ToString("0.###", CultureInfo.InvariantCulture));
         row.Append(',').Append(_processCpuCores.ToString("0.###", CultureInfo.InvariantCulture));
         row.Append(',').Append(_allocatedMiBPerSecond.ToString("0.###", CultureInfo.InvariantCulture));
@@ -881,6 +887,7 @@ internal static class TerrainDiagnostics
     private const string CsvHeader =
         "utc,frame_interval_ms,lod_main_update_ms,lod_selector_ms,lod_upload_ms," +
         "lod_roots,lod_leaves,lod_1m,lod_2m,lod_4m,lod_8m,lod_missing_packets," +
+        "lod_capture_regular_backlog,lod_capture_urgent_backlog,lod_capture_retry_backlog," +
         "lod_queue,lod_inflight,lod_desired,lod_workers,storage_blocks,storage_payload_mb," +
         "base_cache_mb,base_cache_hits,base_cache_misses,cpu_chunks,cpu_vertices,cpu_triangles," +
         "cpu_geometry_mb,gpu_chunks,gpu_vertices,gpu_triangles,gpu_vertex_mb,gpu_index_mb," +
