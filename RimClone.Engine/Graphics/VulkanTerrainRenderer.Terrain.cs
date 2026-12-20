@@ -42,16 +42,35 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_fastLodEditRevision == revision)
             return;
 
+        TerrainFastLodEdit[] previousEdits = _fastLodEdits;
         _fastLodEdits = (TerrainFastLodEdit[])edits.Clone();
         _fastLodEditRevision = revision;
-        StartFastLodPreviewPreparation();
+        StartFastLodPreviewPreparation(previousEdits);
         TerrainDiagnostics.Gpu(
             $"FAST_LOD_PREVIEW_QUEUED revision={revision} edits={edits.Length}");
     }
 
-    // Snapshots only immutable packets on the render thread. All deformation,
-    // index optimization and CPU buffer construction run on a thread-pool worker.
-    private void StartFastLodPreviewPreparation()
+    private static bool NeedsFastLodPreview(
+        TerrainSurfacePacket packet,
+        TerrainFastLodEdit[]? previousEdits,
+        TerrainFastLodEdit[] currentEdits)
+    {
+        if (previousEdits is not null)
+            foreach (TerrainFastLodEdit edit in previousEdits)
+                if (TerrainFastLodDeformer.Intersects(packet, edit))
+                    return true;
+
+        foreach (TerrainFastLodEdit edit in currentEdits)
+            if (TerrainFastLodDeformer.Intersects(packet, edit))
+                return true;
+
+        return false;
+    }
+
+    // Snapshots only affected immutable packets on the render thread. All
+    // deformation, index optimization and CPU buffer construction run on a worker.
+    private void StartFastLodPreviewPreparation(
+        TerrainFastLodEdit[]? previousEdits = null)
     {
         if (_fastLodPreviewTask is not null ||
             _fastLodPreviewOutputs is not null ||
@@ -59,12 +78,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
 
         int capacity = _activeTerrainChunks?.Length ?? _terrainChunks.Count;
-        var inputs = new List<FastLodPreviewInput>(capacity);
+        var inputs = new List<FastLodPreviewInput>(Math.Min(capacity, 256));
         if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
         {
             foreach (TerrainChunkCoord coordinate in activeChunks)
             {
-                if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+                if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) &&
+                    NeedsFastLodPreview(chunk.BasePacket, previousEdits, _fastLodEdits))
                     inputs.Add(new FastLodPreviewInput(
                         chunk.BasePacket, chunk.VisualPacket.GeometryHash));
             }
@@ -72,8 +92,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         else
         {
             foreach (GpuChunk chunk in _terrainChunks.Values)
-                inputs.Add(new FastLodPreviewInput(
-                    chunk.BasePacket, chunk.VisualPacket.GeometryHash));
+                if (NeedsFastLodPreview(chunk.BasePacket, previousEdits, _fastLodEdits))
+                    inputs.Add(new FastLodPreviewInput(
+                        chunk.BasePacket, chunk.VisualPacket.GeometryHash));
         }
 
         long revision = _fastLodEditRevision;
@@ -112,6 +133,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     // replacement stay on this thread; each frame publishes only a bounded batch.
     private void DrainFastLodPreviewPreparation()
     {
+        if (_fastLodPreviewOutputs is not null &&
+            _fastLodPreviewOutputRevision != _fastLodEditRevision)
+        {
+            // A newer brush revision arrived while this batch was being uploaded.
+            // Drop the unconsumed old results instead of flashing stale geometry.
+            _fastLodPreviewOutputs = null;
+            _fastLodPreviewOutputIndex = 0;
+            _fastLodPreviewOutputRevision = -1;
+        }
+
         if (_fastLodPreviewOutputs is null &&
             _fastLodPreviewTask is Task<FastLodPreviewBatch> task &&
             task.IsCompleted)
@@ -120,12 +151,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             try
             {
                 FastLodPreviewBatch batch = task.GetAwaiter().GetResult();
-                _fastLodPreviewOutputRevision = batch.Revision;
-                _fastLodPreviewOutputs = batch.Outputs;
-                _fastLodPreviewOutputIndex = 0;
-                TerrainDiagnostics.Gpu(
-                    $"FAST_LOD_PREVIEW_READY revision={batch.Revision} " +
-                    $"packets={batch.Outputs.Length}");
+                if (batch.Revision != _fastLodEditRevision)
+                {
+                    _fastLodPreviewOutputs = null;
+                    _fastLodPreviewOutputIndex = 0;
+                    _fastLodPreviewOutputRevision = -1;
+                    _fastLodPreparedRevision = -1;
+                    StartFastLodPreviewPreparation();
+                }
+                else
+                {
+                    _fastLodPreviewOutputRevision = batch.Revision;
+                    _fastLodPreviewOutputs = batch.Outputs;
+                    _fastLodPreviewOutputIndex = 0;
+                    TerrainDiagnostics.Gpu(
+                        $"FAST_LOD_PREVIEW_READY revision={batch.Revision} " +
+                        $"packets={batch.Outputs.Length}");
+                }
             }
             catch (Exception exception)
             {
