@@ -171,6 +171,17 @@ Avoid:
 
 Use a staging upload ring and batched copies to device-local buffers. If a dedicated transfer queue exists and benchmark results justify it, use it with timeline semaphore handoff; do not assume a second queue guarantees overlap.
 
+## Priority adjustment from the latest profile — 2026-12-20
+
+The implementation order is measurement-driven, not strictly numeric. The latest run recorded approximately 880 ms/s of summed SDF sampling and 1,001 ms/s of summed worker build time, while terrain command recording was approximately 48 ms/s. Therefore:
+
+1. Keep Phase 1 (frames-in-flight) first: the single frame fence still serializes CPU/GPU progress.
+2. Pull the Phase 4A/4B GPU source sampling and meshing work ahead of Phase 2/3 draw submission. Start with a bounded 16³ edited/base page and one deterministic fixture, then add the complete Transvoxel cell/transition path and procedural field parity.
+3. Keep Phase 2/3 GPU culling and indirect draw work, but treat it as a later CPU submission optimization unless the next profile shows command recording becoming dominant.
+4. Preserve the CPU mesher and indexed renderer until GPU output matches topology, materials, edit revisions and seam tests on real devices.
+
+The goal is to offload the measured CPU-heavy SDF/build stages, not merely to increase GPU utilization or reduce a comparatively small draw-recording stage.
+
 ## 4. Implementation phases
 
 Each phase must leave the project runnable and preserve a fallback.
