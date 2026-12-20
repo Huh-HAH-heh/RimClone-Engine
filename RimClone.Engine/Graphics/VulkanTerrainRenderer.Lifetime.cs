@@ -12,6 +12,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_disposed)
             return;
 
+        // CPU preview preparation never touches Vulkan resources, but finish it
+        // before releasing the packets and renderer-owned state it references.
+        if (_fastLodPreviewTask is Task<FastLodPreviewBatch> pendingPreview)
+        {
+            try { pendingPreview.GetAwaiter().GetResult(); }
+            catch { /* Preview failures are reported during normal frame processing. */ }
+        }
+        _fastLodPreviewTask = null;
+        _fastLodPreviewOutputs = null;
+
         _device.WaitIdle();
 
         foreach (GpuChunk chunk in _terrainChunks.Values)
