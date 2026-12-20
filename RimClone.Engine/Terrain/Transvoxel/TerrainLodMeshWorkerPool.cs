@@ -98,7 +98,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         TerrainTileSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        long enqueuedTimestamp = Stopwatch.GetTimestamp();
+        long enqueuedTimestamp = TerrainDiagnostics.BeginStage();
         Interlocked.Increment(ref _pendingRequests);
         if (_requests.Writer.TryWrite(new TerrainLodBuildRequest(
                 selectionRevision,
