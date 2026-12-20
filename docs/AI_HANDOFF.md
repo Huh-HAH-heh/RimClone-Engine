@@ -23,12 +23,12 @@
 
 - Камерный LOD worker после meshing также выполняет `TerrainGpuMeshAdapter.Build`: Vertex Cache → Overdraw → Vertex Fetch. Подготовленные CPU vertex/index arrays передаются вместе с `TerrainLodMeshPacket` и прикрепляются к `TerrainSurfacePacket`.
 - `VulkanTerrainRenderer.UploadTerrainVisual` использует готовый `PreparedGpuMesh`; нормальная LOD-публикация больше не запускает meshoptimizer в основном потоке.
-- Временная деформация активных мешей вынесена в фоновую single-flight задачу. Она строит preview от immutable BasePacket и snapshot текущего списка кистей, не трогая Vulkan.
+- Background single-flight preview строится от immutable BasePacket и snapshot списка кистей. На текущем этапе он оставлен только для topology-neutral Paint; геометрические кисти не смещают отдельные packet vertices до согласованного SDF remesh.
 - Preview-результат принимается только если renderer key по-прежнему ссылается на тот же BasePacket, ожидаемый VisualPacket hash не изменился, а ревизии кисти, draw-list и resident-мешей совпадают. Устаревшие пачки отбрасываются целиком, а не публикуются поверх новой геометрии. При замене SDF-пакета с тем же draw-list ключом поколение resident-мешей тоже меняется, а новая preview-подготовка планируется после пакетной загрузки.
-- После frame fence renderer публикует не более 8 preview replacements за кадр. Временный preview пропускает Overdraw optimization; подтверждённая SDF-геометрия проходит полный pipeline.
+- После frame fence renderer публикует не более 8 paint-preview replacements за кадр. Paint-preview пропускает meshlet/overdraw preparation; подтверждённая SDF-геометрия проходит полный pipeline.
 - При изменении списка FastLodEdits preview пересчитывается только для активного draw-list. Неактивные кэшированные узлы должны обновиться через SDF-инвалидацию до следующей публикации.
 
-**Ограничение:** preview Carve/Fill двигает существующие вершины, но не создаёт новую топологию. Реальные tunnel/cave openings появляются после асинхронного ремешинга изменённого SDF.
+**Ограничение:** geometry preview для Raise/Lower/Carve/Fill/Flatten/Smooth отключён: packet-local adjacency и нормали различаются по сторонам границы. Изменение поверхности становится видимым после согласованного SDF remesh. Paint-preview остаётся включён.
  
 ## Последнее исправление: редактирование террейна
 
@@ -94,7 +94,7 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 - Meshlet generation runs after Vertex Cache / optional Overdraw / Vertex Fetch in the existing bounded worker path.
 - Each material/flag range is built independently with 64 max vertices, 32 min triangles and 124 max triangles.
 - Resident GpuChunk retains compact sphere and normal-cone bounds only. Scratch vertex-reference and local-triangle buffers are pooled and returned.
-- Transient deformation preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
+- Transient paint preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
 - Current renderer still uses indexed draw ranges. GPU storage buffers, VK_EXT_mesh_shader capability/pipeline, indexed-indirect cluster fallback, per-meshlet culling and hierarchical cluster LOD are not yet implemented. Do not describe this stage as Nanite or claim it reduces triangle count.
 
 ## GPU-driven terrain migration — planning branch
