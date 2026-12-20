@@ -18,12 +18,20 @@ Latest run:
 - 233.6 s / 20,893 frames / 89.8 average FPS.
 - Worker count was 1, queue median/max 96, in-flight median/max 97 and missing-packet median 47,439. The run was strongly CPU-side: SDF sampling total median ~880 ms/s; VMA uploads were comparatively short.
 
-Still not implemented:
-- Vulkan timestamp query pool and asynchronous GPU timestamp readback.
-- Frames-in-flight ring and replacement of the single frame fence.
-- GPU indirect culling/submission, GPU-resident meshlet payload, GPU meshing, GPU LOD and Mesh Shader path.
+Added in the Phase 0/1 source pass (runtime validation pending):
+- Two frame slots, each with its own primary command buffer, fence, image-acquired semaphore and depth attachment/framebuffer set.
+- Present-completion semaphores remain indexed by swapchain image, so they are not reused merely because a frame-slot fence signaled.
+- Mesh buffers are retired against the last-use serial recorded independently for each frame slot; a buffer is destroyed only after both relevant slot fences have completed.
+- Per-slot Vulkan timestamp query pools measure frame, sky, main terrain, overlay and GUI GPU intervals.
+- Timestamp results are consumed only after the matching slot fence signals, without the query WAIT flag or a separate readback stall. Results are aggregated into one diagnostic line per 120 samples.
+- Physical-device diagnostics now include graphics-queue timestamp support, valid timestamp bits and timestamp period.
 
-The CPU indexed path remains the fallback. The code changes above are source-reviewed but have not been built or run on a Vulkan device in this environment.
+Still not implemented:
+- GPU indirect culling/submission and GPU-resident meshlet payload.
+- GPU SDF evaluation, GPU Transvoxel meshing and GPU LOD.
+- Mesh Shader path.
+
+The CPU indexed path remains the fallback. These Phase 0/1 changes are source-integrated but have not yet been built or run on a Vulkan device; treat the phases as pending acceptance until the local build, validation-layer run and fixed-camera profile pass.
 
 Implemented on this branch before beginning the GPU backend:
 - Correct-run performance analysis: `docs/performance-analysis-2026-12-20.md`.
@@ -32,12 +40,7 @@ Implemented on this branch before beginning the GPU backend:
 - Geometry preview no longer displaces vertices independently per patch; Paint remains previewable.
 - Changed-SDF root patches plus an LOD-scaled halo are grouped for atomic publication and remain grouped until the accepted source revision is fully published.
 
-Still not implemented:
-- Vulkan timestamp query pool and asynchronous GPU timestamp readback.
-- Frames-in-flight ring and replacement of the single frame fence.
-- GPU indirect culling/submission, GPU-resident meshlet payload, GPU meshing, GPU LOD and Mesh Shader path.
-
-The new profiler output and seam correction are committed but not build/runtime-verified in this environment. Keep the CPU indexed path as fallback.
+Phase 0/1 now has a source implementation as described above, but is not accepted until built and profiled on the target Vulkan device. GPU indirect submission, GPU meshlet payload/culling, GPU meshing, GPU LOD and Mesh Shader execution remain unimplemented. Keep the CPU indexed path as fallback.
 
 ## Fresh LOD publication correction — 2026-12-20
 
@@ -175,10 +178,11 @@ Use a staging upload ring and batched copies to device-local buffers. If a dedic
 
 The implementation order is measurement-driven, not strictly numeric. The latest run recorded approximately 880 ms/s of summed SDF sampling and 1,001 ms/s of summed worker build time, while terrain command recording was approximately 48 ms/s. Therefore:
 
-1. Keep Phase 1 (frames-in-flight) first: the single frame fence still serializes CPU/GPU progress.
-2. Pull the Phase 4A/4B GPU source sampling and meshing work ahead of Phase 2/3 draw submission. Start with a bounded 16³ edited/base page and one deterministic fixture, then add the complete Transvoxel cell/transition path and procedural field parity.
-3. Keep Phase 2/3 GPU culling and indirect draw work, but treat it as a later CPU submission optimization unless the next profile shows command recording becoming dominant.
-4. Preserve the CPU mesher and indexed renderer until GPU output matches topology, materials, edit revisions and seam tests on real devices.
+1. Phase 1 now has a two-slot source implementation; first validate fences, per-slot depth/framebuffers, per-image present semaphores and deferred buffer retirement under Vulkan validation.
+2. Validate Phase 0 timestamp queries and capture a fresh fixed-camera baseline with actual GPU frame/sky/terrain/overlay/GUI timings.
+3. Pull the Phase 4A/4B GPU source sampling and meshing work ahead of Phase 2/3 draw submission. Start with a bounded 16³ edited/base page and one deterministic fixture, then add the complete Transvoxel cell/transition path and procedural field parity.
+4. Keep Phase 2/3 GPU culling and indirect draw work as a later CPU submission optimization unless fresh profiling shows command recording becoming dominant.
+5. Preserve the CPU mesher and indexed renderer until GPU output matches topology, materials, edit revisions and seam tests on real devices.
 
 The goal is to offload the measured CPU-heavy SDF/build stages, not merely to increase GPU utilization or reduce a comparatively small draw-recording stage.
 
@@ -199,17 +203,20 @@ Deliverable: a baseline report with hardware/driver/configuration and a reproduc
 
 ### Phase 1 — Remove unnecessary frame serialization
 
-Replace the single global frame resource/fence usage with a small frames-in-flight ring (start with 2; evaluate 3 only if useful):
-- one command buffer, fence, acquire/present semaphore state and transient allocation region per frame slot;
-- wait only when reusing the selected frame slot, not once per frame on a single global resource;
-- use timeline values for retirement and dependencies where appropriate;
-- avoid resetting/reusing command buffers or mapped upload ranges while GPU may still consume them;
-- defer VMA range destruction until the last-use completion value;
+Replace the single global frame resource/fence usage with a small frames-in-flight ring (currently implemented as 2 slots):
+- one primary command buffer, fence, image-acquired semaphore, depth image and per-swapchain-image framebuffer set per frame slot;
+- keep render-finished semaphores indexed by swapchain image, because frame-slot fence completion alone does not prove that presentation has consumed a semaphore;
+- wait only when reusing the selected frame slot, not once per frame on a single global fence;
+- track the last-use serial of each terrain chunk independently for both frame slots; retire its buffers only after both corresponding slot fences have completed;
+- avoid resetting/reusing command buffers, depth attachments or mapped upload ranges while their frame slot may still consume them;
 - preserve low-latency camera input and do not allow unbounded CPU frame queuing.
 
 Acceptance:
 - no global one-frame fence serialization;
-- no resource reuse before completion;
+- each frame slot's command buffer, depth attachment, acquire semaphore and fence are reused only after that slot completes;
+- present-wait semaphores are not reused before the acquired swapchain image becomes available again;
+- retired chunk buffers remain alive until both slot-specific last-use serials complete;
+- GPU timestamps are read only after the corresponding frame fence and never with a query WAIT flag;
 - CPU and GPU overlap is visible in timestamps/profiling;
 - no new GPU-wide idle wait inserted into the render loop.
 

@@ -37,12 +37,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkExtent2D _extent;
     private readonly VkImage[] _swapchainImages;
     private readonly VkImageView[] _imageViews;
-    private readonly VkFramebuffer[] _framebuffers;
     private readonly VkRenderPass _renderPass;
+    private readonly FrameContext[] _frames;
+    private readonly VkSemaphore[] _renderFinished;
+    private readonly int _timestampValidBits;
+    private readonly float _timestampPeriodNanoseconds;
+    private readonly bool _gpuTimestampSupported;
 
-    private readonly VkImage _depthImage;
-    private readonly VmaAllocation _depthAllocation;
-    private readonly VkImageView _depthView;
+    private const int FramesInFlight = 2;
+    private CommandBuffer _commandBuffer;
+    private int _frameIndex;
+    private long _nextFrameSerial;
+    private long _recordingFrameSerial;
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
     private readonly VkPipeline _skyPipeline;
@@ -51,13 +57,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkPipeline _terrainWireVisiblePipeline;
 
     private readonly VkCommandPool _commandPool;
-    private readonly CommandBuffer _commandBuffer;
-    private readonly VkSemaphore _imageAvailable;
-    private readonly VkSemaphore[] _renderFinished;
-    private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
-    private readonly Queue<GpuChunk> _retiredTerrainChunks = new();
+    private readonly Queue<RetiredTerrainChunk> _retiredTerrainChunks = new();
     private TerrainChunkCoord[]? _activeTerrainChunks;
     private bool _terrainFrustumCulling = true;
     private long _gpuVertexCount;
@@ -69,6 +71,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private long _frameFenceWaitMaxTicks;
     private int _frameFenceWaitFrames;
     private bool _disposed;
+
+    private sealed class FrameContext
+    {
+        public CommandBuffer CommandBuffer { get; }
+        public VkFence Fence { get; }
+        public VkSemaphore ImageAvailable { get; }
+        public VkImage DepthImage { get; }
+        public VmaAllocation DepthAllocation { get; }
+        public VkImageView DepthView { get; }
+        public VkFramebuffer[] Framebuffers { get; set; } = [];
+        public VkQueryPool TimestampPool { get; set; }
+        public long SubmittedSerial { get; set; }
+        public long CompletedSerial { get; set; }
+
+        public FrameContext(
+            CommandBuffer commandBuffer,
+            VkFence fence,
+            VkSemaphore imageAvailable,
+            VkImage depthImage,
+            VmaAllocation depthAllocation,
+            VkImageView depthView)
+        {
+            CommandBuffer = commandBuffer;
+            Fence = fence;
+            ImageAvailable = imageAvailable;
+            DepthImage = depthImage;
+            DepthAllocation = depthAllocation;
+            DepthView = depthView;
+        }
+    }
 
     public DeviceEx Device => _device;
     public Queue GraphicsQueue => _graphicsQueue;
@@ -133,6 +165,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         PhysicalDevice? selectedDevice = null;
         int selectedQueueFamily = -1;
+        int selectedQueueTimestampValidBits = 0;
         int selectedDeviceScore = int.MinValue;
         VkPhysicalDeviceProperties selectedProperties = default;
         bool selectedMeshShaderFeature = false;
@@ -145,6 +178,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             candidate.GetQueueFamilyProperties_Write(families);
 
             int candidateQueueFamily = -1;
+            int candidateTimestampValidBits = 0;
             for (int i = 0; i < families.Length; i++)
             {
                 bool supportsGraphics =
@@ -153,6 +187,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
                 {
                     candidateQueueFamily = i;
+                    candidateTimestampValidBits = families[i].TimestampValidBits;
                     break;
                 }
             }
@@ -198,6 +233,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
             selectedDevice = candidate;
             selectedQueueFamily = candidateQueueFamily;
+            selectedQueueTimestampValidBits = candidateTimestampValidBits;
             selectedDeviceScore = score;
             selectedProperties = properties;
             selectedMeshShaderFeature = supportsMeshShaderFeature;
@@ -208,11 +244,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
 
+        _timestampValidBits = selectedQueueTimestampValidBits;
+        _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
+        _gpuTimestampSupported =
+            selectedQueueTimestampValidBits > 0 &&
+            selectedProperties.Limits.TimestampComputeAndGraphics &&
+            float.IsFinite(_timestampPeriodNanoseconds) &&
+            _timestampPeriodNanoseconds > 0f;
+
         string selectedDeviceInfo =
             $"GPU_DEVICE_SELECTED type={selectedProperties.DeviceType} " +
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
             $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
-            $"drawIndirectCountExtension={selectedIndirectCountExtension}";
+            $"drawIndirectCountExtension={selectedIndirectCountExtension} " +
+            $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
+            $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
         Console.WriteLine(selectedDeviceInfo);
         TerrainDiagnostics.Checkpoint(selectedDeviceInfo);
 
@@ -326,9 +372,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 null);
         }
 
-        (_depthImage, _depthAllocation, _depthView) = CreateDepthResources();
         _renderPass = CreateRenderPass();
-        _framebuffers = CreateFramebuffers();
 
         _terrainPipelineLayout = CreateTerrainPipelineLayout();
         _skyPipeline = CreateSkyPipeline();
@@ -344,19 +388,37 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             },
             null);
 
-        _commandBuffer = _device.AllocateCommandBuffer(
+        var commandBuffers = new CommandBuffer[FramesInFlight];
+        _device.AllocateCommandBuffers(
             new VkCommandBufferAllocateInfo
             {
                 CommandPool = _commandPool,
                 Level = VkCommandBufferLevel.Primary
-            });
+            },
+            commandBuffers);
 
-        _imageAvailable = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+        _frames = new FrameContext[FramesInFlight];
+        for (int i = 0; i < FramesInFlight; i++)
+        {
+            (VkImage depthImage, VmaAllocation depthAllocation, VkImageView depthView) =
+                CreateDepthResources();
+
+            var frame = new FrameContext(
+                commandBuffers[i],
+                _device.CreateFence(VkFenceCreateFlags.SignaledBit, null),
+                _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null),
+                depthImage,
+                depthAllocation,
+                depthView);
+            frame.Framebuffers = CreateFramebuffers(depthView);
+            _frames[i] = frame;
+        }
+
         _renderFinished = new VkSemaphore[_swapchainImages.Length];
         for (int i = 0; i < _renderFinished.Length; i++)
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
-        _frameFence = _device.CreateFence(VkFenceCreateFlags.SignaledBit, null);
+        InitializeGpuTimestampQueries();
     }
 
 }
