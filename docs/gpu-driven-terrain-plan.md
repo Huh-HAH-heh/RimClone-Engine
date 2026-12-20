@@ -7,6 +7,24 @@ Scope: move the expensive terrain preparation, visibility selection and draw sub
 
 ## Current execution status — 2026-12-20
 
+Implemented in the latest pass:
+- Restored the production LOD throughput profile through settings schema 22. Schema-21 diagnostic throttles (one worker, eight nodes/frame and 1 ms capture budget) no longer persist into normal runs; migration restores 2–6 workers, 32 nodes/frame and 2.5 ms capture budget.
+- Reduced false empty-region classification risk: LOD source classification samples interleaved X/Z positions for 32–128 m nodes, records whether a uniform result is an analytical proof or a sample-based shortcut, and revalidates sample-based empty nodes before they become visibly large.
+- Added a synthetic narrow-valley regression case that is invisible to the previous 3×3×3 interior probe lattice.
+- Vulkan physical-device selection now prefers discrete/integrated hardware and then devices advertising mesh-shader / indirect-count extensions. Extension support is only detected and scored; no unsupported extension is enabled as an active render path.
+
+Latest run:
+- Source archive: `Huh-HAH-heh/logs/20261220-163949-462-6260.zip`.
+- 233.6 s / 20,893 frames / 89.8 average FPS.
+- Worker count was 1, queue median/max 96, in-flight median/max 97 and missing-packet median 47,439. The run was strongly CPU-side: SDF sampling total median ~880 ms/s; VMA uploads were comparatively short.
+
+Still not implemented:
+- Vulkan timestamp query pool and asynchronous GPU timestamp readback.
+- Frames-in-flight ring and replacement of the single frame fence.
+- GPU indirect culling/submission, GPU-resident meshlet payload, GPU meshing, GPU LOD and Mesh Shader path.
+
+The CPU indexed path remains the fallback. The code changes above are source-reviewed but have not been built or run on a Vulkan device in this environment.
+
 Implemented on this branch before beginning the GPU backend:
 - Correct-run performance analysis: `docs/performance-analysis-2026-12-20.md`.
 - Once-per-second resource sampling plus fixed atomic per-stage timing counters; CSV distinguishes missing mesh packets from capture backlogs.
