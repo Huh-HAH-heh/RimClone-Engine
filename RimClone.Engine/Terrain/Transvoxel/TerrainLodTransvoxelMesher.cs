@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
@@ -26,6 +28,7 @@ internal sealed class TerrainLodTransvoxelMesher
         if (!HasSurfaceSamples(samples))
             return null;
 
+        long extractionStarted = TerrainDiagnostics.BeginStage();
         _regular.Generate(samples, _buffers);
 
         for (int face = 0; face < 6; face++)
@@ -33,6 +36,10 @@ internal sealed class TerrainLodTransvoxelMesher
             if ((command.TransitionMask & (1 << face)) != 0)
                 _transition.Generate(samples, (TerrainCubeFace)face, _buffers);
         }
+
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.SurfaceExtraction,
+            extractionStarted);
 
         if (_buffers.IsEmpty)
             return null;
