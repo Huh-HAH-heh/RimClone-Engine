@@ -284,9 +284,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         TerrainGpuSourceSampleBlock? gpuSamples =
             packet.GpuSourceSamples ?? basePacket.GpuSourceSamples;
-        if (!ReferenceEquals(basePacket, packet) &&
-            !ReferenceEquals(basePacket.GpuSourceSamples, gpuSamples))
-            basePacket.GpuSourceSamples?.Dispose();
+        if (!ReferenceEquals(basePacket, packet))
+        {
+            if (!ReferenceEquals(basePacket.GpuSourceSamples, gpuSamples))
+                basePacket.GpuSourceSamples?.Dispose();
+            if (!ReferenceEquals(packet.GpuSourceSamples, gpuSamples))
+                packet.GpuSourceSamples?.Dispose();
+        }
         basePacket.GpuSourceSamples = null;
         packet.GpuSourceSamples = null;
         if (gpuSamples is not null)

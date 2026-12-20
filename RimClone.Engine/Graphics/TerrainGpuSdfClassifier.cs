@@ -400,7 +400,8 @@ internal sealed unsafe class TerrainGpuSdfClassifier : IDisposable
                 new VkComputePipelineCreateInfo
                 {
                     Stage = Presets.ShaderStage.Compute(shaderModule),
-                    Layout = _pipelineLayout
+                    Layout = _pipelineLayout,
+                    BasePipelineIndex = -1
                 },
                 null);
         }

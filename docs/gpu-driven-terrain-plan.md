@@ -401,15 +401,7 @@ This phase should begin in Phase 0 with IDs/counters and evolve with the GPU str
 
 ## 8. First implementation tasks
 
-The first code changes should be limited to Phase 0 and Phase 1:
-1. Add a compact renderer capability/metrics snapshot (including queue family and optional feature support).
-2. Add timestamp query infrastructure with delayed result consumption.
-3. Refactor frame synchronization into a two-slot frame context ring, with correct per-slot acquire/present/fence ownership.
-4. Add upload staging ring only after frame contexts correctly track reuse.
-5. Add tests/diagnostics proving resources are not reused before completion.
-6. Capture a baseline report before and after the frame-ring change.
-
-Do not start by porting the entire procedural terrain to GLSL. First make timing and synchronization trustworthy, then GPU-driven submission, then meshlet payload/culling, and then GPU meshing. This sequencing reduces the number of simultaneous failure sources and gives a measurable result at every step.
+Phase 0/1 source work and the first Phase 4A.0 source-sample classifier are implemented on `feature/gpu-driven-terrain`. Both remain pending local build and Vulkan runtime acceptance. Continue with 4A incrementally: GPU prefix-sum allocation, regular-cell geometry, Transvoxel transition cells, then CPU-oracle parity. Preserve the CPU indexed renderer and the existing GeometryHash cache until the complete GPU output is proven equivalent. Procedural source evaluation and GPU LOD traversal come later; do not make those additional failure sources part of the first meshing pass.
 
 ## Phase 4A.0 acceptance and next steps
 
