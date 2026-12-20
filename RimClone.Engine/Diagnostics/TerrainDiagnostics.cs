@@ -66,6 +66,9 @@ internal static class TerrainDiagnostics
     private static int _lastGc0;
     private static int _lastGc1;
     private static int _lastGc2;
+    private static int _gc0Delta;
+    private static int _gc1Delta;
+    private static int _gc2Delta;
     private static double _processCpuPercent;
     private static double _processCpuCores;
     private static double _allocatedMiBPerSecond;
@@ -208,9 +211,15 @@ internal static class TerrainDiagnostics
         _lastResourceSampleTimestamp = now;
         _lastProcessCpuTicks = cpuTicks;
         _lastAllocatedBytes = allocatedBytes;
-        _lastGc0 = GC.CollectionCount(0);
-        _lastGc1 = GC.CollectionCount(1);
-        _lastGc2 = GC.CollectionCount(2);
+        int gc0 = GC.CollectionCount(0);
+        int gc1 = GC.CollectionCount(1);
+        int gc2 = GC.CollectionCount(2);
+        _gc0Delta = Math.Max(0, gc0 - _lastGc0);
+        _gc1Delta = Math.Max(0, gc1 - _lastGc1);
+        _gc2Delta = Math.Max(0, gc2 - _lastGc2);
+        _lastGc0 = gc0;
+        _lastGc1 = gc1;
+        _lastGc2 = gc2;
     }
 
     public static string Start()
@@ -462,9 +471,9 @@ internal static class TerrainDiagnostics
         row.Append(',').Append(_privateBytesMiB.ToString("0.###", CultureInfo.InvariantCulture));
         row.Append(',').Append(_gcHeapMiB.ToString("0.###", CultureInfo.InvariantCulture));
         row.Append(',').Append(_gcFragmentedMiB.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(Math.Max(0, GC.CollectionCount(0) - _lastGc0).ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(Math.Max(0, GC.CollectionCount(1) - _lastGc1).ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(Math.Max(0, GC.CollectionCount(2) - _lastGc2).ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(_gc0Delta.ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(_gc1Delta.ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(_gc2Delta.ToString(CultureInfo.InvariantCulture));
 
         AppendStageSample(row, TerrainProfileStage.SnapshotCapture);
         AppendStageSample(row, TerrainProfileStage.SdfSampling);
@@ -857,6 +866,9 @@ internal static class TerrainDiagnostics
         report.AppendLine("[MEMORY]");
         report.AppendLine($"Process working set MiB: start={_initialWorkingSetBytes / 1048576d:0.0}, peak={_peakWorkingSetBytes / 1048576d:0.0}");
         report.AppendLine($"Managed heap MiB: start={_initialManagedBytes / 1048576d:0.0}, peak={_peakManagedBytes / 1048576d:0.0}");
+        report.AppendLine($"Process CPU: peak={_peakProcessCpuPercent:0.0}% of all logical cores");
+        report.AppendLine($"Allocated managed memory: peak={_peakAllocatedMiBPerSecond:0.0} MiB/s");
+        report.AppendLine($"Private bytes: peak={_peakPrivateBytes / 1048576d:0.0} MiB");
         report.AppendLine();
         report.AppendLine("[FILES]");
         report.AppendLine("summary.txt — this report");
