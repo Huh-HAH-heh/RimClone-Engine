@@ -89,7 +89,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         else
         {
             foreach (GpuChunk chunk in _terrainChunks.Values)
-                if (NeedsFastLodPreview(chunk.BasePacket, previousEdits, _fastLodEdits))
+                if (NeedsFastLodPreview(chunk, _fastLodEdits))
                     inputs.Add(new FastLodPreviewInput(
                         chunk.BasePacket, chunk.VisualPacket.GeometryHash));
         }
