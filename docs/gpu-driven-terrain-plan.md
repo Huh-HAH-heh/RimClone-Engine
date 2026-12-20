@@ -39,6 +39,13 @@ Still not implemented:
 
 The new profiler output and seam correction are committed but not build/runtime-verified in this environment. Keep the CPU indexed path as fallback.
 
+## Fresh LOD publication correction — 2026-12-20
+
+- Root-wise publication now includes the union of new selector roots and roots represented by the old active draw list. Roots that disappear from the new selector because they are surface-free receive empty target buckets; those buckets participate in the same transition/edit publication group and retire old geometry instead of leaving it active indefinitely.
+- Diagnostic event: `LOD_RETIRED_ONLY_ROOTS`.
+- Completed packet publication limit was raised from 8 to 24 per frame. This is a throughput cap, not a quality reduction. Validate frame-time spikes and heap growth in the next run before raising it further.
+- The two-color triangle wireframe is intentionally two passes: red hidden edges with depth testing disabled and cyan visible edges with depth testing enabled. The overlay expands each triangle to three line segments and runs both passes, so performance comparisons must record whether wireframe is enabled.
+
 ## 1. Goal and constraints
 
 The goal is not to maximize GPU utilization as a percentage. The goal is to minimize idle time caused by CPU/GPU dependencies and make the GPU execute a long sequence of useful terrain work without CPU readbacks between stages.
