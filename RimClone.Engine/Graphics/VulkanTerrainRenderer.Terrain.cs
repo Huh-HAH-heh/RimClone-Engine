@@ -114,10 +114,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 if (visual.GeometryHash == input.ExpectedVisualHash)
                     continue;
 
-                // A live brush preview is transient. Skip overdraw optimization;
-                // the committed SDF mesh gets the complete worker-side pipeline.
+                // Only displaced preview geometry is transient. Restoring the
+                // committed base packet gets the complete meshoptimizer pipeline.
+                bool transientPreview = !ReferenceEquals(visual, input.BasePacket);
                 TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
-                    visual, optimizeOverdraw: false);
+                    visual, optimizeOverdraw: !transientPreview);
                 visual.PreparedGpuMesh = prepared;
                 outputs.Add(new FastLodPreviewOutput(
                     input.BasePacket,
