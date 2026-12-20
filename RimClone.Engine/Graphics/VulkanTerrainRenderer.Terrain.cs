@@ -26,11 +26,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private readonly record struct FastLodPreviewBatch(
         long Revision,
+        long DrawListGeneration,
         FastLodPreviewOutput[] Outputs);
 
     private TerrainFastLodEdit[] _fastLodEdits = [];
     private long _fastLodEditRevision = -1;
     private long _fastLodPreparedRevision = -1;
+    private long _fastLodDrawListGeneration;
+    private long _fastLodPreviewOutputDrawListGeneration = -1;
     private Task<FastLodPreviewBatch>? _fastLodPreviewTask;
     private FastLodPreviewOutput[]? _fastLodPreviewOutputs;
     private long _fastLodPreviewOutputRevision = -1;
@@ -95,6 +98,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         long revision = _fastLodEditRevision;
+        long drawListGeneration = _fastLodDrawListGeneration;
         _fastLodPreparedRevision = revision;
         if (inputs.Count == 0)
             return;
@@ -123,7 +127,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     visual));
             }
 
-            return new FastLodPreviewBatch(revision, outputs.ToArray());
+            return new FastLodPreviewBatch(
+                revision, drawListGeneration, outputs.ToArray());
         });
     }
 
@@ -132,13 +137,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private void DrainFastLodPreviewPreparation()
     {
         if (_fastLodPreviewOutputs is not null &&
-            _fastLodPreviewOutputRevision != _fastLodEditRevision)
+            (_fastLodPreviewOutputRevision != _fastLodEditRevision ||
+             _fastLodPreviewOutputDrawListGeneration != _fastLodDrawListGeneration))
         {
-            // A newer brush revision arrived while this batch was being uploaded.
-            // Drop the unconsumed old results instead of flashing stale geometry.
+            // Brush edits or active coverage changed while this batch was pending.
+            // Drop it instead of publishing stale or incomplete preview coverage.
             _fastLodPreviewOutputs = null;
             _fastLodPreviewOutputIndex = 0;
             _fastLodPreviewOutputRevision = -1;
+            _fastLodPreviewOutputDrawListGeneration = -1;
+            _fastLodPreparedRevision = -1;
         }
 
         if (_fastLodPreviewOutputs is null &&
@@ -149,17 +157,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             try
             {
                 FastLodPreviewBatch batch = task.GetAwaiter().GetResult();
-                if (batch.Revision != _fastLodEditRevision)
+                if (batch.Revision != _fastLodEditRevision ||
+                    batch.DrawListGeneration != _fastLodDrawListGeneration)
                 {
                     _fastLodPreviewOutputs = null;
                     _fastLodPreviewOutputIndex = 0;
                     _fastLodPreviewOutputRevision = -1;
+                    _fastLodPreviewOutputDrawListGeneration = -1;
                     _fastLodPreparedRevision = -1;
                     StartFastLodPreviewPreparation();
                 }
                 else
                 {
+                    _fastLodPreparedRevision = batch.Revision;
                     _fastLodPreviewOutputRevision = batch.Revision;
+                    _fastLodPreviewOutputDrawListGeneration = batch.DrawListGeneration;
                     _fastLodPreviewOutputs = batch.Outputs;
                     _fastLodPreviewOutputIndex = 0;
                     TerrainDiagnostics.Gpu(
@@ -197,6 +209,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _fastLodPreviewOutputs = null;
                 _fastLodPreviewOutputIndex = 0;
                 _fastLodPreviewOutputRevision = -1;
+                _fastLodPreviewOutputDrawListGeneration = -1;
                 StartFastLodPreviewPreparation();
             }
         }
