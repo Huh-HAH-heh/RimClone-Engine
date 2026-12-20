@@ -407,8 +407,42 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             commands.Add(command);
         }
 
+        // Publication groups must cover the union of the new selection and
+        // the previously active coverage. A root can disappear from the new
+        // selector command set when it is classified as surface-free; without
+        // an empty target entry, its old GPU meshes would never enter the
+        // root-wise removal pass and would remain drawn over neighboring LODs.
+        int retiredOnlyRoots = 0;
+        foreach (TerrainChunkCoord activeKey in _activeLodChunks)
+        {
+            if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    activeKey, out TerrainLodDrawCommand activeCommand) ||
+                !TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+                    activeCommand.Node, maximumLod))
+                continue;
+
+            TerrainLodRootKey activeRoot =
+                TerrainLodPacketAdapter.GetRootKey(activeCommand.Node, maximumLod);
+            if (_lodCommandsByRoot.ContainsKey(activeRoot))
+                continue;
+
+            int lastPooled = _lodCommandListPool.Count - 1;
+            List<TerrainLodDrawCommand> emptyCommands = lastPooled >= 0
+                ? _lodCommandListPool[lastPooled]
+                : new List<TerrainLodDrawCommand>(0);
+            if (lastPooled >= 0)
+                _lodCommandListPool.RemoveAt(lastPooled);
+            emptyCommands.Clear();
+            _lodCommandsByRoot.Add(activeRoot, emptyCommands);
+            retiredOnlyRoots++;
+        }
+
         _lodGroupedRevision = revision;
         RebuildRootPublicationGroups(maximumLod, atomicEditBounds);
+        if (retiredOnlyRoots > 0)
+            TerrainDiagnostics.Meshing(
+                $"LOD_RETIRED_ONLY_ROOTS revision={revision} count={retiredOnlyRoots} " +
+                $"activeCoverage={_activeLodChunks.Length} targetRoots={_lodCommandsByRoot.Count}");
     }
 
     private void RebuildRootPublicationGroups(
