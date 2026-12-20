@@ -1,6 +1,6 @@
 # GPU-driven terrain implementation plan
 
-Status: planning baseline  
+Status: phased implementation in progress  
 Target branch: `feature/gpu-driven-terrain`  
 Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`  
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
@@ -11,7 +11,7 @@ Implemented in the latest pass:
 - Restored the production LOD throughput profile through settings schema 22. Schema-21 diagnostic throttles (one worker, eight nodes/frame and 1 ms capture budget) no longer persist into normal runs; migration restores 2–6 workers, 32 nodes/frame and 2.5 ms capture budget.
 - Reduced false empty-region classification risk: LOD source classification samples interleaved X/Z positions for 32–128 m nodes, records whether a uniform result is an analytical proof or a sample-based shortcut, and revalidates sample-based empty nodes before they become visibly large.
 - Added a synthetic narrow-valley regression case that is invisible to the previous 3×3×3 interior probe lattice.
-- Vulkan physical-device selection now prefers discrete/integrated hardware and then devices advertising mesh-shader / indirect-count extensions. Extension support is only detected and scored; no unsupported extension is enabled as an active render path.
+- Vulkan physical-device selection now prefers discrete/integrated hardware and then devices advertising the mesh-shader feature / indirect-count extension. Extension support is only detected and scored; no unsupported extension is enabled as an active render path.
 
 Latest run:
 - Source archive: `Huh-HAH-heh/logs/20261220-163949-462-6260.zip`.
