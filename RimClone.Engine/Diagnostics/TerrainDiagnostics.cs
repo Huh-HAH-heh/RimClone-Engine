@@ -7,6 +7,24 @@ using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Diagnostics;
 
+internal enum TerrainProfileStage
+{
+    SnapshotCapture,
+    SdfSampling,
+    SurfaceExtraction,
+    WorkerBuild,
+    MeshOptimization,
+    WorkerQueueWait,
+    BrushApply,
+    PreviewDeformation,
+    GpuBufferUpload,
+    TerrainCommandRecord,
+    FrameFenceWait,
+    RetiredBufferDrain,
+    PreviewQueueDrain,
+    Count
+}
+
 /// <summary>
 /// Bounded per-run diagnostics. Detailed events are lossy under pressure;
 /// performance aggregates and the final summary remain compact.
@@ -35,6 +53,28 @@ internal static class TerrainDiagnostics
     private static readonly int[] _mainUpdateHistogram = new int[HistogramLimits.Length];
     private static readonly int[] _selectorHistogram = new int[HistogramLimits.Length];
     private static readonly int[] _uploadHistogram = new int[HistogramLimits.Length];
+
+    private static readonly long[] _stageTicks = new long[(int)TerrainProfileStage.Count];
+    private static readonly long[] _stageMaxTicks = new long[(int)TerrainProfileStage.Count];
+    private static readonly long[] _stageCalls = new long[(int)TerrainProfileStage.Count];
+    private static readonly long[] _stageBytes = new long[(int)TerrainProfileStage.Count];
+
+    private static Process? _process;
+    private static long _lastResourceSampleTimestamp;
+    private static long _lastProcessCpuTicks;
+    private static long _lastAllocatedBytes;
+    private static int _lastGc0;
+    private static int _lastGc1;
+    private static int _lastGc2;
+    private static double _processCpuPercent;
+    private static double _processCpuCores;
+    private static double _allocatedMiBPerSecond;
+    private static double _privateBytesMiB;
+    private static double _gcHeapMiB;
+    private static double _gcFragmentedMiB;
+    private static double _peakProcessCpuPercent;
+    private static double _peakAllocatedMiBPerSecond;
+    private static long _peakPrivateBytes;
 
     private static Channel<Entry>? _channel;
     private static FileStream? _checkpointStream;
@@ -86,6 +126,93 @@ internal static class TerrainDiagnostics
     private static double _uploadSum;
     private static double _uploadMax;
 
+
+    /// <summary>Starts a low-overhead stage timer. Zero means diagnostics are disabled.</summary>
+    public static long BeginStage() =>
+        Volatile.Read(ref _channel) is null ? 0L : Stopwatch.GetTimestamp();
+
+    /// <summary>
+    /// Records into fixed atomic counters only. No strings, locks or disk I/O are
+    /// performed on the measured worker/render thread.
+    /// </summary>
+    public static void RecordStage(
+        TerrainProfileStage stage,
+        long startedTimestamp,
+        long transferredBytes = 0)
+    {
+        if (startedTimestamp == 0)
+            return;
+
+        int index = (int)stage;
+        if ((uint)index >= (uint)TerrainProfileStage.Count)
+            return;
+
+        long elapsed = Stopwatch.GetTimestamp() - startedTimestamp;
+        if (elapsed < 0)
+            return;
+
+        Interlocked.Add(ref _stageTicks[index], elapsed);
+        Interlocked.Increment(ref _stageCalls[index]);
+        if (transferredBytes > 0)
+            Interlocked.Add(ref _stageBytes[index], transferredBytes);
+        UpdatePeak(ref _stageMaxTicks[index], elapsed);
+    }
+
+    private static void AppendStageSample(StringBuilder row, TerrainProfileStage stage)
+    {
+        int index = (int)stage;
+        long ticks = Interlocked.Exchange(ref _stageTicks[index], 0);
+        long maxTicks = Interlocked.Exchange(ref _stageMaxTicks[index], 0);
+        long calls = Interlocked.Exchange(ref _stageCalls[index], 0);
+        long bytes = Interlocked.Exchange(ref _stageBytes[index], 0);
+        const double scale = 1000d / Stopwatch.Frequency;
+
+        row.Append(',').Append((ticks * scale).ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append((maxTicks * scale).ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(calls.ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append((bytes / 1048576d).ToString("0.###", CultureInfo.InvariantCulture));
+    }
+
+    private static void CaptureRuntimeResources()
+    {
+        Process? process = _process;
+        if (process is null)
+            return;
+
+        long now = Stopwatch.GetTimestamp();
+        long elapsedTicks = now - _lastResourceSampleTimestamp;
+        if (elapsedTicks <= 0)
+            return;
+
+        process.Refresh();
+        long cpuTicks = process.TotalProcessorTime.Ticks;
+        long allocatedBytes = GC.GetTotalAllocatedBytes(precise: false);
+        GCMemoryInfo gc = GC.GetGCMemoryInfo();
+
+        double elapsedSeconds = elapsedTicks / (double)Stopwatch.Frequency;
+        double cpuSeconds = Math.Max(0L, cpuTicks - _lastProcessCpuTicks) /
+                            (double)TimeSpan.TicksPerSecond;
+        long allocatedDelta = Math.Max(0L, allocatedBytes - _lastAllocatedBytes);
+
+        _processCpuCores = cpuSeconds / elapsedSeconds;
+        _processCpuPercent = _processCpuCores * 100d / Math.Max(1, Environment.ProcessorCount);
+        _allocatedMiBPerSecond = allocatedDelta / 1048576d / elapsedSeconds;
+        _privateBytesMiB = process.PrivateMemorySize64 / 1048576d;
+        _gcHeapMiB = gc.HeapSizeBytes / 1048576d;
+        _gcFragmentedMiB = gc.FragmentedBytes / 1048576d;
+
+        _peakProcessCpuPercent = Math.Max(_peakProcessCpuPercent, _processCpuPercent);
+        _peakAllocatedMiBPerSecond = Math.Max(_peakAllocatedMiBPerSecond, _allocatedMiBPerSecond);
+        _peakPrivateBytes = Math.Max(_peakPrivateBytes, process.PrivateMemorySize64);
+
+        _lastResourceSampleTimestamp = now;
+        _lastProcessCpuTicks = cpuTicks;
+        _lastAllocatedBytes = allocatedBytes;
+        _lastGc0 = GC.CollectionCount(0);
+        _lastGc1 = GC.CollectionCount(1);
+        _lastGc2 = GC.CollectionCount(2);
+    }
+
     public static string Start()
     {
         if (_channel is not null)
@@ -127,6 +254,14 @@ internal static class TerrainDiagnostics
         _lastWorkingSetBytes = _initialWorkingSetBytes;
         _initialManagedBytes = GC.GetTotalMemory(false);
         _peakManagedBytes = _initialManagedBytes;
+        _process = Process.GetCurrentProcess();
+        _process.Refresh();
+        _lastProcessCpuTicks = _process.TotalProcessorTime.Ticks;
+        _lastAllocatedBytes = GC.GetTotalAllocatedBytes(precise: false);
+        _lastGc0 = GC.CollectionCount(0);
+        _lastGc1 = GC.CollectionCount(1);
+        _lastGc2 = GC.CollectionCount(2);
+        _lastResourceSampleTimestamp = _startedTimestamp;
 
         Channel<Entry> channel = Channel.CreateBounded<Entry>(
             new BoundedChannelOptions(QueueCapacity)
@@ -282,7 +417,9 @@ internal static class TerrainDiagnostics
         if (Volatile.Read(ref _channel) is null)
             return;
 
-        string row = string.Format(
+        CaptureRuntimeResources();
+        var row = new StringBuilder(1536);
+        row.Append(string.Format(
             CultureInfo.InvariantCulture,
             "{0:O},{1:0.###},{2:0.###},{3:0.###},{4:0.###},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17:0.###},{18:0.###},{19},{20},{21},{22},{23},{24:0.###},{25},{26},{27},{28:0.###},{29:0.###},{30:0.###},{31:0.###},{32:0.###}",
             DateTimeOffset.UtcNow,
@@ -317,9 +454,33 @@ internal static class TerrainDiagnostics
             gpuMesh.IndexBytes / 1048576d,
             gpuMesh.CpuIndexBytes / 1048576d,
             _pendingWorkingSetBytes / 1048576d,
-            _pendingManagedBytes / 1048576d);
+            _pendingManagedBytes / 1048576d));
 
-        EnqueueSample(row);
+        row.Append(',').Append(_processCpuPercent.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(_processCpuCores.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(_allocatedMiBPerSecond.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(_privateBytesMiB.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(_gcHeapMiB.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(_gcFragmentedMiB.ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append(Math.Max(0, GC.CollectionCount(0) - _lastGc0).ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(Math.Max(0, GC.CollectionCount(1) - _lastGc1).ToString(CultureInfo.InvariantCulture));
+        row.Append(',').Append(Math.Max(0, GC.CollectionCount(2) - _lastGc2).ToString(CultureInfo.InvariantCulture));
+
+        AppendStageSample(row, TerrainProfileStage.SnapshotCapture);
+        AppendStageSample(row, TerrainProfileStage.SdfSampling);
+        AppendStageSample(row, TerrainProfileStage.SurfaceExtraction);
+        AppendStageSample(row, TerrainProfileStage.WorkerBuild);
+        AppendStageSample(row, TerrainProfileStage.MeshOptimization);
+        AppendStageSample(row, TerrainProfileStage.WorkerQueueWait);
+        AppendStageSample(row, TerrainProfileStage.BrushApply);
+        AppendStageSample(row, TerrainProfileStage.PreviewDeformation);
+        AppendStageSample(row, TerrainProfileStage.GpuBufferUpload);
+        AppendStageSample(row, TerrainProfileStage.TerrainCommandRecord);
+        AppendStageSample(row, TerrainProfileStage.FrameFenceWait);
+        AppendStageSample(row, TerrainProfileStage.RetiredBufferDrain);
+        AppendStageSample(row, TerrainProfileStage.PreviewQueueDrain);
+
+        EnqueueSample(row.ToString());
     }
 
     public static void Shutdown()
@@ -367,6 +528,10 @@ internal static class TerrainDiagnostics
         Array.Clear(_mainUpdateHistogram, 0, _mainUpdateHistogram.Length);
         Array.Clear(_selectorHistogram, 0, _selectorHistogram.Length);
         Array.Clear(_uploadHistogram, 0, _uploadHistogram.Length);
+        Array.Clear(_stageTicks, 0, _stageTicks.Length);
+        Array.Clear(_stageMaxTicks, 0, _stageMaxTicks.Length);
+        Array.Clear(_stageCalls, 0, _stageCalls.Length);
+        Array.Clear(_stageBytes, 0, _stageBytes.Length);
 
         _sequence = 0;
         _queued = 0;
@@ -703,9 +868,24 @@ internal static class TerrainDiagnostics
 
     private const string CsvHeader =
         "utc,frame_interval_ms,lod_main_update_ms,lod_selector_ms,lod_upload_ms," +
-        "lod_roots,lod_leaves,lod_1m,lod_2m,lod_4m,lod_8m,lod_pending_capture," +
+        "lod_roots,lod_leaves,lod_1m,lod_2m,lod_4m,lod_8m,lod_missing_packets," +
         "lod_queue,lod_inflight,lod_desired,lod_workers,storage_blocks,storage_payload_mb," +
         "base_cache_mb,base_cache_hits,base_cache_misses,cpu_chunks,cpu_vertices,cpu_triangles," +
         "cpu_geometry_mb,gpu_chunks,gpu_vertices,gpu_triangles,gpu_vertex_mb,gpu_index_mb," +
-        "gpu_wireframe_cpu_index_mb,process_working_set_mb,managed_heap_mb";
+        "gpu_wireframe_cpu_index_mb,process_working_set_mb,managed_heap_mb," +
+        "process_cpu_percent,process_cpu_cores,allocated_mb_s,private_bytes_mb,gc_heap_mb,gc_fragmented_mb," +
+        "gc_gen0_delta,gc_gen1_delta,gc_gen2_delta," +
+        "snapshot_capture_ms,snapshot_capture_max_ms,snapshot_capture_calls,snapshot_capture_mb," +
+        "sdf_sampling_ms,sdf_sampling_max_ms,sdf_sampling_calls,sdf_sampling_mb," +
+        "surface_extraction_ms,surface_extraction_max_ms,surface_extraction_calls,surface_extraction_mb," +
+        "worker_build_ms,worker_build_max_ms,worker_build_calls,worker_build_mb," +
+        "mesh_optimization_ms,mesh_optimization_max_ms,mesh_optimization_calls,mesh_optimization_mb," +
+        "worker_queue_wait_ms,worker_queue_wait_max_ms,worker_queue_wait_calls,worker_queue_wait_mb," +
+        "brush_apply_ms,brush_apply_max_ms,brush_apply_calls,brush_apply_mb," +
+        "preview_deformation_ms,preview_deformation_max_ms,preview_deformation_calls,preview_deformation_mb," +
+        "gpu_buffer_upload_ms,gpu_buffer_upload_max_ms,gpu_buffer_upload_calls,gpu_buffer_upload_mb," +
+        "terrain_command_record_ms,terrain_command_record_max_ms,terrain_command_record_calls,terrain_command_record_mb," +
+        "frame_fence_wait_ms,frame_fence_wait_max_ms,frame_fence_wait_calls,frame_fence_wait_mb," +
+        "retired_buffer_drain_ms,retired_buffer_drain_max_ms,retired_buffer_drain_calls,retired_buffer_drain_mb," +
+        "preview_queue_drain_ms,preview_queue_drain_max_ms,preview_queue_drain_calls,preview_queue_drain_mb";
 }
