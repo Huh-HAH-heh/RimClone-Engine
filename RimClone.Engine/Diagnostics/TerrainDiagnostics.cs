@@ -49,6 +49,7 @@ internal static class TerrainDiagnostics
         string Message,
         bool IsSample);
 
+    private static readonly double MillisecondsPerStopwatchTick = 1000d / Stopwatch.Frequency;
     private static readonly int[] _frameHistogram = new int[HistogramLimits.Length];
     private static readonly int[] _mainUpdateHistogram = new int[HistogramLimits.Length];
     private static readonly int[] _selectorHistogram = new int[HistogramLimits.Length];
@@ -168,10 +169,8 @@ internal static class TerrainDiagnostics
         long maxTicks = Interlocked.Exchange(ref _stageMaxTicks[index], 0);
         long calls = Interlocked.Exchange(ref _stageCalls[index], 0);
         long bytes = Interlocked.Exchange(ref _stageBytes[index], 0);
-        const double scale = 1000d / Stopwatch.Frequency;
-
-        row.Append(',').Append((ticks * scale).ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append((maxTicks * scale).ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append((ticks * MillisecondsPerStopwatchTick).ToString("0.###", CultureInfo.InvariantCulture));
+        row.Append(',').Append((maxTicks * MillisecondsPerStopwatchTick).ToString("0.###", CultureInfo.InvariantCulture));
         row.Append(',').Append(calls.ToString(CultureInfo.InvariantCulture));
         row.Append(',').Append((bytes / 1048576d).ToString("0.###", CultureInfo.InvariantCulture));
     }
