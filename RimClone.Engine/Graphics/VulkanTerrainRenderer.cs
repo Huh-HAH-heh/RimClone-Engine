@@ -170,7 +170,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                     Next = &meshFeatures
                 };
                 candidate.GetFeatures2(ref featureQuery);
-                supportsMeshShader = meshFeatures.MeshShader;
+                supportsMeshShaderFeature = meshFeatures.MeshShader;
             }
 
             bool supportsIndirectCount =
@@ -188,7 +188,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
             // Prefer hardware that can run the future GPU-driven path, but keep
             // both extensions optional until their pipelines are actually enabled.
-            if (supportsMeshShader)
+            if (supportsMeshShaderFeature)
                 score += 500;
             if (supportsIndirectCount)
                 score += 100;
@@ -200,7 +200,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedQueueFamily = candidateQueueFamily;
             selectedDeviceScore = score;
             selectedProperties = properties;
-            selectedMeshShaderExtension = supportsMeshShader;
+            selectedMeshShaderFeature = supportsMeshShaderFeature;
             selectedIndirectCountExtension = supportsIndirectCount;
         }
 
@@ -211,7 +211,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         string selectedDeviceInfo =
             $"GPU_DEVICE_SELECTED type={selectedProperties.DeviceType} " +
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
-            $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderExtension} " +
+            $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
             $"drawIndirectCountExtension={selectedIndirectCountExtension}";
         Console.WriteLine(selectedDeviceInfo);
         TerrainDiagnostics.Checkpoint(selectedDeviceInfo);
