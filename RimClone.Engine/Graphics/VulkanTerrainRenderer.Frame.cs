@@ -35,9 +35,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
-        DrainRetiredTerrainChunks();
-        DrainFastLodPreviewPreparation();
         long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.FrameFenceWait,
+            fenceStarted);
+
+        long retiredDrainStarted = TerrainDiagnostics.BeginStage();
+        DrainRetiredTerrainChunks();
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.RetiredBufferDrain,
+            retiredDrainStarted);
+
+        long previewDrainStarted = TerrainDiagnostics.BeginStage();
+        DrainFastLodPreviewPreparation();
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.PreviewQueueDrain,
+            previewDrainStarted);
         _frameFenceWaitTicks += fenceWaitTicks;
         _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
         if (++_frameFenceWaitFrames >= 120)
@@ -211,6 +224,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         double terrainCommandMs =
             Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.TerrainCommandRecord,
+            terrainCommandsStarted);
         if (terrainCommandMs >= 2d)
         {
             TerrainDiagnostics.Gpu(
