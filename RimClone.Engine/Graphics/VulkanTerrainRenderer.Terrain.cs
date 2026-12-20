@@ -13,12 +13,28 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
+    private const int MaxFastLodPreviewUploadsPerFrame = 8;
+
+    private readonly record struct FastLodPreviewInput(
+        TerrainSurfacePacket BasePacket,
+        ulong ExpectedVisualHash);
+
+    private readonly record struct FastLodPreviewOutput(
+        TerrainSurfacePacket BasePacket,
+        ulong ExpectedVisualHash,
+        TerrainSurfacePacket VisualPacket);
+
+    private readonly record struct FastLodPreviewBatch(
+        long Revision,
+        FastLodPreviewOutput[] Outputs);
+
     private TerrainFastLodEdit[] _fastLodEdits = [];
     private long _fastLodEditRevision = -1;
-    private readonly List<TerrainFastLodEdit> _fastEditAddedEdits = new();
-    private readonly List<TerrainFastLodEdit> _fastEditRemovedEdits = new();
-    private readonly List<TerrainSurfacePacket> _fastEditRefreshPackets = new();
-    private readonly List<(TerrainSurfacePacket BasePacket, TerrainSurfacePacket VisualPacket)> _fastEditIncrementalPackets = new();
+    private long _fastLodPreparedRevision = -1;
+    private Task<FastLodPreviewBatch>? _fastLodPreviewTask;
+    private FastLodPreviewOutput[]? _fastLodPreviewOutputs;
+    private long _fastLodPreviewOutputRevision = -1;
+    private int _fastLodPreviewOutputIndex;
 
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
     {
@@ -26,98 +42,128 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_fastLodEditRevision == revision)
             return;
 
-        _fastEditAddedEdits.Clear();
-        _fastEditRemovedEdits.Clear();
-        foreach (TerrainFastLodEdit previous in _fastLodEdits)
-        {
-            bool stillPresent = false;
-            foreach (TerrainFastLodEdit next in edits)
-                if (next.Id == previous.Id)
-                {
-                    stillPresent = true;
-                    break;
-                }
-            if (!stillPresent)
-                _fastEditRemovedEdits.Add(previous);
-        }
-
-        foreach (TerrainFastLodEdit next in edits)
-        {
-            bool alreadyPresent = false;
-            foreach (TerrainFastLodEdit previous in _fastLodEdits)
-                if (previous.Id == next.Id)
-                {
-                    alreadyPresent = true;
-                    break;
-                }
-            if (!alreadyPresent)
-                _fastEditAddedEdits.Add(next);
-        }
-
-        _fastLodEdits = edits;
+        _fastLodEdits = (TerrainFastLodEdit[])edits.Clone();
         _fastLodEditRevision = revision;
-        if (_fastEditAddedEdits.Count == 0 && _fastEditRemovedEdits.Count == 0)
+        StartFastLodPreviewPreparation();
+        TerrainDiagnostics.Gpu(
+            $"FAST_LOD_PREVIEW_QUEUED revision={revision} edits={edits.Length}");
+    }
+
+    // Snapshots only immutable packets on the render thread. All deformation,
+    // index optimization and CPU buffer construction run on a thread-pool worker.
+    private void StartFastLodPreviewPreparation()
+    {
+        if (_fastLodPreviewTask is not null ||
+            _fastLodPreviewOutputs is not null ||
+            _fastLodPreparedRevision == _fastLodEditRevision)
             return;
 
-        TerrainFastLodEdit[] added = _fastEditAddedEdits.ToArray();
-        _fastEditRefreshPackets.Clear();
-        _fastEditIncrementalPackets.Clear();
-
-        // Immediate deformation is only needed for the current draw set. Inactive
-        // cached chunks are rebuilt from the committed SDF before they become active.
+        int capacity = _activeTerrainChunks?.Length ?? _terrainChunks.Count;
+        var inputs = new List<FastLodPreviewInput>(capacity);
         if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
         {
             foreach (TerrainChunkCoord coordinate in activeChunks)
+            {
                 if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
-                    CollectFastEditUpdate(chunk, added);
+                    inputs.Add(new FastLodPreviewInput(
+                        chunk.BasePacket, chunk.VisualPacket.GeometryHash));
+            }
         }
         else
         {
             foreach (GpuChunk chunk in _terrainChunks.Values)
-                CollectFastEditUpdate(chunk, added);
+                inputs.Add(new FastLodPreviewInput(
+                    chunk.BasePacket, chunk.VisualPacket.GeometryHash));
         }
 
-        int refreshed = _fastEditRefreshPackets.Count + _fastEditIncrementalPackets.Count;
-        foreach (TerrainSurfacePacket packet in _fastEditRefreshPackets)
-            UploadTerrainChunk(packet);
-        foreach ((TerrainSurfacePacket basePacket, TerrainSurfacePacket visualPacket) in _fastEditIncrementalPackets)
-            UploadTerrainVisual(basePacket, visualPacket);
+        long revision = _fastLodEditRevision;
+        _fastLodPreparedRevision = revision;
+        if (inputs.Count == 0)
+            return;
 
-        _fastEditRefreshPackets.Clear();
-        _fastEditIncrementalPackets.Clear();
-        TerrainDiagnostics.Gpu(
-            $"FAST_LOD_OVERLAY revision={revision} edits={edits.Length} refreshed={refreshed}");
+        FastLodPreviewInput[] inputSnapshot = inputs.ToArray();
+        TerrainFastLodEdit[] editSnapshot = (TerrainFastLodEdit[])_fastLodEdits.Clone();
+        _fastLodPreviewTask = Task.Run(() =>
+        {
+            var outputs = new List<FastLodPreviewOutput>(inputSnapshot.Length);
+            foreach (FastLodPreviewInput input in inputSnapshot)
+            {
+                TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(
+                    input.BasePacket, editSnapshot);
+                if (visual.GeometryHash == input.ExpectedVisualHash)
+                    continue;
+
+                // A live brush preview is transient. Skip overdraw optimization;
+                // the committed SDF mesh gets the complete worker-side pipeline.
+                TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
+                    visual, optimizeOverdraw: false);
+                visual.PreparedGpuMesh = prepared;
+                outputs.Add(new FastLodPreviewOutput(
+                    input.BasePacket,
+                    input.ExpectedVisualHash,
+                    visual));
+            }
+
+            return new FastLodPreviewBatch(revision, outputs.ToArray());
+        });
     }
 
-    private void CollectFastEditUpdate(
-        GpuChunk chunk,
-        TerrainFastLodEdit[] added)
+    // Called after the previous frame fence signals. Vulkan buffer creation and
+    // replacement stay on this thread; each frame publishes only a bounded batch.
+    private void DrainFastLodPreviewPreparation()
     {
-        foreach (TerrainFastLodEdit removed in _fastEditRemovedEdits)
+        if (_fastLodPreviewOutputs is null &&
+            _fastLodPreviewTask is Task<FastLodPreviewBatch> task &&
+            task.IsCompleted)
         {
-            if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, removed))
-                continue;
-
-            _fastEditRefreshPackets.Add(chunk.BasePacket);
-            return;
+            _fastLodPreviewTask = null;
+            try
+            {
+                FastLodPreviewBatch batch = task.GetAwaiter().GetResult();
+                _fastLodPreviewOutputRevision = batch.Revision;
+                _fastLodPreviewOutputs = batch.Outputs;
+                _fastLodPreviewOutputIndex = 0;
+                TerrainDiagnostics.Gpu(
+                    $"FAST_LOD_PREVIEW_READY revision={batch.Revision} " +
+                    $"packets={batch.Outputs.Length}");
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Gpu(
+                    $"FAST_LOD_PREVIEW_ERROR revision={_fastLodPreparedRevision} " +
+                    $"type={exception.GetType().Name} message={exception.Message}");
+            }
         }
 
-        bool hasAddedEdit = false;
-        foreach (TerrainFastLodEdit addedEdit in _fastEditAddedEdits)
+        if (_fastLodPreviewOutputs is FastLodPreviewOutput[] outputs)
         {
-            if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, addedEdit))
-                continue;
-            hasAddedEdit = true;
-            break;
+            int uploaded = 0;
+            while (_fastLodPreviewOutputIndex < outputs.Length &&
+                   uploaded < MaxFastLodPreviewUploadsPerFrame)
+            {
+                FastLodPreviewOutput output = outputs[_fastLodPreviewOutputIndex++];
+                if (!_terrainChunks.TryGetValue(
+                        output.BasePacket.Chunk, out GpuChunk? current) ||
+                    !ReferenceEquals(current.BasePacket, output.BasePacket) ||
+                    current.VisualPacket.GeometryHash != output.ExpectedVisualHash)
+                    continue;
+
+                UploadTerrainVisual(output.BasePacket, output.VisualPacket);
+                uploaded++;
+            }
+
+            if (_fastLodPreviewOutputIndex >= outputs.Length)
+            {
+                _fastLodPreviewOutputs = null;
+                _fastLodPreviewOutputIndex = 0;
+                _fastLodPreviewOutputRevision = -1;
+                StartFastLodPreviewPreparation();
+            }
         }
-
-        if (!hasAddedEdit)
-            return;
-
-        TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(
-            chunk.VisualPacket, added);
-        if (!ReferenceEquals(visual, chunk.VisualPacket))
-            _fastEditIncrementalPackets.Add((chunk.BasePacket, visual));
+        else
+        {
+            StartFastLodPreviewPreparation();
+        }
     }
 
     public void UploadTerrainChunk(TerrainSurfacePacket packet)
