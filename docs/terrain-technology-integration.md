@@ -12,6 +12,45 @@ Implement the required data structures and algorithms in C# around the existing 
 
 The intended result is one feature-aware adaptive 3D hierarchy and one connected surface. There must not be a separate far-world mesh and near-world mesh.
 
+## BRUTAL runtime integration
+
+The project uses BRUTAL as its low-level engine foundation rather than adding a second general-purpose engine on top of it. Keep using the framework's Vulkan/VMA, numerics, interop, mesh and native-library bindings where they match the workload.
+
+### Mesh optimization already enabled
+
+`TerrainGpuMeshAdapter.Build` now runs the native `Ahwoo.Brutal.MeshOptimizer` pipeline on every changed terrain packet:
+
+1. `OptimizeVertexCache` reorders triangles inside each material/flags draw range.
+2. `OptimizeOverdraw` runs on those reordered indices, independently for each draw range, with a 1.05 threshold.
+3. `OptimizeVertexFetch` remaps the interleaved position/normal stream and all indices together. Unreferenced vertices are removed; the 16-bit index path is preserved when the resulting vertex count allows it.
+
+The material ranges remain separate draw calls, so the optimizer is never allowed to reorder triangles across material boundaries. The operation changes buffer order and packing only; it does not move the surface, change source density, alter topology or repair seams. Existing geometry-hash suppression and persistent VMA buffers remain the final upload gate.
+
+Do not run `meshopt_simplify` indiscriminately on editable terrain. It simplifies an already-built triangle mesh, is not source-field compression, and can lose per-triangle material/flag boundaries unless the input is partitioned or attributes are handled explicitly. It is a candidate for separately cached far-distance render variants only after those variants have a measured error budget and a stable seam contract.
+
+### BRUTAL concurrency decision
+
+The bounded `Channel<T>` worker pool remains the terrain build scheduler. BRUTAL's `JobScheduler`/`JobRunner` source was inspected: job queueing and state transitions use locks, and `Wait()` busy-spins until completion. That API is useful for finite batch jobs, but it is not a better fit for the continuously changing camera/terrain request stream than the existing asynchronous, bounded channels with immutable snapshots and stale-generation rejection. Do not replace the worker pool with it or call `Wait()` from the frame loop.
+
+### Memory and mesh containers
+
+Use `Brutal.Memory` and `Brutal.Collections` for long-lived unmanaged data only when ownership and disposal are explicit and profiling shows a benefit. The current terrain packet contract uses immutable managed arrays, while mesher scratch buffers already use `ArrayPool<T>`; replacing those arrays with native lists would introduce lifetime/copying complexity without automatically eliminating the packet allocations. Preserve the immutable packet boundary until a measured end-to-end change can remove copies rather than merely moving them.
+
+### Existing terrain algorithms
+
+The current camera LOD path uses the bounded Transvoxel mesher. `TerrainLodAdaptiveMesher` and `TerrainSourceHierarchy` already exist as an adaptive alternative, but the adaptive path is not yet the camera worker's production mesher. Keep that distinction explicit. The adaptive mesher may fall back to Transvoxel when the hierarchy budget is exceeded or an incident edge ring is incomplete; switching it on globally requires cross-LOD seam tests for mixed adaptive/fallback neighbors, not only same-resolution tile-boundary tests.
+
+The next production gate is to benchmark the adaptive worker path against the current Transvoxel path on the existing cave, cliff, edit-boundary and 2:1 transition fixtures. Compare watertight edge incidence, missing components, max surface deviation, build time, allocations and fallback frequency. Only then change the default worker mesher.
+
+## External systems: adoption boundary
+
+- **Godot Voxel Tools (Zylann):** use its octree streaming, Transvoxel implementation and edit/remesh scheduling as source references. Its storage, task and data types are coupled to Godot; do not add the whole Godot module as an engine dependency. Port only isolated algorithms with their upstream license and tests.
+- **meshoptimizer `clusterlod.h`:** evaluate as a native C++ add-on for hierarchical clusters after coherent adaptive surface packets exist. It consumes triangle meshes; it does not replace the SDF hierarchy or transition topology.
+- **OpenVDB:** consider only if profiling identifies source-field storage or neighborhood operations as the bottleneck. It requires a native C++ bridge and changes the memory/ABI/deployment story.
+- **NanoVDB:** keep as a possible read-only GPU snapshot format; its static topology is a poor fit for the mutable authoritative edit store.
+- **KSA spherical billboards:** reserve for distant planetary presentation once the world is actually projected onto a sphere. It is not a replacement for close-range caves, tunnels or overhangs.
+
+
 ## Existing code and integration points
 
 | Existing code | Current responsibility | Integration |
