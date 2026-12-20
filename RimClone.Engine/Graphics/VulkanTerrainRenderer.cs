@@ -93,7 +93,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         if (drawListChanged)
         {
             // New active nodes may have arrived after the last brush-preview
-            // snapshot. Reconsider the current revision against the new draw list.
+            // snapshot. In-flight batches from the old coverage are rejected.
+            _fastLodDrawListGeneration++;
             _fastLodPreparedRevision = -1;
             StartFastLodPreviewPreparation();
         }
