@@ -105,3 +105,16 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 - Keep `TerrainWorldData` authoritative on CPU; GPU keeps a persistent render-side copy and receives only deltas.
 - CPU indexed rendering remains the fallback until each GPU path is validated.
 - No GPU stage is considered complete without CPU parity/regression tests, device validation and measured transfer/synchronization results.
+
+## Terrain log analysis and seam correction — 2026-12-20
+
+- Correct log archive: `Huh-HAH-heh/logs/20261220-145638-637-14024.zip`; analysis: `docs/performance-analysis-2026-12-20.md`.
+- The run had 21,239 frames / 260.5 s / 81.8 average FPS; queue saturation and 1 camera LOD worker were more prominent than VMA upload cost. Direct terrain command recording averaged about 2.43 ms at roughly 1,050 draws.
+- Old `lod_pending_capture` actually reported missing mesh packets, not snapshots waiting to be captured. New CSV fields distinguish missing packets from regular, urgent and retry capture backlogs.
+- Added low-overhead fixed atomic stage counters and once-per-second process CPU, managed allocation rate, private bytes, GC heap/fragmentation and GC deltas. Stages cover capture, SDF sampling, meshing, worker/queue, brush, preview, VMA upload, draw command recording, pure fence wait and post-fence drains.
+- Important profiler semantics: stage totals are summed CPU wall time across workers; worker build includes nested mesh-optimization time; VMA upload is CPU-side allocation/map/copy/flush, not GPU execution. Vulkan GPU timestamp queries are not yet implemented.
+- Fixed the frame-fence timer so it stops immediately after `WaitForFence`; retired-buffer and preview drains now have separate counters.
+- Geometry preview is now intentionally topology-safe: packet-local vertex displacement/smoothing is disabled because independently built packets have incomplete boundary adjacency and can move shared edges differently. Paint preview remains. Geometry-changing edits use the committed SDF remesh.
+- Edit publication now joins same-LOD root patches touched by changed SDF bounds (plus an LOD-scaled halo), in addition to existing Transvoxel transition dependencies. The union is retained until the selector accepts the changed source revision and all affected root tokens are published atomically.
+- Updated terrain tests to assert that geometry preview does not independently displace packets and that paint preview remains available.
+- No local Release build or terrain test run was possible here; run the test project and a brush stroke crossing a root boundary locally before considering the seam fix runtime-verified.
