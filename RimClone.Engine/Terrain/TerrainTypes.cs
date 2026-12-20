@@ -1,4 +1,5 @@
 using System.Numerics;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -75,6 +76,7 @@ internal sealed class TerrainSurfacePacket
     public ushort[] Flags { get; }
     public long SourceVersion { get; }
     public ulong GeometryHash { get; }
+    public TerrainGpuMeshData? PreparedGpuMesh { get; internal set; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
     public int TriangleCount => Indices.Length / 3;
