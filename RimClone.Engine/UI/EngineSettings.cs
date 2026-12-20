@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 20;
+    private const int CurrentSchemaVersion = 21;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -287,7 +287,7 @@ internal sealed class EngineSettings
             SchemaVersion = 19;
         }
 
-        if (SchemaVersion < 20)
+        if (SchemaVersion < 21)
         {
             // Diagnostic-safe startup profile: reduce concurrent mesh pressure
             // while keeping the full 3-level camera LOD range available.
