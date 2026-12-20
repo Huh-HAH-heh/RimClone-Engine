@@ -63,38 +63,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _fastEditRefreshPackets.Clear();
         _fastEditIncrementalPackets.Clear();
 
-        foreach (GpuChunk chunk in _terrainChunks.Values)
+        // Immediate deformation is only needed for the current draw set. Inactive
+        // cached chunks are rebuilt from the committed SDF before they become active.
+        if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
         {
-            bool rebuildFromBase = false;
-            foreach (TerrainFastLodEdit removed in _fastEditRemovedEdits)
-            {
-                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, removed))
-                    continue;
-                rebuildFromBase = true;
-                break;
-            }
-
-            if (rebuildFromBase)
-            {
-                _fastEditRefreshPackets.Add(chunk.BasePacket);
-                continue;
-            }
-
-            bool hasAddedEdit = false;
-            foreach (TerrainFastLodEdit addedEdit in _fastEditAddedEdits)
-            {
-                if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, addedEdit))
-                    continue;
-                hasAddedEdit = true;
-                break;
-            }
-
-            if (!hasAddedEdit)
-                continue;
-
-            TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(chunk.VisualPacket, added);
-            if (!ReferenceEquals(visual, chunk.VisualPacket))
-                _fastEditIncrementalPackets.Add((chunk.BasePacket, visual));
+            foreach (TerrainChunkCoord coordinate in activeChunks)
+                if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+                    CollectFastEditUpdate(chunk, added);
+        }
+        else
+        {
+            foreach (GpuChunk chunk in _terrainChunks.Values)
+                CollectFastEditUpdate(chunk, added);
         }
 
         int refreshed = _fastEditRefreshPackets.Count + _fastEditIncrementalPackets.Count;
@@ -107,6 +87,37 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _fastEditIncrementalPackets.Clear();
         TerrainDiagnostics.Gpu(
             $"FAST_LOD_OVERLAY revision={revision} edits={edits.Length} refreshed={refreshed}");
+    }
+
+    private void CollectFastEditUpdate(
+        GpuChunk chunk,
+        TerrainFastLodEdit[] added)
+    {
+        foreach (TerrainFastLodEdit removed in _fastEditRemovedEdits)
+        {
+            if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, removed))
+                continue;
+
+            _fastEditRefreshPackets.Add(chunk.BasePacket);
+            return;
+        }
+
+        bool hasAddedEdit = false;
+        foreach (TerrainFastLodEdit addedEdit in _fastEditAddedEdits)
+        {
+            if (!TerrainFastLodDeformer.Intersects(chunk.BasePacket, addedEdit))
+                continue;
+            hasAddedEdit = true;
+            break;
+        }
+
+        if (!hasAddedEdit)
+            return;
+
+        TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(
+            chunk.VisualPacket, added);
+        if (!ReferenceEquals(visual, chunk.VisualPacket))
+            _fastEditIncrementalPackets.Add((chunk.BasePacket, visual));
     }
 
     public void UploadTerrainChunk(TerrainSurfacePacket packet)
@@ -133,7 +144,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
-        TerrainGpuMeshData mesh = TerrainGpuMeshAdapter.Build(packet);
+        TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
+            TerrainGpuMeshAdapter.Build(packet);
+        // The prepared arrays are now owned by the uploaded GPU chunk (indices
+        // only are retained for wireframe generation).
+        packet.PreparedGpuMesh = null;
         double convertMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (mesh.Vertices.Length == 0 || mesh.IndexCount == 0)
         {
