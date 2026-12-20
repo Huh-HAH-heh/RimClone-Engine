@@ -150,9 +150,10 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 bool traceBuild = diagnosticId <= 8;
                 if (traceBuild)
                 {
+                    TerrainLodNodeKey node = request.Command.Node;
                     TerrainDiagnostics.Checkpoint(
                         $"LOD_WORKER_BUILD_BEGIN id={diagnosticId} thread={Environment.CurrentManagedThreadId} " +
-                        $"version={request.Snapshot.Version} node={request.Command.Node} " +
+                        $"version={request.Snapshot.Version} node={node.Lod}:{node.X},{node.Y},{node.Z} " +
                         $"mask={request.Command.TransitionMask}");
                 }
 
