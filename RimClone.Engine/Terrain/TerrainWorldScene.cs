@@ -350,6 +350,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 revision, packetGeneration, maximumLod, removed);
 
         if (_pendingAtomicPublicationBounds.Count > 0 &&
+            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            _atomicPublicationGroupingRevision == revision &&
             AreAtomicEditRootsApplied(revision, packetGeneration, maximumLod))
         {
             _pendingAtomicPublicationBounds.Clear();
