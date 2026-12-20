@@ -171,5 +171,5 @@ A synthetic narrow-valley regression test exercises a case that the old 3×3×3 
 ### Throughput and GPU changes
 
 - Settings schema 22 migrates schema-21 diagnostic settings back to the production profile: 2–6 LOD workers, 32 nodes/frame and 2.5 ms capture budget. Queue capacity was deliberately not increased because that would only retain more snapshots and increase memory pressure.
-- Physical-device selection now ranks compatible Vulkan devices by device type and optional mesh-shader / indirect-count extension availability. This only selects and reports capabilities; it does not yet use mesh shaders or GPU indirect drawing.
+- Physical-device selection now ranks compatible Vulkan devices by device type and actual mesh-shader feature support plus indirect-count extension availability. This only selects and reports capabilities; it does not yet use mesh shaders or GPU indirect drawing.
 - The dominant remaining work is still CPU SDF evaluation and Transvoxel mesh generation. Moving this work to GPU requires a distinct GPU-resident source/meshlet representation, compute or mesh pipeline, explicit synchronization, and a CPU reference fallback. The current CPU indexed path is retained until parity and hardware validation pass.
