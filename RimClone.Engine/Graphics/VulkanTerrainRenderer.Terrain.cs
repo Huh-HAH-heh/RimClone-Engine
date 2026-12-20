@@ -114,18 +114,26 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             var outputs = new List<FastLodPreviewOutput>(inputSnapshot.Length);
             foreach (FastLodPreviewInput input in inputSnapshot)
             {
+                long previewStarted = TerrainDiagnostics.BeginStage();
                 TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(
                     input.BasePacket, editSnapshot);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.PreviewDeformation,
+                    previewStarted);
                 if (visual.GeometryHash == input.ExpectedVisualHash)
                     continue;
 
                 // Only displaced preview geometry is transient. Restoring the
                 // committed base packet gets the complete meshoptimizer pipeline.
                 bool transientPreview = !ReferenceEquals(visual, input.BasePacket);
+                long optimizationStarted = TerrainDiagnostics.BeginStage();
                 TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
                     visual,
                     optimizeOverdraw: !transientPreview,
                     buildMeshlets: !transientPreview);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.MeshOptimization,
+                    optimizationStarted);
                 visual.PreparedGpuMesh = prepared;
                 outputs.Add(new FastLodPreviewOutput(
                     input.BasePacket,
@@ -378,6 +386,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuCpuIndexBytes += mesh.Indices16 is not null
             ? (long)mesh.Indices16.Length * sizeof(ushort)
             : (long)mesh.Indices32!.Length * sizeof(uint);
+
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.GpuBufferUpload,
+            started,
+            newVertexBytes + newIndexBytes);
 
         TerrainDiagnostics.Gpu(
             $"UPLOAD_INDEXED tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
