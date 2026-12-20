@@ -125,7 +125,7 @@ internal sealed unsafe class TerrainGpuSdfClassifier : IDisposable
 
             ReadOnlySpan<uint> actualCases = new(
                 (void*)slot.CaseInfo.PMappedData, cellCount);
-            uint actualActiveCount = *(uint*)slot.ActiveCountInfo.PMappedData;
+            uint actualActiveCount = *(uint*)(void*)slot.ActiveCountInfo.PMappedData;
             ReadOnlySpan<float> source = samples.Samples;
 
             int expectedActiveCount = 0;
@@ -460,7 +460,7 @@ internal sealed unsafe class TerrainGpuSdfClassifier : IDisposable
         if (result != VkResult.Success)
             throw new InvalidOperationException(
                 $"VMA terrain compute buffer allocation failed: {result}.");
-        if (allocationInfo.PMappedData == null)
+        if (allocationInfo.PMappedData.IsNull())
         {
             _allocator.DestroyBuffer(buffer, allocation);
             buffer = default;
