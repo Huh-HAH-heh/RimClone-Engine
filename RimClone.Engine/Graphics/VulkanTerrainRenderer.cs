@@ -135,7 +135,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         int selectedQueueFamily = -1;
         int selectedDeviceScore = int.MinValue;
         VkPhysicalDeviceProperties selectedProperties = default;
-        bool selectedMeshShaderExtension = false;
+        bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
@@ -161,7 +161,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 continue;
 
             VkPhysicalDeviceProperties properties = candidate.GetProperties();
-            bool supportsMeshShader = false;
+            bool supportsMeshShaderFeature = false;
             if (candidate.SupportsExtension("VK_EXT_mesh_shader"u8))
             {
                 VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
