@@ -56,6 +56,26 @@ else
     Check(false, "BRUTAL vertex-fetch remap emits packed indices for a small mesh");
 }
 
+var preparedLodPacket = new TerrainLodMeshPacket(
+    new TerrainLodNodeKey(0, 0, 0, 0),
+    0,
+    optimizerSourcePacket.Positions,
+    optimizerSourcePacket.Normals,
+    optimizerSourcePacket.Indices,
+    optimizerSourcePacket.MaterialIds,
+    optimizerSourcePacket.Flags,
+    optimizerSourcePacket.SourceVersion,
+    optimizerSourcePacket.GeometryHash)
+{
+    PreparedGpuMesh = optimizerMesh
+};
+TerrainSurfacePacket preparedSurface =
+    TerrainLodPacketAdapter.ToSurfacePacket(preparedLodPacket);
+preparedSurface.PreparedGpuMesh = preparedLodPacket.PreparedGpuMesh;
+Check(ReferenceEquals(preparedSurface.PreparedGpuMesh, optimizerMesh) &&
+      preparedSurface.GeometryHash == optimizerSourcePacket.GeometryHash,
+    "Worker-prepared mesh data survives LOD packet publication without changing geometry identity");
+
 var fastLodSourcePositions = new[]
 {
     Vector3.Zero,
