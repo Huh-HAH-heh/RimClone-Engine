@@ -1,6 +1,6 @@
 # Camera-driven volumetric terrain LOD
 
-**Branch:** `feature/incremental-terrain-lod-selection`  
+**Branch:** `feature/adaptive-source-grid`  
 **Status:** Runtime path connected to Vulkan; implementation is not yet locally compiled or profiled on the target PC.
 
 ## Data model
@@ -37,16 +37,25 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 - Same-topology edits invalidate only the affected mesh packets. If a rebuilt node has the same physical geometry hash as its active resident mesh, the coordinator reuses the old renderer key and Vulkan keeps the existing VMA buffers; it does not allocate or upload a replacement. A new staging key is used only when the geometry hash changes. Unaffected GPU buffers remain active until the replacement subset is ready, then the active coverage is swapped.
 - Consecutive brush samples merge into one pending dirty AABB at the bounded selection cadence. Local selection may run while earlier edit packets are still pending; missing work is retained and coalesced. Superseded in-flight jobs are rejected by source version, and only the newest source snapshot is published.
 - A full selection is used for initial coverage, projection or maximum-LOD changes, or a source revision that cannot be represented by a local edit. Ordinary camera movement uses the incremental candidate path above.
-- Ready mesh packets are handed to Vulkan at no more than two per frame. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
+- Ready LOD mesh packets are handed to Vulkan at no more than eight per frame. Their CPU vertex/index conversion and BRUTAL MeshOptimizer passes are completed inside the meshing workers; the render thread performs VMA allocation, memory copy/flush and publication only. Replaced/removed VMA buffers are retired after the frame fence, with at most 16 old chunks destroyed per frame; shutdown drains the remainder after device idle.
 - The HUD reports the last background selector duration and its completed-run count.
+
+### Dynamic brush preview path
+
+- The committed SDF edit is built on a background task against a copy-on-write world fork. Only changed storage pages are published into the authoritative field.
+- Temporary visual deformation is computed from immutable active surface packets on a separate background task. It never mutates canonical SDF data.
+- The preview worker uses the latest immutable brush-edit snapshot. Results are accepted only while the target renderer key still owns the same base packet and the current visual geometry hash still matches the captured hash.
+- Preview packets skip the overdraw optimization stage because they are transient. The committed LOD mesh still receives Vertex Cache, Overdraw and Vertex Fetch optimization in the LOD worker.
+- After the previous frame fence signals, the render thread publishes at most eight preview replacements. Old VMA buffers remain visible until their replacement is installed and are retired after a later fence.
+- A temporary carve/fill preview can move existing vertices but cannot create new surface topology. The committed SDF remesh is what actually opens or closes tunnels and caves.
 
 ## Runtime coverage
 
 The active Vulkan path uses `TerrainLodBuildCoordinator` and the Transvoxel worker pool.
 
 - A coarse full-world cover is built first, then the camera-selected cover is prepared while the coarse cover remains visible.
-- Snapshots are captured in a bounded per-frame time budget and submitted to a fixed worker pool. Request and completion channels are bounded (32 items by default).
-- Worker output is cached as geometry metadata (hash, vertex/triangle counts and renderer key), not as full CPU mesh packets. Missing geometry is tracked by command, so a local edit does not reset the cursor to the beginning of the complete command list.
+- Snapshots are captured in a bounded per-frame time budget and submitted to a fixed worker pool. The runtime scene configures a 96-item request/completion capacity.
+- The coordinator retains geometry metadata (hash, vertex/triangle counts and renderer key), not the full CPU mesh packet cache. A completed worker result temporarily carries both the surface packet and its prepared GPU vertex/index arrays until the render thread uploads it. Missing geometry is tracked by command, so a local edit does not reset the cursor to the beginning of the complete command list.
 - Newly built meshes are uploaded under staging keys. A 14-bit packet generation in the LOD renderer key keeps replacements separate from the currently visible version of the same node, independently of the topology revision.
 - Selected coverage is published per root volume as soon as every command in that root has cached geometry (including empty nodes). Roots that are not ready keep their previous active geometry; a slow distant root no longer blocks a changed/ready root from updating. The active draw-key list can temporarily contain complete roots from the old and current selection until all roots converge.
 - The coordinator compares the locally selected command set with the previous set and invalidates only removed or source-overlapping nodes (including each node's stride-scaled mesher halo). Geometry metadata and VMA buffers for unaffected commands remain reusable. Same-topology edits still trigger a packet-generation coverage swap.
