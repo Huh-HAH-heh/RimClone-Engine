@@ -41,6 +41,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private bool _lodBootstrapCompleted;
     private TerrainSampleBounds _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
     private readonly List<TerrainSampleBounds> _pendingAtomicPublicationBounds = new(8);
+    private long _atomicPublicationGroupingRevision = long.MinValue;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
     private long _lodActiveVertices;
@@ -307,16 +308,19 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             RebuildRootCommandGroups(
                 revision,
                 maximumLod,
-                editSourceApplied ? _pendingAtomicPublicationBounds : null);
-            if (editSourceApplied)
-                _pendingAtomicPublicationBounds.Clear();
+                _pendingAtomicPublicationBounds.Count > 0
+                    ? _pendingAtomicPublicationBounds
+                    : null);
+            _atomicPublicationGroupingRevision =
+                _pendingAtomicPublicationBounds.Count > 0 ? revision : long.MinValue;
         }
-        else if (editSourceApplied && _pendingAtomicPublicationBounds.Count > 0)
+        else if (_pendingAtomicPublicationBounds.Count > 0 &&
+                 _atomicPublicationGroupingRevision != revision)
         {
             // A topology-preserving local edit does not advance the selector
             // revision, but its neighboring roots must still swap as one unit.
             RebuildRootPublicationGroups(maximumLod, _pendingAtomicPublicationBounds);
-            _pendingAtomicPublicationBounds.Clear();
+            _atomicPublicationGroupingRevision = revision;
         }
 
         _lodCoordinator.EnqueueSnapshotBatch(
@@ -344,6 +348,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             _lodCoordinator.SelectedSourceVersion == _world.Version &&
             ApplyReadyRootCoverage(
                 revision, packetGeneration, maximumLod, removed);
+
+        if (_pendingAtomicPublicationBounds.Count > 0 &&
+            AreAtomicEditRootsApplied(revision, packetGeneration, maximumLod))
+        {
+            _pendingAtomicPublicationBounds.Clear();
+            _atomicPublicationGroupingRevision = long.MinValue;
+        }
 
         RetireSynchronizedFastLodEdits(revision, packetGeneration, maximumLod);
 
@@ -841,6 +852,44 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             Math.Max(a.MaxX, b.MaxX),
             Math.Max(a.MaxY, b.MaxY),
             Math.Max(a.MaxZ, b.MaxZ));
+
+    private bool AreAtomicEditRootsApplied(
+        long revision,
+        int packetGeneration,
+        int maximumLod)
+    {
+        int rootSize = 32 << maximumLod;
+        int padding = 2 << maximumLod;
+
+        foreach (TerrainSampleBounds editBounds in _pendingAtomicPublicationBounds)
+        {
+            if (editBounds.IsEmpty)
+                continue;
+
+            int minX = Math.Max(0, (editBounds.MinX - padding) / rootSize);
+            int minY = Math.Max(0, (editBounds.MinY - padding) / rootSize);
+            int minZ = Math.Max(0, (editBounds.MinZ - padding) / rootSize);
+            int maxX = (int)Math.Max(0L, ((long)editBounds.MaxX + padding) / rootSize);
+            int maxY = (int)Math.Max(0L, ((long)editBounds.MaxY + padding) / rootSize);
+            int maxZ = (int)Math.Max(0L, ((long)editBounds.MaxZ + padding) / rootSize);
+
+            for (int z = minZ; z <= maxZ; z++)
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                TerrainLodRootKey root = new(x, y, z);
+                if (!_lodCommandsByRoot.ContainsKey(root))
+                    continue;
+
+                if (!_lodAppliedRootTokens.TryGetValue(root, out var applied) ||
+                    applied.Revision != revision ||
+                    applied.PacketGeneration != packetGeneration)
+                    return false;
+            }
+        }
+
+        return true;
+    }
 
     private void InvalidateRootCoverageForBounds(in TerrainSampleBounds changedBounds)
     {
