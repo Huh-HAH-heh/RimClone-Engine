@@ -277,11 +277,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
-        TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
-            TerrainGpuMeshAdapter.Build(
+        TerrainGpuMeshData mesh;
+        if (packet.PreparedGpuMesh is TerrainGpuMeshData prepared)
+        {
+            mesh = prepared;
+        }
+        else
+        {
+            long optimizationStarted = TerrainDiagnostics.BeginStage();
+            mesh = TerrainGpuMeshAdapter.Build(
                 packet,
                 optimizeOverdraw: !transientPreview,
                 buildMeshlets: !transientPreview);
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.MeshOptimization,
+                optimizationStarted);
+        }
         // The prepared arrays are now consumed by the upload. Do not retain them
         // in the surface packets held by the GPU cache.
         basePacket.PreparedGpuMesh = null;
