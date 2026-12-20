@@ -43,6 +43,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly int _timestampValidBits;
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
+    private TerrainGpuSdfClassifier? _terrainGpuSdfClassifier;
 
     private const int FramesInFlight = 2;
     private CommandBuffer _commandBuffer;
@@ -166,6 +167,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         PhysicalDevice? selectedDevice = null;
         int selectedQueueFamily = -1;
         int selectedQueueTimestampValidBits = 0;
+        bool selectedQueueSupportsCompute = false;
         int selectedDeviceScore = int.MinValue;
         VkPhysicalDeviceProperties selectedProperties = default;
         bool selectedMeshShaderFeature = false;
@@ -179,15 +181,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
             int candidateQueueFamily = -1;
             int candidateTimestampValidBits = 0;
+            bool candidateQueueSupportsCompute = false;
             for (int i = 0; i < families.Length; i++)
             {
                 bool supportsGraphics =
                     (families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0;
 
-                if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
+                bool supportsCompute =
+                    (families[i].QueueFlags & VkQueueFlags.ComputeBit) != 0;
+
+                if (supportsGraphics &&
+                    candidate.GetSurfaceSupportKHR(i, _surface) &&
+                    (!TerrainGpuSourceSampleBlock.CaptureEnabled || supportsCompute))
                 {
                     candidateQueueFamily = i;
                     candidateTimestampValidBits = families[i].TimestampValidBits;
+                    candidateQueueSupportsCompute = supportsCompute;
                     break;
                 }
             }
@@ -234,6 +243,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedDevice = candidate;
             selectedQueueFamily = candidateQueueFamily;
             selectedQueueTimestampValidBits = candidateTimestampValidBits;
+            selectedQueueSupportsCompute = candidateQueueSupportsCompute;
             selectedDeviceScore = score;
             selectedProperties = properties;
             selectedMeshShaderFeature = supportsMeshShaderFeature;
@@ -242,7 +252,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
-                "No Vulkan GPU supports both graphics and presentation.");
+                TerrainGpuSourceSampleBlock.CaptureEnabled
+                    ? "GPU SDF classification is enabled, but no queue family supports graphics, presentation and compute."
+                    : "No Vulkan GPU supports both graphics and presentation.");
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
@@ -257,6 +269,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
             $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
             $"drawIndirectCountExtension={selectedIndirectCountExtension} " +
+            $"computeQueue={selectedQueueSupportsCompute} " +
             $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
             $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
         Console.WriteLine(selectedDeviceInfo);
@@ -417,6 +430,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _renderFinished = new VkSemaphore[_swapchainImages.Length];
         for (int i = 0; i < _renderFinished.Length; i++)
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+
+        if (TerrainGpuSourceSampleBlock.CaptureEnabled)
+        {
+            _terrainGpuSdfClassifier = new TerrainGpuSdfClassifier(_device, _allocator);
+            TerrainDiagnostics.Gpu(
+                "GPU_SDF_CLASSIFIER enabled; CPU Transvoxel remains authoritative");
+        }
 
         InitializeGpuTimestampQueries();
     }

@@ -2,7 +2,7 @@
 
 Status: phased implementation in progress  
 Target branch: `feature/gpu-driven-terrain`  
-Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`  
+Base: `main` at merge commit `fb31d1368cf211d3f214471cbf504906eb2a6e43`  
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
 
 ## Current execution status — 2026-12-20
@@ -19,6 +19,13 @@ Latest run:
 - Worker count was 1, queue median/max 96, in-flight median/max 97 and missing-packet median 47,439. The run was strongly CPU-side: SDF sampling total median ~880 ms/s; VMA uploads were comparatively short.
 
 Added in the Phase 0/1 source pass (runtime validation pending):
+- Two frames-in-flight are source-integrated; local build and Vulkan validation are still required before acceptance.
+
+Added in the first Phase 4A compute pass (runtime validation pending):
+- `RIMCLONE_GPU_TERRAIN_CLASSIFY=1` enables an opt-in regular-cell classification dispatch on the graphics/present queue, which must also support compute.
+- The worker transfers the existing pooled SDF sample array without copying it. A bounded queue and two frame-slot workspaces prevent unbounded memory growth and reuse before the corresponding fence.
+- The shader computes the same eight-corner case code and active-cell count as the regular CPU Transvoxel path. After the frame fence, a diagnostic readback compares every case code and count against the CPU oracle.
+- This is a correctness probe, not yet GPU meshing. CPU vertices, normals, indices, materials, flags, transition cells and draw submission remain authoritative. Do not expect a performance gain from enabling this validation mode.
 - Two frame slots, each with its own primary command buffer, fence, image-acquired semaphore and depth attachment/framebuffer set.
 - Present-completion semaphores remain indexed by swapchain image, so they are not reused merely because a frame-slot fence signaled.
 - Mesh buffers are retired against the last-use serial recorded independently for each frame slot; a buffer is destroyed only after both relevant slot fences have completed.
@@ -93,7 +100,7 @@ Constraints:
 ### Vulkan renderer
 - Persistent VMA vertex/index buffers and geometry hash suppression already exist.
 - Current draw path calls `DrawIndexed` for indexed ranges; it does not consume meshlet payload.
-- Current frame loop waits on one `_frameFence` before recording the next frame. This is a clear serialization point.
+- The renderer now waits on the selected frame-slot fence in a two-slot ring; each slot owns its command buffer, acquire semaphore and depth resources. Runtime acceptance remains pending.
 - Terrain uploads and preview publication are batched/limited; preserve the existing no-reupload behavior.
 - BRUTAL bindings already expose compute pipeline/dispatch and mesh/task shader API types, but the application does not yet enable or use a mesh-shader pipeline.
 
@@ -403,3 +410,14 @@ The first code changes should be limited to Phase 0 and Phase 1:
 6. Capture a baseline report before and after the frame-ring change.
 
 Do not start by porting the entire procedural terrain to GLSL. First make timing and synchronization trustworthy, then GPU-driven submission, then meshlet payload/culling, and then GPU meshing. This sequencing reduces the number of simultaneous failure sources and gives a measurable result at every step.
+
+## Phase 4A.0 acceptance and next steps
+
+The GPU classifier is deliberately isolated from visible geometry and disabled by default. Acceptance requires a local .NET build, Vulkan validation layers, and repeated `GPU_SDF_CLASSIFY OK` records across edited and streamed nodes. A mismatch or validation warning blocks advancement.
+
+Next steps, in order:
+1. GPU prefix-sum allocation with explicit capacity/overflow counters.
+2. GPU regular-cell vertex, normal, material/flags and index generation into persistent device-local arenas.
+3. GPU Transvoxel transition-cell generation and CPU-oracle parity at all LOD boundaries.
+4. Switch indexed draw to GPU-generated output only after full parity; preserve CPU fallback and unchanged-geometry cache.
+5. Move procedural SDF evaluation and sparse edited-page lookup to GPU only after uploaded-sample meshing is correct.

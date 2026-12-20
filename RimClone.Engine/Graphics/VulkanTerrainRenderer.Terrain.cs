@@ -268,6 +268,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             basePacket.PreparedGpuMesh = null;
             packet.PreparedGpuMesh = null;
+            basePacket.GpuSourceSamples?.Dispose();
+            if (!ReferenceEquals(basePacket, packet))
+                packet.GpuSourceSamples?.Dispose();
+            basePacket.GpuSourceSamples = null;
+            packet.GpuSourceSamples = null;
             previous.BasePacket = basePacket;
             previous.VisualPacket = packet;
             previous.FastLodPreviewRevision = effectivePreviewRevision;
@@ -275,6 +280,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
                 $"triangles={packet.TriangleCount} reason=unchanged");
             return;
+        }
+
+        TerrainGpuSourceSampleBlock? gpuSamples =
+            packet.GpuSourceSamples ?? basePacket.GpuSourceSamples;
+        if (!ReferenceEquals(basePacket, packet) &&
+            !ReferenceEquals(basePacket.GpuSourceSamples, gpuSamples))
+            basePacket.GpuSourceSamples?.Dispose();
+        basePacket.GpuSourceSamples = null;
+        packet.GpuSourceSamples = null;
+        if (gpuSamples is not null)
+        {
+            if (_terrainGpuSdfClassifier is not null)
+                _terrainGpuSdfClassifier.Enqueue(gpuSamples);
+            else
+                gpuSamples.Dispose();
         }
 
         TerrainGpuMeshData mesh;
