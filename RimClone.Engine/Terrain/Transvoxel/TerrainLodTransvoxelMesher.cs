@@ -25,10 +25,15 @@ internal sealed class TerrainLodTransvoxelMesher
         using TerrainLodChunkSamples samples = TerrainLodChunkSamples.Capture(
             snapshot, command.Node, chunkCells, command.TransitionMask);
 
-        if (!HasSurfaceSamples(samples))
-            return null;
-
         long extractionStarted = TerrainDiagnostics.BeginStage();
+        if (!HasSurfaceSamples(samples))
+        {
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.SurfaceExtraction,
+                extractionStarted);
+            return null;
+        }
+
         _regular.Generate(samples, _buffers);
 
         for (int face = 0; face < 6; face++)
