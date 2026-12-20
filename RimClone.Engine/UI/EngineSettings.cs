@@ -287,9 +287,6 @@ internal sealed class EngineSettings
             SchemaVersion = 19;
         }
 
-        if (SchemaVersion < CurrentSchemaVersion)
-            SchemaVersion = CurrentSchemaVersion;
-
         if (SchemaVersion < 20)
         {
             // Diagnostic-safe startup profile: reduce concurrent mesh pressure
@@ -302,6 +299,9 @@ internal sealed class EngineSettings
             TerrainLodWorkerCount = 1;
             SchemaVersion = 20;
         }
+
+        if (SchemaVersion < CurrentSchemaVersion)
+            SchemaVersion = CurrentSchemaVersion;
 
         if (!float.IsFinite(CameraRotation))
             CameraRotation = 0.45f;
