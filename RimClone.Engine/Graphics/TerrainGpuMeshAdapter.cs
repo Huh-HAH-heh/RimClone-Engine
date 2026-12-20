@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
+using Brutal;
 using Brutal.MeshOptimizer;
 using Brutal.Numerics;
 using RimClone.Engine.Terrain;
@@ -114,6 +116,7 @@ internal static class TerrainGpuMeshAdapter
 
         if (optimizedIndices.Length > 0 && vertices.Length > 0)
         {
+            // BRUTAL's meshoptimizer pipeline: cache locality, overdraw, then vertex fetch.
             fixed (int* indexBase = optimizedIndices)
             {
                 foreach (TerrainDrawRange range in ranges)
@@ -126,6 +129,61 @@ internal static class TerrainGpuMeshAdapter
                         vertices.Length);
                 }
             }
+
+            // Overdraw must stay inside each material draw range, otherwise
+            // triangle reordering would invalidate the range table.
+            int[] overdrawIndices = ArrayPool<int>.Shared.Rent(optimizedIndices.Length);
+            try
+            {
+                fixed (TerrainGpuVertex* vertexBase = vertices)
+                fixed (int* sourceBase = optimizedIndices)
+                fixed (int* destinationBase = overdrawIndices)
+                {
+                    float* positionBase = (float*)vertexBase;
+                    ByteSize64 vertexStride = new((ulong)sizeof(TerrainGpuVertex));
+
+                    foreach (TerrainDrawRange range in ranges)
+                    {
+                        MeshOptimizer.OptimizeOverdraw(
+                            destinationBase + range.FirstIndex,
+                            sourceBase + range.FirstIndex,
+                            range.IndexCount,
+                            positionBase,
+                            vertices.Length,
+                            vertexStride,
+                            1.05f);
+                    }
+                }
+
+                overdrawIndices.AsSpan(0, optimizedIndices.Length).CopyTo(optimizedIndices);
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(overdrawIndices);
+            }
+
+            // Remap the interleaved position/normal stream and all material indices
+            // together. This also drops vertices no longer referenced by any triangle.
+            var fetchOptimizedVertices = new TerrainGpuVertex[vertices.Length];
+            int fetchOptimizedVertexCount;
+            fixed (TerrainGpuVertex* destinationBase = fetchOptimizedVertices)
+            fixed (TerrainGpuVertex* sourceBase = vertices)
+            fixed (int* indexBase = optimizedIndices)
+            {
+                ByteSize64 vertexStride = new((ulong)sizeof(TerrainGpuVertex));
+                fetchOptimizedVertexCount = checked((int)MeshOptimizer.OptimizeVertexFetch(
+                    (void*)destinationBase,
+                    indexBase,
+                    optimizedIndices.Length,
+                    (void*)sourceBase,
+                    vertices.Length,
+                    vertexStride).Value);
+            }
+
+            if (fetchOptimizedVertexCount != fetchOptimizedVertices.Length)
+                Array.Resize(ref fetchOptimizedVertices, fetchOptimizedVertexCount);
+
+            vertices = fetchOptimizedVertices;
         }
 
         if (vertices.Length <= ushort.MaxValue + 1)
