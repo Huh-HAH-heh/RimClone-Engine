@@ -209,11 +209,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     public void UploadTerrainChunk(TerrainSurfacePacket packet)
     {
         ArgumentNullException.ThrowIfNull(packet);
-        TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(packet, _fastLodEdits);
-        long previewRevision = ReferenceEquals(packet, visual)
-            ? -1
-            : _fastLodEditRevision;
-        UploadTerrainVisual(packet, visual, previewRevision);
+        // Publish committed SDF geometry first. The active draw list schedules
+        // any required temporary deformation on the background preview worker.
+        UploadTerrainVisual(packet, packet);
     }
 
     private void UploadTerrainVisual(
