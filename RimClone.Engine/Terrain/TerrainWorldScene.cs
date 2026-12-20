@@ -90,7 +90,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _dirtyDetailTiles.Count > 0;
     public TerrainChunkCoord[] ActiveLodChunks => _activeLodChunks;
     public TerrainLodSelectionStatistics LodStatistics => _lodCoordinator.Statistics;
-    public int LodPendingCaptureCount => _lodCoordinator.PendingCaptureCount;
+    public int LodMissingPacketCount => _lodCoordinator.MissingPacketCount;
+    public int LodPendingCaptureCount => LodMissingPacketCount;
+    public int LodRegularCaptureBacklogCount => _lodCoordinator.RegularCaptureBacklogCount;
+    public int LodUrgentCaptureBacklogCount => _lodCoordinator.UrgentCaptureBacklogCount;
+    public int LodRetryCaptureBacklogCount => _lodCoordinator.RetryCaptureBacklogCount;
     public int LodQueuedRequestCount => _lodCoordinator.QueuedRequestCount;
     public int LodInFlightCount => _lodCoordinator.InFlightCount;
     public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
