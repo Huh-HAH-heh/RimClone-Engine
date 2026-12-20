@@ -304,6 +304,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
+        long uploadStarted = TerrainDiagnostics.BeginStage();
         ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
         VkResult vertexResult = _allocator.CreateBuffer(
             new VkBufferCreateInfo
@@ -400,7 +401,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.GpuBufferUpload,
-            started,
+            uploadStarted,
             newVertexBytes + newIndexBytes);
 
         TerrainDiagnostics.Gpu(
