@@ -1,4 +1,5 @@
 using System.Numerics;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -133,5 +134,8 @@ internal readonly record struct TerrainLodMeshPacket(
     long SourceVersion,
     ulong GeometryHash)
 {
+    // CPU-only GPU-buffer preparation is produced by the meshing worker.
+    // Vulkan resource creation and upload remain on the render thread.
+    public TerrainGpuMeshData? PreparedGpuMesh { get; init; }
     public int TriangleCount => Indices.Length / 3;
 }
