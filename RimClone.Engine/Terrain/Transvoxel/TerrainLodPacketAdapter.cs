@@ -136,6 +136,7 @@ internal static class TerrainLodPacketAdapter
             packet.MaterialIds,
             packet.Flags,
             packet.SourceVersion,
-            packet.GeometryHash);
+            packet.GeometryHash,
+            packet.GpuSourceSamples);
     }
 }

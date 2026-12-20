@@ -58,6 +58,11 @@ internal sealed class TerrainLodTransvoxelMesher
         ushort[] flags = _buffers.Flags.ToArray();
         ulong hash = CalculateHash(positions, normals, indices, materials, flags);
 
+        TerrainGpuSourceSampleBlock? gpuSourceSamples =
+            TerrainGpuSourceSampleBlock.CaptureEnabled
+                ? samples.DetachMainForGpuClassification()
+                : null;
+
         return new TerrainLodMeshPacket(
             command.Node,
             command.TransitionMask,
@@ -67,7 +72,10 @@ internal sealed class TerrainLodTransvoxelMesher
             materials,
             flags,
             snapshot.Version,
-            hash);
+            hash)
+        {
+            GpuSourceSamples = gpuSourceSamples
+        };
     }
 
     private static bool HasSurfaceSamples(TerrainLodChunkSamples samples)

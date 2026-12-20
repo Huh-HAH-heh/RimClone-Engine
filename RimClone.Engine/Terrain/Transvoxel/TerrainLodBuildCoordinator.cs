@@ -779,7 +779,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         while (drained < maxResults && _workers.TryDequeue(out TerrainLodBuildResult result))
         {
             drained++;
-            _inFlight.Remove((result.SourceVersion, result.Command));
+            TerrainGpuSourceSampleBlock? gpuSamples = result.Packet?.GpuSourceSamples;
+            bool gpuSamplesTransferred = false;
+            try
+            {
+                _inFlight.Remove((result.SourceVersion, result.Command));
             if (result.SourceVersion != world.Version ||
                 result.SourceVersion != _selectedSourceVersion ||
                 _selectedMaximumLod != _maximumLod ||
@@ -860,7 +864,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 packet.SourceVersion);
             LastBuildError = null;
             accept(packet, rendererKey);
+            gpuSamplesTransferred = true;
             accepted++;
+            }
+            finally
+            {
+                if (!gpuSamplesTransferred)
+                    gpuSamples?.Dispose();
+            }
         }
 
         return accepted;
@@ -897,5 +908,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     {
         await _selectionWorker.DisposeAsync().ConfigureAwait(false);
         await _workers.DisposeAsync().ConfigureAwait(false);
+
+        while (_workers.TryDequeue(out TerrainLodBuildResult pending))
+            pending.Packet?.GpuSourceSamples?.Dispose();
     }
 }

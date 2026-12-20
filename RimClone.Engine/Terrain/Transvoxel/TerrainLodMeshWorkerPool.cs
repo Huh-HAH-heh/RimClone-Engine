@@ -197,6 +197,8 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 }
                 catch (Exception exception)
                 {
+                    packet?.GpuSourceSamples?.Dispose();
+                    packet = null;
                     error = exception;
                     if (traceBuild)
                     {
@@ -220,14 +222,22 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                         $"mesher={meshBuildMs:0.###}ms gpuPrepare={gpuPrepareMs:0.###}ms");
                 }
 
-                await _completed.Writer.WriteAsync(
-                    new TerrainLodBuildResult(
-                        request.SelectionRevision,
-                        request.Snapshot.Version,
-                        request.Command,
-                        packet,
-                        error),
-                    _shutdown.Token).ConfigureAwait(false);
+                try
+                {
+                    await _completed.Writer.WriteAsync(
+                        new TerrainLodBuildResult(
+                            request.SelectionRevision,
+                            request.Snapshot.Version,
+                            request.Command,
+                            packet,
+                            error),
+                        _shutdown.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    packet?.GpuSourceSamples?.Dispose();
+                    throw;
+                }
             }
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)

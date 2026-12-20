@@ -30,6 +30,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
     public float[][] FaceSheets { get; } = new float[6][];
 
     private readonly TerrainTileSnapshot _source;
+    private bool _mainDetached;
     private bool _disposed;
 
     private TerrainLodChunkSamples(
@@ -82,6 +83,16 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             MinVoxelZ + localVoxelPosition.Z) * TerrainGrid.SampleSpacingMeters;
 
     public TerrainTileSnapshot Source => _source;
+
+    public TerrainGpuSourceSampleBlock DetachMainForGpuClassification()
+    {
+        if (_disposed || _mainDetached)
+            throw new InvalidOperationException("Main SDF samples are no longer owned by this capture.");
+
+        _mainDetached = true;
+        return new TerrainGpuSourceSampleBlock(
+            Main, MainSampleCount, ChunkCells, PointsPerAxis, Node, SourceVersion);
+    }
 
     public static TerrainLodChunkSamples Capture(
         TerrainTileSnapshot source,
@@ -154,7 +165,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             return;
 
         _disposed = true;
-        ArrayPool<float>.Shared.Return(Main, clearArray: false);
+        if (!_mainDetached)
+            ArrayPool<float>.Shared.Return(Main, clearArray: false);
         for (int face = 0; face < FaceSheets.Length; face++)
         {
             float[]? sheet = FaceSheets[face];

@@ -77,6 +77,7 @@ internal sealed class TerrainSurfacePacket
     public long SourceVersion { get; }
     public ulong GeometryHash { get; }
     public TerrainGpuMeshData? PreparedGpuMesh { get; internal set; }
+    public TerrainGpuSourceSampleBlock? GpuSourceSamples { get; internal set; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
     public int TriangleCount => Indices.Length / 3;
@@ -87,7 +88,8 @@ internal sealed class TerrainSurfacePacket
         ushort[] materialIds,
         ushort[] flags,
         long sourceVersion,
-        ulong? geometryHash = null)
+        ulong? geometryHash = null,
+        TerrainGpuSourceSampleBlock? gpuSourceSamples = null)
     {
         Chunk = chunk;
         Positions = positions;
@@ -96,6 +98,7 @@ internal sealed class TerrainSurfacePacket
         MaterialIds = materialIds;
         Flags = flags;
         SourceVersion = sourceVersion;
+        GpuSourceSamples = gpuSourceSamples;
         Validate();
         if (Positions.Length == 0)
         {

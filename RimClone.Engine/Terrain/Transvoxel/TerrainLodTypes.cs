@@ -137,5 +137,6 @@ internal readonly record struct TerrainLodMeshPacket(
     // CPU-only GPU-buffer preparation is produced by the meshing worker.
     // Vulkan resource creation and upload remain on the render thread.
     public TerrainGpuMeshData? PreparedGpuMesh { get; init; }
+    public TerrainGpuSourceSampleBlock? GpuSourceSamples { get; init; }
     public int TriangleCount => Indices.Length / 3;
 }
