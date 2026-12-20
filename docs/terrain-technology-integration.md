@@ -26,6 +26,10 @@ The project uses BRUTAL as its low-level engine foundation rather than adding a 
 
 The material ranges remain separate draw calls, so the optimizer is never allowed to reorder triangles across material boundaries. The operation changes buffer order and packing only; it does not move the surface, change source density, alter topology or repair seams. Existing geometry-hash suppression and persistent VMA buffers remain the final upload gate.
 
+The full CPU conversion stage now runs inside `TerrainLodMeshWorkerPool`, immediately after a LOD packet is built. The prepared vertex/index arrays travel with that immutable result to the render thread. The renderer consumes them directly; it does not run the normal meshoptimizer pipeline while publishing a camera-selected LOD packet. Vulkan/VMA allocation, mapped-memory copy/flush, command recording and replacement publication remain on the render thread.
+
+Temporary deformation previews use a separate single-flight background task. It snapshots the active packets and edit list, applies the temporary vertex/material changes and prepares packed buffers off-thread. Completed results are accepted only if the same base packet and expected visual hash are still resident. After the previous frame fence signals, at most eight preview replacements are uploaded in one frame. Stale results can be displayed briefly while the newest revision is prepared, but they cannot overwrite a newer packet. Transient previews skip only the overdraw pass; committed geometry receives the full pipeline.
+
 Do not run `meshopt_simplify` indiscriminately on editable terrain. It simplifies an already-built triangle mesh, is not source-field compression, and can lose per-triangle material/flag boundaries unless the input is partitioned or attributes are handled explicitly. It is a candidate for separately cached far-distance render variants only after those variants have a measured error budget and a stable seam contract.
 
 ### BRUTAL concurrency decision
