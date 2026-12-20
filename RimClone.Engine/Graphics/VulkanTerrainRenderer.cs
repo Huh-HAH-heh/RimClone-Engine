@@ -87,8 +87,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         TerrainChunkCoord[]? activeChunks,
         bool enableFrustumCulling)
     {
+        bool drawListChanged = !ReferenceEquals(_activeTerrainChunks, activeChunks);
         _activeTerrainChunks = activeChunks;
         _terrainFrustumCulling = enableFrustumCulling;
+        if (drawListChanged)
+        {
+            // New active nodes may have arrived after the last brush-preview
+            // snapshot. Reconsider the current revision against the new draw list.
+            _fastLodPreparedRevision = -1;
+            StartFastLodPreviewPreparation();
+        }
     }
 
     public VulkanTerrainRenderer(GlfwWindow window)
