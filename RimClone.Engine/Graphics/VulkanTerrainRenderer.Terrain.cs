@@ -136,6 +136,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
             previous.GeometryHash == packet.GeometryHash)
         {
+            basePacket.PreparedGpuMesh = null;
+            packet.PreparedGpuMesh = null;
             previous.BasePacket = basePacket;
             previous.VisualPacket = packet;
             TerrainDiagnostics.Gpu(
@@ -144,10 +146,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
+        bool transientPreview = !ReferenceEquals(basePacket, packet);
         TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
-            TerrainGpuMeshAdapter.Build(packet);
-        // The prepared arrays are now owned by the uploaded GPU chunk (indices
-        // only are retained for wireframe generation).
+            TerrainGpuMeshAdapter.Build(packet, optimizeOverdraw: !transientPreview);
+        // The prepared arrays are now consumed by the upload. Do not retain them
+        // in the surface packets held by the GPU cache.
+        basePacket.PreparedGpuMesh = null;
         packet.PreparedGpuMesh = null;
         double convertMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (mesh.Vertices.Length == 0 || mesh.IndexCount == 0)
