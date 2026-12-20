@@ -241,7 +241,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             // the draw-list array. Invalidate preview snapshots of older base packets.
             _fastLodMeshGeneration++;
             _fastLodPreparedRevision = -1;
-            StartFastLodPreviewPreparation();
         }
     }
 
