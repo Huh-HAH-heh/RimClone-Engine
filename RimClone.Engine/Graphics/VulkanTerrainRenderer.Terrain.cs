@@ -27,6 +27,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private readonly record struct FastLodPreviewBatch(
         long Revision,
         long DrawListGeneration,
+        long MeshGeneration,
         FastLodPreviewOutput[] Outputs);
 
     private TerrainFastLodEdit[] _fastLodEdits = [];
@@ -34,6 +35,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _fastLodPreparedRevision = -1;
     private long _fastLodDrawListGeneration;
     private long _fastLodPreviewOutputDrawListGeneration = -1;
+    private long _fastLodMeshGeneration;
+    private long _fastLodPreviewOutputMeshGeneration = -1;
     private Task<FastLodPreviewBatch>? _fastLodPreviewTask;
     private FastLodPreviewOutput[]? _fastLodPreviewOutputs;
     private long _fastLodPreviewOutputRevision = -1;
@@ -99,6 +102,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         long revision = _fastLodEditRevision;
         long drawListGeneration = _fastLodDrawListGeneration;
+        long meshGeneration = _fastLodMeshGeneration;
         _fastLodPreparedRevision = revision;
         if (inputs.Count == 0)
             return;
@@ -128,7 +132,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
 
             return new FastLodPreviewBatch(
-                revision, drawListGeneration, outputs.ToArray());
+                revision, drawListGeneration, meshGeneration, outputs.ToArray());
         });
     }
 
@@ -138,7 +142,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         if (_fastLodPreviewOutputs is not null &&
             (_fastLodPreviewOutputRevision != _fastLodEditRevision ||
-             _fastLodPreviewOutputDrawListGeneration != _fastLodDrawListGeneration))
+             _fastLodPreviewOutputDrawListGeneration != _fastLodDrawListGeneration ||
+             _fastLodPreviewOutputMeshGeneration != _fastLodMeshGeneration))
         {
             // Brush edits or active coverage changed while this batch was pending.
             // Drop it instead of publishing stale or incomplete preview coverage.
@@ -146,6 +151,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _fastLodPreviewOutputIndex = 0;
             _fastLodPreviewOutputRevision = -1;
             _fastLodPreviewOutputDrawListGeneration = -1;
+            _fastLodPreviewOutputMeshGeneration = -1;
             _fastLodPreparedRevision = -1;
         }
 
@@ -158,12 +164,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 FastLodPreviewBatch batch = task.GetAwaiter().GetResult();
                 if (batch.Revision != _fastLodEditRevision ||
-                    batch.DrawListGeneration != _fastLodDrawListGeneration)
+                    batch.DrawListGeneration != _fastLodDrawListGeneration ||
+                    batch.MeshGeneration != _fastLodMeshGeneration)
                 {
                     _fastLodPreviewOutputs = null;
                     _fastLodPreviewOutputIndex = 0;
                     _fastLodPreviewOutputRevision = -1;
                     _fastLodPreviewOutputDrawListGeneration = -1;
+                    _fastLodPreviewOutputMeshGeneration = -1;
                     _fastLodPreparedRevision = -1;
                     StartFastLodPreviewPreparation();
                 }
@@ -172,6 +180,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     _fastLodPreparedRevision = batch.Revision;
                     _fastLodPreviewOutputRevision = batch.Revision;
                     _fastLodPreviewOutputDrawListGeneration = batch.DrawListGeneration;
+                    _fastLodPreviewOutputMeshGeneration = batch.MeshGeneration;
                     _fastLodPreviewOutputs = batch.Outputs;
                     _fastLodPreviewOutputIndex = 0;
                     TerrainDiagnostics.Gpu(
@@ -210,6 +219,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _fastLodPreviewOutputIndex = 0;
                 _fastLodPreviewOutputRevision = -1;
                 _fastLodPreviewOutputDrawListGeneration = -1;
+                _fastLodPreviewOutputMeshGeneration = -1;
                 StartFastLodPreviewPreparation();
             }
         }
@@ -225,6 +235,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         // Publish committed SDF geometry first. The active draw list schedules
         // any required temporary deformation on the background preview worker.
         UploadTerrainVisual(packet, packet);
+        if (_fastLodEdits.Length > 0 && packet.Chunk.X >= 0)
+        {
+            // A same-key replacement can change the source mesh without changing
+            // the draw-list array. Invalidate preview snapshots of older base packets.
+            _fastLodMeshGeneration++;
+            _fastLodPreparedRevision = -1;
+            StartFastLodPreviewPreparation();
+        }
     }
 
     private void UploadTerrainVisual(
