@@ -60,17 +60,17 @@ The next production gate is to benchmark the adaptive worker path against the cu
 | `TerrainLandform` / `TerrainNoise` | Procedural macro relief and noise | Expose reusable field terms and conservative local variation/error bounds. |
 | `TerrainCaveField` | Explicit capsule/ellipsoid air volumes | Expose conservative bounds for every primitive so hierarchy classification cannot miss an interior tunnel just because node corners have the same sign. |
 | `TerrainStorageBlock` | Sparse edited/imported 16³ channel overrides | Keep as mutable-world override storage. Do not mix it with derived hierarchy caches. |
-| `TerrainTileSnapshot` | Immutable read view for worker meshing | Evolve into an immutable source-page snapshot containing edit-page references and reusable base-field samples/summaries. |
-| `TerrainChunkMesher` | Uniform 0.20 m Surface Nets extraction | Keep as the correctness baseline and fine leaf implementation while a separate adaptive mesher is developed. |
-| `TerrainWorldSurfaceBuilder` | Separate 6 m global overview | Transitional only. Remove from the active path after the adaptive hierarchy covers the visible world. |
-| `TerrainWorldScene` | Fixed 3×3×up to 3 local detail window, batches and overview switching | Replace its selection logic with hierarchy traversal and patch residency. Retain generation-based stale-build handling. |
-| `VulkanTerrainRenderer.UploadTerrainChunk` | Persistent GPU buffers and geometry-hash upload suppression | Preserve this cache behaviour. Generalize chunk identity to adaptive patch/node identity. |
+| `TerrainTileSnapshot` | Immutable read view for worker meshing and hierarchy queries | Keep immutable page references and cached base-field samples; retain source-version validation for every worker result. |
+| `TerrainChunkMesher` | Uniform 1 m Surface Nets extraction over bounded 8 m render tiles | Keep as a correctness/reference path and fallback; it is not the camera LOD production path. |
+| `TerrainWorldSurfaceBuilder` | Legacy overview builder | Not used by the current full-world camera LOD path; remove only after confirming no diagnostic or fallback caller remains. |
+| `TerrainWorldScene` | Full-world camera-driven LOD selection, root coverage publication, edit invalidation and bounded worker coordination | Preserve its generation checks, immutable captures and parent-to-child coverage publication while replacing only the mesher behind the worker pool. |
+| `VulkanTerrainRenderer.UploadTerrainChunk` | Persistent VMA vertex/index buffers, geometry-hash upload suppression and fence-deferred retirement | Preserve this behaviour; the meshoptimizer pass runs before upload and never invalidates an unchanged packet. |
 
-The project currently targets .NET 10 and references BRUTAL/Vulkan packages; it has no OpenVDB or native interop dependency. OpenVDB itself is a C++ library whose current build requires a matching C++17 compiler and CMake. A native bridge would add packaging, ABI and deployment costs to a project that currently ships as a C# executable. Keep that option out of the critical path.
+The project targets .NET 10 and uses BRUTAL's C# Vulkan/VMA and interop packages plus the native meshoptimizer binding. It does not currently ship OpenVDB/NanoVDB or a project-owned C++ terrain bridge. OpenVDB itself is a C++ library whose build and native bridge would add packaging, ABI and deployment costs. Keep that option out of the critical path until profiling proves the current source representation is the bottleneck.
 
 ## 1. VDB-inspired source hierarchy (C#)
 
-Create a new `TerrainSourceHierarchy` subsystem. It is a derived spatial index/cache over `TerrainWorldData`, not another owner of terrain data.
+`TerrainSourceHierarchy` already exists as a derived dyadic spatial index/cache over `TerrainWorldData`, not another owner of terrain data. The remaining work is to tighten conservative classification, compression, cache residency and invalidation; do not create a second hierarchy alongside it.
 
 Suggested files:
 
@@ -138,7 +138,7 @@ where `L` must be a proven upper bound for the complete composed field over the 
 
 ## 3. Adaptive surface extraction
 
-Prototype a separate `TerrainDualContouringMesher`; do not replace the current Surface Nets implementation in one jump.
+`TerrainAdaptiveChunkMesher` is the existing adaptive surface-extraction prototype. Do not add a second independent `TerrainDualContouringMesher` without first proving that the current implementation cannot meet the topology and error requirements. Keep the uniform Surface Nets implementation as a reference.
 
 - Sample the same authoritative density field and use edge intersections plus normals (Hermite data).
 - Use a topology-aware/manifold variant of adaptive Dual Contouring.
@@ -153,9 +153,9 @@ Do not use Transvoxel and adaptive Dual Contouring simultaneously by default. Tr
 
 ## 4. GigaVoxels-style demand-driven scheduler
 
-The GigaVoxels idea to integrate first is not its complete ray-casting renderer; it is that rendering demand drives data production and streaming.
+The GigaVoxels idea to integrate first is not its complete ray-casting renderer; it is that rendering demand drives data production and streaming. The current `TerrainLodBuildCoordinator` plus `TerrainLodSelectionWorker` and bounded `TerrainLodMeshWorkerPool` already provide the core scheduling path. Evolve those classes rather than adding a competing scheduler.
 
-Create a `TerrainBuildScheduler` with:
+The scheduler should retain:
 
 - a single owner of a priority queue;
 - bounded async worker channels;
