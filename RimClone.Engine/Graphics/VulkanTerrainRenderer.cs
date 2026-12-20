@@ -161,8 +161,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 continue;
 
             VkPhysicalDeviceProperties properties = candidate.GetProperties();
-            bool supportsMeshShader =
-                candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
+            bool supportsMeshShader = false;
+            if (candidate.SupportsExtension("VK_EXT_mesh_shader"u8))
+            {
+                VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
+                VkPhysicalDeviceFeatures2 featureQuery = new()
+                {
+                    Next = &meshFeatures
+                };
+                candidate.GetFeatures2(ref featureQuery);
+                supportsMeshShader = meshFeatures.MeshShader;
+            }
+
             bool supportsIndirectCount =
                 candidate.SupportsExtension("VK_KHR_draw_indirect_count"u8);
 
@@ -201,7 +211,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         string selectedDeviceInfo =
             $"GPU_DEVICE_SELECTED type={selectedProperties.DeviceType} " +
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
-            $"score={selectedDeviceScore} meshShaderExtension={selectedMeshShaderExtension} " +
+            $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderExtension} " +
             $"drawIndirectCountExtension={selectedIndirectCountExtension}";
         Console.WriteLine(selectedDeviceInfo);
         TerrainDiagnostics.Checkpoint(selectedDeviceInfo);
