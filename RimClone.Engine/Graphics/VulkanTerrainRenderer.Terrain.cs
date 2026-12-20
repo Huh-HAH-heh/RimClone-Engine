@@ -222,6 +222,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long previewRevision = -1)
     {
         long started = Stopwatch.GetTimestamp();
+        bool transientPreview = !ReferenceEquals(basePacket, packet);
+        long effectivePreviewRevision = transientPreview ? previewRevision : -1;
 
         if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
             previous.GeometryHash == packet.GeometryHash)
@@ -230,14 +232,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packet.PreparedGpuMesh = null;
             previous.BasePacket = basePacket;
             previous.VisualPacket = packet;
-            previous.FastLodPreviewRevision = previewRevision;
+            previous.FastLodPreviewRevision = effectivePreviewRevision;
             TerrainDiagnostics.Gpu(
                 $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
                 $"triangles={packet.TriangleCount} reason=unchanged");
             return;
         }
 
-        bool transientPreview = !ReferenceEquals(basePacket, packet);
         TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
             TerrainGpuMeshAdapter.Build(packet, optimizeOverdraw: !transientPreview);
         // The prepared arrays are now consumed by the upload. Do not retain them
@@ -334,7 +335,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             mesh.Indices32,
             packet,
             basePacket,
-            previewRevision);
+            effectivePreviewRevision);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
