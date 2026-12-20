@@ -37,7 +37,7 @@ F4 or the **Редактор** button opens the terrain editor. Available operat
 
 Edits are applied to a copy-on-write world fork on a background task. The changed sample bounds invalidate only intersecting LOD nodes and their mesher halo; unaffected source pages, mesh packets and VMA buffers remain reusable.
 
-For immediate feedback, the renderer builds temporary deformation previews from the active draw list on a background task. Completed previews are accepted only while their source packet and visual hash still match. At most eight preview buffer replacements are uploaded per frame. The previous mesh remains visible until its replacement is ready.
+For immediate feedback, the renderer builds temporary deformation previews from the active draw list on a background task. Completed batches are versioned against brush edits, active draw-list coverage and resident base-mesh replacements; each packet also checks its base reference and expected visual hash before upload. At most eight preview buffer replacements are uploaded per frame. The previous mesh remains visible until its replacement is ready.
 
 The preview is deliberately not the authoritative geometry. In particular, a temporary carve/fill preview can move existing vertices but cannot create a new cave opening or tunnel topology. The committed SDF rebuild supplies the actual topology asynchronously.
 
