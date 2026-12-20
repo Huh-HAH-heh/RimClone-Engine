@@ -12,6 +12,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
+using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
@@ -132,6 +133,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         PhysicalDevice? selectedDevice = null;
         int selectedQueueFamily = -1;
+        int selectedDeviceScore = int.MinValue;
+        VkPhysicalDeviceProperties selectedProperties = default;
+        bool selectedMeshShaderExtension = false;
+        bool selectedIndirectCountExtension = false;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
@@ -139,6 +144,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 new VkQueueFamilyProperties[candidate.GetQueueFamilyProperties_Count()];
             candidate.GetQueueFamilyProperties_Write(families);
 
+            int candidateQueueFamily = -1;
             for (int i = 0; i < families.Length; i++)
             {
                 bool supportsGraphics =
@@ -146,19 +152,59 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
                 if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
                 {
-                    selectedDevice = candidate;
-                    selectedQueueFamily = i;
+                    candidateQueueFamily = i;
                     break;
                 }
             }
 
-            if (selectedDevice is not null)
-                break;
+            if (candidateQueueFamily < 0)
+                continue;
+
+            VkPhysicalDeviceProperties properties = candidate.GetProperties();
+            bool supportsMeshShader =
+                candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
+            bool supportsIndirectCount =
+                candidate.SupportsExtension("VK_KHR_draw_indirect_count"u8);
+
+            int score = properties.DeviceType switch
+            {
+                VkPhysicalDeviceType.DiscreteGpu => 10_000,
+                VkPhysicalDeviceType.IntegratedGpu => 5_000,
+                VkPhysicalDeviceType.VirtualGpu => 3_000,
+                VkPhysicalDeviceType.Other => 2_000,
+                VkPhysicalDeviceType.Cpu => 1_000,
+                _ => 0
+            };
+
+            // Prefer hardware that can run the future GPU-driven path, but keep
+            // both extensions optional until their pipelines are actually enabled.
+            if (supportsMeshShader)
+                score += 500;
+            if (supportsIndirectCount)
+                score += 100;
+
+            if (score <= selectedDeviceScore)
+                continue;
+
+            selectedDevice = candidate;
+            selectedQueueFamily = candidateQueueFamily;
+            selectedDeviceScore = score;
+            selectedProperties = properties;
+            selectedMeshShaderExtension = supportsMeshShader;
+            selectedIndirectCountExtension = supportsIndirectCount;
         }
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
+
+        string selectedDeviceInfo =
+            $"GPU_DEVICE_SELECTED type={selectedProperties.DeviceType} " +
+            $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
+            $"score={selectedDeviceScore} meshShaderExtension={selectedMeshShaderExtension} " +
+            $"drawIndirectCountExtension={selectedIndirectCountExtension}";
+        Console.WriteLine(selectedDeviceInfo);
+        TerrainDiagnostics.Checkpoint(selectedDeviceInfo);
 
         var deviceExtensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
