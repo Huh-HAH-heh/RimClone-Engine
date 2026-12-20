@@ -110,7 +110,7 @@ internal static class TerrainDiagnostics
                 FileAccess.ReadWrite,
                 FileShare.Read,
                 1024,
-                FileOptions.WriteThrough);
+                FileOptions.None);
             _checkpointOffset = _checkpointStream.Length;
         }
         catch (Exception exception)
@@ -171,7 +171,6 @@ internal static class TerrainDiagnostics
             byte[] bytes = Encoding.UTF8.GetBytes(line);
             long end = Interlocked.Add(ref _checkpointOffset, bytes.LongLength);
             RandomAccess.Write(stream.SafeFileHandle, bytes, end - bytes.LongLength);
-            RandomAccess.FlushToDisk(stream.SafeFileHandle);
         }
         catch (Exception exception)
         {
