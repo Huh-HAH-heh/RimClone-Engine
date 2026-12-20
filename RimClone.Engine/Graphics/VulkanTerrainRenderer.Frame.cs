@@ -36,6 +36,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(_frameFence, -1);
         DrainRetiredTerrainChunks();
+        DrainFastLodPreviewPreparation();
         long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
         _frameFenceWaitTicks += fenceWaitTicks;
         _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
