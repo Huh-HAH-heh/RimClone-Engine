@@ -23,7 +23,7 @@
 - Камерный LOD worker после meshing также выполняет `TerrainGpuMeshAdapter.Build`: Vertex Cache → Overdraw → Vertex Fetch. Подготовленные CPU vertex/index arrays передаются вместе с `TerrainLodMeshPacket` и прикрепляются к `TerrainSurfacePacket`.
 - `VulkanTerrainRenderer.UploadTerrainVisual` использует готовый `PreparedGpuMesh`; нормальная LOD-публикация больше не запускает meshoptimizer в основном потоке.
 - Временная деформация активных мешей вынесена в фоновую single-flight задачу. Она строит preview от immutable BasePacket и snapshot текущего списка кистей, не трогая Vulkan.
-- Preview-результат принимается только если renderer key по-прежнему ссылается на тот же BasePacket и ожидаемый VisualPacket hash не изменился. Старые завершившиеся результаты могут быть показаны на короткое время, пока готовится более свежая ревизия.
+- Preview-результат принимается только если renderer key по-прежнему ссылается на тот же BasePacket, ожидаемый VisualPacket hash не изменился, а ревизии кисти, draw-list и resident-мешей совпадают. Устаревшие пачки отбрасываются целиком, а не публикуются поверх новой геометрии.
 - После frame fence renderer публикует не более 8 preview replacements за кадр. Временный preview пропускает Overdraw optimization; подтверждённая SDF-геометрия проходит полный pipeline.
 - При изменении списка FastLodEdits preview пересчитывается только для активного draw-list. Неактивные кэшированные узлы должны обновиться через SDF-инвалидацию до следующей публикации.
 
