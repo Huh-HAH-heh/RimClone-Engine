@@ -213,9 +213,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             projectionChanged ||
             !_hasRequestedCamera ||
             (intervalElapsed && sourceChanged && !canSelectLocally);
+        // Brush edits are coalesced by the selector's one-item DropOldest
+        // channel. Do not add the camera-selection 250 ms throttle to edit latency.
         bool requestLocal =
             canSelectLocally &&
-            intervalElapsed &&
             sourceChanged;
         bool requestCameraIncremental =
             !coarseBootstrap &&
