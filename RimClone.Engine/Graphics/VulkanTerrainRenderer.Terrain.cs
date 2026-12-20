@@ -42,26 +42,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_fastLodEditRevision == revision)
             return;
 
-        TerrainFastLodEdit[] previousEdits = _fastLodEdits;
         _fastLodEdits = (TerrainFastLodEdit[])edits.Clone();
         _fastLodEditRevision = revision;
-        StartFastLodPreviewPreparation(previousEdits);
+        StartFastLodPreviewPreparation();
         TerrainDiagnostics.Gpu(
             $"FAST_LOD_PREVIEW_QUEUED revision={revision} edits={edits.Length}");
     }
 
-    private static bool NeedsFastLodPreview(
-        TerrainSurfacePacket packet,
-        TerrainFastLodEdit[]? previousEdits,
+    private bool NeedsFastLodPreview(
+        GpuChunk chunk,
         TerrainFastLodEdit[] currentEdits)
     {
-        if (previousEdits is not null)
-            foreach (TerrainFastLodEdit edit in previousEdits)
-                if (TerrainFastLodDeformer.Intersects(packet, edit))
-                    return true;
+        // A previous revision may already have changed this visual packet even
+        // when its completion batch was only partially published.
+        if (chunk.FastLodPreviewRevision >= 0)
+            return true;
 
         foreach (TerrainFastLodEdit edit in currentEdits)
-            if (TerrainFastLodDeformer.Intersects(packet, edit))
+            if (TerrainFastLodDeformer.Intersects(chunk.BasePacket, edit))
                 return true;
 
         return false;
@@ -69,8 +67,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     // Snapshots only affected immutable packets on the render thread. All
     // deformation, index optimization and CPU buffer construction run on a worker.
-    private void StartFastLodPreviewPreparation(
-        TerrainFastLodEdit[]? previousEdits = null)
+    private void StartFastLodPreviewPreparation()
     {
         if (_fastLodPreviewTask is not null ||
             _fastLodPreviewOutputs is not null ||
@@ -84,7 +81,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             foreach (TerrainChunkCoord coordinate in activeChunks)
             {
                 if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) &&
-                    NeedsFastLodPreview(chunk.BasePacket, previousEdits, _fastLodEdits))
+                    NeedsFastLodPreview(chunk, _fastLodEdits))
                     inputs.Add(new FastLodPreviewInput(
                         chunk.BasePacket, chunk.VisualPacket.GeometryHash));
             }
@@ -191,7 +188,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     current.VisualPacket.GeometryHash != output.ExpectedVisualHash)
                     continue;
 
-                UploadTerrainVisual(output.BasePacket, output.VisualPacket);
+                UploadTerrainVisual(output.BasePacket, output.VisualPacket, output.Revision);
                 uploaded++;
             }
 
@@ -213,12 +210,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         ArgumentNullException.ThrowIfNull(packet);
         TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(packet, _fastLodEdits);
-        UploadTerrainVisual(packet, visual);
+        long previewRevision = ReferenceEquals(packet, visual)
+            ? -1
+            : _fastLodEditRevision;
+        UploadTerrainVisual(packet, visual, previewRevision);
     }
 
     private void UploadTerrainVisual(
         TerrainSurfacePacket basePacket,
-        TerrainSurfacePacket packet)
+        TerrainSurfacePacket packet,
+        long previewRevision = -1)
     {
         long started = Stopwatch.GetTimestamp();
 
@@ -229,6 +230,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packet.PreparedGpuMesh = null;
             previous.BasePacket = basePacket;
             previous.VisualPacket = packet;
+            previous.FastLodPreviewRevision = previewRevision;
             TerrainDiagnostics.Gpu(
                 $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
                 $"triangles={packet.TriangleCount} reason=unchanged");
@@ -331,7 +333,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             mesh.Indices16,
             mesh.Indices32,
             packet,
-            basePacket);
+            basePacket,
+            previewRevision);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
@@ -582,6 +585,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         public TerrainSurfacePacket BasePacket { get; set; }
         public TerrainSurfacePacket VisualPacket { get; set; }
+        public long FastLodPreviewRevision { get; set; }
         public VkBuffer Buffer { get; }
         public VmaAllocation Allocation { get; }
         public VkBuffer IndexBuffer { get; }
@@ -623,10 +627,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ushort[]? cpuIndices16,
             uint[]? cpuIndices32,
             TerrainSurfacePacket packet,
-            TerrainSurfacePacket basePacket)
+            TerrainSurfacePacket basePacket,
+            long previewRevision)
         {
             BasePacket = basePacket;
             VisualPacket = packet;
+            FastLodPreviewRevision = previewRevision;
             Buffer = buffer;
             Allocation = allocation;
             IndexBuffer = indexBuffer;
