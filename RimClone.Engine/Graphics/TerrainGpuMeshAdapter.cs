@@ -61,7 +61,9 @@ internal struct TerrainGpuVertex
 
 internal static class TerrainGpuMeshAdapter
 {
-    public static unsafe TerrainGpuMeshData Build(TerrainSurfacePacket packet)
+    public static unsafe TerrainGpuMeshData Build(
+        TerrainSurfacePacket packet,
+        bool optimizeOverdraw = true)
     {
         ArgumentNullException.ThrowIfNull(packet);
 
@@ -132,34 +134,37 @@ internal static class TerrainGpuMeshAdapter
 
             // Overdraw must stay inside each material draw range, otherwise
             // triangle reordering would invalidate the range table.
-            int[] overdrawIndices = ArrayPool<int>.Shared.Rent(optimizedIndices.Length);
-            try
+            if (optimizeOverdraw)
             {
-                fixed (TerrainGpuVertex* vertexBase = vertices)
-                fixed (int* sourceBase = optimizedIndices)
-                fixed (int* destinationBase = overdrawIndices)
+                int[] overdrawIndices = ArrayPool<int>.Shared.Rent(optimizedIndices.Length);
+                try
                 {
-                    float* positionBase = (float*)vertexBase;
-                    ByteSize64 vertexStride = new((ulong)sizeof(TerrainGpuVertex));
-
-                    foreach (TerrainDrawRange range in ranges)
+                    fixed (TerrainGpuVertex* vertexBase = vertices)
+                    fixed (int* sourceBase = optimizedIndices)
+                    fixed (int* destinationBase = overdrawIndices)
                     {
-                        MeshOptimizer.OptimizeOverdraw(
-                            destinationBase + range.FirstIndex,
-                            sourceBase + range.FirstIndex,
-                            range.IndexCount,
-                            positionBase,
-                            vertices.Length,
-                            vertexStride,
-                            1.05f);
-                    }
-                }
+                        float* positionBase = (float*)vertexBase;
+                        ByteSize64 vertexStride = new((ulong)sizeof(TerrainGpuVertex));
 
-                overdrawIndices.AsSpan(0, optimizedIndices.Length).CopyTo(optimizedIndices);
-            }
-            finally
-            {
-                ArrayPool<int>.Shared.Return(overdrawIndices);
+                        foreach (TerrainDrawRange range in ranges)
+                        {
+                            MeshOptimizer.OptimizeOverdraw(
+                                destinationBase + range.FirstIndex,
+                                sourceBase + range.FirstIndex,
+                                range.IndexCount,
+                                positionBase,
+                                vertices.Length,
+                                vertexStride,
+                                1.05f);
+                        }
+                    }
+
+                    overdrawIndices.AsSpan(0, optimizedIndices.Length).CopyTo(optimizedIndices);
+                }
+                finally
+                {
+                    ArrayPool<int>.Shared.Return(overdrawIndices);
+                }
             }
 
             // Remap the interleaved position/normal stream and all material indices
