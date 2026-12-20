@@ -5,6 +5,22 @@ Target branch: `feature/gpu-driven-terrain`
 Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`  
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
 
+## Current execution status — 2026-12-20
+
+Implemented on this branch before beginning the GPU backend:
+- Correct-run performance analysis: `docs/performance-analysis-2026-12-20.md`.
+- Once-per-second resource sampling plus fixed atomic per-stage timing counters; CSV distinguishes missing mesh packets from capture backlogs.
+- Timings for SDF sampling, Transvoxel extraction, worker queue/build, mesh optimization, brush/preview, VMA upload, command recording, pure frame-fence wait and post-fence drains.
+- Geometry preview no longer displaces vertices independently per patch; Paint remains previewable.
+- Changed-SDF root patches plus an LOD-scaled halo are grouped for atomic publication and remain grouped until the accepted source revision is fully published.
+
+Still not implemented:
+- Vulkan timestamp query pool and asynchronous GPU timestamp readback.
+- Frames-in-flight ring and replacement of the single frame fence.
+- GPU indirect culling/submission, GPU-resident meshlet payload, GPU meshing, GPU LOD and Mesh Shader path.
+
+The new profiler output and seam correction are committed but not build/runtime-verified in this environment. Keep the CPU indexed path as fallback.
+
 ## 1. Goal and constraints
 
 The goal is not to maximize GPU utilization as a percentage. The goal is to minimize idle time caused by CPU/GPU dependencies and make the GPU execute a long sequence of useful terrain work without CPU readbacks between stages.
