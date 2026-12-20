@@ -143,7 +143,7 @@ internal static class TerrainDiagnostics
         long startedTimestamp,
         long transferredBytes = 0)
     {
-        if (startedTimestamp == 0)
+        if (startedTimestamp == 0 || Volatile.Read(ref _channel) is null)
             return;
 
         int index = (int)stage;
@@ -524,6 +524,9 @@ internal static class TerrainDiagnostics
             }
         }
 
+        _process?.Dispose();
+        _process = null;
+
         try
         {
             File.WriteAllText(
@@ -562,6 +565,18 @@ internal static class TerrainDiagnostics
         _peakWorkingSetBytes = 0;
         _initialManagedBytes = 0;
         _peakManagedBytes = 0;
+        _gc0Delta = 0;
+        _gc1Delta = 0;
+        _gc2Delta = 0;
+        _processCpuPercent = 0d;
+        _processCpuCores = 0d;
+        _allocatedMiBPerSecond = 0d;
+        _privateBytesMiB = 0d;
+        _gcHeapMiB = 0d;
+        _gcFragmentedMiB = 0d;
+        _peakProcessCpuPercent = 0d;
+        _peakAllocatedMiBPerSecond = 0d;
+        _peakPrivateBytes = 0;
         _pendingWorkingSetBytes = 0;
         _pendingManagedBytes = 0;
         _lastFrameIntervalMs = 0d;
