@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 21;
+    private const int CurrentSchemaVersion = 22;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -298,6 +298,20 @@ internal sealed class EngineSettings
             TerrainFrustumCulling = true;
             TerrainLodWorkerCount = 1;
             SchemaVersion = 20;
+        }
+
+        if (SchemaVersion < 22)
+        {
+            // Restore the production streaming profile. Schema 21 was a
+            // diagnostic throttle and must not silently persist as the user's
+            // normal runtime configuration.
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 1.0f;
+            TerrainLodNodesPerFrame = 32;
+            TerrainLodCaptureBudgetMs = 2.5f;
+            TerrainFrustumCulling = true;
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
+            SchemaVersion = 22;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
