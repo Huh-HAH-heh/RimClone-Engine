@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 
 using RimClone.Camera.Core;
+using RimClone.Engine.Graphics;
 using RimClone.Engine.Terrain;
 using RimClone.Engine.WorldEnvironment;
 
@@ -14,6 +15,45 @@ void Check(bool condition, string name)
 
     passed++;
     Console.WriteLine($"PASS {name}");
+}
+
+var optimizerSourcePacket = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    [
+        Vector3.Zero,
+        new Vector3(1f, 0f, 0f),
+        new Vector3(0f, 0f, 1f),
+        new Vector3(1f, 0f, 1f),
+        new Vector3(99f, 99f, 99f)
+    ],
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u, 1u, 3u, 2u],
+    [2, 1],
+    [7, 3],
+    sourceVersion: 0);
+TerrainGpuMeshData optimizerMesh = TerrainGpuMeshAdapter.Build(optimizerSourcePacket);
+Check(optimizerMesh.Vertices.Length == 4 &&
+      optimizerMesh.IndexCount == 6 &&
+      optimizerMesh.Uses16BitIndices &&
+      optimizerMesh.DrawRanges.Length == 2,
+    "BRUTAL meshoptimizer preserves both material ranges and removes the unused vertex");
+Check(optimizerMesh.DrawRanges[0].MaterialId == 1 &&
+      optimizerMesh.DrawRanges[0].Flags == 3 &&
+      optimizerMesh.DrawRanges[1].MaterialId == 2 &&
+      optimizerMesh.DrawRanges[1].Flags == 7 &&
+      optimizerMesh.DrawRanges.Sum(static range => range.IndexCount) == 6,
+    "BRUTAL meshoptimizer keeps per-material draw ranges after overdraw reordering");
+if (optimizerMesh.Indices16 is ushort[] optimizedIndexData)
+{
+    bool validOptimizedIndices = true;
+    for (int i = 0; i < optimizedIndexData.Length; i++)
+        validOptimizedIndices &= optimizedIndexData[i] < optimizerMesh.Vertices.Length;
+    Check(validOptimizedIndices,
+        "BRUTAL vertex-fetch remap keeps every packed terrain index in range");
+}
+else
+{
+    Check(false, "BRUTAL vertex-fetch remap emits packed indices for a small mesh");
 }
 
 var fastLodSourcePositions = new[]
