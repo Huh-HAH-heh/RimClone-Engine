@@ -12,6 +12,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
+using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
@@ -30,6 +31,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly DeviceEx _device;
     private readonly Queue _graphicsQueue;
     private readonly VmaAllocator _allocator;
+    private readonly bool _supportsComputeQueue;
+    private readonly bool _supportsMultiDrawIndirect;
+    private readonly int _maxDrawIndirectCount;
 
     private readonly VkSwapchainKHR _swapchain;
     private readonly VkFormat _colorFormat;
@@ -107,6 +111,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         PhysicalDevice? selectedDevice = null;
         int selectedQueueFamily = -1;
+        bool selectedQueueSupportsCompute = false;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
@@ -116,34 +121,60 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
             for (int i = 0; i < families.Length; i++)
             {
-                bool supportsGraphics =
-                    (families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0;
+                VkQueueFlags queueFlags = families[i].QueueFlags;
+                bool supportsGraphics = (queueFlags & VkQueueFlags.GraphicsBit) != 0;
+                bool supportsCompute = (queueFlags & VkQueueFlags.ComputeBit) != 0;
+                if (!supportsGraphics || !candidate.GetSurfaceSupportKHR(i, _surface))
+                    continue;
 
-                if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
+                if (supportsCompute)
                 {
                     selectedDevice = candidate;
                     selectedQueueFamily = i;
+                    selectedQueueSupportsCompute = true;
                     break;
+                }
+
+                if (selectedDevice is null)
+                {
+                    selectedDevice = candidate;
+                    selectedQueueFamily = i;
                 }
             }
 
-            if (selectedDevice is not null)
+            if (selectedQueueSupportsCompute)
                 break;
         }
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
+        _supportsComputeQueue = selectedQueueSupportsCompute;
+
+        VkPhysicalDeviceFeatures supportedFeatures = default;
+        _physicalDevice.PInvoke.vkGetPhysicalDeviceFeatures.Invoke(
+            _physicalDevice.Handle,
+            &supportedFeatures);
+        _supportsMultiDrawIndirect = supportedFeatures.MultiDrawIndirect;
+
+        VkPhysicalDeviceProperties physicalProperties = default;
+        _physicalDevice.PInvoke.vkGetPhysicalDeviceProperties.Invoke(
+            _physicalDevice.Handle,
+            &physicalProperties);
+        _maxDrawIndirectCount = Math.Max(1, physicalProperties.Limits.MaxDrawIndirectCount);
 
         var deviceExtensions = new HashSet<string>();
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _physicalDevice);
 
         float queuePriority = 1.0f;
+        VkPhysicalDeviceFeatures enabledMultiDrawFeatures = default;
+        enabledMultiDrawFeatures.MultiDrawIndirect = _supportsMultiDrawIndirect;
         _device = _physicalDevice.CreateDevice(
             new DeviceEx.CreateInfo
             {
                 Extensions = deviceExtensions,
+                Features = &enabledMultiDrawFeatures,
                 QueueCreateInfos =
                 [
                     new VkDeviceQueueCreateInfo
@@ -165,6 +196,28 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Device = _device,
                 VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3
             });
+
+        if (_supportsComputeQueue && _supportsMultiDrawIndirect)
+        {
+            try
+            {
+                InitializeMeshletGpuCulling();
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Gpu(
+                    $"MESHLET_GPU_CULL_DISABLED reason={exception.GetType().Name} " +
+                    $"message={exception.Message}");
+                DisposeMeshletGpuCulling();
+            }
+        }
+        else
+        {
+            string reason = !_supportsComputeQueue
+                ? "no-compute-queue"
+                : "multi-draw-indirect-not-supported";
+            TerrainDiagnostics.Gpu($"MESHLET_GPU_CULL_DISABLED reason={reason}");
+        }
 
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);

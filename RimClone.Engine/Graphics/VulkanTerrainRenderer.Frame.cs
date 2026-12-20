@@ -69,6 +69,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
         });
 
+        // Compute is recorded before the render pass. The result feeds the
+        // indexed-indirect commands consumed by the terrain graphics pass.
+        DispatchMeshletCulling(
+            yaw,
+            pitch,
+            cameraDistance,
+            aspectRatio,
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
+
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
         {
@@ -168,7 +177,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainChunk(markerCoordinate);
+            DrawTerrainChunk(markerCoordinate, useMeshletIndirect: false);
 
             scenePushConstants[11] = terrainFlags;
             _commandBuffer.PushConstants(

@@ -1,3 +1,6 @@
+using System.Buffers;
+
+using Brutal;
 using Brutal.MeshOptimizer;
 using Brutal.Numerics;
 using RimClone.Engine.Terrain;
@@ -9,22 +12,34 @@ internal readonly record struct TerrainDrawRange(
     int FirstIndex,
     int IndexCount);
 
+internal readonly record struct TerrainMeshletBounds(
+    int FirstIndex,
+    int IndexCount,
+    float3 Center,
+    float Radius);
+
 internal sealed class TerrainGpuMeshData
 {
     public TerrainGpuVertex[] Vertices { get; }
     public int[] Indices { get; }
     public TerrainDrawRange[] DrawRanges { get; }
+    public TerrainMeshletBounds[] Meshlets { get; }
+    public int[] MeshletIndices { get; }
     public ulong GeometryHash { get; }
 
     public TerrainGpuMeshData(
         TerrainGpuVertex[] vertices,
         int[] indices,
         TerrainDrawRange[] drawRanges,
+        TerrainMeshletBounds[] meshlets,
+        int[] meshletIndices,
         ulong geometryHash = 0)
     {
         Vertices = vertices;
         Indices = indices;
         DrawRanges = drawRanges;
+        Meshlets = meshlets;
+        MeshletIndices = meshletIndices;
         GeometryHash = geometryHash;
     }
 }
@@ -128,11 +143,184 @@ internal static class TerrainGpuMeshAdapter
             }
         }
 
-        return new TerrainGpuMeshData(
-            vertices.ToArray(),
+        TerrainGpuVertex[] outputVertices = vertices.ToArray();
+        TerrainMeshletBounds[] meshlets = BuildMeshlets(
+            outputVertices,
             outputIndices,
             ranges,
+            out int[] meshletIndices);
+
+        return new TerrainGpuMeshData(
+            outputVertices,
+            outputIndices,
+            ranges,
+            meshlets,
+            meshletIndices,
             packet.GeometryHash);
+    }
+
+    private const int MeshletMaxVertices = 64;
+    private const int MeshletMinTriangles = 32;
+    private const int MeshletMaxTriangles = 124;
+
+    private static unsafe TerrainMeshletBounds[] BuildMeshlets(
+        TerrainGpuVertex[] vertices,
+        int[] indices,
+        TerrainDrawRange[] ranges,
+        out int[] outputIndices)
+    {
+        outputIndices = new int[indices.Length];
+        if (vertices.Length == 0 || indices.Length == 0 || ranges.Length == 0)
+        {
+            outputIndices = [];
+            return [];
+        }
+
+        var result = new List<TerrainMeshletBounds>(
+            Math.Max(4, indices.Length / (MeshletMaxTriangles * 3)));
+        MeshOptMeshlet[]? meshletScratch = null;
+        int[]? vertexScratch = null;
+        byte[]? triangleScratch = null;
+        int outputCount = 0;
+
+        try
+        {
+            fixed (TerrainGpuVertex* vertexBase = vertices)
+            fixed (int* indexBase = indices)
+            fixed (int* outputBase = outputIndices)
+            {
+                float* positions = (float*)vertexBase;
+                ByteSize64 vertexStride = new((ulong)sizeof(TerrainGpuVertex));
+                ByteSize64 maxVertices = new(MeshletMaxVertices);
+                ByteSize64 minTriangles = new(MeshletMinTriangles);
+                ByteSize64 maxTriangles = new(MeshletMaxTriangles);
+
+                foreach (TerrainDrawRange range in ranges)
+                {
+                    if (range.IndexCount < 3)
+                        continue;
+
+                    int descriptorCapacity = checked((int)MeshOptimizer.BuildMeshletsBound(
+                        range.IndexCount, maxVertices, minTriangles).Value);
+                    if (descriptorCapacity <= 0)
+                        continue;
+
+                    if (meshletScratch is null || meshletScratch.Length < descriptorCapacity)
+                    {
+                        if (meshletScratch is not null)
+                            ArrayPool<MeshOptMeshlet>.Shared.Return(meshletScratch);
+                        meshletScratch = ArrayPool<MeshOptMeshlet>.Shared.Rent(descriptorCapacity);
+                    }
+                    if (vertexScratch is null || vertexScratch.Length < range.IndexCount)
+                    {
+                        if (vertexScratch is not null)
+                            ArrayPool<int>.Shared.Return(vertexScratch);
+                        vertexScratch = ArrayPool<int>.Shared.Rent(range.IndexCount);
+                    }
+                    if (triangleScratch is null || triangleScratch.Length < range.IndexCount)
+                    {
+                        if (triangleScratch is not null)
+                            ArrayPool<byte>.Shared.Return(triangleScratch);
+                        triangleScratch = ArrayPool<byte>.Shared.Rent(range.IndexCount);
+                    }
+
+                    fixed (MeshOptMeshlet* meshletBase = meshletScratch)
+                    fixed (int* meshletVertexBase = vertexScratch)
+                    fixed (byte* meshletTriangleBase = triangleScratch)
+                    {
+                        int meshletCount = checked((int)MeshOptimizer.BuildMeshletsFlex(
+                            meshletBase,
+                            meshletVertexBase,
+                            meshletTriangleBase,
+                            indexBase + range.FirstIndex,
+                            range.IndexCount,
+                            positions,
+                            vertices.Length,
+                            vertexStride,
+                            maxVertices,
+                            minTriangles,
+                            maxTriangles,
+                            0.5f,
+                            0.5f).Value);
+
+                        if (meshletCount > descriptorCapacity)
+                            throw new InvalidOperationException(
+                                "BRUTAL meshoptimizer exceeded its meshlet descriptor bound.");
+
+                        for (int i = 0; i < meshletCount; i++)
+                        {
+                            ref MeshOptMeshlet meshlet = ref meshletScratch[i];
+                            int vertexOffset = meshlet.VertexOffset;
+                            int triangleOffset = meshlet.TriangleOffset;
+
+                            if (meshlet.VertexCount is <= 0 or > MeshletMaxVertices ||
+                                meshlet.TriangleCount is <= 0 or > MeshletMaxTriangles ||
+                                vertexOffset < 0 ||
+                                vertexOffset + meshlet.VertexCount > range.IndexCount ||
+                                triangleOffset < 0 ||
+                                triangleOffset + meshlet.TriangleCount * 3 > range.IndexCount)
+                            {
+                                throw new InvalidOperationException(
+                                    "BRUTAL meshoptimizer emitted an invalid meshlet range.");
+                            }
+
+                            int* localVertices = meshletVertexBase + vertexOffset;
+                            byte* localTriangles = meshletTriangleBase + triangleOffset;
+                            MeshOptimizer.OptimizeMeshlet(
+                                localVertices,
+                                localTriangles,
+                                meshlet.TriangleCount,
+                                meshlet.VertexCount);
+
+                            int firstMeshletIndex = outputCount;
+                            for (int triangle = 0; triangle < meshlet.TriangleCount * 3; triangle++)
+                            {
+                                int localVertex = localTriangles[triangle];
+                                if ((uint)localVertex >= (uint)meshlet.VertexCount)
+                                    throw new InvalidOperationException(
+                                        "BRUTAL meshoptimizer emitted an invalid local meshlet index.");
+
+                                int globalVertex = localVertices[localVertex];
+                                if ((uint)globalVertex >= (uint)vertices.Length ||
+                                    outputCount >= outputIndices.Length)
+                                    throw new InvalidOperationException(
+                                        "BRUTAL meshoptimizer emitted an out-of-range meshlet vertex.");
+
+                                outputBase[outputCount++] = globalVertex;
+                            }
+
+                            MeshOptBounds bounds = MeshOptimizer.ComputeMeshletBounds(
+                                localVertices,
+                                localTriangles,
+                                meshlet.TriangleCount,
+                                positions,
+                                vertices.Length,
+                                vertexStride);
+                            result.Add(new TerrainMeshletBounds(
+                                firstMeshletIndex,
+                                meshlet.TriangleCount * 3,
+                                bounds.Center,
+                                bounds.Radius));
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (meshletScratch is not null)
+                ArrayPool<MeshOptMeshlet>.Shared.Return(meshletScratch);
+            if (vertexScratch is not null)
+                ArrayPool<int>.Shared.Return(vertexScratch);
+            if (triangleScratch is not null)
+                ArrayPool<byte>.Shared.Return(triangleScratch);
+        }
+
+        if (outputCount != outputIndices.Length)
+            throw new InvalidOperationException(
+                $"Meshlet partition lost source indices: {outputCount}/{outputIndices.Length}.");
+
+        return result.ToArray();
     }
 
     private static float3 GetMaterialColor(ushort materialId) => materialId switch
