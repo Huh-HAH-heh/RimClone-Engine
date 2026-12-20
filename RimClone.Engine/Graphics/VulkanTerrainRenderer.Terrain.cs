@@ -211,7 +211,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     current.VisualPacket.GeometryHash != output.ExpectedVisualHash)
                     continue;
 
-                UploadTerrainVisual(output.BasePacket, output.VisualPacket, output.Revision);
+                UploadTerrainVisual(output.BasePacket, output.VisualPacket, _fastLodPreviewOutputRevision);
                 uploaded++;
             }
 
