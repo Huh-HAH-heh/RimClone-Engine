@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Numerics;
 
 using RimClone.Camera.Core;
+using RimClone.Engine.Graphics;
 using RimClone.Engine.Terrain;
+using RimClone.Engine.WorldEnvironment;
 
 int passed = 0;
 
@@ -14,6 +16,139 @@ void Check(bool condition, string name)
     passed++;
     Console.WriteLine($"PASS {name}");
 }
+
+var optimizerSourcePacket = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    [
+        Vector3.Zero,
+        new Vector3(1f, 0f, 0f),
+        new Vector3(0f, 0f, 1f),
+        new Vector3(1f, 0f, 1f),
+        new Vector3(99f, 99f, 99f)
+    ],
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u, 1u, 3u, 2u],
+    [2, 1],
+    [7, 3],
+    sourceVersion: 0);
+TerrainGpuMeshData optimizerMesh = TerrainGpuMeshAdapter.Build(optimizerSourcePacket);
+Check(optimizerMesh.Vertices.Length == 4 &&
+      optimizerMesh.IndexCount == 6 &&
+      optimizerMesh.Uses16BitIndices &&
+      optimizerMesh.DrawRanges.Length == 2,
+    "BRUTAL meshoptimizer preserves both material ranges and removes the unused vertex");
+Check(optimizerMesh.DrawRanges[0].MaterialId == 1 &&
+      optimizerMesh.DrawRanges[0].Flags == 3 &&
+      optimizerMesh.DrawRanges[1].MaterialId == 2 &&
+      optimizerMesh.DrawRanges[1].Flags == 7 &&
+      optimizerMesh.DrawRanges.Sum(static range => range.IndexCount) == 6,
+    "BRUTAL meshoptimizer keeps per-material draw ranges after overdraw reordering");
+if (optimizerMesh.Indices16 is ushort[] optimizedIndexData)
+{
+    bool validOptimizedIndices = true;
+    for (int i = 0; i < optimizedIndexData.Length; i++)
+        validOptimizedIndices &= optimizedIndexData[i] < optimizerMesh.Vertices.Length;
+    Check(validOptimizedIndices,
+        "BRUTAL vertex-fetch remap keeps every packed terrain index in range");
+}
+else
+{
+    Check(false, "BRUTAL vertex-fetch remap emits packed indices for a small mesh");
+}
+
+Check(optimizerMesh.MeshletCount >= 2 &&
+      optimizerMesh.Meshlets.Sum(static meshlet => meshlet.TriangleCount) ==
+          optimizerSourcePacket.TriangleCount,
+    "BRUTAL meshlet builder covers every source triangle exactly once");
+
+Check(optimizerMesh.Meshlets.All(static meshlet =>
+        meshlet.VertexCount is > 0 and <= 64 &&
+        meshlet.TriangleCount is > 0 and <= 124 &&
+        float.IsFinite(meshlet.Radius) && meshlet.Radius >= 0f &&
+        float.IsFinite(meshlet.Center.X) &&
+        float.IsFinite(meshlet.Center.Y) &&
+        float.IsFinite(meshlet.Center.Z) &&
+        float.IsFinite(meshlet.ConeAxis.X) &&
+        float.IsFinite(meshlet.ConeAxis.Y) &&
+        float.IsFinite(meshlet.ConeAxis.Z)),
+    "BRUTAL meshlets respect limits and produce finite culling bounds");
+
+Check(optimizerMesh.Meshlets
+        .Where(static meshlet => meshlet.MaterialId == 1 && meshlet.Flags == 3)
+        .Sum(static meshlet => meshlet.TriangleCount) == 1 &&
+      optimizerMesh.Meshlets
+        .Where(static meshlet => meshlet.MaterialId == 2 && meshlet.Flags == 7)
+        .Sum(static meshlet => meshlet.TriangleCount) == 1,
+    "BRUTAL meshlets never cross terrain material/flag ranges");
+
+TerrainGpuMeshData previewMesh = TerrainGpuMeshAdapter.Build(
+    optimizerSourcePacket,
+    optimizeOverdraw: false,
+    buildMeshlets: false);
+Check(previewMesh.MeshletCount == 0 &&
+      previewMesh.IndexCount == optimizerMesh.IndexCount,
+    "Transient preview skips meshlet generation but retains indexed fallback geometry");
+
+var preparedLodPacket = new TerrainLodMeshPacket(
+    new TerrainLodNodeKey(0, 0, 0, 0),
+    0,
+    optimizerSourcePacket.Positions,
+    optimizerSourcePacket.Normals,
+    optimizerSourcePacket.Indices,
+    optimizerSourcePacket.MaterialIds,
+    optimizerSourcePacket.Flags,
+    optimizerSourcePacket.SourceVersion,
+    optimizerSourcePacket.GeometryHash)
+{
+    PreparedGpuMesh = optimizerMesh
+};
+TerrainSurfacePacket preparedSurface =
+    TerrainLodPacketAdapter.ToSurfacePacket(preparedLodPacket);
+preparedSurface.PreparedGpuMesh = preparedLodPacket.PreparedGpuMesh;
+Check(ReferenceEquals(preparedSurface.PreparedGpuMesh, optimizerMesh) &&
+      preparedSurface.GeometryHash == optimizerSourcePacket.GeometryHash,
+    "Worker-prepared mesh data survives LOD packet publication without changing geometry identity");
+
+var fastLodSourcePositions = new[]
+{
+    Vector3.Zero,
+    Vector3.UnitX,
+    Vector3.UnitZ
+};
+var fastLodSource = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    fastLodSourcePositions,
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u],
+    [1],
+    [0],
+    sourceVersion: 0);
+var fastLodEdit = new TerrainFastLodEdit(
+    1,
+    TerrainLodFastEditMode.Raise,
+    new TerrainBrushStroke(Vector3.Zero, 1f, 1f, 1),
+    TerrainSampleBounds.Empty,
+    CommittedSourceVersion: 0);
+TerrainSurfacePacket fastLodPreview =
+    TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodEdit]);
+Check(!ReferenceEquals(fastLodPreview, fastLodSource) &&
+      fastLodPreview.Positions[0].Y > 0.9f &&
+      fastLodSource.Positions[0].Y == 0f,
+    "Fast LOD deformation creates a separate visual packet without mutating canonical data");
+
+TerrainFastLodEdit committedFastLodEdit = fastLodEdit with { CommittedSourceVersion = 1 };
+var committedFastLodSource = new TerrainSurfacePacket(
+    new TerrainChunkCoord(0, 0, 0),
+    fastLodSourcePositions,
+    [Vector3.UnitY, Vector3.UnitY, Vector3.UnitY],
+    [0u, 1u, 2u],
+    [1],
+    [0],
+    sourceVersion: 1);
+Check(ReferenceEquals(
+        committedFastLodSource,
+        TerrainFastLodDeformer.ApplyAll(committedFastLodSource, [committedFastLodEdit])),
+    "Fast LOD edit is not applied twice after the source version contains it");
 
 void CheckAdjacentRing(int axis, TerrainSourceNodeKey[] keys)
 {
@@ -75,6 +210,36 @@ CheckAdjacentRing(2,
     new TerrainSourceNodeKey(2, 2, 2, 0),
     new TerrainSourceNodeKey(1, 2, 2, 0)
 ]);
+
+var mixedRingKeys = new[]
+{
+    new TerrainSourceNodeKey(0, 0, 0, 3),
+    new TerrainSourceNodeKey(4, 8, 4, 2),
+    new TerrainSourceNodeKey(4, 8, 8, 2),
+    new TerrainSourceNodeKey(4, 4, 8, 2)
+};
+var mixedRingLeaves = new TerrainNodeSummary[4];
+var mixedRingLookup = new Dictionary<TerrainSourceNodeKey, int>(4);
+for (int i = 0; i < mixedRingKeys.Length; i++)
+{
+    mixedRingLeaves[i] = new TerrainNodeSummary(
+        mixedRingKeys[i], TerrainNodeClassification.SurfaceCandidate,
+        TerrainNodeRefinementReason.None, 0, i);
+    mixedRingLookup.Add(mixedRingKeys[i], i);
+}
+var mixedRingHierarchy = new TerrainHierarchyBuildResult(
+    mixedRingLeaves, new TerrainDensityCorners[4],
+    new TerrainHierarchyStatistics(5, 4, 0, 0, 4, 0, 0, 2, 32, 128, 0f),
+    sourceVersion: 0, isStale: false,
+    rootKey: new TerrainSourceNodeKey(0, 0, 0, 4), minimumLevel: 2);
+Span<int> mixedRing = stackalloc int[4];
+int mixedRingCount = TerrainAdaptiveChunkMesher.GetAdjacentVertices(
+    mixedRingHierarchy, mixedRingLookup, axis: 0,
+    x: 4, y: 8, z: 8, segmentLength: 4, ring: mixedRing);
+Check(mixedRingCount == 4 &&
+      mixedRing[0] == 0 && mixedRing[1] == 1 &&
+      mixedRing[2] == 2 && mixedRing[3] == 3,
+    "Adaptive primal-edge lookup supports a 2:1 ring with a four-metre segment");
 
 static int ToSample(float meters) =>
     (int)MathF.Round(meters / TerrainGrid.SampleSpacingMeters);
@@ -424,6 +589,66 @@ Check(BitConverter.SingleToInt32Bits(worldQueryDensity) ==
       cacheAfterWorldQuery.SampleHits > cacheAfterNeighbor.SampleHits,
     "World density queries share the same cached samples");
 
+Vector3 latticeWorldPosition = world.OriginMeters +
+    new Vector3(32, 30, 8) * TerrainGrid.SampleSpacingMeters;
+float continuousLatticeDensity = TerrainDensitySource.GetDensity(
+    latticeWorldPosition, world.OriginMeters, world.WidthMeters, world.DepthMeters);
+Check(BitConverter.SingleToInt32Bits(continuousLatticeDensity) ==
+      BitConverter.SingleToInt32Bits(world.GetBaseDensity(32, 30, 8)),
+    "Continuous density evaluation is bit-identical on the canonical source lattice");
+
+Vector3 continuousProbe = world.OriginMeters + new Vector3(5f, 0f, 5f);
+float densityAtZero = TerrainDensitySource.GetDensity(
+    continuousProbe, world.OriginMeters, world.WidthMeters, world.DepthMeters);
+float densityAtQuarter = TerrainDensitySource.GetDensity(
+    continuousProbe + new Vector3(0f, 0.25f, 0f),
+    world.OriginMeters, world.WidthMeters, world.DepthMeters);
+Check(MathF.Abs((densityAtZero - densityAtQuarter) - 0.25f) < 1e-4f,
+    "Continuous source evaluation preserves sub-metre vertical density changes");
+
+var planeCorners = new TerrainDensityCorners(
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(12f),
+    TerrainWorldData.QuantizeDensity(4f),
+    TerrainWorldData.QuantizeDensity(4f));
+float planeSurfaceError = planeCorners.SurfaceError(
+    actual: 4.25f, interpolated: 4f,
+    x: 0.5f, y: 0.5f, z: 0.5f, intervalMeters: 8f);
+Vector3 planeGradient = planeCorners.Gradient(0.5f, 0.5f, 0.5f, 8f);
+Check(MathF.Abs(planeGradient.Y + 1f) < 1e-4f &&
+      MathF.Abs(planeGradient.X) < 1e-4f &&
+      MathF.Abs(planeGradient.Z) < 1e-4f &&
+      MathF.Abs(planeSurfaceError - 0.25f) < 1e-4f,
+    "A linear SDF maps density residual directly to geometric surface displacement");
+
+Span<Vector3> qefPoints = stackalloc Vector3[4]
+{
+    new(2f, 0f, 0f),
+    new(2f, 1f, 0f),
+    new(0f, 3f, 0f),
+    new(1f, 3f, 1f)
+};
+Span<Vector3> qefNormals = stackalloc Vector3[4]
+{
+    Vector3.UnitX,
+    Vector3.UnitX,
+    Vector3.UnitY,
+    Vector3.UnitY
+};
+Vector3 qefCorner = TerrainQefSolver.Solve(
+    qefPoints, qefNormals,
+    Vector3.Zero, new Vector3(4f),
+    out Vector3 qefAverageNormal);
+Check(MathF.Abs(qefCorner.X - 2f) < 1e-3f &&
+      MathF.Abs(qefCorner.Y - 3f) < 1e-3f &&
+      qefCorner.Z >= 0f && qefCorner.Z <= 4f &&
+      qefAverageNormal.LengthSquared() > 0.99f,
+    "Hermite QEF solves intersecting planes and keeps the unconstrained axis inside the cell");
+
 var bottomBounds = new TerrainSampleBounds(0, 0, 0, 16, 4, 16);
 TerrainNodeSummary bottomSummary = TerrainFieldBounds.Classify(
     world, new TerrainSourceNodeKey(0, 0, 0, 4), bottomBounds);
@@ -439,6 +664,10 @@ Check(topSummary.Classification == TerrainNodeClassification.ProvenAir,
     "Global upper bound proves air");
 Check(world.GetDensity(0, 497, 0) < 0f,
     "Upper-bound proof agrees with source samples");
+Check(TerrainSourceHierarchy.TryClassifyUniformForLod(
+        world, new TerrainSourceNodeKey(0, 496, 0, 2), out short uniformAirDensity) &&
+      uniformAirDensity < 0,
+    "LOD selector can prove an interior air node has no surface before mesh capture");
 
 var solidTree = TerrainSourceHierarchy.Build(
     world, bottomBounds, maxNodeCount: 64, minimumLevel: 0);
@@ -892,6 +1121,523 @@ Check(
     "A sparse edit in the neighbouring page keeps both tiles' shared hierarchy identical");
 Check(islandPacket is { TriangleCount: > 0 },
     "Reference mesher retains a detached edited solid");
+
+// Experimental camera-driven volumetric LOD regression checks.
+var lodWorld = new TerrainWorldData(
+    widthSamples: 128,
+    heightSamples: 128,
+    depthSamples: 128,
+    originMeters: Vector3.Zero);
+
+var lodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodCamera farLodCamera = new(
+    Position: new Vector3(-100_000f, 100_000f, -100_000f),
+    ViewportHeight: 1080,
+    VerticalFovRadians: MathF.PI / 3f,
+    TargetErrorPixels: 1.5f);
+
+var bootstrapSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult bootstrapSelection =
+    bootstrapSelector.SelectCoarseBootstrap(
+        lodWorld.CaptureLodSelectionSnapshot(), farLodCamera);
+Check(bootstrapSelection.Statistics.RootCount == 8 &&
+      bootstrapSelection.Chunks.Length == 8 &&
+      bootstrapSelection.Chunks.All(command =>
+          command.Node.Lod == 2 && command.TransitionMask == 0) &&
+      TerrainLodSelector.IsBalanced(bootstrapSelection.Chunks, maximumLod: 2),
+    "Initial coarse bootstrap covers every world root without cross-root transitions");
+
+var oneMeterSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 0);
+TerrainLodSelectionResult oneMeterSelection =
+    oneMeterSelector.Select(lodWorld, farLodCamera);
+Check(oneMeterSelection.Statistics.RootCount == 512 &&
+      oneMeterSelection.Chunks.Length == 512 &&
+      oneMeterSelection.Chunks.All(command =>
+          command.Node.Lod == 0 && command.TransitionMask == 0) &&
+      TerrainLodSelector.IsBalanced(oneMeterSelection.Chunks, maximumLod: 0),
+    "One-metre-only LOD covers the full world without coarse nodes or transition seams");
+
+TerrainLodSelectionResult farLodSelection =
+    lodSelector.Select(lodWorld, farLodCamera);
+
+bool AllRootVolumesCovered()
+{
+    for (int z = 0; z < 2; z++)
+    for (int y = 0; y < 2; y++)
+    for (int x = 0; x < 2; x++)
+    {
+        var root = new TerrainLodNodeKey(2, x, y, z);
+        bool covered = false;
+
+        foreach (TerrainLodDrawCommand command in farLodSelection.Chunks)
+        {
+            TerrainLodNodeKey ancestor = command.Node;
+            while (ancestor.Lod < 2)
+                ancestor = ancestor.Parent;
+
+            if (ancestor == root)
+            {
+                covered = true;
+                break;
+            }
+        }
+
+        if (!covered)
+            return false;
+    }
+
+    return true;
+}
+
+Check(farLodSelection.Statistics.RootCount == 8 &&
+      AllRootVolumesCovered(),
+    "Camera-driven LOD keeps every world root even when the camera is far outside the map");
+Check(TerrainLodSelector.IsBalanced(farLodSelection.Chunks, maximumLod: 2),
+    "Far-world LOD selection remains balanced to the 2:1 Transvoxel rule");
+Check(farLodSelection.CommandSet is { } farCommandSet &&
+      farCommandSet.Count == farLodSelection.Chunks.Length &&
+      farCommandSet.SetEquals(farLodSelection.Chunks),
+    "The background selector publishes an immutable-ready command lookup with its ordered result");
+Check(farLodSelection.NodeLookup is { } farNodeLookup &&
+      farNodeLookup.Count == farLodSelection.Chunks.Length &&
+      farLodSelection.Chunks.All(command =>
+          farNodeLookup.TryGetValue(command.Node, out TerrainLodDrawCommand indexed) &&
+          indexed == command),
+    "The background selector publishes a node-to-command spatial lookup for local edits");
+
+TerrainLodCamera nearLodCamera = farLodCamera with
+{
+    Position = new Vector3(32f, 32f, 32f)
+};
+
+var bootstrapIncrementalSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult bootstrapIncremental = bootstrapIncrementalSelector.SelectCoarseBootstrap(
+    lodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera);
+TerrainLodSelectionResult refinedAfterBootstrap =
+    bootstrapIncrementalSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        nearLodCamera);
+var freshNearSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult freshNearSelection =
+    freshNearSelector.Select(lodWorld.CaptureLodSelectionSnapshot(), nearLodCamera);
+Check(bootstrapIncremental.Chunks.All(command => command.Node.Lod == 2) &&
+      refinedAfterBootstrap.Chunks.Any(command => command.Node.Lod < 2) &&
+      refinedAfterBootstrap.Signature == freshNearSelection.Signature &&
+      TerrainLodSelector.IsBalanced(refinedAfterBootstrap.Chunks, maximumLod: 2),
+    "Camera refinement performs a full first error evaluation after coarse bootstrap");
+ 
+TerrainLodSelectionResult nearLodSelection =
+    lodSelector.Select(lodWorld, nearLodCamera);
+Check(nearLodSelection.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
+      TerrainLodSelector.IsBalanced(nearLodSelection.Chunks, maximumLod: 2),
+    "Moving the camera near the surface requests finer geometry without breaking 2:1 balance");
+Check(nearLodSelection.Signature != farLodSelection.Signature,
+    "Camera-driven topology changes produce a different stable selection signature");
+
+var incrementalLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult incrementalFar =
+    incrementalLodSelector.Select(lodWorld, farLodCamera);
+TerrainLodCamera slightlyMovedFarCamera = farLodCamera with
+{
+    Position = farLodCamera.Position + new Vector3(1.5f, 0f, 0f)
+};
+TerrainLodSelectionResult unchangedIncremental =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        slightlyMovedFarCamera);
+Check(ReferenceEquals(incrementalFar.Chunks, unchangedIncremental.Chunks) &&
+      ReferenceEquals(incrementalFar.CommandSet, unchangedIncremental.CommandSet) &&
+      unchangedIncremental.Statistics.CameraCandidateNodes == 0,
+    "A distant camera move reuses the command snapshot without traversing the world");
+
+TerrainLodSelectionResult incrementalNear =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        nearLodCamera);
+Check(incrementalNear.Chunks.Any(chunk => chunk.Node.Lod < 2) &&
+      TerrainLodSelector.IsBalanced(incrementalNear.Chunks, maximumLod: 2) &&
+      incrementalNear.Statistics.CameraCandidateNodes > 0,
+    "Camera-local LOD update refines nearby candidates and preserves 2:1 balance");
+
+TerrainLodSelectionResult incrementalFarAgain =
+    incrementalLodSelector.SelectCameraIncremental(
+        lodWorld.CaptureLodSelectionSnapshot(),
+        farLodCamera);
+Check(TerrainLodSelector.IsBalanced(incrementalFarAgain.Chunks, maximumLod: 2) &&
+      incrementalFarAgain.Chunks.Length <= incrementalNear.Chunks.Length,
+    "Moving away merges camera-driven refinements without breaking 2:1 balance");
+
+Check(TerrainLodDataTables.RegularCellClass.Length == 256 &&
+      TerrainLodDataTables.RegularVertexData.Length == 256 &&
+      TerrainLodDataTables.RegularCellDataTable.Length == 16 &&
+      TerrainLodDataTables.TransitionCellClass.Length == 512 &&
+      TerrainLodDataTables.TransitionVertexData.Length == 512 &&
+      TerrainLodDataTables.TransitionCellDataTable.Length == 56 &&
+      TerrainLodDataTables.TransitionCornerData.Length == 13,
+    "All regular and transition Transvoxel lookup tables are present");
+
+// A synthetic plane crosses a 64 m coarse node and its four vertical side faces.
+// All source blocks are immutable snapshots; regular and transition cells read the
+// exact same 1 m field.
+var planeWorld = new TerrainWorldData(
+    widthSamples: 65,
+    heightSamples: 65,
+    depthSamples: 65,
+    originMeters: Vector3.Zero);
+const int sourceBlockSide = TerrainGrid.StorageBlockSize;
+for (int blockZ = 0; blockZ < 5; blockZ++)
+for (int blockY = 0; blockY < 5; blockY++)
+for (int blockX = 0; blockX < 5; blockX++)
+{
+    var density = new short[sourceBlockSide * sourceBlockSide * sourceBlockSide];
+    for (int z = 0; z < sourceBlockSide; z++)
+    for (int y = 0; y < sourceBlockSide; y++)
+    for (int x = 0; x < sourceBlockSide; x++)
+    {
+        int globalY = blockY * sourceBlockSide + y;
+        int index = x + y * sourceBlockSide +
+            z * sourceBlockSide * sourceBlockSide;
+        density[index] = TerrainWorldData.QuantizeDensity(16.25f - globalY);
+    }
+
+    planeWorld.LoadBlock(
+        blockX, blockY, blockZ,
+        density,
+        ReadOnlySpan<ushort>.Empty,
+        ReadOnlySpan<ushort>.Empty);
+}
+
+var coarsePlaneNode = new TerrainLodNodeKey(1, 0, 0, 0);
+const byte verticalFaceTransitions =
+    (byte)((1 << (int)TerrainCubeFace.NegativeX) |
+           (1 << (int)TerrainCubeFace.PositiveX) |
+           (1 << (int)TerrainCubeFace.NegativeZ) |
+           (1 << (int)TerrainCubeFace.PositiveZ));
+var planeCommand = new TerrainLodDrawCommand(
+    coarsePlaneNode,
+    verticalFaceTransitions);
+TerrainTileSnapshot planeSnapshot = planeWorld.CaptureLodChunk(
+    coarsePlaneNode,
+    chunkCells: 32);
+TerrainLodMeshPacket? planePacket = new TerrainLodTransvoxelMesher().Build(
+    planeSnapshot,
+    planeCommand,
+    chunkCells: 32);
+
+Check(planePacket is { TriangleCount: > 0 } &&
+      planePacket.Positions.Length == planePacket.Normals.Length &&
+      planePacket.MaterialIds.Length == planePacket.TriangleCount &&
+      planePacket.Flags.Length == planePacket.TriangleCount &&
+      planePacket.Indices.All(index => index < (uint)planePacket.Positions.Length),
+    "Transvoxel regular and four transition faces produce a valid indexed plane packet");
+
+// Check an actual coarse-to-fine seam: one 64 m coarse node borders two
+// 32 m fine nodes on +X. The surface is an analytic plane at Y=16.25 m.
+var seamWorld = new TerrainWorldData(
+    widthSamples: 97,
+    heightSamples: 65,
+    depthSamples: 65,
+    originMeters: Vector3.Zero);
+for (int blockZ = 0; blockZ < 5; blockZ++)
+for (int blockY = 0; blockY < 5; blockY++)
+for (int blockX = 0; blockX < 7; blockX++)
+{
+    var density = new short[sourceBlockSide * sourceBlockSide * sourceBlockSide];
+    for (int z = 0; z < sourceBlockSide; z++)
+    for (int y = 0; y < sourceBlockSide; y++)
+    for (int x = 0; x < sourceBlockSide; x++)
+    {
+        int globalY = blockY * sourceBlockSide + y;
+        int index = x + y * sourceBlockSide +
+            z * sourceBlockSide * sourceBlockSide;
+        density[index] = TerrainWorldData.QuantizeDensity(16.25f - globalY);
+    }
+
+    seamWorld.LoadBlock(
+        blockX, blockY, blockZ, density,
+        ReadOnlySpan<ushort>.Empty, ReadOnlySpan<ushort>.Empty);
+}
+
+var seamMesher = new TerrainLodTransvoxelMesher();
+var coarseSeamNode = new TerrainLodNodeKey(1, 0, 0, 0);
+var coarseSeamPacket = seamMesher.Build(
+    seamWorld.CaptureLodChunk(coarseSeamNode, 32),
+    new TerrainLodDrawCommand(
+        coarseSeamNode,
+        (byte)(1 << (int)TerrainCubeFace.PositiveX)),
+    32);
+var fineSeamNodeA = new TerrainLodNodeKey(0, 2, 0, 0);
+var fineSeamNodeB = new TerrainLodNodeKey(0, 2, 0, 1);
+var fineSeamPacketA = seamMesher.Build(
+    seamWorld.CaptureLodChunk(fineSeamNodeA, 32),
+    new TerrainLodDrawCommand(fineSeamNodeA, 0),
+    32);
+var fineSeamPacketB = seamMesher.Build(
+    seamWorld.CaptureLodChunk(fineSeamNodeB, 32),
+    new TerrainLodDrawCommand(fineSeamNodeB, 0),
+    32);
+
+static (long X, long Y, long Z) QuantizeSeamPoint(Vector3 point) =>
+    ((long)Math.Round(point.X * 10_000d),
+     (long)Math.Round(point.Y * 10_000d),
+     (long)Math.Round(point.Z * 10_000d));
+
+var seamEdgeCounts = new Dictionary<(
+    (long X, long Y, long Z) A,
+    (long X, long Y, long Z) B), int>();
+
+void CountSeamEdges(TerrainLodMeshPacket packet)
+{
+    for (int i = 0; i < packet.Indices.Length; i += 3)
+    {
+        for (int edge = 0; edge < 3; edge++)
+        {
+            Vector3 a = packet.Positions[checked((int)packet.Indices[i + edge])];
+            Vector3 b = packet.Positions[checked((int)packet.Indices[i + ((edge + 1) % 3)])];
+
+            if (MathF.Abs(a.X - 64f) > 0.001f ||
+                MathF.Abs(b.X - 64f) > 0.001f ||
+                MathF.Abs(a.Y - 16.25f) > 0.001f ||
+                MathF.Abs(b.Y - 16.25f) > 0.001f ||
+                a.Z <= 0.001f || b.Z <= 0.001f ||
+                a.Z >= 63.999f || b.Z >= 63.999f)
+                continue;
+
+            var ka = QuantizeSeamPoint(a);
+            var kb = QuantizeSeamPoint(b);
+            if (ka.CompareTo(kb) > 0)
+                (ka, kb) = (kb, ka);
+
+            var key = (ka, kb);
+            seamEdgeCounts.TryGetValue(key, out int count);
+            seamEdgeCounts[key] = count + 1;
+        }
+    }
+}
+
+if (coarseSeamPacket is TerrainLodMeshPacket coarseSeam &&
+    fineSeamPacketA is TerrainLodMeshPacket fineSeamA &&
+    fineSeamPacketB is TerrainLodMeshPacket fineSeamB)
+{
+    CountSeamEdges(coarseSeam);
+    CountSeamEdges(fineSeamA);
+    CountSeamEdges(fineSeamB);
+}
+
+Check(coarseSeamPacket is { TriangleCount: > 0 } &&
+      fineSeamPacketA is { TriangleCount: > 0 } &&
+      fineSeamPacketB is { TriangleCount: > 0 } &&
+      seamEdgeCounts.Count > 0 &&
+      seamEdgeCounts.Values.All(count => count == 2),
+    "A 2:1 +X coarse/fine plane seam has two incident triangles per shared boundary edge");
+
+if (planePacket is TerrainLodMeshPacket validPlanePacket)
+{
+    TerrainSurfacePacket gpuReadyPlane =
+        TerrainLodPacketAdapter.ToSurfacePacket(validPlanePacket);
+    Check(gpuReadyPlane.GeometryHash == validPlanePacket.GeometryHash &&
+          gpuReadyPlane.TriangleCount == validPlanePacket.TriangleCount &&
+          gpuReadyPlane.Chunk.X >= 0 &&
+          ReferenceEquals(gpuReadyPlane.Indices, validPlanePacket.Indices),
+        "Transvoxel packets adapt without copying the immutable index array");
+
+    Check(
+        TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 0) !=
+        TerrainLodPacketAdapter.GetRendererKey(validPlanePacket, stagingGeneration: 1),
+        "LOD staging keys keep replacement meshes separate from the active coverage");
+
+    TerrainChunkCoord encodedLodKey = TerrainLodPacketAdapter.GetRendererKey(
+        new TerrainLodNodeKey(1, 5, 6, 7), transitionMask: 0b10_0101, stagingGeneration: 37);
+    Check(TerrainLodPacketAdapter.TryDecodeRendererKey(
+            encodedLodKey, out TerrainLodDrawCommand decodedCommand) &&
+          decodedCommand.Node == new TerrainLodNodeKey(1, 5, 6, 7) &&
+          decodedCommand.TransitionMask == 0b10_0101 &&
+          TerrainLodPacketAdapter.GetRootKey(decodedCommand.Node, 3) ==
+              new TerrainLodRootKey(1, 1, 1),
+        "Renderer keys decode to their LOD node and root coverage group");
+
+    var boundaryTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(2, 1, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+            boundaryTransition, 3, TerrainCubeFace.PositiveX,
+            out TerrainLodRootKey positiveRoot) &&
+          positiveRoot == new TerrainLodRootKey(1, 0, 0),
+        "A transition on a root's positive face links publication to the adjacent root");
+
+    var staleActiveTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(3, 0, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(!TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+              staleActiveTransition.Node, maximumLod: 0) &&
+          !TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+              staleActiveTransition, 0, TerrainCubeFace.PositiveX, out _),
+        "Old active LOD 3 transitions are ignored while replacing coverage with maximum LOD 0");
+
+    var interiorTransition = new TerrainLodDrawCommand(
+        new TerrainLodNodeKey(2, 0, 0, 0),
+        (byte)(1 << (int)TerrainCubeFace.PositiveX));
+    Check(!TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+            interiorTransition, 3, TerrainCubeFace.PositiveX, out _),
+        "An internal LOD transition does not add an unnecessary cross-root dependency");
+}
+
+// Edited sparse storage is never allowed to collapse to a coarser representation.
+var editProtectedWorld = new TerrainWorldData(
+    widthSamples: 128,
+    heightSamples: 128,
+    depthSamples: 128,
+    originMeters: Vector3.Zero);
+short[] editedLodBlock = new short[
+    TerrainGrid.StorageBlockSize *
+    TerrainGrid.StorageBlockSize *
+    TerrainGrid.StorageBlockSize];
+editProtectedWorld.LoadBlock(
+    0, 0, 0, editedLodBlock,
+    ReadOnlySpan<ushort>.Empty,
+    ReadOnlySpan<ushort>.Empty);
+Check(!TerrainSourceHierarchy.TryClassifyUniformForLod(
+        editProtectedWorld, new TerrainSourceNodeKey(0, 0, 0, 4), out _) &&
+      editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(0, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0 &&
+      editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(2, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0 &&
+      editProtectedWorld.GetMaximumAllowedLod(
+        new TerrainLodNodeKey(3, 0, 0, 0),
+        chunkCells: 32,
+        requestedMaximum: 3) == 0,
+    "Camera LOD preserves edited source pages from fine leaves through coarse roots");
+
+// Local edit LOD selection must refine the brush area without traversing/replacing
+// unrelated roots, and it must rebalance any coarse neighbours touched by the edit.
+var localLodWorld = new TerrainWorldData(
+    widthSamples: 512,
+    heightSamples: 512,
+    depthSamples: 512,
+    originMeters: Vector3.Zero);
+var localLodSelector = new TerrainLodSelector(chunkCells: 16, maxLod: 2);
+TerrainLodSelectionResult localLodBefore =
+    localLodSelector.Select(localLodWorld, farLodCamera);
+int fullRootTraversalCount = localLodSelector.LastVisitedRootCount;
+TerrainLodDrawCommand[] remoteRootBefore = localLodBefore.Chunks
+    .Where(static command =>
+        command.Node.Lod == 2 &&
+        command.Node.X == 7 &&
+        command.Node.Y == 7 &&
+        command.Node.Z == 7)
+    .ToArray();
+
+localLodWorld.LoadBlock(
+    16, 16, 16,
+    new short[TerrainGrid.StorageBlockSize *
+              TerrainGrid.StorageBlockSize *
+              TerrainGrid.StorageBlockSize],
+    ReadOnlySpan<ushort>.Empty,
+    ReadOnlySpan<ushort>.Empty);
+var localChangedBounds = new TerrainSampleBounds(256, 256, 256, 272, 272, 272);
+TerrainLodSelectionResult localLodAfter = localLodSelector.SelectLocal(
+    localLodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera,
+    localChangedBounds);
+int localRootTraversalCount = localLodSelector.LastVisitedRootCount;
+
+bool HasFineLeafAtEditedPage() =>
+    localLodAfter.Chunks.Any(command =>
+    {
+        if (command.Node.Lod != 0)
+            return false;
+
+        TerrainSampleBounds bounds = command.Node.Bounds(chunkCells: 16);
+        return bounds.MinX <= 256 && bounds.MaxX > 256 &&
+               bounds.MinY <= 256 && bounds.MaxY > 256 &&
+               bounds.MinZ <= 256 && bounds.MaxZ > 256;
+    });
+
+TerrainLodDrawCommand[] remoteRootAfter = localLodAfter.Chunks
+    .Where(static command =>
+        command.Node.Lod == 2 &&
+        command.Node.X == 7 &&
+        command.Node.Y == 7 &&
+        command.Node.Z == 7)
+    .ToArray();
+
+Check(localRootTraversalCount < fullRootTraversalCount,
+    $"Local LOD selection revisits only {localRootTraversalCount} of {fullRootTraversalCount} world roots");
+Check(HasFineLeafAtEditedPage(),
+    "Local LOD selection refines the newly edited source page to the finest level");
+Check(TerrainLodSelector.IsBalanced(localLodAfter.Chunks, maximumLod: 2),
+    "Local LOD selection preserves the 2:1 balance across its edit boundary");
+Check(remoteRootBefore.Length == 1 &&
+      remoteRootAfter.SequenceEqual(remoteRootBefore),
+    "Local LOD selection leaves a distant untouched root and its draw command unchanged");
+
+TerrainLodSelectionResult stableLocalLod = localLodSelector.SelectLocal(
+    localLodWorld.CaptureLodSelectionSnapshot(),
+    farLodCamera,
+    localChangedBounds);
+Check(ReferenceEquals(localLodAfter.Chunks, stableLocalLod.Chunks) &&
+      ReferenceEquals(localLodAfter.CommandSet, stableLocalLod.CommandSet) &&
+      ReferenceEquals(localLodAfter.NodeLookup, stableLocalLod.NodeLookup),
+    "Local LOD updates with unchanged topology reuse full-world command, set and lookup arrays");
+
+var earthLikeRegion = PlanetRegionFrame.Create(
+    PlanetRegionFrame.DefaultRadiusMeters,
+    latitudeDegrees: 0f,
+    longitudeDegrees: 0f);
+Vector3 regionEastPoint = new(1_200f, 0f, 0f);
+PlanetPosition eastPlanetPosition = earthLikeRegion.ToPlanetPosition(regionEastPoint);
+Vector3 eastRoundTrip = earthLikeRegion.ToRegionCoordinates(eastPlanetPosition);
+Check(Math.Abs(eastPlanetPosition.Length - PlanetRegionFrame.DefaultRadiusMeters) < 0.001d,
+    "A region surface point remains on the configured planetary sphere");
+Check(Vector3.Distance(eastRoundTrip, regionEastPoint) < 0.001f,
+    "Double-precision ECEF coordinates round-trip back to exact local metre coordinates");
+
+Vector3 curvedEastPoint = earthLikeRegion.ToCurvedLocalPosition(regionEastPoint);
+Check(curvedEastPoint.X < regionEastPoint.X && curvedEastPoint.Y < 0f,
+    "A flat local region maps to the correctly curved spherical surface without stretching its geodesic distance");
+Check(MathF.Abs(
+        PlanetRegionFrame.SurfaceDistanceMeters(regionEastPoint) - 1_200f) < 0.001f,
+    "Local terrain distances remain measured in real metres along the planetary surface");
+
+PlanetGeographicCoordinates eastCoordinates = earthLikeRegion.CoordinatesAt(regionEastPoint);
+Check(eastCoordinates.LongitudeDegrees > 0f &&
+      MathF.Abs(eastCoordinates.LatitudeDegrees) < 0.001f,
+    "Positive local X moves eastward along the equator");
+
+Vector3 transportedUp = earthLikeRegion.DirectionAt(
+    Vector3.UnitY, regionEastPoint);
+Check(transportedUp.X > 0f && transportedUp.Y < 1f &&
+      MathF.Abs(transportedUp.Length() - 1f) < 1e-5f,
+    "Local up is parallel-transported as the region follows planetary curvature");
+
+Check(MathF.Abs(PlanetCompass.CameraHeadingDegrees(0f) - 180f) < 0.001f &&
+      MathF.Abs(PlanetCompass.CameraHeadingDegrees(MathF.PI * 0.5f) - 90f) < 0.001f,
+    "Camera orbit yaw maps to compass headings using the +Z north / +X east convention");
+Check(PlanetCompass.CardinalName(0f) == "С" &&
+      PlanetCompass.CardinalName(90f) == "В" &&
+      PlanetCompass.CardinalName(180f) == "Ю" &&
+      PlanetCompass.CardinalName(270f) == "З",
+    "Compass bearings resolve to the four cardinal directions");
+
+Check(MathF.Abs(
+        new SolarLighting(Vector3.UnitZ, Vector3.One, 0f, 0f, 0f).AzimuthDegrees) < 0.001f &&
+      MathF.Abs(
+        new SolarLighting(Vector3.UnitX, Vector3.One, 0f, 0f, 0f).AzimuthDegrees - 90f) < 0.001f,
+    "Solar azimuth is clockwise from north and increases toward east");
+
+SolarLighting equinoxNoon = SolarModel.Evaluate(
+    new DateTimeOffset(2026, 3, 20, 12, 0, 0, TimeSpan.Zero),
+    latitudeDegrees: 0f,
+    longitudeDegrees: 0f);
+Check(equinoxNoon.ElevationRadians > 1.4f &&
+      equinoxNoon.DirectIntensity > 0f &&
+      equinoxNoon.Daylight > 0.9f,
+    "Solar ephemeris produces high daylight and direct light near equatorial equinox noon");
 
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +

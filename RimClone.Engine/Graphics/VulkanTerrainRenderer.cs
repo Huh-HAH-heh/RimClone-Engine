@@ -44,6 +44,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkImageView _depthView;
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
+    private readonly VkPipeline _skyPipeline;
     private readonly VkPipeline _terrainPipeline;
     private readonly VkPipeline _terrainWireHiddenPipeline;
     private readonly VkPipeline _terrainWireVisiblePipeline;
@@ -55,10 +56,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VkFence _frameFence;
 
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
+    private readonly Queue<GpuChunk> _retiredTerrainChunks = new();
+    private TerrainChunkCoord[]? _activeTerrainChunks;
+    private bool _terrainFrustumCulling = true;
     private long _gpuVertexCount;
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
     private long _gpuIndexBytes;
+    private long _gpuCpuIndexBytes;
     private long _frameFenceWaitTicks;
     private long _frameFenceWaitMaxTicks;
     private int _frameFenceWaitFrames;
@@ -75,7 +80,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _gpuVertexCount,
         _gpuTriangleCount,
         _gpuVertexBytes,
-        _gpuIndexBytes);
+        _gpuIndexBytes,
+        _gpuCpuIndexBytes);
+
+    public void SetTerrainDrawList(
+        TerrainChunkCoord[]? activeChunks,
+        bool enableFrustumCulling)
+    {
+        bool drawListChanged = !ReferenceEquals(_activeTerrainChunks, activeChunks);
+        _activeTerrainChunks = activeChunks;
+        _terrainFrustumCulling = enableFrustumCulling;
+        if (drawListChanged)
+        {
+            // New active nodes may have arrived after the last brush-preview
+            // snapshot. In-flight batches from the old coverage are rejected.
+            _fastLodDrawListGeneration++;
+            _fastLodPreparedRevision = -1;
+        }
+
+        // Also picks up same-key mesh replacements uploaded earlier this frame.
+        StartFastLodPreviewPreparation();
+    }
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
@@ -250,6 +275,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _framebuffers = CreateFramebuffers();
 
         _terrainPipelineLayout = CreateTerrainPipelineLayout();
+        _skyPipeline = CreateSkyPipeline();
         _terrainPipeline = CreateTerrainPipeline();
         _terrainWireHiddenPipeline = CreateTerrainWirePipeline(depthTest: false);
         _terrainWireVisiblePipeline = CreateTerrainWirePipeline(depthTest: true);

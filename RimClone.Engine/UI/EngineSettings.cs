@@ -3,12 +3,13 @@ using System.Text.Json.Serialization;
 using Brutal.Numerics;
 using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
+using RimClone.Engine.WorldEnvironment;
 
 namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 13;
+    private const int CurrentSchemaVersion = 21;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -33,6 +34,12 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public int TerrainLodMaximumLevel { get; set; } = 3;
+    public float TerrainLodTargetErrorPixels { get; set; } = 1.0f;
+    public int TerrainLodNodesPerFrame { get; set; } = 32;
+    public float TerrainLodCaptureBudgetMs { get; set; } = 2.5f;
+    public bool TerrainFrustumCulling { get; set; } = true;
+    public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
     public bool ShowTerrainEditor { get; set; }
     public bool TerrainEditingEnabled { get; set; }
     public bool ShowTerrainEditMarkers { get; set; } = true;
@@ -42,6 +49,21 @@ internal sealed class EngineSettings
     public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
+
+    public DateTimeOffset EnvironmentStartUtc { get; set; } = DateTimeOffset.UtcNow;
+    public float EnvironmentTimeScale { get; set; } = 60f;
+    public float EnvironmentLatitudeDegrees { get; set; } = 45f;
+    public float EnvironmentLongitudeDegrees { get; set; }
+    public float PlanetRadiusMeters { get; set; } = PlanetRegionFrame.DefaultRadiusMeters;
+    public float EnvironmentWindEastMetersPerSecond { get; set; } = 2f;
+    public float EnvironmentWindNorthMetersPerSecond { get; set; } = 1f;
+    public float EnvironmentTemperatureCelsius { get; set; } = 16f;
+    public float EnvironmentRelativeHumidity { get; set; } = 0.55f;
+    public float EnvironmentPressureHpa { get; set; } = 1013.25f;
+    public float EnvironmentCloudCoverage { get; set; } = 0.20f;
+    public float EnvironmentCloudBaseMeters { get; set; } = 900f;
+    public float EnvironmentCloudTopMeters { get; set; } = 2400f;
+    public float EnvironmentPrecipitationMillimetersPerHour { get; set; }
 
     public int BaseRockR { get; set; } = 92;
     public int BaseRockG { get; set; } = 96;
@@ -208,6 +230,76 @@ internal sealed class EngineSettings
             SchemaVersion = 13;
         }
 
+        if (SchemaVersion < 14)
+        {
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 1.0f;
+            TerrainLodNodesPerFrame = 32;
+            TerrainLodCaptureBudgetMs = 2.5f;
+            TerrainFrustumCulling = true;
+            SchemaVersion = 14;
+        }
+
+        if (SchemaVersion < 15)
+        {
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
+            SchemaVersion = 15;
+        }
+
+        if (SchemaVersion < 16)
+        {
+            // Leave CPU headroom for the render loop, asynchronous selector and OS.
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
+            SchemaVersion = 16;
+        }
+
+        if (SchemaVersion < 17)
+        {
+            if (BaseRockR == 92 && BaseRockG == 96 && BaseRockB == 103)
+            {
+                BaseRockR = 112;
+                BaseRockG = 116;
+                BaseRockB = 115;
+            }
+
+            if (BackgroundR == 31 && BackgroundG == 35 && BackgroundB == 43)
+            {
+                BackgroundR = 13;
+                BackgroundG = 21;
+                BackgroundB = 33;
+            }
+
+            SchemaVersion = 17;
+        }
+
+        if (SchemaVersion < 18)
+        {
+            EnvironmentStartUtc = DateTimeOffset.UtcNow;
+            EnvironmentTimeScale = 60f;
+            EnvironmentLatitudeDegrees = 45f;
+            EnvironmentLongitudeDegrees = 0f;
+            SchemaVersion = 18;
+        }
+
+        if (SchemaVersion < 19)
+        {
+            PlanetRadiusMeters = PlanetRegionFrame.DefaultRadiusMeters;
+            SchemaVersion = 19;
+        }
+
+        if (SchemaVersion < 21)
+        {
+            // Diagnostic-safe startup profile: reduce concurrent mesh pressure
+            // while keeping the full 3-level camera LOD range available.
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 2.5f;
+            TerrainLodNodesPerFrame = 8;
+            TerrainLodCaptureBudgetMs = 1.0f;
+            TerrainFrustumCulling = true;
+            TerrainLodWorkerCount = 1;
+            SchemaVersion = 20;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -219,6 +311,16 @@ internal sealed class EngineSettings
             CameraDistance = 32f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
+        if (!float.IsFinite(TerrainLodTargetErrorPixels))
+            TerrainLodTargetErrorPixels = 1.0f;
+        if (!float.IsFinite(TerrainLodCaptureBudgetMs))
+            TerrainLodCaptureBudgetMs = 2.5f;
+
+        TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
+        TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 3f);
+        TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
+        TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
+        TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
@@ -232,6 +334,55 @@ internal sealed class EngineSettings
             CameraTargetZ = 0f;
         if (!float.IsFinite(HorizontalSliceHeightMeters))
             HorizontalSliceHeightMeters = 35f;
+
+        EnvironmentStartUtc = EnvironmentStartUtc.ToUniversalTime();
+        if (!float.IsFinite(EnvironmentTimeScale))
+            EnvironmentTimeScale = 60f;
+        if (!float.IsFinite(EnvironmentLatitudeDegrees))
+            EnvironmentLatitudeDegrees = 45f;
+        if (!float.IsFinite(EnvironmentLongitudeDegrees))
+            EnvironmentLongitudeDegrees = 0f;
+        if (!float.IsFinite(PlanetRadiusMeters))
+            PlanetRadiusMeters = PlanetRegionFrame.DefaultRadiusMeters;
+        if (!float.IsFinite(EnvironmentWindEastMetersPerSecond))
+            EnvironmentWindEastMetersPerSecond = 2f;
+        if (!float.IsFinite(EnvironmentWindNorthMetersPerSecond))
+            EnvironmentWindNorthMetersPerSecond = 1f;
+        if (!float.IsFinite(EnvironmentTemperatureCelsius))
+            EnvironmentTemperatureCelsius = 16f;
+        if (!float.IsFinite(EnvironmentRelativeHumidity))
+            EnvironmentRelativeHumidity = 0.55f;
+        if (!float.IsFinite(EnvironmentPressureHpa))
+            EnvironmentPressureHpa = 1013.25f;
+        if (!float.IsFinite(EnvironmentCloudCoverage))
+            EnvironmentCloudCoverage = 0.20f;
+        if (!float.IsFinite(EnvironmentCloudBaseMeters))
+            EnvironmentCloudBaseMeters = 900f;
+        if (!float.IsFinite(EnvironmentCloudTopMeters))
+            EnvironmentCloudTopMeters = 2400f;
+        if (!float.IsFinite(EnvironmentPrecipitationMillimetersPerHour))
+            EnvironmentPrecipitationMillimetersPerHour = 0f;
+
+        EnvironmentTimeScale = Math.Clamp(EnvironmentTimeScale, 0f, 3600f);
+        EnvironmentLatitudeDegrees = Math.Clamp(EnvironmentLatitudeDegrees, -89.9f, 89.9f);
+        EnvironmentLongitudeDegrees = Math.Clamp(EnvironmentLongitudeDegrees, -180f, 180f);
+        PlanetRadiusMeters = Math.Clamp(PlanetRadiusMeters, 100_000f, 100_000_000f);
+        EnvironmentWindEastMetersPerSecond =
+            Math.Clamp(EnvironmentWindEastMetersPerSecond, -80f, 80f);
+        EnvironmentWindNorthMetersPerSecond =
+            Math.Clamp(EnvironmentWindNorthMetersPerSecond, -80f, 80f);
+        EnvironmentTemperatureCelsius =
+            Math.Clamp(EnvironmentTemperatureCelsius, -80f, 60f);
+        EnvironmentRelativeHumidity = Math.Clamp(EnvironmentRelativeHumidity, 0f, 1f);
+        EnvironmentPressureHpa = Math.Clamp(EnvironmentPressureHpa, 800f, 1100f);
+        EnvironmentCloudCoverage = Math.Clamp(EnvironmentCloudCoverage, 0f, 1f);
+        EnvironmentCloudBaseMeters = Math.Clamp(EnvironmentCloudBaseMeters, 100f, 12000f);
+        EnvironmentCloudTopMeters = Math.Clamp(
+            EnvironmentCloudTopMeters,
+            EnvironmentCloudBaseMeters + 50f,
+            16000f);
+        EnvironmentPrecipitationMillimetersPerHour =
+            Math.Clamp(EnvironmentPrecipitationMillimetersPerHour, 0f, 250f);
 
         HorizontalSliceHeightMeters = Math.Clamp(
             HorizontalSliceHeightMeters,

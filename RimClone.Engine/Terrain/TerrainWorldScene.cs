@@ -6,10 +6,11 @@ using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Terrain;
 
-internal sealed class TerrainWorldScene
+internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
+    private const int MaxLodGpuUploadsPerFrame = 8;
     private const int MaxTilesPerBuildBatch = 128;
     private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
@@ -18,6 +19,34 @@ internal sealed class TerrainWorldScene
     private const int VerticalSelectionCacheCapacity = 65_536;
 
     private readonly TerrainWorldData _world;
+    private readonly TerrainLodBuildCoordinator _lodCoordinator;
+    private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new();
+    private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
+    private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
+    private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
+    private readonly Dictionary<TerrainLodRootKey, List<TerrainLodDrawCommand>> _lodCommandsByRoot = new();
+    private readonly List<List<TerrainLodDrawCommand>> _lodCommandListPool = new(512);
+    private readonly Dictionary<TerrainLodRootKey, TerrainLodRootKey> _lodPublicationParents = new();
+    private readonly Dictionary<TerrainLodRootKey, byte> _lodPublicationRanks = new();
+    private bool _rootGroupCheckpointWritten;
+    private readonly Dictionary<TerrainLodRootKey, int> _lodPublicationGroupIndices = new();
+    private readonly List<List<TerrainLodRootKey>> _lodPublicationGroups = new();
+    private readonly List<List<TerrainLodRootKey>> _lodPublicationGroupPool = new(512);
+    private readonly Dictionary<TerrainLodRootKey, List<TerrainChunkCoord>> _activeLodKeysByRoot = new();
+    private readonly Dictionary<TerrainLodRootKey, (long Revision, int PacketGeneration)> _lodAppliedRootTokens = new();
+    private readonly List<TerrainChunkCoord> _rootActiveKeys = new();
+    private readonly HashSet<TerrainChunkCoord> _rootDesiredKeys = new();
+    private long _lodGroupedRevision = long.MinValue;
+    private int _lastMaximumLod = 3;
+    private bool _lodBootstrapCompleted;
+    private TerrainSampleBounds _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
+    private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
+    private TerrainChunkCoord[] _activeLodChunks = [];
+    private long _lodActiveVertices;
+    private long _lodActiveTriangles;
+    private long _appliedLodRevision = -1;
+    private int _appliedPacketGeneration = -1;
+    private long _lodValidityRevision = long.MinValue;
     private readonly Dictionary<TerrainChunkCoord, TerrainSurfacePacket> _detailPackets = new();
     private readonly HashSet<TerrainChunkCoord> _knownDetailTiles = new();
     private readonly HashSet<TerrainChunkCoord> _dirtyDetailTiles = new();
@@ -39,19 +68,44 @@ internal sealed class TerrainWorldScene
     private int _detailRadiusTiles = int.MinValue;
     private long _nextTileGeneration;
 
+    private readonly LinkedList<TerrainPendingBrushEdit> _pendingBrushEdits = new();
+    private readonly List<TerrainFastLodEdit> _fastLodEdits = new(64);
+    private readonly List<long> _fastLodRetireIds = new(16);
+    private TerrainFastLodEdit[] _fastLodEditsSnapshot = [];
+    private Task<TerrainBrushEditBuildResult>? _pendingBrushBuild;
+    private TerrainPendingBrushEdit _activeBrushEdit;
+    private long _nextFastLodEditId;
+    private long _fastLodEditRevision;
+
     public TerrainStorageStatistics StorageStatistics => _world.GetStorageStatistics();
     public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics => _world.BaseDensityCacheStatistics;
     internal TerrainWorldData WorldForRaycast => _world;
     public bool UseDetailedSurface => true;
     public bool IsBuildingDetail =>
+        !_lodCoordinator.IsReady ||
         _pendingCaptureBatch is not null ||
         _pendingDetailBuild is not null ||
         !_completedDetailTiles.IsEmpty ||
         _nextDetailCoordinateIndex < _detailCoordinates.Length ||
         _dirtyDetailTiles.Count > 0;
+    public TerrainChunkCoord[] ActiveLodChunks => _activeLodChunks;
+    public TerrainLodSelectionStatistics LodStatistics => _lodCoordinator.Statistics;
+    public int LodPendingCaptureCount => _lodCoordinator.PendingCaptureCount;
+    public int LodQueuedRequestCount => _lodCoordinator.QueuedRequestCount;
+    public int LodInFlightCount => _lodCoordinator.InFlightCount;
+    public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
+    public int LodWorkerCount => _lodCoordinator.WorkerCount;
+    public long LodSelectionWorkerRuns => _lodCoordinator.SelectionWorkerRuns;
+    public double LodSelectionMilliseconds => _lodCoordinator.LastSelectionMilliseconds;
+    public string? LodBuildError => _lodCoordinator.LastBuildErrorMessage;
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
     public bool IsBuildingOverview => false;
     public bool CanEdit => true;
+    public int FastLodEditCount => _fastLodEdits.Count;
+    public bool IsSynchronizingEdits =>
+        _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0 || _fastLodEdits.Count > 0;
+    public long FastLodEditRevision => _fastLodEditRevision;
+    public TerrainFastLodEdit[] FastLodEdits => _fastLodEditsSnapshot;
     public long EditMarkerRevision => _editMarkerRevision;
     public TerrainSurfacePacket? EditMarkerPacket
     {
@@ -79,44 +133,25 @@ internal sealed class TerrainWorldScene
     {
         get
         {
-            if (_detailCoordinates.Length == 0)
-                return Vector4.Zero;
-
-            int tileCountX = (_world.WidthCells + TerrainGrid.RenderTileCells - 1) /
-                TerrainGrid.RenderTileCells;
-            int tileCountZ = (_world.DepthCells + TerrainGrid.RenderTileCells - 1) /
-                TerrainGrid.RenderTileCells;
-            int minTileX = Math.Max(0, _detailCenterTileX - _detailRadiusTiles);
-            int minTileZ = Math.Max(0, _detailCenterTileZ - _detailRadiusTiles);
-            int maxTileX = Math.Min(tileCountX - 1, _detailCenterTileX + _detailRadiusTiles);
-            int maxTileZ = Math.Min(tileCountZ - 1, _detailCenterTileZ + _detailRadiusTiles);
-
-            int minSampleX = minTileX * TerrainGrid.RenderTileCells;
-            int minSampleZ = minTileZ * TerrainGrid.RenderTileCells;
-            int maxSampleX = Math.Min((maxTileX + 1) * TerrainGrid.RenderTileCells, _world.WidthCells);
-            int maxSampleZ = Math.Min((maxTileZ + 1) * TerrainGrid.RenderTileCells, _world.DepthCells);
-            float spacing = TerrainGrid.SampleSpacingMeters;
-
+            float width = _world.WidthCells * TerrainGrid.SampleSpacingMeters;
+            float depth = _world.DepthCells * TerrainGrid.SampleSpacingMeters;
             return new Vector4(
-                _world.OriginMeters.X + minSampleX * spacing,
-                _world.OriginMeters.Z + minSampleZ * spacing,
-                _world.OriginMeters.X + maxSampleX * spacing,
-                _world.OriginMeters.Z + maxSampleZ * spacing);
+                _world.OriginMeters.X,
+                _world.OriginMeters.Z,
+                _world.OriginMeters.X + width,
+                _world.OriginMeters.Z + depth);
         }
     }
 
-    public Vector2 DetailYBounds => _detailCoordinates.Length == 0
-        ? Vector2.Zero
-        : new Vector2(
-            _world.OriginMeters.Y,
-            _world.OriginMeters.Y + _world.HeightCells * TerrainGrid.SampleSpacingMeters);
+    public Vector2 DetailYBounds => new(
+        _world.OriginMeters.Y,
+        _world.OriginMeters.Y + _world.HeightCells * TerrainGrid.SampleSpacingMeters);
 
     public bool ContainsDetailPosition(Vector3 position)
     {
         Vector4 bounds = DetailBounds;
         Vector2 verticalBounds = DetailYBounds;
-        return _detailCoordinates.Length > 0 &&
-            position.X >= bounds.X && position.X <= bounds.Z &&
+        return position.X >= bounds.X && position.X <= bounds.Z &&
             position.Z >= bounds.Y && position.Z <= bounds.W &&
             position.Y >= verticalBounds.X && position.Y <= verticalBounds.Y;
     }
@@ -129,16 +164,27 @@ internal sealed class TerrainWorldScene
             long triangles = 0;
             long cpuBytes = 0;
 
-            foreach (TerrainSurfacePacket packet in _detailPackets.Values)
+            if (_activeLodChunks.Length > 0)
             {
-                vertices += packet.Positions.Length;
-                triangles += packet.TriangleCount;
-                cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
+                vertices = _lodActiveVertices;
+                triangles = _lodActiveTriangles;
+                // Active LOD geometry is no longer retained as full CPU packets.
+                // Only compact key/hash metadata remains in the scene.
+                cpuBytes = _lodActiveHashes.Count * (sizeof(int) * 3L + sizeof(ulong));
+            }
+            else
+            {
+                foreach (TerrainSurfacePacket packet in _detailPackets.Values)
+                {
+                    vertices += packet.Positions.Length;
+                    triangles += packet.TriangleCount;
+                    cpuBytes += TerrainSurfaceCache.GetPacketBytes(packet);
+                }
             }
 
             return new TerrainMeshStatistics(
-                _knownDetailTiles.Count,
-                _detailPackets.Count,
+                _activeLodChunks.Length > 0 ? _activeLodChunks.Length : _knownDetailTiles.Count,
+                _activeLodChunks.Length > 0 ? _activeLodChunks.Length : _detailPackets.Count,
                 vertices,
                 triangles,
                 cpuBytes);
@@ -148,14 +194,608 @@ internal sealed class TerrainWorldScene
     public long SurfaceTriangleCount => MeshStatistics.Triangles;
     public long SurfaceVertexCount => MeshStatistics.Vertices;
 
-    public TerrainWorldScene()
+    public TerrainWorldScene(int lodWorkerCount = 4)
     {
         _world = TerrainWorldData.CreateDefault();
+        _lodCoordinator = new TerrainLodBuildCoordinator(
+            chunkCells: 32,
+            maximumLod: 3,
+            workerCount: Math.Clamp(lodWorkerCount, 1, 16),
+            queueCapacity: 96);
     }
 
-    // BuildInitial intentionally returns no overview packet. UpdateDetail builds
-    // adaptive source leaves and extracts the surface directly from those leaves.
+    public async ValueTask DisposeAsync()
+    {
+        if (_pendingBrushBuild is not null)
+        {
+            try { await _pendingBrushBuild.ConfigureAwait(false); }
+            catch { /* Pending edit errors are reported during normal frame processing. */ }
+        }
+
+        await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
+    }
+
+    public void Dispose() =>
+        DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    // Initial coverage is emitted asynchronously as one maximum-LOD mesh per root.
+    // The camera-selected Transvoxel surface replaces it after the full cover is active.
     public TerrainSurfacePacket[] BuildInitial() => [];
+
+    /// <summary>
+    /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
+    /// are published independently, while unfinished roots retain their prior cover.
+    /// </summary>
+    public TerrainSurfaceChangeSet UpdateCameraLod(
+        Vector3 cameraTarget,
+        float cameraYaw,
+        float cameraPitch,
+        float cameraDistance,
+        int viewportHeight,
+        float targetErrorPixels,
+        int maximumLod,
+        int maxNodesPerFrame,
+        double captureBudgetMs)
+    {
+        ProcessPendingBrushEdits();
+        _lodCoordinator.SetMaximumLod(maximumLod);
+        _lastMaximumLod = maximumLod;
+
+        if (!_lodBootstrapCompleted &&
+            (_appliedLodRevision >= 0 || _lodCoordinator.IsReady))
+        {
+            _lodBootstrapCompleted = true;
+            TerrainDiagnostics.Meshing(
+                $"LOD_BOOTSTRAP_HANDOFF sourceVersion={_lodCoordinator.SelectedSourceVersion} " +
+                $"ready={_lodCoordinator.IsReady} desired={_lodCoordinator.DesiredChunkCount}");
+        }
+
+        bool bootstrap = !_lodBootstrapCompleted;
+        float selectionErrorPixels = bootstrap ? 1_000_000f : targetErrorPixels;
+        Vector3 cameraPosition = GetCameraPosition(
+            cameraTarget, cameraYaw, cameraPitch, cameraDistance);
+        var lodCamera = new TerrainLodCamera(
+            cameraPosition,
+            Math.Max(1, viewportHeight),
+            2f * MathF.Atan(1f / 2.25f),
+            selectionErrorPixels);
+
+        _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
+
+        // Do not invalidate root tokens at stroke time: before the background
+        // selector applies the new source version, a frame could mark old cached
+        // geometry ready again. Invalidate only after the coordinator accepted
+        // the matching source snapshot and invalidated affected packet-cache entries.
+        if (!_pendingLodRootInvalidationBounds.IsEmpty &&
+            _lodCoordinator.SelectedSourceVersion == _world.Version)
+        {
+            InvalidateRootCoverageForBounds(_pendingLodRootInvalidationBounds);
+            _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
+        }
+
+        long revision = _lodCoordinator.SelectionRevision;
+        int packetGeneration = _lodCoordinator.PacketGeneration;
+        var removed = new List<TerrainChunkCoord>();
+
+        if (_lodValidityRevision != revision)
+        {
+            _lodValidityRevision = revision;
+            _lodValidKeys.Clear();
+            foreach (TerrainChunkCoord activeKey in _activeLodChunks)
+                _lodValidKeys.Add(activeKey);
+
+            foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
+                if (_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry cached) &&
+                    cached.HasSurface)
+                    _lodValidKeys.Add(cached.RendererKey);
+
+            foreach (TerrainChunkCoord stagedKey in _lodStagedKeys)
+                if (!_lodValidKeys.Contains(stagedKey))
+                    removed.Add(stagedKey);
+
+            foreach (TerrainChunkCoord key in removed)
+                _lodStagedKeys.Remove(key);
+
+            RebuildRootCommandGroups(revision, maximumLod);
+        }
+
+        _lodCoordinator.EnqueueSnapshotBatch(
+            _world,
+            Math.Clamp(maxNodesPerFrame, 1, 64),
+            Math.Clamp(captureBudgetMs, 0.1d, 8.0d));
+
+        var updated = new List<TerrainSurfacePacket>(MaxLodGpuUploadsPerFrame);
+        _lodCoordinator.DrainCompleted(
+            _world,
+            (packet, rendererKey) =>
+            {
+                TerrainSurfacePacket surface = TerrainLodPacketAdapter.ToSurfacePacket(
+                    packet, rendererKey);
+                surface.PreparedGpuMesh = packet.PreparedGpuMesh;
+                _lodStagedKeys.Add(surface.Chunk);
+                _lodValidKeys.Add(surface.Chunk);
+                updated.Add(surface);
+            },
+            maxResults: Math.Min(
+                Math.Clamp(maxNodesPerFrame, 1, 64),
+                MaxLodGpuUploadsPerFrame));
+
+        bool coverageChanged =
+            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            ApplyReadyRootCoverage(
+                revision, packetGeneration, maximumLod, removed);
+
+        RetireSynchronizedFastLodEdits(revision, packetGeneration, maximumLod);
+
+        if (coverageChanged)
+            TerrainDiagnostics.Meshing(
+                $"LOD_ROOT_COVERAGE_PUBLISH revision={revision} " +
+                $"packetGeneration={packetGeneration} active={_activeLodChunks.Length} " +
+                $"stagedUploads={updated.Count} removed={removed.Count} " +
+                $"readyRoots={_lodAppliedRootTokens.Count}/{_lodCommandsByRoot.Count}");
+
+        return updated.Count == 0 && removed.Count == 0
+            ? TerrainSurfaceChangeSet.Empty
+            : new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
+    }
+
+    private void RebuildRootCommandGroups(long revision, int maximumLod)
+    {
+        foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
+        {
+            commands.Clear();
+            _lodCommandListPool.Add(commands);
+        }
+        _lodCommandsByRoot.Clear();
+
+        foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
+        {
+            TerrainLodRootKey root = TerrainLodPacketAdapter.GetRootKey(
+                command.Node, maximumLod);
+            if (!_lodCommandsByRoot.TryGetValue(root, out List<TerrainLodDrawCommand>? commands))
+            {
+                int lastPooled = _lodCommandListPool.Count - 1;
+                if (lastPooled >= 0)
+                {
+                    commands = _lodCommandListPool[lastPooled];
+                    _lodCommandListPool.RemoveAt(lastPooled);
+                }
+                else
+                {
+                    commands = new List<TerrainLodDrawCommand>(16);
+                }
+
+                _lodCommandsByRoot.Add(root, commands);
+            }
+
+            commands.Add(command);
+        }
+
+        _lodGroupedRevision = revision;
+        RebuildRootPublicationGroups(maximumLod);
+    }
+
+    private void RebuildRootPublicationGroups(int maximumLod)
+    {
+        _lodPublicationParents.Clear();
+        _lodPublicationRanks.Clear();
+        _lodPublicationGroupIndices.Clear();
+        foreach (List<TerrainLodRootKey> group in _lodPublicationGroups)
+        {
+            group.Clear();
+            _lodPublicationGroupPool.Add(group);
+        }
+        _lodPublicationGroups.Clear();
+
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
+            _lodPublicationParents.Add(root, root);
+            _lodPublicationRanks.Add(root, 0);
+        }
+
+        if (_lodPublicationParents.Count == 0)
+            return;
+
+        bool checkpointRootGrouping = !_rootGroupCheckpointWritten;
+        if (checkpointRootGrouping)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_ROOT_GROUPS_BEGIN revision={_lodGroupedRevision} " +
+                $"roots={_lodCommandsByRoot.Count} active={_activeLodChunks.Length}");
+        }
+
+        int transitionDependencies = 0;
+
+        TerrainLodRootKey FindRoot(TerrainLodRootKey root)
+        {
+            TerrainLodRootKey current = root;
+            while (true)
+            {
+                TerrainLodRootKey parent = _lodPublicationParents[current];
+                if (parent == current)
+                    return current;
+
+                TerrainLodRootKey grandParent = _lodPublicationParents[parent];
+                _lodPublicationParents[current] = grandParent;
+                current = grandParent;
+            }
+        }
+
+        void JoinRoots(TerrainLodRootKey a, TerrainLodRootKey b)
+        {
+            if (!_lodPublicationParents.ContainsKey(a) ||
+                !_lodPublicationParents.ContainsKey(b))
+                return;
+
+            TerrainLodRootKey rootA = FindRoot(a);
+            TerrainLodRootKey rootB = FindRoot(b);
+            if (rootA == rootB)
+                return;
+
+            byte rankA = _lodPublicationRanks[rootA];
+            byte rankB = _lodPublicationRanks[rootB];
+            if (rankA < rankB)
+            {
+                (rootA, rootB) = (rootB, rootA);
+                (rankA, rankB) = (rankB, rankA);
+            }
+
+            _lodPublicationParents[rootB] = rootA;
+            if (rankA == rankB)
+                _lodPublicationRanks[rootA] = (byte)(rankA + 1);
+        }
+
+        void AddTransitionDependencies(TerrainLodDrawCommand command)
+        {
+            TerrainLodRootKey root =
+                TerrainLodPacketAdapter.GetRootKey(command.Node, maximumLod);
+
+            for (int faceIndex = 0; faceIndex < 6; faceIndex++)
+            {
+                if (!TerrainLodPacketAdapter.TryGetTransitionNeighbourRoot(
+                        command, maximumLod, (TerrainCubeFace)faceIndex,
+                        out TerrainLodRootKey neighbour))
+                    continue;
+
+                if (!_lodPublicationParents.ContainsKey(neighbour))
+                    continue;
+
+                JoinRoots(root, neighbour);
+                transitionDependencies++;
+            }
+        }
+
+        // Target transitions must be published with both sides of their seam.
+        foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
+            foreach (TerrainLodDrawCommand command in commands)
+                AddTransitionDependencies(command);
+
+        // Keep old transition neighbours together while replacing a camera LOD
+        // selection. Otherwise one side could switch first and expose a seam.
+        foreach (TerrainChunkCoord key in _activeLodChunks)
+        {
+            if (TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    key, out TerrainLodDrawCommand activeCommand) &&
+                TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+                    activeCommand.Node, maximumLod))
+                AddTransitionDependencies(activeCommand);
+        }
+
+        int maximumGroupSize = 0;
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
+            TerrainLodRootKey representative = FindRoot(root);
+            if (!_lodPublicationGroupIndices.TryGetValue(
+                    representative, out int groupIndex))
+            {
+                groupIndex = _lodPublicationGroups.Count;
+                _lodPublicationGroupIndices.Add(representative, groupIndex);
+                int lastPooled = _lodPublicationGroupPool.Count - 1;
+                List<TerrainLodRootKey> createdGroup = lastPooled >= 0
+                    ? _lodPublicationGroupPool[lastPooled]
+                    : new List<TerrainLodRootKey>(2);
+                if (lastPooled >= 0)
+                    _lodPublicationGroupPool.RemoveAt(lastPooled);
+                _lodPublicationGroups.Add(createdGroup);
+            }
+
+            _lodPublicationGroupIndices[root] = groupIndex;
+            List<TerrainLodRootKey> group = _lodPublicationGroups[groupIndex];
+            group.Add(root);
+            maximumGroupSize = Math.Max(maximumGroupSize, group.Count);
+        }
+
+        TerrainDiagnostics.Meshing(
+            $"LOD_ROOT_PUBLICATION_GROUPS revision={_lodGroupedRevision} " +
+            $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
+            $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+
+        if (checkpointRootGrouping)
+        {
+            TerrainDiagnostics.Checkpoint(
+                $"LOD_ROOT_GROUPS_END revision={_lodGroupedRevision} " +
+                $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
+                $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+            _rootGroupCheckpointWritten = true;
+        }
+    }
+
+    private bool ApplyReadyRootCoverage(
+        long revision,
+        int packetGeneration,
+        int maximumLod,
+        List<TerrainChunkCoord> removed)
+    {
+        if (_lodGroupedRevision != revision || _lodCommandsByRoot.Count == 0)
+            return false;
+
+        bool hasTooCoarseActiveKey = false;
+        foreach (TerrainChunkCoord key in _activeLodChunks)
+        {
+            if (TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    key, out TerrainLodDrawCommand activeCommand) &&
+                activeCommand.Node.Lod > maximumLod)
+            {
+                hasTooCoarseActiveKey = true;
+                break;
+            }
+        }
+
+        // Decreasing maximum LOD makes one old active node span several new roots.
+        // Do one atomic replacement in this exceptional case; otherwise root-wise
+        // publication would overlap the old coarse node with its new children.
+        if (hasTooCoarseActiveKey)
+        {
+            if (!_lodCoordinator.IsReady)
+                return false;
+
+            foreach (TerrainChunkCoord oldKey in _activeLodChunks)
+                if (!removed.Contains(oldKey))
+                    removed.Add(oldKey);
+
+            _lodActiveHashes.Clear();
+            _lodActiveGeometryStats.Clear();
+            _lodActiveVertices = 0;
+            _lodActiveTriangles = 0;
+            _activeLodChunks = [];
+            _lodAppliedRootTokens.Clear();
+
+            var nextActive = new HashSet<TerrainChunkCoord>();
+            foreach ((TerrainLodRootKey root, List<TerrainLodDrawCommand> commands) in _lodCommandsByRoot)
+            {
+                foreach (TerrainLodDrawCommand command in commands)
+                {
+                    if (!_lodCoordinator.TryGetCachedGeometry(
+                            command, out TerrainLodCachedGeometry geometry) ||
+                        !geometry.HasSurface)
+                        continue;
+
+                    nextActive.Add(geometry.RendererKey);
+                    _lodActiveHashes[geometry.RendererKey] = geometry.GeometryHash;
+                    _lodActiveGeometryStats[geometry.RendererKey] =
+                        (geometry.VertexCount, geometry.TriangleCount);
+                    _lodActiveVertices += geometry.VertexCount;
+                    _lodActiveTriangles += geometry.TriangleCount;
+                    _lodStagedKeys.Remove(geometry.RendererKey);
+                }
+
+                _lodAppliedRootTokens[root] = (revision, packetGeneration);
+            }
+
+            _activeLodChunks = nextActive.Count == 0 ? [] : nextActive.ToArray();
+            _appliedLodRevision = revision;
+            _appliedPacketGeneration = packetGeneration;
+            return true;
+        }
+
+        HashSet<TerrainChunkCoord>? activeKeys = null;
+        bool activeIndexBuilt = false;
+        bool activeSetChanged = false;
+        bool changed = false;
+
+        foreach (List<TerrainLodRootKey> roots in _lodPublicationGroups)
+        {
+            bool alreadyApplied = true;
+            foreach (TerrainLodRootKey root in roots)
+            {
+                if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
+                    applied.Revision == revision &&
+                    applied.PacketGeneration == packetGeneration)
+                    continue;
+
+                alreadyApplied = false;
+                break;
+            }
+
+            if (alreadyApplied)
+                continue;
+
+            bool ready = true;
+            foreach (TerrainLodRootKey root in roots)
+            {
+                foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
+                {
+                    if (_lodCoordinator.TryGetCachedGeometry(command, out _))
+                        continue;
+
+                    ready = false;
+                    break;
+                }
+
+                if (!ready)
+                    break;
+            }
+
+            if (!ready)
+                continue;
+
+            _rootDesiredKeys.Clear();
+            foreach (TerrainLodRootKey root in roots)
+            foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
+            {
+                if (_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry geometry) &&
+                    geometry.HasSurface)
+                    _rootDesiredKeys.Add(geometry.RendererKey);
+            }
+
+            HashSet<TerrainChunkCoord> currentActive =
+                activeKeys ??= new HashSet<TerrainChunkCoord>(_activeLodChunks);
+
+            // Build this index once per publication pass. It changes the old
+            // O(readyRoots * activeChunks) scan into O(activeChunks + readyChunks).
+            if (!activeIndexBuilt)
+            {
+                foreach (List<TerrainChunkCoord> bucket in _activeLodKeysByRoot.Values)
+                    bucket.Clear();
+
+                foreach (TerrainChunkCoord activeKey in currentActive)
+                {
+                    if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                            activeKey, out TerrainLodDrawCommand activeCommand))
+                        continue;
+
+                    TerrainLodRootKey activeRoot =
+                        TerrainLodPacketAdapter.GetRootKey(
+                            activeCommand.Node, maximumLod);
+                    if (!_activeLodKeysByRoot.TryGetValue(
+                            activeRoot, out List<TerrainChunkCoord>? bucket))
+                    {
+                        bucket = new List<TerrainChunkCoord>(8);
+                        _activeLodKeysByRoot.Add(activeRoot, bucket);
+                    }
+
+                    bucket.Add(activeKey);
+                }
+
+                activeIndexBuilt = true;
+            }
+
+            _rootActiveKeys.Clear();
+            foreach (TerrainLodRootKey root in roots)
+            {
+                if (_activeLodKeysByRoot.TryGetValue(
+                        root, out List<TerrainChunkCoord>? bucket))
+                    _rootActiveKeys.AddRange(bucket);
+            }
+
+            foreach (TerrainChunkCoord oldKey in _rootActiveKeys)
+            {
+                if (_rootDesiredKeys.Contains(oldKey) ||
+                    !currentActive.Remove(oldKey))
+                    continue;
+
+                _lodActiveHashes.Remove(oldKey);
+                if (_lodActiveGeometryStats.Remove(
+                        oldKey, out (int Vertices, int Triangles) oldStats))
+                {
+                    _lodActiveVertices -= oldStats.Vertices;
+                    _lodActiveTriangles -= oldStats.Triangles;
+                }
+
+                if (!removed.Contains(oldKey))
+                    removed.Add(oldKey);
+                activeSetChanged = true;
+                changed = true;
+            }
+
+            foreach (TerrainLodRootKey root in roots)
+            foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
+            {
+                if (!_lodCoordinator.TryGetCachedGeometry(
+                        command, out TerrainLodCachedGeometry geometry) ||
+                    !geometry.HasSurface)
+                    continue;
+
+                TerrainChunkCoord key = geometry.RendererKey;
+                if (currentActive.Add(key))
+                {
+                    activeSetChanged = true;
+                    changed = true;
+                }
+
+                if (_lodActiveHashes.TryGetValue(key, out ulong oldHash) &&
+                    oldHash == geometry.GeometryHash)
+                    continue;
+
+                _lodActiveHashes[key] = geometry.GeometryHash;
+                changed = true;
+                if (_lodActiveGeometryStats.TryGetValue(key, out var oldStats))
+                {
+                    _lodActiveVertices -= oldStats.Vertices;
+                    _lodActiveTriangles -= oldStats.Triangles;
+                }
+
+                _lodActiveGeometryStats[key] =
+                    (geometry.VertexCount, geometry.TriangleCount);
+                _lodActiveVertices += geometry.VertexCount;
+                _lodActiveTriangles += geometry.TriangleCount;
+            }
+
+            foreach (TerrainLodRootKey root in roots)
+                _lodAppliedRootTokens[root] = (revision, packetGeneration);
+
+            foreach (TerrainChunkCoord activeKey in _rootDesiredKeys)
+                _lodStagedKeys.Remove(activeKey);
+        }
+
+        if (activeKeys is not null && activeSetChanged)
+            _activeLodChunks = activeKeys.Count == 0 ? [] : activeKeys.ToArray();
+
+        bool allRootsApplied = true;
+        foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
+        {
+            if (_lodAppliedRootTokens.TryGetValue(root, out var applied) &&
+                applied.Revision == revision &&
+                applied.PacketGeneration == packetGeneration)
+                continue;
+
+            allRootsApplied = false;
+            break;
+        }
+
+        if (allRootsApplied)
+        {
+            _appliedLodRevision = revision;
+            _appliedPacketGeneration = packetGeneration;
+        }
+
+        return changed;
+    }
+
+    private static TerrainSampleBounds MergeSampleBounds(
+        in TerrainSampleBounds a,
+        in TerrainSampleBounds b) =>
+        a.IsEmpty ? b :
+        b.IsEmpty ? a :
+        new TerrainSampleBounds(
+            Math.Min(a.MinX, b.MinX),
+            Math.Min(a.MinY, b.MinY),
+            Math.Min(a.MinZ, b.MinZ),
+            Math.Max(a.MaxX, b.MaxX),
+            Math.Max(a.MaxY, b.MaxY),
+            Math.Max(a.MaxZ, b.MaxZ));
+
+    private void InvalidateRootCoverageForBounds(in TerrainSampleBounds changedBounds)
+    {
+        if (_lodAppliedRootTokens.Count == 0)
+            return;
+
+        int rootSize = 32 << _lastMaximumLod;
+        int padding = 2 << _lastMaximumLod;
+        int minX = Math.Max(0, (changedBounds.MinX - padding) / rootSize);
+        int minY = Math.Max(0, (changedBounds.MinY - padding) / rootSize);
+        int minZ = Math.Max(0, (changedBounds.MinZ - padding) / rootSize);
+        int maxX = (int)Math.Max(0L, ((long)changedBounds.MaxX + padding) / rootSize);
+        int maxY = (int)Math.Max(0L, ((long)changedBounds.MaxY + padding) / rootSize);
+        int maxZ = (int)Math.Max(0L, ((long)changedBounds.MaxZ + padding) / rootSize);
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+            _lodAppliedRootTokens.Remove(new TerrainLodRootKey(x, y, z));
+    }
 
     public bool ApplyBrush(
         ITerrainBrush brush,
@@ -163,37 +803,216 @@ internal sealed class TerrainWorldScene
         out TerrainSampleBounds changedBounds)
     {
         ArgumentNullException.ThrowIfNull(brush);
-        changedBounds = TerrainSampleBounds.Empty;
-
         long started = Stopwatch.GetTimestamp();
-        long beforeVersion = _world.Version;
-        changedBounds = brush.Apply(_world, stroke);
-        double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        changedBounds = _world.GetBrushSampleBounds(stroke);
         if (changedBounds.IsEmpty)
-        {
-            TerrainDiagnostics.Editor(
-                $"STROKE_NO_CHANGE brush={brush.Name} version={beforeVersion} elapsed={elapsedMs:0.###}ms");
-            return true;
-        }
+            return false;
 
-        InvalidateVisibleTiles(changedBounds);
-        _recentEditMarkers.Add(new TerrainEditMarker(
-            stroke.Center,
-            stroke.RadiusMeters,
-            changedBounds,
-            brush.Name,
-            _world.Version));
-        if (_recentEditMarkers.Count > 12)
-            _recentEditMarkers.RemoveAt(0);
-
-        _editMarkerRevision++;
-        _editMarkerPacket = null;
+        long id = ++_nextFastLodEditId;
+        var operation = new TerrainPendingBrushEdit(id, brush, stroke);
+        _pendingBrushEdits.AddLast(operation);
+        _fastLodEdits.Add(new TerrainFastLodEdit(
+            id, brush.FastLodMode, stroke, changedBounds, CommittedSourceVersion: 0));
+        PublishFastLodEdits();
 
         TerrainDiagnostics.Editor(
-            $"STROKE_COMMITTED brush={brush.Name} version={beforeVersion}->{_world.Version} " +
-            $"bounds={changedBounds} edit={elapsedMs:0.###}ms dirtyTiles={_dirtyDetailTiles.Count} " +
-            $"markerRevision={_editMarkerRevision} recentMarkers={_recentEditMarkers.Count}");
+            $"FAST_LOD_EDIT_QUEUED id={id} brush={brush.Name} sourceVersion={_world.Version} " +
+            $"bounds={changedBounds} queued={_pendingBrushEdits.Count + (_pendingBrushBuild is null ? 0 : 1)} " +
+            $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         return true;
+    }
+
+    private void PublishFastLodEdits()
+    {
+        _fastLodEditsSnapshot = _fastLodEdits.ToArray();
+        _fastLodEditRevision++;
+    }
+
+    private void ProcessPendingBrushEdits()
+    {
+        if (_pendingBrushBuild is { IsCompleted: true } completed)
+        {
+            _pendingBrushBuild = null;
+            bool hasResult = false;
+            TerrainBrushEditBuildResult result = default;
+            try
+            {
+                result = completed.GetAwaiter().GetResult();
+                hasResult = true;
+            }
+            catch (Exception exception)
+            {
+                RemoveFastLodEdit(_activeBrushEdit.Id);
+                PublishFastLodEdits();
+                TerrainDiagnostics.Editor(
+                    $"FAST_LOD_EDIT_FAILED id={_activeBrushEdit.Id} " +
+                    $"brush={_activeBrushEdit.Brush.Name} error={exception.Message}");
+            }
+
+            if (hasResult)
+            {
+                if (result.ExpectedVersion != _world.Version)
+                {
+                    _pendingBrushEdits.AddFirst(_activeBrushEdit);
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_REBASE id={_activeBrushEdit.Id} " +
+                        $"expected={result.ExpectedVersion} actual={_world.Version}");
+                }
+                else if (result.ChangedBounds.IsEmpty)
+                {
+                    RemoveFastLodEdit(result.Id);
+                    PublishFastLodEdits();
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_NO_CHANGE id={result.Id} brush={_activeBrushEdit.Brush.Name}");
+                }
+                else if (!_world.TryCommitEditFork(
+                    result.Fork,
+                    result.ChangedBounds,
+                    result.ExpectedVersion,
+                    out long committedVersion))
+                {
+                    _pendingBrushEdits.AddFirst(_activeBrushEdit);
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_REBASE id={_activeBrushEdit.Id} " +
+                        $"expected={result.ExpectedVersion} actual={_world.Version}");
+                }
+                else
+                {
+                    for (int i = 0; i < _fastLodEdits.Count; i++)
+                    {
+                        if (_fastLodEdits[i].Id != result.Id)
+                            continue;
+
+                        _fastLodEdits[i] = _fastLodEdits[i] with
+                        {
+                            SampleBounds = result.ChangedBounds,
+                            CommittedSourceVersion = committedVersion
+                        };
+                        break;
+                    }
+
+                    InvalidateVisibleTiles(result.ChangedBounds);
+                    _pendingLodRootInvalidationBounds = MergeSampleBounds(
+                        _pendingLodRootInvalidationBounds, result.ChangedBounds);
+                    _lodCoordinator.InvalidateBounds(
+                        result.ChangedBounds, committedVersion, _lodActiveHashes);
+
+                    _recentEditMarkers.Add(new TerrainEditMarker(
+                        _activeBrushEdit.Stroke.Center,
+                        _activeBrushEdit.Stroke.RadiusMeters,
+                        result.ChangedBounds,
+                        _activeBrushEdit.Brush.Name,
+                        committedVersion));
+                    if (_recentEditMarkers.Count > 12)
+                        _recentEditMarkers.RemoveAt(0);
+
+                    _editMarkerRevision++;
+                    _editMarkerPacket = null;
+                    PublishFastLodEdits();
+
+                    TerrainDiagnostics.Editor(
+                        $"FAST_LOD_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
+                        $"version={result.ExpectedVersion}->{committedVersion} bounds={result.ChangedBounds}; " +
+                        "waiting for LOD coverage");
+                }
+            }
+
+            _activeBrushEdit = default;
+        }
+
+        if (_pendingBrushBuild is not null || _pendingBrushEdits.First is null)
+            return;
+
+        _activeBrushEdit = _pendingBrushEdits.First.Value;
+        _pendingBrushEdits.RemoveFirst();
+        long expectedVersion = _world.Version;
+        TerrainWorldData fork = _world.CreateEditFork();
+        TerrainPendingBrushEdit operation = _activeBrushEdit;
+
+        // Only the fork is mutated on the worker; live world reads remain stable.
+        _pendingBrushBuild = Task.Run(() =>
+            new TerrainBrushEditBuildResult(
+                operation.Id,
+                expectedVersion,
+                fork,
+                operation.Brush.Apply(fork, operation.Stroke)));
+    }
+
+    private void RemoveFastLodEdit(long id)
+    {
+        for (int i = _fastLodEdits.Count - 1; i >= 0; i--)
+            if (_fastLodEdits[i].Id == id)
+                _fastLodEdits.RemoveAt(i);
+    }
+
+    private void RetireSynchronizedFastLodEdits(
+        long revision,
+        int packetGeneration,
+        int maximumLod)
+    {
+        if (_fastLodEdits.Count == 0 || _lodCommandsByRoot.Count == 0)
+            return;
+
+        int rootSize = 32 << maximumLod;
+        int padding = 2 << maximumLod;
+        _fastLodRetireIds.Clear();
+
+        foreach (TerrainFastLodEdit edit in _fastLodEdits)
+        {
+            if (edit.CommittedSourceVersion <= 0 || edit.SampleBounds.IsEmpty)
+                continue;
+
+            TerrainSampleBounds bounds = edit.SampleBounds;
+            int minX = Math.Max(0, bounds.MinX - padding) / rootSize;
+            int minY = Math.Max(0, bounds.MinY - padding) / rootSize;
+            int minZ = Math.Max(0, bounds.MinZ - padding) / rootSize;
+            int maxX = (int)Math.Max(0L, ((long)bounds.MaxX + padding) / rootSize);
+            int maxY = (int)Math.Max(0L, ((long)bounds.MaxY + padding) / rootSize);
+            int maxZ = (int)Math.Max(0L, ((long)bounds.MaxZ + padding) / rootSize);
+
+            bool foundRoot = false;
+            bool ready = true;
+            for (int z = minZ; z <= maxZ && ready; z++)
+            for (int y = minY; y <= maxY && ready; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                var root = new TerrainLodRootKey(x, y, z);
+                if (!_lodCommandsByRoot.ContainsKey(root))
+                    continue;
+
+                foundRoot = true;
+                if (!_lodAppliedRootTokens.TryGetValue(root, out var token) ||
+                    token.Revision != revision ||
+                    token.PacketGeneration != packetGeneration)
+                {
+                    ready = false;
+                    break;
+                }
+            }
+
+            if (ready &&
+                (foundRoot || _lodCoordinator.IsReady) &&
+                _lodCoordinator.IsBoundsReadyAtSourceVersion(
+                    bounds, edit.CommittedSourceVersion))
+                _fastLodRetireIds.Add(edit.Id);
+        }
+
+        if (_fastLodRetireIds.Count == 0)
+            return;
+
+        for (int i = _fastLodEdits.Count - 1; i >= 0; i--)
+        {
+            TerrainFastLodEdit edit = _fastLodEdits[i];
+            if (!_fastLodRetireIds.Contains(edit.Id))
+                continue;
+
+            _fastLodEdits.RemoveAt(i);
+            TerrainDiagnostics.Editor(
+                $"FAST_LOD_EDIT_RECONCILED id={edit.Id} " +
+                $"sourceVersion={edit.CommittedSourceVersion} coverageRevision={revision}");
+        }
+
+        PublishFastLodEdits();
     }
 
     public TerrainSurfaceChangeSet UpdateDetail(
@@ -478,6 +1297,7 @@ internal sealed class TerrainWorldScene
             batch.Snapshots,
             batch.CaptureTimesMs,
             _world,
+            _adaptiveHierarchyCache,
             batch.CacheBefore,
             _completedDetailTiles);
     }
@@ -732,6 +1552,7 @@ internal sealed class TerrainWorldScene
         TerrainTileSnapshot[] snapshots,
         double[] captureTimesMs,
         TerrainWorldData world,
+        TerrainSourceHierarchy.SharedNodeCache adaptiveHierarchyCache,
         TerrainBaseDensityCacheStatistics cacheBefore,
         ConcurrentQueue<TerrainTileBuildResult> completedTiles)
     {
@@ -740,6 +1561,9 @@ internal sealed class TerrainWorldScene
             long started = Stopwatch.GetTimestamp();
             var meshTimesMs = new double[coordinates.Length];
             var triangleCounts = new int[coordinates.Length];
+            var generatedNodes = new int[coordinates.Length];
+            var leafCounts = new int[coordinates.Length];
+            var hierarchyTimesMs = new double[coordinates.Length];
             var options = new ParallelOptions
             {
                 MaxDegreeOfParallelism = Math.Clamp(
@@ -750,8 +1574,16 @@ internal sealed class TerrainWorldScene
             {
                 TerrainTileSnapshot snapshot = snapshots[i];
                 long meshStarted = Stopwatch.GetTimestamp();
-                TerrainSurfacePacket? packet = BuildUniformTile(snapshot, coordinates[i]);
+                TerrainSurfacePacket? packet = BuildAdaptiveTile(
+                    snapshot,
+                    coordinates[i],
+                    adaptiveHierarchyCache,
+                    out TerrainHierarchyStatistics hierarchyStatistics,
+                    out double hierarchyMs);
+                hierarchyTimesMs[i] = hierarchyMs;
                 meshTimesMs[i] = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+                generatedNodes[i] = hierarchyStatistics.GeneratedNodes;
+                leafCounts[i] = hierarchyStatistics.LeafNodes;
                 triangleCounts[i] = packet?.TriangleCount ?? 0;
 
                 completedTiles.Enqueue(new TerrainTileBuildResult(
@@ -760,8 +1592,9 @@ internal sealed class TerrainWorldScene
                 if (meshTimesMs[i] >= 1d)
                 {
                     TerrainDiagnostics.Meshing(
-                        $"UNIFORM_TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
-                        $"mesh={meshTimesMs[i]:0.###}ms step={TerrainGrid.SampleSpacingMeters:0.###}m " +
+                        $"ADAPTIVE_TILE_TIMING tile={coordinates[i]} capture={captureTimesMs[i]:0.###}ms " +
+                        $"hierarchy={hierarchyTimesMs[i]:0.###}ms mesh={meshTimesMs[i]:0.###}ms " +
+                        $"nodes={generatedNodes[i]} leaves={leafCounts[i]} " +
                         $"triangles={triangleCounts[i]} sourceVersion={snapshot.Version}");
                 }
 
@@ -771,6 +1604,9 @@ internal sealed class TerrainWorldScene
             int packetCount = 0;
             long triangleCount = 0;
             double totalMeshMs = 0d;
+            double totalHierarchyMs = 0d;
+            long totalNodes = 0;
+            long totalLeaves = 0;
             double maxTileMs = 0d;
             for (int i = 0; i < triangleCounts.Length; i++)
             {
@@ -778,6 +1614,9 @@ internal sealed class TerrainWorldScene
                     packetCount++;
                 triangleCount += triangleCounts[i];
                 totalMeshMs += meshTimesMs[i];
+                totalHierarchyMs += hierarchyTimesMs[i];
+                totalNodes += generatedNodes[i];
+                totalLeaves += leafCounts[i];
                 maxTileMs = Math.Max(maxTileMs, captureTimesMs[i] + meshTimesMs[i]);
             }
 
@@ -791,12 +1630,39 @@ internal sealed class TerrainWorldScene
                 $"bytes={cacheAfter.Bytes}");
 
             TerrainDiagnostics.Meshing(
-                $"UNIFORM_BATCH_BUILD_READY tiles={coordinates.Length} workers={options.MaxDegreeOfParallelism} " +
-                $"packets={packetCount} triangles={triangleCount} step={TerrainGrid.SampleSpacingMeters:0.###}m " +
+                $"ADAPTIVE_BATCH_BUILD_READY tiles={coordinates.Length} workers={options.MaxDegreeOfParallelism} " +
+                $"packets={packetCount} triangles={triangleCount} nodes={totalNodes} leaves={totalLeaves} " +
+                $"sharedCache={adaptiveHierarchyCache.Count} cacheHits={adaptiveHierarchyCache.Hits} " +
+                $"cacheMisses={adaptiveHierarchyCache.Misses} hierarchy={totalHierarchyMs:0.###}ms " +
                 $"capture={captureTimesMs.Sum():0.###}ms mesh={totalMeshMs:0.###}ms " +
-                $"maxTile={maxTileMs:0.###}ms " +
-                $"wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+                $"maxTile={maxTileMs:0.###}ms wall={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         });
+    }
+
+    private static TerrainSurfacePacket? BuildAdaptiveTile(
+        TerrainTileSnapshot snapshot,
+        TerrainChunkCoord coordinate,
+        TerrainSourceHierarchy.SharedNodeCache sharedNodeCache,
+        out TerrainHierarchyStatistics statistics,
+        out double hierarchyMilliseconds)
+    {
+        TerrainSampleBounds core = TerrainAdaptiveChunkMesher.GetCoreBounds(
+            snapshot, coordinate);
+        TerrainSampleBounds query = core.Expand(
+            Math.Max(1, TerrainGrid.AdaptiveHierarchyHaloSamples));
+
+        long started = Stopwatch.GetTimestamp();
+        TerrainHierarchyBuildResult hierarchy = TerrainSourceHierarchy.Build(
+            snapshot,
+            query,
+            maxNodeCount: 32_768,
+            minimumLevel: TerrainGrid.AdaptiveMinimumLevel,
+            maximumInterpolationErrorMeters: 0.35f,
+            forceFineTileBounds: core,
+            sharedNodeCache: sharedNodeCache);
+        hierarchyMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        statistics = hierarchy.Statistics;
+        return TerrainAdaptiveChunkMesher.Build(snapshot, hierarchy, coordinate);
     }
 
     internal static TerrainSurfacePacket? BuildUniformTile(

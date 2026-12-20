@@ -9,6 +9,7 @@ using Brutal.VulkanApi;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.WorldEnvironment;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
@@ -16,6 +17,49 @@ using RimClone.Engine.UI;
 
 internal static class Program
 {
+    private static bool _showPlanetCompass = true;
+
+    private static void DrawPlanetCompass(
+        int2 viewportSize,
+        float cameraYaw,
+        Vector3 cameraTarget,
+        in EnvironmentFrameState environment)
+    {
+        PlanetGeographicCoordinates cameraCoordinates =
+            environment.RegionFrame.CoordinatesAt(cameraTarget);
+
+        ImGui.SetNextWindowPos(
+            new float2(Math.Max(12f, viewportSize.X - 310f), 18f),
+            ImGuiCond.Always);
+
+        if (ImGui.Begin(
+                "Компас и Солнце"u8,
+                ref _showPlanetCompass,
+                ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        {
+            float cameraHeading = PlanetCompass.CameraHeadingDegrees(cameraYaw);
+            ImGui.Text("СЕВЕР ↑ (+Z)        ВОСТОК → (+X)"u8);
+            ImGui.Separator();
+            ImGui.Text(
+                $"Камера: {PlanetCompass.CardinalName(cameraHeading)}  {cameraHeading:000.0}°");
+            ImGui.Text(
+                $"Солнце: {PlanetCompass.CardinalName(environment.Sun.AzimuthDegrees)}  " +
+                $"{environment.Sun.AzimuthDegrees:000.0}°");
+            ImGui.Text(
+                $"Высота Солнца: {environment.Sun.ElevationRadians * (180f / MathF.PI):0.0}°");
+            ImGui.Text(
+                $"Позиция: {cameraCoordinates.LatitudeDegrees:0.000}°, " +
+                $"{cameraCoordinates.LongitudeDegrees:0.000}°");
+            ImGui.Text(
+                $"Центр региона: {environment.RegionFrame.LatitudeDegrees:0.000}°, " +
+                $"{environment.RegionFrame.LongitudeDegrees:0.000}°");
+            ImGui.Text(
+                $"Радиус: {environment.RegionFrame.RadiusMeters / 1000f:0.0} км | " +
+                $"{environment.UtcTime:HH:mm:ss} UTC");
+        }
+        ImGui.End();
+    }
+
     private static void Main()
     {
         if (!Glfw.Init())
@@ -33,6 +77,25 @@ internal static class Program
 
         EngineSettings settings = EngineSettings.Load();
         DisplayModeCatalog.ValidateSettings(settings, supportedResolutions, desktopResolution);
+        var environment = new EnvironmentSimulation(
+            new EnvironmentConfiguration(
+                settings.EnvironmentStartUtc,
+                settings.EnvironmentTimeScale,
+                settings.EnvironmentLatitudeDegrees,
+                settings.EnvironmentLongitudeDegrees,
+                new EnvironmentWeatherSample(
+                    new Vector2(
+                        settings.EnvironmentWindEastMetersPerSecond,
+                        settings.EnvironmentWindNorthMetersPerSecond),
+                    settings.EnvironmentTemperatureCelsius,
+                    settings.EnvironmentRelativeHumidity,
+                    settings.EnvironmentPressureHpa,
+                    settings.EnvironmentCloudCoverage,
+                    settings.EnvironmentCloudBaseMeters,
+                    settings.EnvironmentCloudTopMeters,
+                    settings.EnvironmentPrecipitationMillimetersPerHour),
+                settings.PlanetRadiusMeters),
+            TerrainWorldData.WorldSizeMeters);
 
         var imguiContext = ImGui.CreateContext();
 
@@ -41,7 +104,7 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
-            var worldScene = new TerrainWorldScene();
+            using var worldScene = new TerrainWorldScene(settings.TerrainLodWorkerCount);
             TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
 
             using var window = Glfw.CreateWindow(
@@ -90,10 +153,12 @@ internal static class Program
                     guiBackend,
                     worldScene,
                     settings,
+                    environment,
                     supportedResolutions);
             }
             finally
             {
+                settings.EnvironmentStartUtc = environment.State.UtcTime;
                 settings.Save();
                 renderer.WaitIdle();
             }
@@ -114,6 +179,7 @@ internal static class Program
         VulkanBackend guiBackend,
         TerrainWorldScene worldScene,
         EngineSettings settings,
+        EnvironmentSimulation environment,
         ScreenResolution[] supportedResolutions)
     {
         var mainMenu = new MainMenuPanel();
@@ -293,6 +359,7 @@ internal static class Program
             terrainEditorInput.OnCursor(cursorX, cursorY);
 
             double currentTime = Glfw.Time;
+            double frameIntervalMs = Math.Max(0d, currentTime - previousTime) * 1000d;
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
@@ -374,6 +441,13 @@ internal static class Program
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
+                    worldScene.LodStatistics,
+                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodDesiredChunkCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.LodBuildError,
                     supportedResolutions,
                     settings);
 
@@ -426,11 +500,17 @@ internal static class Program
             if (ImGui.Button("Редактор"u8))
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
+            TerrainLodSelectionStatistics lodStats = worldScene.LodStatistics;
             ImGui.Text(
-                $"Геометрия: единая исходная сетка {worldScene.ActiveMeshStepMeters:0.00} м | " +
-                $"тайлы: {worldScene.MeshStatistics.LoadedTiles} | " +
-                $"треугольники: {worldScene.SurfaceTriangleCount:N0}" +
-                (worldScene.IsBuildingDetail ? " | построение..." : string.Empty));
+                $"LOD: 1м {lodStats.Lod0:N0} | 2м {lodStats.Lod1:N0} | " +
+                $"4м {lodStats.Lod2:N0} | 8м {lodStats.Lod3:N0} | " +
+                $"топология {lodStats.TopologySplitNodes:N0} | " +
+                $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
+                $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
+                $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
+                $"в работе {worldScene.LodInFlightCount:N0} | " +
+                $"выбор LOD bg: {worldScene.LodSelectionMilliseconds:0.0}мс / {worldScene.LodSelectionWorkerRuns}" +
+                (worldScene.IsBuildingDetail ? " | подготовка..." : string.Empty));
 
             if (showHorizontalSlice)
                 ImGui.Text(
@@ -469,7 +549,9 @@ internal static class Program
                 worldScene.RecentEditMarkerCount,
                 worldScene.CanEdit,
                 worldScene.IsBuildingDetail,
-                worldScene.IsBuildingOverview);
+                worldScene.IsBuildingOverview,
+                worldScene.FastLodEditCount,
+                worldScene.IsSynchronizingEdits);
 
             terrainEditor.Update(
                 worldScene,
@@ -492,17 +574,33 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateDetail(
+            long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
                 camera.State.Target,
-                camera.State.Distance,
-                camera.State.Pitch,
                 cameraYaw: camera.State.Yaw,
-                aspectRatio: aspectRatio,
-                forceDetail: settings.ShowTerrainEditor && settings.TerrainEditingEnabled,
-                editingActive: terrainEditor.IsPainting);
-            renderer.RemoveTerrainChunks(detailChanges.Removed);
+                cameraPitch: camera.State.Pitch,
+                cameraDistance: camera.State.Distance,
+                viewportHeight: Math.Max(1, window.Size.Y),
+                targetErrorPixels: settings.TerrainLodTargetErrorPixels,
+                maximumLod: settings.TerrainLodMaximumLevel,
+                maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
+                captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
+            double lodUpdateMs =
+                System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
+            renderer.SetFastLodEdits(
+                worldScene.FastLodEdits,
+                worldScene.FastLodEditRevision);
+            // Stage replacements first. The previous active cover stays resident
+            // until every replacement buffer has been created successfully.
+            long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (TerrainSurfacePacket packet in detailChanges.Updated)
                 renderer.UploadTerrainChunk(packet);
+            renderer.RemoveTerrainChunks(detailChanges.Removed);
+            double lodUploadMs =
+                System.Diagnostics.Stopwatch.GetElapsedTime(lodUploadStarted).TotalMilliseconds;
+            renderer.SetTerrainDrawList(
+                worldScene.ActiveLodChunks,
+                settings.TerrainFrustumCulling);
 
             markerUploadAccumulator += deltaTime;
             bool markerUploadDue = !terrainEditor.IsPainting || markerUploadAccumulator >= 0.25f;
@@ -530,6 +628,15 @@ internal static class Program
                 editMarkersVisible = false;
                 TerrainDiagnostics.Editor("MARKERS_HIDDEN");
             }
+
+            environment.SetRegionFrame(PlanetRegionFrame.Create(
+                settings.PlanetRadiusMeters,
+                settings.EnvironmentLatitudeDegrees,
+                settings.EnvironmentLongitudeDegrees));
+            EnvironmentFrameState environmentFrame = environment.Advance(
+                deltaTime,
+                new Vector2(cameraState.Target.X, cameraState.Target.Z));
+            DrawPlanetCompass(window.Size, cameraState.Yaw, cameraState.Target, environmentFrame);
 
             UiTheme.Pop();
             ImGui.Render();
@@ -559,8 +666,33 @@ internal static class Program
                 brushPreview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
+                environmentFrame,
                 guiBackend,
                 ImGui.GetDrawData());
+
+            if (TerrainDiagnostics.RecordFrameTiming(
+                    frameIntervalMs,
+                    lodUpdateMs,
+                    worldScene.LodSelectionMilliseconds,
+                    worldScene.LodSelectionWorkerRuns,
+                    lodUploadMs,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.LodStatistics.LeafCount))
+            {
+                TerrainDiagnostics.RecordSnapshot(
+                    worldScene.LodStatistics,
+                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodQueuedRequestCount,
+                    worldScene.LodInFlightCount,
+                    worldScene.LodDesiredChunkCount,
+                    worldScene.LodWorkerCount,
+                    worldScene.StorageStatistics,
+                    worldScene.BaseDensityCacheStatistics,
+                    worldScene.MeshStatistics,
+                    renderer.GpuStatistics);
+            }
         }
     }
 }

@@ -94,7 +94,10 @@ internal readonly struct TerrainCameraFrustum
     /// Returns false only when the entire AABB is outside at least one frustum
     /// plane. Invalid camera or bounds data deliberately disables culling.
     /// </summary>
-    public bool Intersects(Vector3 boundsMin, Vector3 boundsMax)
+    public bool Intersects(
+        Vector3 boundsMin,
+        Vector3 boundsMax,
+        float expansionMeters = 0f)
     {
         if (!IsValid ||
             !float.IsFinite(boundsMin.X) ||
@@ -109,7 +112,13 @@ internal readonly struct TerrainCameraFrustum
             return true;
 
         Vector3 center = (boundsMin + boundsMax) * 0.5f - _cameraTarget;
-        Vector3 extent = (boundsMax - boundsMin) * 0.5f;
+        float expansion = float.IsFinite(expansionMeters)
+            ? MathF.Max(0f, expansionMeters)
+            : float.PositiveInfinity;
+        if (!float.IsFinite(expansion))
+            return true;
+
+        Vector3 extent = (boundsMax - boundsMin) * 0.5f + new Vector3(expansion);
 
         return !Outside(_near, center, extent) &&
                !Outside(_far, center, extent) &&

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Threading;
 
 namespace RimClone.Engine.Terrain;
@@ -93,7 +94,7 @@ internal static class TerrainSourceHierarchy
             }
 
             TerrainAdaptiveSampleAnalysis analysis = evaluation.Analysis;
-            maxObservedError = Math.Max(maxObservedError, analysis.MaxErrorMeters);
+            maxObservedError = Math.Max(maxObservedError, analysis.MaxSurfaceErrorMeters);
 
             bool edited = (summary.RefinementReason &
                            TerrainNodeRefinementReason.EditedData) != 0;
@@ -111,7 +112,7 @@ internal static class TerrainSourceHierarchy
                 key.IntervalSize > SurfaceProbeSpanSamples;
 
             bool exceedsError =
-                analysis.MaxErrorMeters > maximumInterpolationErrorMeters ||
+                analysis.MaxSurfaceErrorMeters > maximumInterpolationErrorMeters ||
                 analysis.SignMismatch;
             bool nearZero =
                 analysis.NearestSurfaceDistance <= maximumInterpolationErrorMeters + 0.2f;
@@ -129,7 +130,7 @@ internal static class TerrainSourceHierarchy
                 !analysis.HasMixedSigns &&
                 !analysis.SignMismatch &&
                 analysis.NearestSurfaceDistance >
-                    analysis.MaxErrorMeters + maximumInterpolationErrorMeters;
+                    analysis.MaxDensityResidual + maximumInterpolationErrorMeters;
 
             if (canCollapse)
             {
@@ -252,6 +253,55 @@ internal static class TerrainSourceHierarchy
             minimumLevel);
     }
 
+    internal static bool TryClassifyUniformForLod(
+        ITerrainDensityView source,
+        in TerrainSourceNodeKey key,
+        out short uniformDensity)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        uniformDensity = 0;
+
+        int size = key.IntervalSize;
+        if (key.X < 0 || key.Y < 0 || key.Z < 0 ||
+            key.X + size > source.WidthSamples - 1 ||
+            key.Y + size > source.HeightSamples - 1 ||
+            key.Z + size > source.DepthSamples - 1)
+            return false;
+
+        CachedNodeEvaluation evaluation = EvaluateNode(source, key, source.Version);
+        TerrainNodeSummary summary = evaluation.Summary;
+        if (summary.Classification is TerrainNodeClassification.ProvenSolid or
+            TerrainNodeClassification.ProvenAir)
+        {
+            uniformDensity = summary.UniformDensity;
+            return true;
+        }
+
+        TerrainAdaptiveSampleAnalysis analysis = evaluation.Analysis;
+        bool edited = (summary.RefinementReason &
+                       TerrainNodeRefinementReason.EditedData) != 0;
+        bool potentialFeature = (summary.RefinementReason &
+            (TerrainNodeRefinementReason.PotentialCave |
+             TerrainNodeRefinementReason.PotentialCliff)) != 0;
+
+        bool canCollapse =
+            !edited &&
+            !analysis.HasMaterialBoundary &&
+            (!potentialFeature || size <= FeatureProbeSpanSamples) &&
+            !analysis.HasMixedSigns &&
+            !analysis.SignMismatch &&
+            analysis.NearestSurfaceDistance > analysis.MaxDensityResidual + 0.35f;
+
+        if (!canCollapse)
+            return false;
+
+        uniformDensity = TerrainWorldData.QuantizeDensity(
+            analysis.MinDensity > 0f
+                ? analysis.MinDensity
+                : analysis.MaxDensity);
+        return true;
+    }
+
     private static CachedNodeEvaluation EvaluateNode(
         ITerrainDensityView source,
         in TerrainSourceNodeKey key,
@@ -280,21 +330,31 @@ internal static class TerrainSourceHierarchy
     internal sealed class SharedNodeCache
     {
         private const byte MinimumSharedLevel = 6;
+        private readonly int _maximumEntries;
         private readonly ConcurrentDictionary<NodeCacheKey, Lazy<CachedNodeEvaluation>> _nodes = new();
+        private readonly ConcurrentQueue<NodeCacheKey> _insertionOrder = new();
         private long _hits;
         private long _misses;
+        private int _trimming;
 
         internal int Count => _nodes.Count;
         internal long Hits => Interlocked.Read(ref _hits);
         internal long Misses => Interlocked.Read(ref _misses);
+
+        public SharedNodeCache(int maximumEntries = 131_072)
+        {
+            if (maximumEntries < 1)
+                throw new ArgumentOutOfRangeException(nameof(maximumEntries));
+            _maximumEntries = maximumEntries;
+        }
 
         internal CachedNodeEvaluation GetOrAdd(
             ITerrainDensityView source,
             in TerrainSourceNodeKey key,
             long sourceVersion)
         {
-            // 12.8 m nodes span multiple 6.4 m render tiles; smaller nodes
-            // are local to one tile and are cheaper to evaluate directly.
+            // Only ancestors shared by multiple render tiles enter the cache.
+            // Edited nodes remain snapshot-local because their page overrides differ.
             if (key.Level < MinimumSharedLevel || source.IntersectsStoredBlocks(key))
                 return EvaluateNode(source, key, sourceVersion);
 
@@ -311,11 +371,39 @@ internal static class TerrainSourceHierarchy
                 LazyThreadSafetyMode.ExecutionAndPublication);
             Lazy<CachedNodeEvaluation> actual = _nodes.GetOrAdd(cacheKey, candidate);
             if (ReferenceEquals(actual, candidate))
+            {
                 Interlocked.Increment(ref _misses);
+                _insertionOrder.Enqueue(cacheKey);
+                Trim();
+            }
             else
+            {
                 Interlocked.Increment(ref _hits);
+            }
 
             return actual.Value;
+        }
+
+        private void Trim()
+        {
+            if (_nodes.Count <= _maximumEntries ||
+                Interlocked.CompareExchange(ref _trimming, 1, 0) != 0)
+                return;
+
+            try
+            {
+                int excess = _nodes.Count - _maximumEntries;
+                while (excess > 0 &&
+                       _insertionOrder.TryDequeue(out NodeCacheKey oldest))
+                {
+                    if (_nodes.TryRemove(oldest, out _))
+                        excess--;
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _trimming, 0);
+            }
         }
 
         private readonly record struct NodeCacheKey(
@@ -329,7 +417,8 @@ internal static class TerrainSourceHierarchy
 
     internal readonly record struct TerrainAdaptiveSampleAnalysis(
         TerrainDensityCorners Corners,
-        float MaxErrorMeters,
+        float MaxSurfaceErrorMeters,
+        float MaxDensityResidual,
         bool SignMismatch,
         bool HasMaterialBoundary,
         float MinDensity,
@@ -342,7 +431,8 @@ internal static class TerrainSourceHierarchy
         in TerrainSourceNodeKey key)
     {
         int size = key.IntervalSize;
-        int half = size >> 1;
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        bool hasStoredData = source.IntersectsStoredBlocks(key);
 
         float d000 = source.GetDensity(key.X, key.Y, key.Z);
         float d100 = source.GetDensity(key.X + size, key.Y, key.Z);
@@ -363,7 +453,8 @@ internal static class TerrainSourceHierarchy
             TerrainWorldData.QuantizeDensity(d111),
             TerrainWorldData.QuantizeDensity(d011));
 
-        float maxError = 0f;
+        float maxSurfaceError = 0f;
+        float maxDensityResidual = 0f;
         float minDensity = Math.Min(
             Math.Min(Math.Min(d000, d100), Math.Min(d110, d010)),
             Math.Min(Math.Min(d001, d101), Math.Min(d111, d011)));
@@ -378,34 +469,68 @@ internal static class TerrainSourceHierarchy
 
         if (size >= 2)
         {
-            for (int iz = 0; iz < 3; iz++)
-            for (int iy = 0; iy < 3; iy++)
-            for (int ix = 0; ix < 3; ix++)
+            for (int iz = 1; iz <= 3; iz++)
+            for (int iy = 1; iy <= 3; iy++)
+            for (int ix = 1; ix <= 3; ix++)
             {
-                bool isCorner = (ix is 0 or 2) &&
-                                (iy is 0 or 2) &&
-                                (iz is 0 or 2);
-                if (isCorner)
-                    continue;
+                float tx = ix * 0.25f;
+                float ty = iy * 0.25f;
+                float tz = iz * 0.25f;
+                float sampleX = key.X + size * tx;
+                float sampleY = key.Y + size * ty;
+                float sampleZ = key.Z + size * tz;
 
-                int sampleX = key.X + ix * half;
-                int sampleY = key.Y + iy * half;
-                int sampleZ = key.Z + iz * half;
-                float actual = source.GetDensity(sampleX, sampleY, sampleZ);
-                float interpolated = corners.Evaluate(ix * 0.5f, iy * 0.5f, iz * 0.5f);
+                float actual;
+                ushort material;
+                ushort flags;
+                if (hasStoredData)
+                {
+                    int x = (int)MathF.Round(sampleX);
+                    int y = (int)MathF.Round(sampleY);
+                    int z = (int)MathF.Round(sampleZ);
+                    actual = source.GetDensity(x, y, z);
+                    material = actual > 0f
+                        ? source.GetMaterialId(x, y, z, knownSolid: true)
+                        : (ushort)0;
+                    flags = actual > 0f ? source.GetFlags(x, y, z) : (ushort)0;
+                }
+                else if (sampleX < 0f || sampleX > source.WidthSamples - 1 ||
+                         sampleY < 0f || sampleY > source.HeightSamples - 1 ||
+                         sampleZ < 0f || sampleZ > source.DepthSamples - 1)
+                {
+                    actual = sampleY < 0f ? 8f : -1f;
+                    material = 0;
+                    flags = 0;
+                }
+                else
+                {
+                    Vector3 worldPosition = source.OriginMeters +
+                        new Vector3(sampleX, sampleY, sampleZ) * spacing;
+                    actual = TerrainDensitySource.GetDensity(
+                        worldPosition, source.OriginMeters,
+                        source.WidthMeters, source.DepthMeters);
+                    material = actual > 0f
+                        ? TerrainDensitySource.GetMaterialId(
+                            worldPosition, source.OriginMeters,
+                            source.WidthMeters, source.DepthMeters)
+                        : (ushort)0;
+                    flags = 0;
+                }
 
+                float interpolated = corners.Evaluate(tx, ty, tz);
+                maxDensityResidual = Math.Max(
+                    maxDensityResidual, MathF.Abs(actual - interpolated));
                 minDensity = Math.Min(minDensity, actual);
                 maxDensity = Math.Max(maxDensity, actual);
-                maxError = Math.Max(maxError, MathF.Abs(actual - interpolated));
+                float surfaceError = corners.SurfaceError(
+                    actual, interpolated, tx, ty, tz, size * spacing);
+                maxSurfaceError = Math.Max(maxSurfaceError, surfaceError);
+
                 if ((actual > 0f) != (interpolated > 0f))
                     signMismatch = true;
 
                 if (actual <= 0f)
                     continue;
-
-                ushort material = source.GetMaterialId(
-                    sampleX, sampleY, sampleZ, knownSolid: true);
-                ushort flags = source.GetFlags(sampleX, sampleY, sampleZ);
 
                 if (hasSolidMetadata &&
                     (material != firstMaterial || flags != firstFlags))
@@ -419,7 +544,6 @@ internal static class TerrainSourceHierarchy
             }
         }
 
-        // Material changes at the cube corners also require a boundary-safe leaf.
         Span<ushort> cornerMaterials = stackalloc ushort[8];
         Span<ushort> cornerFlags = stackalloc ushort[8];
         Span<float> cornerDensity = stackalloc float[8]
@@ -449,7 +573,8 @@ internal static class TerrainSourceHierarchy
 
             cornerMaterials[i] = source.GetMaterialId(
                 cornerX[i], cornerY[i], cornerZ[i], knownSolid: true);
-            cornerFlags[i] = source.GetFlags(cornerX[i], cornerY[i], cornerZ[i]);
+            cornerFlags[i] = source.GetFlags(
+                cornerX[i], cornerY[i], cornerZ[i]);
         }
 
         ushort referenceMaterial = 0;
@@ -481,7 +606,8 @@ internal static class TerrainSourceHierarchy
 
         return new TerrainAdaptiveSampleAnalysis(
             corners,
-            maxError,
+            maxSurfaceError,
+            maxDensityResidual,
             signMismatch,
             hasMaterialBoundary,
             minDensity,

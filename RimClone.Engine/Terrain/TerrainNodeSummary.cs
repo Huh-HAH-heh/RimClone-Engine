@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace RimClone.Engine.Terrain;
 
 internal interface ITerrainDensityView
@@ -7,6 +9,7 @@ internal interface ITerrainDensityView
     int DepthSamples { get; }
     float WidthMeters { get; }
     float DepthMeters { get; }
+    Vector3 OriginMeters { get; }
     long Version { get; }
 
     float GetDensity(int x, int y, int z);
@@ -94,6 +97,48 @@ internal readonly record struct TerrainDensityCorners(
             Lerp(d011, d111, x),
             y);
         return Lerp(z0, z1, z);
+    }
+
+    /// <summary>
+    /// Gradient of the trilinear reconstruction in world-distance units.
+    /// intervalMeters is the full edge length of this node.
+    /// </summary>
+    public Vector3 Gradient(float x, float y, float z, float intervalMeters)
+    {
+        float d000 = D000 / TerrainGrid.DensityQuantization;
+        float d100 = D100 / TerrainGrid.DensityQuantization;
+        float d110 = D110 / TerrainGrid.DensityQuantization;
+        float d010 = D010 / TerrainGrid.DensityQuantization;
+        float d001 = D001 / TerrainGrid.DensityQuantization;
+        float d101 = D101 / TerrainGrid.DensityQuantization;
+        float d111 = D111 / TerrainGrid.DensityQuantization;
+        float d011 = D011 / TerrainGrid.DensityQuantization;
+
+        float dx0 = Lerp(d100 - d000, d110 - d010, y);
+        float dx1 = Lerp(d101 - d001, d111 - d011, y);
+        float dy0 = Lerp(d010 - d000, d110 - d100, x);
+        float dy1 = Lerp(d011 - d001, d111 - d101, x);
+        float dz0 = Lerp(d001 - d000, d101 - d100, x);
+        float dz1 = Lerp(d011 - d010, d111 - d110, x);
+        float inverseInterval = 1f / Math.Max(intervalMeters, 1e-6f);
+
+        return new Vector3(
+            Lerp(dx0, dx1, z) * inverseInterval,
+            Lerp(dy0, dy1, z) * inverseInterval,
+            Lerp(dz0, dz1, y) * inverseInterval);
+    }
+
+    public float SurfaceError(
+        float actual,
+        float interpolated,
+        float x,
+        float y,
+        float z,
+        float intervalMeters)
+    {
+        Vector3 gradient = Gradient(x, y, z, intervalMeters);
+        return MathF.Abs(actual - interpolated) /
+               MathF.Max(gradient.Length(), 0.05f);
     }
 
     private static float Lerp(float a, float b, float t) =>

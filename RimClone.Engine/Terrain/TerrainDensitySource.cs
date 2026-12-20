@@ -37,18 +37,36 @@ internal static class TerrainDensitySource
         int z,
         Vector3 origin,
         float widthMeters,
+        float depthMeters) =>
+        GetDensity(
+            origin + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters,
+            origin,
+            widthMeters,
+            depthMeters);
+
+    /// <summary>
+    /// Evaluates the procedural field at an arbitrary world-space position.
+    /// Adaptive source cells can choose their own sample locations without
+    /// first constructing a dense finest-resolution volume.
+    /// </summary>
+    public static float GetDensity(
+        Vector3 worldPosition,
+        Vector3 origin,
+        float widthMeters,
         float depthMeters)
     {
-        Vector3 p = origin + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
-        float localX = p.X - origin.X;
-        float localY = p.Y - origin.Y;
-        float localZ = p.Z - origin.Z;
+        float localX = worldPosition.X - origin.X;
+        float localY = worldPosition.Y - origin.Y;
+        float localZ = worldPosition.Z - origin.Z;
 
         float density = TerrainLandform.EvaluateBaseSolidDistance(
             localX, localY, localZ, widthMeters, depthMeters);
 
         if (MathF.Abs(density) < 0.65f)
-            density += TerrainNoise.PerlinNoise(p.X * 0.8f, p.Z * 0.8f, 1207) * 0.12f;
+            density += TerrainNoise.PerlinNoise(
+                worldPosition.X * 0.8f,
+                worldPosition.Z * 0.8f,
+                1207) * 0.12f;
 
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;
@@ -81,19 +99,28 @@ internal static class TerrainDensitySource
         int z,
         Vector3 origin,
         float widthMeters,
+        float depthMeters) =>
+        GetMaterialId(
+            origin + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters,
+            origin,
+            widthMeters,
+            depthMeters);
+
+    public static ushort GetMaterialId(
+        Vector3 worldPosition,
+        Vector3 origin,
+        float widthMeters,
         float depthMeters)
     {
-        Vector3 p = origin + new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
-        float localX = p.X - origin.X;
-        float localY = p.Y - origin.Y;
-        float localZ = p.Z - origin.Z;
+        float localX = worldPosition.X - origin.X;
+        float localY = worldPosition.Y - origin.Y;
+        float localZ = worldPosition.Z - origin.Z;
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;
         bool insideMassif =
             MathF.Abs(localX - centerX) <= 175f &&
             MathF.Abs(localZ - centerZ) <= 60f;
 
-        // Material is metadata on a solid SDF sample, not a second geometry source.
         if (insideMassif && localY >= 29f && localY < 48f)
             return 2;
         if (insideMassif && localY >= 54f && localY < 92f)

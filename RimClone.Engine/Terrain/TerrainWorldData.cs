@@ -15,9 +15,11 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     public const float WorldHalfSizeMeters = WorldSizeMeters * 0.5f;
 
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks = new();
+    private TerrainWorldData? _editForkBase;
     private readonly Dictionary<TerrainChunkColumnCoord, ulong> _editedVerticalTileMasks = new();
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
+    private TerrainLodSelectionSnapshot? _lodSelectionSnapshot;
     private long _version;
 
     public int WidthSamples { get; }
@@ -213,6 +215,82 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             GetStoredNodeIndex());
     }
 
+    /// <summary>
+    /// Captures a variable-resolution Transvoxel node from the same immutable sparse
+    /// source pages as ordinary tiles. The halo scales with the node stride so regular
+    /// gradients and fine transition-face samples can read across the complete boundary.
+    /// </summary>
+    internal TerrainTileSnapshot CaptureLodChunk(TerrainLodNodeKey node, int chunkCells)
+    {
+        if (node.Lod < 0 || node.Lod > 8 || chunkCells < 4)
+            throw new ArgumentOutOfRangeException(nameof(node));
+
+        int step = 1 << node.Lod;
+        int size = checked(chunkCells * step);
+        int originX = checked(node.X * size);
+        int originY = checked(node.Y * size);
+        int originZ = checked(node.Z * size);
+        int halo = checked(step * 2);
+
+        if (originX < 0 || originY < 0 || originZ < 0 ||
+            originX >= WidthCells || originY >= HeightCells || originZ >= DepthCells)
+            throw new ArgumentOutOfRangeException(nameof(node));
+
+        return CaptureRegion(
+            originX - halo,
+            originY - halo,
+            originZ - halo,
+            originX + size + halo,
+            originY + size + halo,
+            originZ + size + halo);
+    }
+
+    private TerrainTileSnapshot CaptureRegion(
+        int requestedMinX,
+        int requestedMinY,
+        int requestedMinZ,
+        int requestedMaxX,
+        int requestedMaxY,
+        int requestedMaxZ)
+    {
+        int minX = Math.Clamp(requestedMinX, 0, WidthSamples - 1);
+        int minY = Math.Clamp(requestedMinY, 0, HeightSamples - 1);
+        int minZ = Math.Clamp(requestedMinZ, 0, DepthSamples - 1);
+        int maxX = Math.Clamp(requestedMaxX, 0, WidthSamples - 1);
+        int maxY = Math.Clamp(requestedMaxY, 0, HeightSamples - 1);
+        int maxZ = Math.Clamp(requestedMaxZ, 0, DepthSamples - 1);
+
+        int minBlockX = minX / TerrainGrid.StorageBlockSize;
+        int minBlockY = minY / TerrainGrid.StorageBlockSize;
+        int minBlockZ = minZ / TerrainGrid.StorageBlockSize;
+        int maxBlockX = maxX / TerrainGrid.StorageBlockSize;
+        int maxBlockY = maxY / TerrainGrid.StorageBlockSize;
+        int maxBlockZ = maxZ / TerrainGrid.StorageBlockSize;
+
+        int blocksX = maxBlockX - minBlockX + 1;
+        int blocksY = maxBlockY - minBlockY + 1;
+        int blocksZ = maxBlockZ - minBlockZ + 1;
+        var blocks = new TerrainStorageBlock?[blocksX * blocksY * blocksZ];
+
+        for (int z = minBlockZ; z <= maxBlockZ; z++)
+        for (int y = minBlockY; y <= maxBlockY; y++)
+        for (int x = minBlockX; x <= maxBlockX; x++)
+        {
+            _blocks.TryGetValue(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
+            int index =
+                (x - minBlockX) +
+                (y - minBlockY) * blocksX +
+                (z - minBlockZ) * blocksX * blocksY;
+            blocks[index] = block;
+        }
+
+        return new TerrainTileSnapshot(
+            WidthSamples, HeightSamples, DepthSamples, OriginMeters, Version,
+            minBlockX, minBlockY, minBlockZ, blocksX, blocksY, blocksZ,
+            blocks, WidthMeters, DepthMeters, null, _baseDensityCache,
+            GetStoredNodeIndex());
+    }
+
     public TerrainSampleBounds LoadBlock(
         int blockX,
         int blockY,
@@ -358,6 +436,30 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     }
 
 
+    /// <summary>
+    /// Captures a stable, read-only source view for the background LOD selector.
+    /// The snapshot is reused until a terrain block is replaced.
+    /// </summary>
+    internal TerrainLodSelectionSnapshot CaptureLodSelectionSnapshot()
+    {
+        if (_lodSelectionSnapshot is TerrainLodSelectionSnapshot cached &&
+            cached.Version == Version)
+            return cached;
+
+        var blocks = new Dictionary<TerrainStorageCoord, TerrainStorageBlock>(_blocks);
+        _lodSelectionSnapshot = new TerrainLodSelectionSnapshot(
+            WidthSamples,
+            HeightSamples,
+            DepthSamples,
+            OriginMeters,
+            WidthMeters,
+            DepthMeters,
+            Version,
+            blocks,
+            _baseDensityCache);
+        return _lodSelectionSnapshot;
+    }
+
     internal bool IntersectsStoredBlocks(in TerrainSampleBounds bounds)
     {
         if (bounds.IsEmpty)
@@ -377,6 +479,100 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
                 return true;
 
         return false;
+    }
+
+    private bool IntersectsStoredBlocks(
+        in TerrainLodNodeKey node,
+        int chunkCells)
+    {
+        int level = Math.Max(4, BitOperations.Log2((uint)chunkCells) + node.Lod);
+        int indexSize = 1 << level;
+        int size = checked(chunkCells << node.Lod);
+        int originX = node.X * size / indexSize * indexSize;
+        int originY = node.Y * size / indexSize * indexSize;
+        int originZ = node.Z * size / indexSize * indexSize;
+        HashSet<TerrainSourceNodeKey> index = GetStoredNodeIndex();
+
+        // A stride-scaled mesher halo can read an edited page just across a node
+        // face/edge/corner. Check the 26 adjacent index nodes as well as the owner.
+        for (int z = -1; z <= 1; z++)
+        for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+        {
+            var key = new TerrainSourceNodeKey(
+                originX + x * indexSize,
+                originY + y * indexSize,
+                originZ + z * indexSize,
+                (byte)level);
+            if (index.Contains(key))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Prevent camera LOD from collapsing authored features or edited density pages.
+    /// The result is a hard maximum LOD (0 = 1 m source resolution).
+    /// </summary>
+    internal int GetMaximumAllowedLod(
+        in TerrainLodNodeKey node,
+        int chunkCells,
+        int requestedMaximum)
+    {
+        TerrainSampleBounds bounds = node.Bounds(chunkCells);
+        if (IntersectsStoredBlocks(node, chunkCells))
+            return 0;
+
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        float minX = bounds.MinX * spacing;
+        float minY = bounds.MinY * spacing;
+        float minZ = bounds.MinZ * spacing;
+        float maxX = bounds.MaxX * spacing;
+        float maxY = bounds.MaxY * spacing;
+        float maxZ = bounds.MaxZ * spacing;
+        float centerX = WidthMeters * 0.5f;
+        float centerZ = DepthMeters * 0.5f;
+
+        if (TerrainCaveField.IntersectsPotentialCave(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ) ||
+            TerrainDensitySource.IntersectsPotentialCliff(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ))
+            return 0;
+
+        return requestedMaximum;
+    }
+
+    /// <summary>
+    /// Prevent camera LOD from collapsing authored features or edited density pages.
+    /// The result is a hard maximum LOD (0 = 1 m source resolution).
+    /// </summary>
+    internal int GetMaximumAllowedLod(in TerrainSampleBounds bounds, int requestedMaximum)
+    {
+        if (bounds.IsEmpty)
+            return requestedMaximum;
+
+        TerrainSampleBounds featureBounds = bounds.Expand(TerrainGrid.MesherHalo);
+        if (IntersectsStoredBlocks(featureBounds))
+            return 0;
+
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        float minX = bounds.MinX * spacing;
+        float minY = bounds.MinY * spacing;
+        float minZ = bounds.MinZ * spacing;
+        float maxX = bounds.MaxX * spacing;
+        float maxY = bounds.MaxY * spacing;
+        float maxZ = bounds.MaxZ * spacing;
+        float centerX = WidthMeters * 0.5f;
+        float centerZ = DepthMeters * 0.5f;
+
+        if (TerrainCaveField.IntersectsPotentialCave(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ) ||
+            TerrainDensitySource.IntersectsPotentialCliff(
+                minX, minY, minZ, maxX, maxY, maxZ, centerX, centerZ))
+            return 0;
+
+        return requestedMaximum;
     }
 
     float ITerrainDensityView.GetDensity(int x, int y, int z) =>
@@ -403,9 +599,17 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return GetStoredNodeIndex().Contains(indexKey);
     }
 
-    // Immutable after publication; snapshots for one world revision share it.
+    // Immutable after publication; mesh captures reuse the selector snapshot's
+    // index when it has already been built on the background worker.
     private HashSet<TerrainSourceNodeKey> GetStoredNodeIndex()
     {
+        if (_lodSelectionSnapshot is TerrainLodSelectionSnapshot selectionSnapshot &&
+            selectionSnapshot.Version == Version)
+        {
+            _storedNodeIndex = selectionSnapshot.GetStoredNodeIndex();
+            return _storedNodeIndex;
+        }
+
         if (_storedNodeIndex is not null)
             return _storedNodeIndex;
 
@@ -419,7 +623,10 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             rootSize <<= 1;
             maxLevel++;
         }
-        maxLevel = Math.Max(maxLevel, 4);
+        // LOD nodes use 32 source cells with up to eight dyadic levels (level 13).
+        // Retain those ancestors even for small synthetic/test worlds so coarse roots
+        // still discover edited pages in their volume.
+        maxLevel = Math.Max(maxLevel, 13);
 
         var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 16);
         foreach (TerrainStorageCoord block in _blocks.Keys)
@@ -455,12 +662,20 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         return index;
     }
 
-    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block) =>
-        _blocks.TryGetValue(global, out block);
+    private bool TryGetBlock(TerrainStorageCoord global, out TerrainStorageBlock? block)
+    {
+        if (_blocks.TryGetValue(global, out block))
+            return true;
+        if (_editForkBase is not null)
+            return _editForkBase.TryGetBlock(global, out block);
+        block = null;
+        return false;
+    }
 
     private void SetBlock(TerrainStorageCoord global, TerrainStorageBlock block)
     {
         _blocks[global] = block;
+        _lodSelectionSnapshot = null;
         _storedNodeIndex = null;
         IndexEditedBlock(global);
     }

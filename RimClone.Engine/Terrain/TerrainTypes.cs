@@ -1,4 +1,5 @@
 using System.Numerics;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -75,11 +76,18 @@ internal sealed class TerrainSurfacePacket
     public ushort[] Flags { get; }
     public long SourceVersion { get; }
     public ulong GeometryHash { get; }
+    public TerrainGpuMeshData? PreparedGpuMesh { get; internal set; }
+    public Vector3 BoundsMin { get; }
+    public Vector3 BoundsMax { get; }
     public int TriangleCount => Indices.Length / 3;
 
     public TerrainSurfacePacket(
         TerrainChunkCoord chunk, Vector3[] positions, Vector3[] normals,
-        uint[] indices, ushort[] materialIds, ushort[] flags, long sourceVersion)
+        uint[] indices,
+        ushort[] materialIds,
+        ushort[] flags,
+        long sourceVersion,
+        ulong? geometryHash = null)
     {
         Chunk = chunk;
         Positions = positions;
@@ -89,7 +97,25 @@ internal sealed class TerrainSurfacePacket
         Flags = flags;
         SourceVersion = sourceVersion;
         Validate();
-        GeometryHash = CalculateGeometryHash();
+        if (Positions.Length == 0)
+        {
+            BoundsMin = Vector3.Zero;
+            BoundsMax = Vector3.Zero;
+        }
+        else
+        {
+            Vector3 minimum = Positions[0];
+            Vector3 maximum = minimum;
+            for (int i = 1; i < Positions.Length; i++)
+            {
+                minimum = Vector3.Min(minimum, Positions[i]);
+                maximum = Vector3.Max(maximum, Positions[i]);
+            }
+
+            BoundsMin = minimum;
+            BoundsMax = maximum;
+        }
+        GeometryHash = geometryHash ?? CalculateGeometryHash();
     }
 
     private void Validate()
@@ -171,7 +197,8 @@ internal readonly record struct TerrainMeshStatistics(
     int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
 
 internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles, long VertexBytes, long IndexBytes);
+    int ChunkCount, long Vertices, long Triangles,
+    long VertexBytes, long IndexBytes, long CpuIndexBytes = 0);
 
 
 internal readonly record struct TerrainAdaptiveBuildStatistics(

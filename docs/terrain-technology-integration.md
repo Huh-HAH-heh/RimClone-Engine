@@ -12,6 +12,49 @@ Implement the required data structures and algorithms in C# around the existing 
 
 The intended result is one feature-aware adaptive 3D hierarchy and one connected surface. There must not be a separate far-world mesh and near-world mesh.
 
+## BRUTAL runtime integration
+
+The project uses BRUTAL as its low-level engine foundation rather than adding a second general-purpose engine on top of it. Keep using the framework's Vulkan/VMA, numerics, interop, mesh and native-library bindings where they match the workload.
+
+### Mesh optimization already enabled
+
+`TerrainGpuMeshAdapter.Build` now runs the native `Ahwoo.Brutal.MeshOptimizer` pipeline on every changed terrain packet:
+
+1. `OptimizeVertexCache` reorders triangles inside each material/flags draw range.
+2. `OptimizeOverdraw` runs on those reordered indices, independently for each draw range, with a 1.05 threshold.
+3. `OptimizeVertexFetch` remaps the interleaved position/normal stream and all indices together. Unreferenced vertices are removed; the 16-bit index path is preserved when the resulting vertex count allows it.
+
+The material ranges remain separate draw calls, so the optimizer is never allowed to reorder triangles across material boundaries. The operation changes buffer order and packing only; it does not move the surface, change source density, alter topology or repair seams. Existing geometry-hash suppression and persistent VMA buffers remain the final upload gate.
+
+The full CPU conversion stage now runs inside `TerrainLodMeshWorkerPool`, immediately after a LOD packet is built. The prepared vertex/index arrays travel with that immutable result to the render thread. The renderer consumes them directly; it does not run the normal meshoptimizer pipeline while publishing a camera-selected LOD packet. Vulkan/VMA allocation, mapped-memory copy/flush, command recording and replacement publication remain on the render thread.
+
+Temporary deformation previews use a separate single-flight background task. It snapshots the active packets and edit list, applies the temporary vertex/material changes and prepares packed buffers off-thread. Completed results are accepted only if the same base packet and expected visual hash are still resident. After the previous frame fence signals, at most eight preview replacements are uploaded in one frame. Stale results can be displayed briefly while the newest revision is prepared, but they cannot overwrite a newer packet. Transient previews skip only the overdraw pass; committed geometry receives the full pipeline.
+
+Do not run `meshopt_simplify` indiscriminately on editable terrain. It simplifies an already-built triangle mesh, is not source-field compression, and can lose per-triangle material/flag boundaries unless the input is partitioned or attributes are handled explicitly. It is a candidate for separately cached far-distance render variants only after those variants have a measured error budget and a stable seam contract.
+
+### BRUTAL concurrency decision
+
+The bounded `Channel<T>` worker pool remains the terrain build scheduler. BRUTAL's `JobScheduler`/`JobRunner` source was inspected: job queueing and state transitions use locks, and `Wait()` busy-spins until completion. That API is useful for finite batch jobs, but it is not a better fit for the continuously changing camera/terrain request stream than the existing asynchronous, bounded channels with immutable snapshots and stale-generation rejection. Do not replace the worker pool with it or call `Wait()` from the frame loop.
+
+### Memory and mesh containers
+
+Use `Brutal.Memory` and `Brutal.Collections` for long-lived unmanaged data only when ownership and disposal are explicit and profiling shows a benefit. The current terrain packet contract uses immutable managed arrays, while mesher scratch buffers already use `ArrayPool<T>`; replacing those arrays with native lists would introduce lifetime/copying complexity without automatically eliminating the packet allocations. Preserve the immutable packet boundary until a measured end-to-end change can remove copies rather than merely moving them.
+
+### Existing terrain algorithms
+
+The current camera LOD path uses the bounded Transvoxel mesher. `TerrainLodAdaptiveMesher` and `TerrainSourceHierarchy` already exist as an adaptive alternative, but the adaptive path is not yet the camera worker's production mesher. Keep that distinction explicit. The adaptive mesher may fall back to Transvoxel when the hierarchy budget is exceeded or an incident edge ring is incomplete; switching it on globally requires cross-LOD seam tests for mixed adaptive/fallback neighbors, not only same-resolution tile-boundary tests.
+
+The next production gate is to benchmark the adaptive worker path against the current Transvoxel path on the existing cave, cliff, edit-boundary and 2:1 transition fixtures. Compare watertight edge incidence, missing components, max surface deviation, build time, allocations and fallback frequency. Only then change the default worker mesher.
+
+## External systems: adoption boundary
+
+- **Godot Voxel Tools (Zylann):** use its octree streaming, Transvoxel implementation and edit/remesh scheduling as source references. Its storage, task and data types are coupled to Godot; do not add the whole Godot module as an engine dependency. Port only isolated algorithms with their upstream license and tests.
+- **meshoptimizer `clusterlod.h`:** evaluate as a native C++ add-on for hierarchical clusters after coherent adaptive surface packets exist. It consumes triangle meshes; it does not replace the SDF hierarchy or transition topology.
+- **OpenVDB:** consider only if profiling identifies source-field storage or neighborhood operations as the bottleneck. It requires a native C++ bridge and changes the memory/ABI/deployment story.
+- **NanoVDB:** keep as a possible read-only GPU snapshot format; its static topology is a poor fit for the mutable authoritative edit store.
+- **KSA spherical billboards:** reserve for distant planetary presentation once the world is actually projected onto a sphere. It is not a replacement for close-range caves, tunnels or overhangs.
+
+
 ## Existing code and integration points
 
 | Existing code | Current responsibility | Integration |
@@ -21,17 +64,17 @@ The intended result is one feature-aware adaptive 3D hierarchy and one connected
 | `TerrainLandform` / `TerrainNoise` | Procedural macro relief and noise | Expose reusable field terms and conservative local variation/error bounds. |
 | `TerrainCaveField` | Explicit capsule/ellipsoid air volumes | Expose conservative bounds for every primitive so hierarchy classification cannot miss an interior tunnel just because node corners have the same sign. |
 | `TerrainStorageBlock` | Sparse edited/imported 16³ channel overrides | Keep as mutable-world override storage. Do not mix it with derived hierarchy caches. |
-| `TerrainTileSnapshot` | Immutable read view for worker meshing | Evolve into an immutable source-page snapshot containing edit-page references and reusable base-field samples/summaries. |
-| `TerrainChunkMesher` | Uniform 0.20 m Surface Nets extraction | Keep as the correctness baseline and fine leaf implementation while a separate adaptive mesher is developed. |
-| `TerrainWorldSurfaceBuilder` | Separate 6 m global overview | Transitional only. Remove from the active path after the adaptive hierarchy covers the visible world. |
-| `TerrainWorldScene` | Fixed 3×3×up to 3 local detail window, batches and overview switching | Replace its selection logic with hierarchy traversal and patch residency. Retain generation-based stale-build handling. |
-| `VulkanTerrainRenderer.UploadTerrainChunk` | Persistent GPU buffers and geometry-hash upload suppression | Preserve this cache behaviour. Generalize chunk identity to adaptive patch/node identity. |
+| `TerrainTileSnapshot` | Immutable read view for worker meshing and hierarchy queries | Keep immutable page references and cached base-field samples; retain source-version validation for every worker result. |
+| `TerrainChunkMesher` | Uniform 1 m Surface Nets extraction over bounded 8 m render tiles | Keep as a correctness/reference path and fallback; it is not the camera LOD production path. |
+| `TerrainWorldSurfaceBuilder` | Legacy overview builder | Not used by the current full-world camera LOD path; remove only after confirming no diagnostic or fallback caller remains. |
+| `TerrainWorldScene` | Full-world camera-driven LOD selection, root coverage publication, edit invalidation and bounded worker coordination | Preserve its generation checks, immutable captures and parent-to-child coverage publication while replacing only the mesher behind the worker pool. |
+| `VulkanTerrainRenderer.UploadTerrainChunk` | Persistent VMA vertex/index buffers, geometry-hash upload suppression and fence-deferred retirement | Preserve this behaviour; the meshoptimizer pass runs before upload and never invalidates an unchanged packet. |
 
-The project currently targets .NET 10 and references BRUTAL/Vulkan packages; it has no OpenVDB or native interop dependency. OpenVDB itself is a C++ library whose current build requires a matching C++17 compiler and CMake. A native bridge would add packaging, ABI and deployment costs to a project that currently ships as a C# executable. Keep that option out of the critical path.
+The project targets .NET 10 and uses BRUTAL's C# Vulkan/VMA and interop packages plus the native meshoptimizer binding. It does not currently ship OpenVDB/NanoVDB or a project-owned C++ terrain bridge. OpenVDB itself is a C++ library whose build and native bridge would add packaging, ABI and deployment costs. Keep that option out of the critical path until profiling proves the current source representation is the bottleneck.
 
 ## 1. VDB-inspired source hierarchy (C#)
 
-Create a new `TerrainSourceHierarchy` subsystem. It is a derived spatial index/cache over `TerrainWorldData`, not another owner of terrain data.
+`TerrainSourceHierarchy` already exists as a derived dyadic spatial index/cache over `TerrainWorldData`, not another owner of terrain data. The remaining work is to tighten conservative classification, compression, cache residency and invalidation; do not create a second hierarchy alongside it.
 
 Suggested files:
 
@@ -99,7 +142,7 @@ where `L` must be a proven upper bound for the complete composed field over the 
 
 ## 3. Adaptive surface extraction
 
-Prototype a separate `TerrainDualContouringMesher`; do not replace the current Surface Nets implementation in one jump.
+`TerrainAdaptiveChunkMesher` is the existing adaptive surface-extraction prototype. Do not add a second independent `TerrainDualContouringMesher` without first proving that the current implementation cannot meet the topology and error requirements. Keep the uniform Surface Nets implementation as a reference.
 
 - Sample the same authoritative density field and use edge intersections plus normals (Hermite data).
 - Use a topology-aware/manifold variant of adaptive Dual Contouring.
@@ -114,9 +157,9 @@ Do not use Transvoxel and adaptive Dual Contouring simultaneously by default. Tr
 
 ## 4. GigaVoxels-style demand-driven scheduler
 
-The GigaVoxels idea to integrate first is not its complete ray-casting renderer; it is that rendering demand drives data production and streaming.
+The GigaVoxels idea to integrate first is not its complete ray-casting renderer; it is that rendering demand drives data production and streaming. The current `TerrainLodBuildCoordinator` plus `TerrainLodSelectionWorker` and bounded `TerrainLodMeshWorkerPool` already provide the core scheduling path. Evolve those classes rather than adding a competing scheduler.
 
-Create a `TerrainBuildScheduler` with:
+The scheduler should retain:
 
 - a single owner of a priority queue;
 - bounded async worker channels;
@@ -233,3 +276,19 @@ The goal is not merely fewer triangles. The goal is fewer source evaluations and
 - Dual Contouring of Hermite Data: https://doi.org/10.1145/566654.566586
 - Manifold Dual Contouring: https://doi.org/10.1109/TVCG.2007.1012
 - View-dependent refinement and screen-space error: https://www.microsoft.com/en-us/research/publication/view-dependent-refinement-of-progressive-meshes/
+
+
+## BRUTAL meshlet preparation (2026-12-20)
+
+The active Ahwoo.Brutal.MeshOptimizer package (2026.10.2) exposes BuildMeshletsFlex, OptimizeMeshlet and ComputeMeshletBounds.
+
+The LOD worker's prepared-mesh path now runs meshlet generation after Vertex Cache -> optional Overdraw -> Vertex Fetch:
+
+1. Each TerrainDrawRange is partitioned independently. A meshlet never crosses a MaterialId/Flags boundary.
+2. BuildMeshletsFlex uses 64 maximum vertices, 32 minimum triangles and 124 maximum triangles. Cone weight and split factor are enabled to improve the usefulness of later bounds.
+3. OptimizeMeshlet reorders each cluster's local vertex and triangle payload.
+4. ComputeMeshletBounds generates a sphere and normal-cone bound. Compact bounds metadata is retained in TerrainGpuMeshData.Meshlets and then GpuChunk.Meshlets.
+
+Only compact bounds metadata is retained by the resident GpuChunk; meshlet-local vertex/triangle scratch arrays are pooled and returned after the worker finishes. This avoids duplicating the full topology in CPU memory before a Vulkan consumer exists. Transient brush previews skip meshlet building and still use ordinary indexed fallback geometry.
+
+**Current limitation:** this is the CPU preparation stage, not Nanite and not yet cluster rendering. VulkanTerrainRenderer still issues its existing indexed draw ranges. Meshlet payload GPU buffers, task/mesh shader pipelines, indirect cluster submission, and GPU frustum/backface/occlusion culling remain future work. Meshlets do not reduce triangle count; hierarchical cluster LOD must be implemented separately after culling is validated.

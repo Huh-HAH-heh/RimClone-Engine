@@ -17,11 +17,180 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)(sizeof(float) * 24)
+                Size = (ByteSize32)(sizeof(float) * 32)
             }
         ];
 
         return _device.CreatePipelineLayout([], ranges, null);
+    }
+
+    private VkPipeline CreateSkyPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+
+        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
+        {
+            using var spirv = compiler.Compile(
+                source, kind, "terrain-sky"u8, "main"u8, options);
+
+            return ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+                null);
+        }
+
+        using var shaderStages = new ShaderStages(
+            _device,
+            [
+                Presets.ShaderStage.Vertex(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) out vec2 screenUv;
+
+                        void main()
+                        {
+                            vec2 p = vec2(
+                                float((gl_VertexIndex << 1) & 2),
+                                float(gl_VertexIndex & 2));
+                            screenUv = p;
+                            gl_Position = vec4(p * 2.0 - 1.0, 1.0, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.VertexShader)),
+                Presets.ShaderStage.Fragment(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec2 screenUv;
+                        layout(location = 0) out vec4 outColor;
+
+                        layout(push_constant) uniform SkyPush
+                        {
+                            float yaw;
+                            float pitch;
+                            float cameraDistance;
+                            float aspectRatio;
+                            layout(offset = 96) vec4 sunDirectionIntensity;
+                            layout(offset = 112) vec4 sunColorDaylight;
+                        } scene;
+
+                        void main()
+                        {
+                            float vertical = clamp(screenUv.y, 0.0, 1.0);
+                            float daylight = clamp(scene.sunColorDaylight.w, 0.0, 1.0);
+                            vec3 zenith = mix(
+                                vec3(0.006, 0.012, 0.030),
+                                vec3(0.075, 0.145, 0.245),
+                                daylight);
+                            vec3 horizon = mix(
+                                vec3(0.018, 0.030, 0.060),
+                                vec3(0.34, 0.40, 0.46),
+                                daylight);
+                            vec3 sky = mix(zenith, horizon, smoothstep(0.24, 1.0, vertical));
+
+                            vec3 sunDirection = normalize(scene.sunDirectionIntensity.xyz);
+                            float cy = cos(scene.yaw);
+                            float sy = sin(scene.yaw);
+                            vec3 yawSun = vec3(
+                                sunDirection.x * cy + sunDirection.z * sy,
+                                sunDirection.y,
+                                -sunDirection.x * sy + sunDirection.z * cy);
+                            float cp = cos(scene.pitch);
+                            float sp = sin(scene.pitch);
+                            vec3 viewSun = vec3(
+                                yawSun.x,
+                                yawSun.y * cp - yawSun.z * sp,
+                                yawSun.y * sp + yawSun.z * cp);
+
+                            float forward = max(-viewSun.z, 0.0001);
+                            vec2 sunNdc = vec2(
+                                viewSun.x * 2.25 / (scene.aspectRatio * forward),
+                                -viewSun.y * 2.25 / forward);
+                            vec2 sunUv = sunNdc * 0.5 + 0.5;
+                            vec2 sunDelta = (screenUv - sunUv) * vec2(1.0, 1.55);
+                            float sunDisk = 1.0 - smoothstep(0.010, 0.014, length(sunDelta));
+                            float sunGlow = exp(-dot(sunDelta, sunDelta) * 36.0);
+                            float sunVisible = step(0.0, sunDirection.y) *
+                                step(0.0, -viewSun.z);
+                            sky += scene.sunColorDaylight.rgb * sunVisible *
+                                (sunDisk * 1.25 + sunGlow * 0.28) *
+                                scene.sunDirectionIntensity.w;
+
+                            outColor = vec4(sky, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.FragmentShader))
+            ],
+            null);
+
+        VkPipelineVertexInputStateCreateInfo vertexInput = new();
+        VkViewport viewport = new()
+        {
+            Width = _extent.Width,
+            Height = _extent.Height,
+            MinDepth = 0.0f,
+            MaxDepth = 1.0f
+        };
+        VkRect2D scissor = new(_extent);
+        VkPipelineViewportStateCreateInfo viewportState = new()
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor
+        };
+        VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
+        {
+            DepthTestEnable = false,
+            DepthWriteEnable = false,
+            DepthBoundsTestEnable = false,
+            StencilTestEnable = false
+        };
+        VkPipelineColorBlendAttachmentState blendAttachment = new()
+        {
+            BlendEnable = false,
+            ColorWriteMask =
+                VkColorComponentFlags.RBit |
+                VkColorComponentFlags.GBit |
+                VkColorComponentFlags.BBit |
+                VkColorComponentFlags.ABit
+        };
+        VkPipelineColorBlendStateCreateInfo colorBlendState = new()
+        {
+            AttachmentCount = 1,
+            Attachments = &blendAttachment
+        };
+
+        using var skyRasterization = new PtrOwner<VkPipelineRasterizationStateCreateInfo>(
+            new VkPipelineRasterizationStateCreateInfo
+            {
+                CullMode = VkCullModeFlags.None,
+                LineWidth = 1.0f,
+                FrontFace = VkFrontFace.Clockwise
+            });
+
+        return _device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = &vertexInput,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportState,
+                RasterizationState = skyRasterization,
+                MultisampleState = Presets.Multisample.None,
+                DepthStencilState = &depthStencilState,
+                ColorBlendState = &colorBlendState,
+                Layout = _terrainPipelineLayout,
+                RenderPass = _renderPass,
+                Subpass = 0
+            },
+            null);
     }
 
     private VkPipeline CreateTerrainPipeline()
@@ -50,10 +219,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
-                        layout(location = 2) in vec3 inColor;
                         layout(location = 0) out vec3 baseColor;
                         layout(location = 1) out vec3 worldPosition;
                         layout(location = 2) out vec3 surfaceNormal;
+                        layout(location = 3) out vec3 renderPosition;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -67,10 +236,61 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 64) vec4 detailYBounds;
                         } scene;
 
+
+                        vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return localPosition;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return vec3(0.0, localPosition.y, 0.0);
+
+                            float angle = surfaceDistance / planetRadius;
+                            float radialDistance = planetRadius + localPosition.y;
+                            float tangentScale = radialDistance * sin(angle) / surfaceDistance;
+                            return vec3(
+                                tangent.x * tangentScale,
+                                localPosition.y - 2.0 * radialDistance * sin(angle * 0.5) * sin(angle * 0.5),
+                                tangent.y * tangentScale);
+                        }
+
+                        vec3 rotateFromRegionCentre(vec3 direction, vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return direction;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return direction;
+
+                            float angle = surfaceDistance / planetRadius;
+                            vec3 surfaceUp = normalize(vec3(
+                                tangent.x * sin(angle) / surfaceDistance,
+                                cos(angle),
+                                tangent.y * sin(angle) / surfaceDistance));
+                            vec3 axis = cross(vec3(0.0, 1.0, 0.0), surfaceUp);
+                            float axisLength = length(axis);
+                            if (axisLength < 0.000001)
+                                return direction;
+
+                            axis /= axisLength;
+                            float sinAngle = sin(angle);
+                            float cosAngle = cos(angle);
+                            return direction * cosAngle +
+                                cross(axis, direction) * sinAngle +
+                                axis * dot(axis, direction) * (1.0 - cosAngle);
+                        }
+
                         void main()
                         {
                             worldPosition = inPosition;
-                            vec3 relativePosition = inPosition - scene.cameraTarget.xyz;
+                            float planetRadius = scene.detailYBounds.z;
+                            renderPosition = curveToPlanetLocal(inPosition, planetRadius);
+                            vec3 renderTarget = curveToPlanetLocal(scene.cameraTarget.xyz, planetRadius);
+                            vec3 relativePosition = renderPosition - renderTarget;
 
                             float cy = cos(scene.yaw);
                             float sy = sin(scene.yaw);
@@ -97,19 +317,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 depth
                             );
 
-                            vec3 yawNormal = vec3(
-                                inNormal.x * cy + inNormal.z * sy,
-                                inNormal.y,
-                                -inNormal.x * sy + inNormal.z * cy
-                            );
-                            vec3 rotatedNormal = vec3(
-                                yawNormal.x,
-                                yawNormal.y * cp - yawNormal.z * sp,
-                                yawNormal.y * sp + yawNormal.z * cp
-                            );
-
-                            surfaceNormal = normalize(rotatedNormal);
-                            baseColor = scene.terrainColor.rgb * inColor.rgb;
+                            // World-space normals must remain in the same basis as
+                            // worldPosition, cameraPosition and directional lighting.
+                            surfaceNormal = normalize(
+                                rotateFromRegionCentre(inNormal, inPosition, planetRadius));
+                            baseColor = scene.terrainColor.rgb;
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -121,6 +333,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec3 baseColor;
                         layout(location = 1) in vec3 worldPosition;
                         layout(location = 2) in vec3 surfaceNormal;
+                        layout(location = 3) in vec3 renderPosition;
                         layout(location = 0) out vec4 outColor;
 
                         layout(push_constant) uniform ScenePush
@@ -134,7 +347,57 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
                             layout(offset = 80) vec4 brushPreview;
+                            layout(offset = 96) vec4 sunDirectionIntensity;
+                            layout(offset = 112) vec4 sunColorDaylight;
                         } scene;
+
+
+                        vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return localPosition;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return vec3(0.0, localPosition.y, 0.0);
+
+                            float angle = surfaceDistance / planetRadius;
+                            float radialDistance = planetRadius + localPosition.y;
+                            float tangentScale = radialDistance * sin(angle) / surfaceDistance;
+                            return vec3(
+                                tangent.x * tangentScale,
+                                localPosition.y - 2.0 * radialDistance * sin(angle * 0.5) * sin(angle * 0.5),
+                                tangent.y * tangentScale);
+                        }
+
+                        vec3 rotateFromRegionCentre(vec3 direction, vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return direction;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return direction;
+
+                            float angle = surfaceDistance / planetRadius;
+                            vec3 surfaceUp = normalize(vec3(
+                                tangent.x * sin(angle) / surfaceDistance,
+                                cos(angle),
+                                tangent.y * sin(angle) / surfaceDistance));
+                            vec3 axis = cross(vec3(0.0, 1.0, 0.0), surfaceUp);
+                            float axisLength = length(axis);
+                            if (axisLength < 0.000001)
+                                return direction;
+
+                            axis /= axisLength;
+                            float sinAngle = sin(angle);
+                            float cosAngle = cos(angle);
+                            return direction * cosAngle +
+                                cross(axis, direction) * sinAngle +
+                                axis * dot(axis, direction) * (1.0 - cosAngle);
+                        }
 
                         void main()
                         {
@@ -160,14 +423,85 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             // but their lighting normal is flipped toward the viewer.
                             bool frontFace = gl_FrontFacing;
                             vec3 facingNormal = normalize(surfaceNormal);
-                            if (!frontFace)
+                            float planetRadius = scene.detailYBounds.z;
+                            vec3 cameraPosition = curveToPlanetLocal(scene.cameraTarget.xyz + vec3(
+                                -scene.cameraDistance * cos(scene.pitch) * sin(scene.yaw),
+                                scene.cameraDistance * sin(scene.pitch),
+                                scene.cameraDistance * cos(scene.pitch) * cos(scene.yaw)),
+                                planetRadius);
+                            vec3 viewDirection = normalize(cameraPosition - renderPosition);
+
+                            // The gradient can oppose the triangle winding on thin
+                            // shells and cave walls. Orient the lighting normal toward
+                            // the viewer so those surfaces do not disappear into shadow.
+                            if (dot(facingNormal, viewDirection) < 0.0)
                                 facingNormal = -facingNormal;
 
-                            vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.35));
-                            float diffuse = max(dot(facingNormal, lightDirection), 0.0);
-                            vec3 shadedColor = baseColor * (0.70 + diffuse * 0.58);
+                            vec3 localUp = normalize(
+                                rotateFromRegionCentre(vec3(0.0, 1.0, 0.0), worldPosition, planetRadius));
+                            vec3 lightDirection = normalize(
+                                rotateFromRegionCentre(scene.sunDirectionIntensity.xyz, worldPosition, planetRadius));
+                            vec3 fillDirection = normalize(
+                                rotateFromRegionCentre(vec3(0.62, 0.28, -0.73), worldPosition, planetRadius));
+                            float normalSun = dot(facingNormal, lightDirection);
+                            float wrappedSun = max((normalSun + 0.24) / 1.24, 0.0);
+                            float daylight = clamp(scene.sunColorDaylight.w, 0.0, 1.0);
+                            float directIntensity = max(scene.sunDirectionIntensity.w, 0.0);
+                            float hemisphere = clamp(dot(facingNormal, localUp) * 0.5 + 0.5, 0.0, 1.0);
+
+                            vec3 skyAmbient = mix(
+                                vec3(0.025, 0.035, 0.065),
+                                vec3(0.18, 0.23, 0.29),
+                                daylight) * mix(0.72, 1.08, hemisphere);
+                            vec3 groundBounce = mix(
+                                vec3(0.12, 0.095, 0.075),
+                                vec3(0.045, 0.055, 0.070),
+                                hemisphere);
+                            vec3 sunColor = scene.sunColorDaylight.rgb;
+                            vec3 fillColor = vec3(0.40, 0.52, 0.68) *
+                                max(dot(facingNormal, fillDirection), 0.0) *
+                                (0.12 + daylight * 0.16);
+                            vec3 illumination =
+                                skyAmbient + groundBounce * 0.24 +
+                                sunColor * (wrappedSun * directIntensity) + fillColor;
+
+                            vec3 halfDirection = normalize(
+                                lightDirection + viewDirection + vec3(0.0001));
+                            float specular = pow(
+                                max(dot(facingNormal, halfDirection), 0.0),
+                                44.0) * max(normalSun, 0.0) * 0.075;
+                            float rim = pow(
+                                1.0 - max(dot(facingNormal, viewDirection), 0.0),
+                                3.0) * 0.085;
+
+                            float altitude = smoothstep(16.0, 92.0, worldPosition.y);
+                            vec3 altitudeTint = mix(
+                                vec3(1.035, 0.985, 0.915),
+                                vec3(0.84, 0.92, 1.04),
+                                altitude);
+                            float exposedRock = smoothstep(
+                                0.24, 0.88, 1.0 - abs(dot(facingNormal, localUp)));
+                            vec3 rockTint = mix(
+                                vec3(1.0),
+                                vec3(0.88, 0.93, 0.99),
+                                exposedRock * 0.20);
+
+                            vec3 shadedColor = baseColor * illumination *
+                                altitudeTint * rockTint +
+                                sunColor * specular +
+                                vec3(0.24, 0.34, 0.48) * rim;
                             if (!frontFace)
-                                shadedColor *= vec3(0.82, 0.88, 0.96);
+                                shadedColor *= vec3(0.90, 0.94, 1.0);
+
+                            float distanceToCamera = length(cameraPosition - renderPosition);
+                            float fogAmount = smoothstep(220.0, 1800.0, distanceToCamera) * 0.66;
+                            vec3 dayFog = mix(
+                                vec3(0.265, 0.325, 0.370),
+                                vec3(0.085, 0.135, 0.215),
+                                clamp(viewDirection.y * 0.5 + 0.5, 0.0, 1.0));
+                            vec3 atmosphericFog = mix(
+                                vec3(0.020, 0.032, 0.060), dayFog, daylight);
+                            shadedColor = mix(shadedColor, atmosphericFog, fogAmount);
 
                             float brushRadius = scene.brushPreview.w;
                             if ((renderFlags & 16) != 0 && brushRadius > 0.0)
@@ -211,7 +545,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 3)
+        var vertexInput = new VertexInput(1, 2)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
@@ -328,10 +662,32 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 64) vec4 detailYBounds;
                         } scene;
 
+                        vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return localPosition;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return vec3(0.0, localPosition.y, 0.0);
+
+                            float angle = surfaceDistance / planetRadius;
+                            float radialDistance = planetRadius + localPosition.y;
+                            float tangentScale = radialDistance * sin(angle) / surfaceDistance;
+                            return vec3(
+                                tangent.x * tangentScale,
+                                localPosition.y - 2.0 * radialDistance * sin(angle * 0.5) * sin(angle * 0.5),
+                                tangent.y * tangentScale);
+                        }
+
                         void main()
                         {
                             worldPosition = inPosition;
-                            vec3 relativePosition = inPosition - scene.cameraTarget.xyz;
+                            float planetRadius = scene.detailYBounds.z;
+                            vec3 renderPosition = curveToPlanetLocal(inPosition, planetRadius);
+                            vec3 renderTarget = curveToPlanetLocal(scene.cameraTarget.xyz, planetRadius);
+                            vec3 relativePosition = renderPosition - renderTarget;
 
                             float cy = cos(scene.yaw);
                             float sy = sin(scene.yaw);
@@ -408,7 +764,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 3)
+        var vertexInput = new VertexInput(1, 2)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport

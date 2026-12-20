@@ -1,0 +1,98 @@
+# RimClone-Engine — AI handoff
+
+**Актуально на:** 2026-12-20  
+**Репозиторий:** `Huh-HAH-heh/RimClone-Engine`  
+**Рабочая ветка:** `feature/adaptive-source-grid`  
+**Правило Git:** продолжать в выбранной ветке; не создавать и не переключать ветки без прямой просьбы.
+
+## Цель проекта
+
+Высокопроизводительный 3D terrain/world renderer на C#/.NET 10 и Brutal Vulkan. Источник террейна должен оставаться точным; оптимизировать нужно хранение и производные меши, а не скрывать детали упрощением рендера.
+
+## Текущая архитектура
+
+- **Источник:** `TerrainWorldData`, sparse SDF с базовым шагом 1 м; редактируемые блоки 16³. Изменения блоков copy-on-write.
+- **LOD:** полный octree мира, узел 32 source cells, уровни 1/2/4/8 м. Выбор по screen-space error, hysteresis, балансировка 2:1 и Transvoxel-переходы.
+- **Выбор LOD:** отдельный постоянный background worker; bounded Channel на один запрос с политикой latest-request-wins. Воркер читает immutable snapshot источника.
+- **Построение мешей:** отдельный bounded worker pool. Снимки узлов захватываются на потоке-владельце мира; meshing выполняется в фоне.
+- **Vulkan:** отдельные VMA vertex/index buffers на LOD-узел; неизменившаяся геометрия не загружается повторно. До двух готовых LOD-пакетов передаются Vulkan за кадр. Старые буферы освобождаются после frame fence, ограниченными порциями.
+- **Meshlets:** `TerrainGpuMeshAdapter.Build` после Vertex Fetch вызывает BRUTAL `BuildMeshletsFlex` отдельно для каждой пары `MaterialId + Flags`, с лимитами 64 вершины / 124 треугольника (минимум 32). Каждый кластер проходит `OptimizeMeshlet`, затем `ComputeMeshletBounds` сохраняет sphere и normal cone. Worker передаёт bounds через upload в `GpuChunk.Meshlets`. Temporary brush preview пропускает meshlet build.
+- **Камера:** движение не должно запускать полный обход octree в render loop.
+
+## Последнее улучшение: динамическая деформация и CPU/GPU граница
+
+- Камерный LOD worker после meshing также выполняет `TerrainGpuMeshAdapter.Build`: Vertex Cache → Overdraw → Vertex Fetch. Подготовленные CPU vertex/index arrays передаются вместе с `TerrainLodMeshPacket` и прикрепляются к `TerrainSurfacePacket`.
+- `VulkanTerrainRenderer.UploadTerrainVisual` использует готовый `PreparedGpuMesh`; нормальная LOD-публикация больше не запускает meshoptimizer в основном потоке.
+- Временная деформация активных мешей вынесена в фоновую single-flight задачу. Она строит preview от immutable BasePacket и snapshot текущего списка кистей, не трогая Vulkan.
+- Preview-результат принимается только если renderer key по-прежнему ссылается на тот же BasePacket, ожидаемый VisualPacket hash не изменился, а ревизии кисти, draw-list и resident-мешей совпадают. Устаревшие пачки отбрасываются целиком, а не публикуются поверх новой геометрии. При замене SDF-пакета с тем же draw-list ключом поколение resident-мешей тоже меняется, а новая preview-подготовка планируется после пакетной загрузки.
+- После frame fence renderer публикует не более 8 preview replacements за кадр. Временный preview пропускает Overdraw optimization; подтверждённая SDF-геометрия проходит полный pipeline.
+- При изменении списка FastLodEdits preview пересчитывается только для активного draw-list. Неактивные кэшированные узлы должны обновиться через SDF-инвалидацию до следующей публикации.
+
+**Ограничение:** preview Carve/Fill двигает существующие вершины, но не создаёт новую топологию. Реальные tunnel/cave openings появляются после асинхронного ремешинга изменённого SDF.
+ 
+## Последнее исправление: редактирование террейна
+
+**Симптом из логов:** Brush менял источник (версии 124→127, около 0,4 мс на stroke), но после изменения не было новых `UPLOAD_INDEXED` и `LOD_COVERAGE_SWAP`.
+
+**Причина в координаторе:** после локальной инвалидации курсор сбрасывался к началу большого списка команд (в логах около 80 тыс. узлов). Неизменившиеся команды обрабатывались как «пропуски» порциями по 16 за кадр. В результате локальная правка могла ждать прохода по всему миру.
+
+**Что изменено:**
+- Selector формирует на background worker `NodeLookup`: `TerrainLodNodeKey → TerrainLodDrawCommand`.
+- `InvalidateBounds` запрашивает узлы, пересекающие AABB кисти с mesher halo, вместо обхода всего кэша.
+- Затронутые узлы ставятся в приоритетную очередь. Их снимки используют текущую версию источника; устаревшие in-flight результаты отбрасываются.
+- Незатронутые packet metadata и GPU buffers сохраняются.
+- `_missingSet` учитывает действительно отсутствующие меши; локальное обновление не сбрасывает весь счётчик на число всех узлов.
+- Ревизия топологии отделена от `PacketGeneration`: даже если после изменения SDF набор LOD-узлов не поменялся, сцена всё равно делает coverage swap и заменяет изменившиеся меши.
+- Несколько последовательных stroke объединяются в один pending dirty AABB.
+- Если редактирование началось до завершения первичного построения покрытия, сохраняется полный build path, а не частичный.
+
+**Ожидаемые диагностические события:** `LOD_EDIT_INVALIDATE` → `UPLOAD_INDEXED` для локальных узлов → `LOD_COVERAGE_SWAP` с `packetGeneration`. `LOD_MAIN_UPDATE` теперь также сообщает `pending` и `inflight`. При ошибке meshing искать `LOD_BUILD_ERROR`.
+
+## Важные ограничения
+
+- Сам выбор LOD остаётся полным обходом мира, но выполняется на отдельном worker. После правки он обновляет локальные feature constraints и может заменить topology.
+- CPU snapshot capture и Vulkan allocation/upload всё ещё имеют работу на render thread; они ограничены бюджетами/порциями, но требуют измерения на целевом ПК.
+- Meshlet generation и bounds выполняются на CPU workers, но активный Vulkan draw path пока рендерит исходные indexed draw ranges. Meshlet-local vertex/triangle payload пока не сохраняется в GPU; per-meshlet culling, indirect cluster submission и Mesh Shader pipeline ещё не подключены.
+- Глобального GPU arena и indirect/multi-draw пока нет.
+- Оценка interpolation error через 27 probes — практическая оценка, не доказанная верхняя граница.
+- Проверены не все ориентации Transvoxel seam и не все комбинации переходов.
+
+## Проверка после получения изменений
+
+Из каталога решения:
+
+```bash
+dotnet build RimClone.Engine/RimClone.Engine.csproj -c Release
+dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests.csproj -c Release
+```
+
+Затем в игре включить редактор, изменить поверхность кистью и проверить:
+1. Версия источника растёт.
+2. Появляется `LOD_EDIT_INVALIDATE` с небольшим `queued` для локальной правки.
+3. Появляются `UPLOAD_INDEXED` для затронутых узлов.
+4. Появляется `LOD_COVERAGE_SWAP` с новым `packetGeneration`.
+5. Геометрия вне области правки не перезагружается.
+
+При регрессии нужны строки от `LOD_EDIT_INVALIDATE` до `LOD_COVERAGE_SWAP`, включая `LOD_BUILD_ERROR`, а также FPS и `LOD_UPLOAD_BATCH`.
+
+## Статус проверки
+
+Из этого окружения нет .NET SDK, поэтому Release build и terrain tests не запускались. Для последней серии правок нет подтверждённого CI результата. Код опубликован в рабочей ветке, но компиляцию и поведение необходимо подтвердить локально.
+
+## Рабочие соглашения
+
+- Не менять ветку и не создавать новую ветку без просьбы.
+- Не использовать `Thread.Sleep`, `Task.Delay` или тяжёлые блокировки для кадровой синхронизации.
+- Не делать повторный GPU upload, если геометрия физически не изменилась.
+- Сначала искать причину по исходникам и диагностике; не маскировать баг глобальным пересозданием мира.
+- После крупного изменения обновлять этот файл, сохраняя его кратким. Подробная архитектура остаётся в профильных документах, например `docs/terrain-camera-lod.md`.
+
+
+## BRUTAL meshlet preparation — current milestone
+
+- Existing BRUTAL MeshOptimizer package 2026.10.2 is used; no new runtime dependency.
+- Meshlet generation runs after Vertex Cache / optional Overdraw / Vertex Fetch in the existing bounded worker path.
+- Each material/flag range is built independently with 64 max vertices, 32 min triangles and 124 max triangles.
+- Resident GpuChunk retains compact sphere and normal-cone bounds only. Scratch vertex-reference and local-triangle buffers are pooled and returned.
+- Transient deformation preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
+- Current renderer still uses indexed draw ranges. GPU storage buffers, VK_EXT_mesh_shader capability/pipeline, indexed-indirect cluster fallback, per-meshlet culling and hierarchical cluster LOD are not yet implemented. Do not describe this stage as Nanite or claim it reduces triangle count.
