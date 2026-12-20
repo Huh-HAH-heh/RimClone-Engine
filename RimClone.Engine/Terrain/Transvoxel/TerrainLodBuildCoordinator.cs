@@ -73,7 +73,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         _selectedSourceVersion >= 0 &&
         _selectedMaximumLod == _maximumLod &&
         _missingPackets == 0;
-    public int PendingCaptureCount => _missingPackets;
+    public int MissingPacketCount => _missingPackets;
+    public int PendingCaptureCount => MissingPacketCount;
+    public int RegularCaptureBacklogCount => Math.Max(0, _captureCommands.Count - _nextCommand);
+    public int UrgentCaptureBacklogCount => _urgentEditQueue.Count;
+    public int RetryCaptureBacklogCount => _retryQueue.Count;
     public int QueuedRequestCount => _workers.PendingCount;
     public int InFlightCount => _inFlight.Count;
     public int WorkerCount => _workers.WorkerCount;
@@ -733,7 +737,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (!_workers.CanAccept)
                 break;
 
+            long captureStarted = TerrainDiagnostics.BeginStage();
             TerrainTileSnapshot snapshot = world.CaptureLodChunk(command.Node, _chunkCells);
+            TerrainDiagnostics.RecordStage(TerrainProfileStage.SnapshotCapture, captureStarted);
             if (!_workers.TryEnqueue(_selectionRevision, command, snapshot))
                 break;
             _inFlight.Add(inFlightKey);

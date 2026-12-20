@@ -44,12 +44,12 @@ The interpolation probes are a practical error estimator, not a mathematical upp
 ### Dynamic brush preview path
 
 - The committed SDF edit is built on a background task against a copy-on-write world fork. Only changed storage pages are published into the authoritative field.
-- Temporary visual deformation is computed from immutable active surface packets on a separate background task. It never mutates canonical SDF data. Base SDF packets are uploaded first; the preview worker then captures the active draw list, including newly published same-key replacements.
+- Temporary Paint preview is computed from immutable active surface packets on a separate background task. It never mutates canonical SDF data. Geometry-changing packet-local vertex preview is disabled because it can displace shared boundaries inconsistently. Base SDF packets are uploaded first; the preview worker then captures the active draw list, including newly published same-key replacements.
 - Preview batches carry brush, draw-list and resident-mesh generations. A batch is discarded in full when any generation changes; per-packet base-reference and visual-hash checks protect the final upload against late or duplicated work.
 - The preview worker uses the latest immutable brush-edit snapshot. Results are accepted only while the target renderer key still owns the same base packet and the current visual geometry hash still matches the captured hash.
 - Preview packets skip the overdraw optimization stage because they are transient. The committed LOD mesh still receives Vertex Cache, Overdraw and Vertex Fetch optimization in the LOD worker.
-- After the previous frame fence signals, the render thread publishes at most eight preview replacements. Old VMA buffers remain visible until their replacement is installed and are retired after a later fence.
-- A temporary carve/fill preview can move existing vertices but cannot create new surface topology. The committed SDF remesh is what actually opens or closes tunnels and caves.
+- After the previous frame fence signals, the render thread publishes at most eight Paint preview replacements. Old VMA buffers remain visible until their replacement is installed and are retired after a later fence.
+- Raise/Lower/Carve/Fill/Flatten/Smooth do not deform individual mesh packets during preview. Their geometry changes become visible after the SDF remesh and atomic publication of affected neighboring roots. This avoids packet-local seam tears; the brush cursor still previews the affected area.
 
 ## Runtime coverage
 

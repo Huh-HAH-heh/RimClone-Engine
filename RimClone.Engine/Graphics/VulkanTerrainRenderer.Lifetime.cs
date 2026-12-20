@@ -23,6 +23,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _fastLodPreviewOutputs = null;
 
         _device.WaitIdle();
+        foreach (FrameContext frame in _frames)
+            frame.CompletedSerial = long.MaxValue;
+        DestroyGpuTimestampQueries();
 
         foreach (GpuChunk chunk in _terrainChunks.Values)
         {
@@ -34,8 +37,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _terrainChunks.Clear();
         DrainRetiredTerrainChunks(int.MaxValue);
 
-        _device.DestroyFence(_frameFence, null);
-        _device.DestroySemaphore(_imageAvailable, null);
+        foreach (FrameContext frame in _frames)
+        {
+            _device.DestroyFence(frame.Fence, null);
+            _device.DestroySemaphore(frame.ImageAvailable, null);
+            foreach (VkFramebuffer framebuffer in frame.Framebuffers)
+                _device.DestroyFramebuffer(framebuffer, null);
+            _device.DestroyImageView(frame.DepthView, null);
+            _allocator.DestroyImage(frame.DepthImage, frame.DepthAllocation);
+        }
+
         foreach (VkSemaphore semaphore in _renderFinished)
             _device.DestroySemaphore(semaphore, null);
 
@@ -47,16 +58,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _device.DestroyPipeline(_skyPipeline, null);
         _device.DestroyPipelineLayout(_terrainPipelineLayout, null);
 
-        foreach (VkFramebuffer framebuffer in _framebuffers)
-            _device.DestroyFramebuffer(framebuffer, null);
-
         _device.DestroyRenderPass(_renderPass, null);
 
         foreach (VkImageView imageView in _imageViews)
             _device.DestroyImageView(imageView, null);
-
-        _device.DestroyImageView(_depthView, null);
-        _allocator.DestroyImage(_depthImage, _depthAllocation);
 
         _device.DestroySwapchainKHR(_swapchain, null);
         _instance.DestroySurfaceKHR(_surface, null);

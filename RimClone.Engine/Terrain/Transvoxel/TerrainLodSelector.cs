@@ -34,6 +34,7 @@ internal sealed class TerrainLodSelector
     private readonly Dictionary<TerrainLodNodeKey, int> _featureLodCache = new(262_144);
     private readonly HashSet<TerrainLodNodeKey> _uniformEvaluatedNodes = new();
     private readonly HashSet<TerrainLodNodeKey> _surfaceFreeNodes = new();
+    private readonly HashSet<TerrainLodNodeKey> _approximateSurfaceFreeNodes = new();
     private bool _surfaceFreeSetDirty = true;
     private readonly List<TerrainLodNodeKey> _localBalanceSeeds = new(256);
     private long _fieldErrorSourceVersion = -1;
@@ -74,6 +75,7 @@ internal sealed class TerrainLodSelector
         _featureLodCache.Clear();
         _uniformEvaluatedNodes.Clear();
         _surfaceFreeNodes.Clear();
+        _approximateSurfaceFreeNodes.Clear();
         _surfaceFreeSetDirty = true;
         _maximumPixelDrivenWorldError = 0f;
         _hasSelection = false;
@@ -121,6 +123,7 @@ internal sealed class TerrainLodSelector
             _featureLodCache.Clear();
             _uniformEvaluatedNodes.Clear();
             _surfaceFreeNodes.Clear();
+        _approximateSurfaceFreeNodes.Clear();
             _surfaceFreeSetDirty = true;
             _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
@@ -189,6 +192,7 @@ internal sealed class TerrainLodSelector
             _featureLodCache.Clear();
             _uniformEvaluatedNodes.Clear();
             _surfaceFreeNodes.Clear();
+        _approximateSurfaceFreeNodes.Clear();
             _surfaceFreeSetDirty = true;
             _maximumPixelDrivenWorldError = 0f;
             _fieldErrorSourceVersion = world.Version;
@@ -196,6 +200,7 @@ internal sealed class TerrainLodSelector
 
         _uniformEvaluatedNodes.Clear();
         _surfaceFreeNodes.Clear();
+        _approximateSurfaceFreeNodes.Clear();
         _surfaceFreeSetDirty = true;
         ConfigureCamera(camera, null);
         ResetSelectionCounters();
@@ -603,6 +608,19 @@ internal sealed class TerrainLodSelector
     {
         foreach (TerrainLodNodeKey node in _leaves)
         {
+            bool validateAtCurrentDistance = RequiresSurfaceValidation(node);
+            if (_approximateSurfaceFreeNodes.Contains(node) && validateAtCurrentDistance)
+            {
+                _approximateSurfaceFreeNodes.Remove(node);
+                _surfaceFreeNodes.Remove(node);
+                _uniformEvaluatedNodes.Remove(node);
+                _surfaceFreeSetDirty = true;
+            }
+            else if (_surfaceFreeNodes.Contains(node) || validateAtCurrentDistance)
+            {
+                continue;
+            }
+
             if (!_uniformEvaluatedNodes.Add(node))
                 continue;
 
@@ -614,12 +632,30 @@ internal sealed class TerrainLodSelector
                 (byte)BitOperations.Log2((uint)size));
 
             if (TerrainSourceHierarchy.TryClassifyUniformForLod(
-                    _world, sourceKey, out _))
+                    _world, sourceKey, out _, out bool conservativeProof))
             {
                 _surfaceFreeNodes.Add(node);
+                if (!conservativeProof)
+                    _approximateSurfaceFreeNodes.Add(node);
                 _surfaceFreeSetDirty = true;
             }
         }
+    }
+
+    private bool RequiresSurfaceValidation(in TerrainLodNodeKey node)
+    {
+        int size = node.SizeCells(_chunkCells);
+        float worldSize = size * TerrainGrid.SampleSpacingMeters;
+        Vector3 min = _world.OriginMeters + new Vector3(
+            node.X * size,
+            node.Y * size,
+            node.Z * size) * TerrainGrid.SampleSpacingMeters;
+        Vector3 max = min + new Vector3(worldSize);
+        Vector3 closest = Vector3.Clamp(_camera.Position, min, max);
+        float depth = MathF.Max(0.1f, Vector3.Distance(_camera.Position, closest));
+        float projectedDiameter = worldSize * _inverseProjectionScale / depth;
+        float validationThreshold = MathF.Max(8f, _camera.TargetErrorPixels * 3f);
+        return projectedDiameter >= validationThreshold;
     }
 
     private HashSet<TerrainLodNodeKey>? BuildSurfaceFreeLeafSet()
@@ -679,7 +715,8 @@ internal sealed class TerrainLodSelector
                 _featureLodCache.Remove(node);
                 bool removedUniformState =
                     _uniformEvaluatedNodes.Remove(node) |
-                    _surfaceFreeNodes.Remove(node);
+                    _surfaceFreeNodes.Remove(node) |
+                    _approximateSurfaceFreeNodes.Remove(node);
                 _surfaceFreeSetDirty |= removedUniformState;
             }
         }
@@ -914,11 +951,31 @@ internal sealed class TerrainLodSelector
     private bool ShouldSplit(in TerrainLodNodeKey node)
     {
         _evaluatedNodes++;
-        if (!IntersectsWorld(node.Bounds(_chunkCells)) ||
-            _surfaceFreeNodes.Contains(node))
+        if (!IntersectsWorld(node.Bounds(_chunkCells)))
             return false;
 
-        if (_uniformEvaluatedNodes.Add(node))
+        bool validateAtCurrentDistance = RequiresSurfaceValidation(node);
+        if (_surfaceFreeNodes.Contains(node))
+        {
+            if (!_approximateSurfaceFreeNodes.Contains(node) ||
+                !validateAtCurrentDistance)
+                return false;
+
+            // A sample-based empty result is only a distant-field shortcut.
+            // Once its projected footprint is visible, descend one level and
+            // re-evaluate the children instead of keeping a possible hole.
+            _surfaceFreeNodes.Remove(node);
+            _approximateSurfaceFreeNodes.Remove(node);
+            _uniformEvaluatedNodes.Remove(node);
+            _surfaceFreeSetDirty = true;
+            if (node.Lod > 0)
+            {
+                _featureSplitNodes++;
+                return true;
+            }
+        }
+
+        if (!validateAtCurrentDistance && _uniformEvaluatedNodes.Add(node))
         {
             int size = node.SizeCells(_chunkCells);
             var sourceKey = new TerrainSourceNodeKey(
@@ -928,9 +985,11 @@ internal sealed class TerrainLodSelector
                 (byte)BitOperations.Log2((uint)size));
 
             if (TerrainSourceHierarchy.TryClassifyUniformForLod(
-                    _world, sourceKey, out _))
+                    _world, sourceKey, out _, out bool conservativeProof))
             {
                 _surfaceFreeNodes.Add(node);
+                if (!conservativeProof)
+                    _approximateSurfaceFreeNodes.Add(node);
                 _surfaceFreeSetDirty = true;
                 return false;
             }

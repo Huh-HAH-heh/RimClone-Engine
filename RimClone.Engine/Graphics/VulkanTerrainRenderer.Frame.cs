@@ -33,11 +33,30 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData)
     {
+        FrameContext frame = _frames[_frameIndex];
         long fenceStarted = Stopwatch.GetTimestamp();
-        _device.WaitForFence(_frameFence, -1);
-        DrainRetiredTerrainChunks();
-        DrainFastLodPreviewPreparation();
+        _device.WaitForFence(frame.Fence, -1);
         long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.FrameFenceWait,
+            fenceStarted);
+
+        frame.CompletedSerial = frame.SubmittedSerial;
+        ReadGpuTimestampResults(frame);
+        _recordingFrameSerial = ++_nextFrameSerial;
+        _commandBuffer = frame.CommandBuffer;
+
+        long retiredDrainStarted = TerrainDiagnostics.BeginStage();
+        DrainRetiredTerrainChunks();
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.RetiredBufferDrain,
+            retiredDrainStarted);
+
+        long previewDrainStarted = TerrainDiagnostics.BeginStage();
+        DrainFastLodPreviewPreparation();
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.PreviewQueueDrain,
+            previewDrainStarted);
         _frameFenceWaitTicks += fenceWaitTicks;
         _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
         if (++_frameFenceWaitFrames >= 120)
@@ -78,20 +97,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             EnsureTerrainWireBuffers(
                 useDetailedSurface, frustum, _terrainFrustumCulling,
                 curvatureCullingExpansion);
-        _device.ResetFences([_frameFence]);
-
         _device.AcquireNextImageKHR(
             _swapchain,
             -1,
-            _imageAvailable,
+            frame.ImageAvailable,
             VkFence.NullHandle,
             out int imageIndex);
 
+        // Reset only after a swapchain image was successfully acquired. An
+        // out-of-date acquire must not leave this slot with an unsignaled fence.
+        _device.ResetFences([frame.Fence]);
         _commandBuffer.Reset();
         _commandBuffer.Begin(new VkCommandBufferBeginInfo
         {
             Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
         });
+        ResetGpuTimestampQueries(frame);
+        WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -108,7 +130,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             new VkRenderPassBeginInfo
             {
                 RenderPass = _renderPass,
-                Framebuffer = _framebuffers[imageIndex],
+                Framebuffer = frame.Framebuffers[imageIndex],
                 RenderArea = new VkRect2D(_extent),
                 ClearValueCount = 2,
                 ClearValues = clearValues
@@ -159,8 +181,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             MemoryMarshal.AsBytes(scenePushConstants));
 
         // Draw the sky using the same world-space sun state used by terrain lighting.
+        WriteGpuTimestamp(frame, GpuTimestampSkyStart, VkPipelineStageFlags.BottomOfPipeBit);
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _skyPipeline);
         _commandBuffer.Draw(3, 1, 0, 0);
+        WriteGpuTimestamp(frame, GpuTimestampSkyEnd, VkPipelineStageFlags.BottomOfPipeBit);
 
         // The active set is a complete full-world LOD cover. Frustum culling
         // affects draw submission only; it never evicts source or mesh residency.
@@ -175,6 +199,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         // Only active LOD nodes inside the camera frustum submit draw calls.
         // Frustum culling never removes their CPU or GPU residency.
+        WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
         int terrainDrawCalls = 0;
         int visibleTerrainChunks = 0;
@@ -211,6 +236,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         double terrainCommandMs =
             Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.TerrainCommandRecord,
+            terrainCommandsStarted);
+        WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
         if (terrainCommandMs >= 2d)
         {
             TerrainDiagnostics.Gpu(
@@ -219,6 +248,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"culling={_terrainFrustumCulling} elapsed={terrainCommandMs:0.###}ms");
         }
 
+        WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
         if (_terrainChunks.ContainsKey(markerCoordinate))
         {
@@ -265,18 +295,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion);
         }
 
+        WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
+        WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
+        WriteGpuTimestamp(frame, GpuTimestampGuiEnd, VkPipelineStageFlags.BottomOfPipeBit);
 
         _commandBuffer.EndRenderPass();
+        WriteGpuTimestamp(frame, GpuTimestampFrameEnd, VkPipelineStageFlags.BottomOfPipeBit);
         _commandBuffer.End();
 
         VkSemaphore signalSemaphore = _renderFinished[imageIndex];
         _graphicsQueue.Submit(
-            [_imageAvailable],
+            [frame.ImageAvailable],
             [VkPipelineStageFlags.ColorAttachmentOutputBit],
             [_commandBuffer],
             [signalSemaphore],
-            _frameFence);
+            frame.Fence);
+        frame.SubmittedSerial = _recordingFrameSerial;
 
         int presentIndex = imageIndex;
         VkSwapchainKHR swapchain = _swapchain;
@@ -289,5 +324,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Swapchains = &swapchain,
                 ImageIndices = &presentIndex
             });
+
+        _frameIndex = (_frameIndex + 1) % FramesInFlight;
     }
 }

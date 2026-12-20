@@ -131,10 +131,21 @@ var fastLodEdit = new TerrainFastLodEdit(
     CommittedSourceVersion: 0);
 TerrainSurfacePacket fastLodPreview =
     TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodEdit]);
-Check(!ReferenceEquals(fastLodPreview, fastLodSource) &&
-      fastLodPreview.Positions[0].Y > 0.9f &&
-      fastLodSource.Positions[0].Y == 0f,
-    "Fast LOD deformation creates a separate visual packet without mutating canonical data");
+Check(ReferenceEquals(fastLodPreview, fastLodSource) &&
+      fastLodPreview.Positions[0].Y == fastLodSource.Positions[0].Y,
+    "Geometry preview does not deform individual mesh packets before coherent SDF remeshing");
+
+var fastLodPaintEdit = fastLodEdit with
+{
+    Mode = TerrainLodFastEditMode.Paint,
+    Stroke = new TerrainBrushStroke(Vector3.Zero, 1f, 1f, 2)
+};
+TerrainSurfacePacket fastLodPaintPreview =
+    TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodPaintEdit]);
+Check(!ReferenceEquals(fastLodPaintPreview, fastLodSource) &&
+      fastLodPaintPreview.MaterialIds[0] == 2 &&
+      fastLodSource.MaterialIds[0] == 1,
+    "Topology-neutral paint preview creates a separate packet without mutating canonical data");
 
 TerrainFastLodEdit committedFastLodEdit = fastLodEdit with { CommittedSourceVersion = 1 };
 var committedFastLodSource = new TerrainSurfacePacket(
@@ -665,9 +676,15 @@ Check(topSummary.Classification == TerrainNodeClassification.ProvenAir,
 Check(world.GetDensity(0, 497, 0) < 0f,
     "Upper-bound proof agrees with source samples");
 Check(TerrainSourceHierarchy.TryClassifyUniformForLod(
-        world, new TerrainSourceNodeKey(0, 496, 0, 2), out short uniformAirDensity) &&
-      uniformAirDensity < 0,
+        world, new TerrainSourceNodeKey(0, 496, 0, 2),
+        out short uniformAirDensity, out bool uniformAirProven) &&
+      uniformAirDensity < 0 && uniformAirProven,
     "LOD selector can prove an interior air node has no surface before mesh capture");
+
+var hiddenValleyWorld = new HiddenValleyDensityView();
+Check(!TerrainSourceHierarchy.TryClassifyUniformForLod(
+        hiddenValleyWorld, new TerrainSourceNodeKey(0, 0, 0, 5), out _, out _),
+    "LOD classification does not discard a narrow surface valley between the original 3x3x3 probes");
 
 var solidTree = TerrainSourceHierarchy.Build(
     world, bottomBounds, maxNodeCount: 64, minimumLevel: 0);
@@ -1498,7 +1515,7 @@ editProtectedWorld.LoadBlock(
     ReadOnlySpan<ushort>.Empty,
     ReadOnlySpan<ushort>.Empty);
 Check(!TerrainSourceHierarchy.TryClassifyUniformForLod(
-        editProtectedWorld, new TerrainSourceNodeKey(0, 0, 0, 4), out _) &&
+        editProtectedWorld, new TerrainSourceNodeKey(0, 0, 0, 4), out _, out _) &&
       editProtectedWorld.GetMaximumAllowedLod(
         new TerrainLodNodeKey(0, 0, 0, 0),
         chunkCells: 32,
@@ -1642,3 +1659,29 @@ Check(equinoxNoon.ElevationRadians > 1.4f &&
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
     $"caveLeaves={caveTree.Leaves.Length}; budgetFallbacks={budgetTree.Statistics.BudgetLimitedLeaves}");
+
+internal sealed class HiddenValleyDensityView : ITerrainDensityView
+{
+    public int WidthSamples => 513;
+    public int HeightSamples => 256;
+    public int DepthSamples => 513;
+    public float WidthMeters => WidthSamples - 1;
+    public float DepthMeters => DepthSamples - 1;
+    public Vector3 OriginMeters => Vector3.Zero;
+    public long Version => 1;
+
+    public float GetDensity(int x, int y, int z)
+    {
+        float dx = x - 12f;
+        float dz = z - 12f;
+        float height = dx * dx + dz * dz <= 9f ? 20f : 40f;
+        return height - y;
+    }
+
+    public ushort GetMaterialId(int x, int y, int z, bool knownSolid) =>
+        knownSolid ? (ushort)1 : (ushort)0;
+
+    public ushort GetFlags(int x, int y, int z) => 0;
+
+    public bool IntersectsStoredBlocks(in TerrainSourceNodeKey key) => false;
+}

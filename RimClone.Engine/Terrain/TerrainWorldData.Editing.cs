@@ -79,6 +79,7 @@ internal sealed partial class TerrainWorldData
         in T operation)
         where T : struct, ITerrainDensityOperation
     {
+        long brushApplyStarted = TerrainDiagnostics.BeginStage();
         long started = Stopwatch.GetTimestamp();
         ValidateBrush(stroke);
         GetBrushBounds(stroke.Center, stroke.RadiusMeters,
@@ -139,6 +140,9 @@ internal sealed partial class TerrainWorldData
                 $"density-edit operation={typeof(T).Name} center={stroke.Center} radius={stroke.RadiusMeters:0.###}m " +
                 $"scanned={scannedSamples} inside={insideSamples} changed=0 blocks=0 " +
                 $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.BrushApply,
+                brushApplyStarted);
             return TerrainSampleBounds.Empty;
         }
 
@@ -155,6 +159,9 @@ internal sealed partial class TerrainWorldData
             $"strength={stroke.Strength:0.###} scanned={scannedSamples} inside={insideSamples} " +
             $"changed={changedSamples} blocks={builders.Count} version={revision} bounds={result} " +
             $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.BrushApply,
+            brushApplyStarted);
         return result;
     }
 
@@ -166,6 +173,7 @@ internal sealed partial class TerrainWorldData
         if (materialId == 0)
             throw new ArgumentOutOfRangeException(nameof(materialId));
 
+        long brushApplyStarted = TerrainDiagnostics.BeginStage();
         long started = Stopwatch.GetTimestamp();
         var stroke = new TerrainBrushStroke(centerMeters, radiusMeters, 1f, materialId);
         ValidateBrush(stroke);
@@ -215,6 +223,9 @@ internal sealed partial class TerrainWorldData
                 $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
                 $"scanned={scannedSamples} changed=0 blocks=0 " +
                 $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.BrushApply,
+                brushApplyStarted);
             return TerrainSampleBounds.Empty;
         }
 
@@ -230,6 +241,9 @@ internal sealed partial class TerrainWorldData
             $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
             $"scanned={scannedSamples} changed={changedSamples} blocks={builders.Count} " +
             $"version={revision} bounds={result} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.BrushApply,
+            brushApplyStarted);
         return result;
     }
 

@@ -10,7 +10,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
-    private const int MaxLodGpuUploadsPerFrame = 8;
+    private const int MaxLodGpuUploadsPerFrame = 24;
     private const int MaxTilesPerBuildBatch = 128;
     private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
@@ -40,6 +40,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private int _lastMaximumLod = 3;
     private bool _lodBootstrapCompleted;
     private TerrainSampleBounds _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
+    private readonly List<TerrainSampleBounds> _pendingAtomicPublicationBounds = new(8);
+    private long _atomicPublicationGroupingRevision = long.MinValue;
     private readonly HashSet<TerrainChunkCoord> _lodValidKeys = new();
     private TerrainChunkCoord[] _activeLodChunks = [];
     private long _lodActiveVertices;
@@ -90,7 +92,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _dirtyDetailTiles.Count > 0;
     public TerrainChunkCoord[] ActiveLodChunks => _activeLodChunks;
     public TerrainLodSelectionStatistics LodStatistics => _lodCoordinator.Statistics;
-    public int LodPendingCaptureCount => _lodCoordinator.PendingCaptureCount;
+    public int LodMissingPacketCount => _lodCoordinator.MissingPacketCount;
+    public int LodPendingCaptureCount => LodMissingPacketCount;
+    public int LodRegularCaptureBacklogCount => _lodCoordinator.RegularCaptureBacklogCount;
+    public int LodUrgentCaptureBacklogCount => _lodCoordinator.UrgentCaptureBacklogCount;
+    public int LodRetryCaptureBacklogCount => _lodCoordinator.RetryCaptureBacklogCount;
     public int LodQueuedRequestCount => _lodCoordinator.QueuedRequestCount;
     public int LodInFlightCount => _lodCoordinator.InFlightCount;
     public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
@@ -266,8 +272,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         // selector applies the new source version, a frame could mark old cached
         // geometry ready again. Invalidate only after the coordinator accepted
         // the matching source snapshot and invalidated affected packet-cache entries.
-        if (!_pendingLodRootInvalidationBounds.IsEmpty &&
-            _lodCoordinator.SelectedSourceVersion == _world.Version)
+        bool editSourceApplied =
+            !_pendingLodRootInvalidationBounds.IsEmpty &&
+            _lodCoordinator.SelectedSourceVersion == _world.Version;
+        if (editSourceApplied)
         {
             InvalidateRootCoverageForBounds(_pendingLodRootInvalidationBounds);
             _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
@@ -297,7 +305,22 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             foreach (TerrainChunkCoord key in removed)
                 _lodStagedKeys.Remove(key);
 
-            RebuildRootCommandGroups(revision, maximumLod);
+            RebuildRootCommandGroups(
+                revision,
+                maximumLod,
+                _pendingAtomicPublicationBounds.Count > 0
+                    ? _pendingAtomicPublicationBounds
+                    : null);
+            _atomicPublicationGroupingRevision =
+                _pendingAtomicPublicationBounds.Count > 0 ? revision : long.MinValue;
+        }
+        else if (_pendingAtomicPublicationBounds.Count > 0 &&
+                 _atomicPublicationGroupingRevision != revision)
+        {
+            // A topology-preserving local edit does not advance the selector
+            // revision, but its neighboring roots must still swap as one unit.
+            RebuildRootPublicationGroups(maximumLod, _pendingAtomicPublicationBounds);
+            _atomicPublicationGroupingRevision = revision;
         }
 
         _lodCoordinator.EnqueueSnapshotBatch(
@@ -326,6 +349,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             ApplyReadyRootCoverage(
                 revision, packetGeneration, maximumLod, removed);
 
+        if (_pendingAtomicPublicationBounds.Count > 0 &&
+            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            _atomicPublicationGroupingRevision == revision &&
+            AreAtomicEditRootsApplied(revision, packetGeneration, maximumLod))
+        {
+            _pendingAtomicPublicationBounds.Clear();
+            _atomicPublicationGroupingRevision = long.MinValue;
+        }
+
         RetireSynchronizedFastLodEdits(revision, packetGeneration, maximumLod);
 
         if (coverageChanged)
@@ -340,7 +372,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             : new TerrainSurfaceChangeSet(updated.ToArray(), removed.ToArray());
     }
 
-    private void RebuildRootCommandGroups(long revision, int maximumLod)
+    private void RebuildRootCommandGroups(
+        long revision,
+        int maximumLod,
+        List<TerrainSampleBounds>? atomicEditBounds)
     {
         foreach (List<TerrainLodDrawCommand> commands in _lodCommandsByRoot.Values)
         {
@@ -372,11 +407,47 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             commands.Add(command);
         }
 
+        // Publication groups must cover the union of the new selection and
+        // the previously active coverage. A root can disappear from the new
+        // selector command set when it is classified as surface-free; without
+        // an empty target entry, its old GPU meshes would never enter the
+        // root-wise removal pass and would remain drawn over neighboring LODs.
+        int retiredOnlyRoots = 0;
+        foreach (TerrainChunkCoord activeKey in _activeLodChunks)
+        {
+            if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    activeKey, out TerrainLodDrawCommand activeCommand) ||
+                !TerrainLodPacketAdapter.IsNodeWithinMaximumLod(
+                    activeCommand.Node, maximumLod))
+                continue;
+
+            TerrainLodRootKey activeRoot =
+                TerrainLodPacketAdapter.GetRootKey(activeCommand.Node, maximumLod);
+            if (_lodCommandsByRoot.ContainsKey(activeRoot))
+                continue;
+
+            int lastPooled = _lodCommandListPool.Count - 1;
+            List<TerrainLodDrawCommand> emptyCommands = lastPooled >= 0
+                ? _lodCommandListPool[lastPooled]
+                : new List<TerrainLodDrawCommand>(0);
+            if (lastPooled >= 0)
+                _lodCommandListPool.RemoveAt(lastPooled);
+            emptyCommands.Clear();
+            _lodCommandsByRoot.Add(activeRoot, emptyCommands);
+            retiredOnlyRoots++;
+        }
+
         _lodGroupedRevision = revision;
-        RebuildRootPublicationGroups(maximumLod);
+        RebuildRootPublicationGroups(maximumLod, atomicEditBounds);
+        if (retiredOnlyRoots > 0)
+            TerrainDiagnostics.Meshing(
+                $"LOD_RETIRED_ONLY_ROOTS revision={revision} count={retiredOnlyRoots} " +
+                $"activeCoverage={_activeLodChunks.Length} targetRoots={_lodCommandsByRoot.Count}");
     }
 
-    private void RebuildRootPublicationGroups(int maximumLod)
+    private void RebuildRootPublicationGroups(
+        int maximumLod,
+        List<TerrainSampleBounds>? atomicEditBounds)
     {
         _lodPublicationParents.Clear();
         _lodPublicationRanks.Clear();
@@ -482,6 +553,45 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 AddTransitionDependencies(activeCommand);
         }
 
+        // A density edit can cross an ordinary same-LOD root boundary too.
+        // Publish all roots touched by one edit (plus the maximum LOD halo) as
+        // one group, otherwise one side can expose the new SDF before its neighbor.
+        int editAtomicRoots = 0;
+        if (atomicEditBounds is not null)
+        {
+            int rootSize = 32 << maximumLod;
+            int padding = 2 << maximumLod;
+            foreach (TerrainSampleBounds editBounds in atomicEditBounds)
+            {
+                if (editBounds.IsEmpty)
+                    continue;
+
+                int minX = Math.Max(0, (editBounds.MinX - padding) / rootSize);
+                int minY = Math.Max(0, (editBounds.MinY - padding) / rootSize);
+                int minZ = Math.Max(0, (editBounds.MinZ - padding) / rootSize);
+                int maxX = (int)Math.Max(0L, ((long)editBounds.MaxX + padding) / rootSize);
+                int maxY = (int)Math.Max(0L, ((long)editBounds.MaxY + padding) / rootSize);
+                int maxZ = (int)Math.Max(0L, ((long)editBounds.MaxZ + padding) / rootSize);
+
+                TerrainLodRootKey? first = null;
+                for (int z = minZ; z <= maxZ; z++)
+                for (int y = minY; y <= maxY; y++)
+                for (int x = minX; x <= maxX; x++)
+                {
+                    TerrainLodRootKey root = new(x, y, z);
+                    if (!_lodPublicationParents.ContainsKey(root))
+                        continue;
+
+                    if (first is TerrainLodRootKey anchor)
+                        JoinRoots(anchor, root);
+                    else
+                        first = root;
+
+                    editAtomicRoots++;
+                }
+            }
+        }
+
         int maximumGroupSize = 0;
         foreach (TerrainLodRootKey root in _lodCommandsByRoot.Keys)
         {
@@ -509,14 +619,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         TerrainDiagnostics.Meshing(
             $"LOD_ROOT_PUBLICATION_GROUPS revision={_lodGroupedRevision} " +
             $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
-            $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+            $"transitionDependencies={transitionDependencies} editAtomicRoots={editAtomicRoots} " +
+            $"maxGroupRoots={maximumGroupSize}");
 
         if (checkpointRootGrouping)
         {
             TerrainDiagnostics.Checkpoint(
                 $"LOD_ROOT_GROUPS_END revision={_lodGroupedRevision} " +
                 $"roots={_lodCommandsByRoot.Count} groups={_lodPublicationGroups.Count} " +
-                $"transitionDependencies={transitionDependencies} maxGroupRoots={maximumGroupSize}");
+                $"transitionDependencies={transitionDependencies} editAtomicRoots={editAtomicRoots} " +
+                $"maxGroupRoots={maximumGroupSize}");
             _rootGroupCheckpointWritten = true;
         }
     }
@@ -777,6 +889,44 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             Math.Max(a.MaxY, b.MaxY),
             Math.Max(a.MaxZ, b.MaxZ));
 
+    private bool AreAtomicEditRootsApplied(
+        long revision,
+        int packetGeneration,
+        int maximumLod)
+    {
+        int rootSize = 32 << maximumLod;
+        int padding = 2 << maximumLod;
+
+        foreach (TerrainSampleBounds editBounds in _pendingAtomicPublicationBounds)
+        {
+            if (editBounds.IsEmpty)
+                continue;
+
+            int minX = Math.Max(0, (editBounds.MinX - padding) / rootSize);
+            int minY = Math.Max(0, (editBounds.MinY - padding) / rootSize);
+            int minZ = Math.Max(0, (editBounds.MinZ - padding) / rootSize);
+            int maxX = (int)Math.Max(0L, ((long)editBounds.MaxX + padding) / rootSize);
+            int maxY = (int)Math.Max(0L, ((long)editBounds.MaxY + padding) / rootSize);
+            int maxZ = (int)Math.Max(0L, ((long)editBounds.MaxZ + padding) / rootSize);
+
+            for (int z = minZ; z <= maxZ; z++)
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                TerrainLodRootKey root = new(x, y, z);
+                if (!_lodCommandsByRoot.ContainsKey(root))
+                    continue;
+
+                if (!_lodAppliedRootTokens.TryGetValue(root, out var applied) ||
+                    applied.Revision != revision ||
+                    applied.PacketGeneration != packetGeneration)
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
     private void InvalidateRootCoverageForBounds(in TerrainSampleBounds changedBounds)
     {
         if (_lodAppliedRootTokens.Count == 0)
@@ -894,6 +1044,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                     InvalidateVisibleTiles(result.ChangedBounds);
                     _pendingLodRootInvalidationBounds = MergeSampleBounds(
                         _pendingLodRootInvalidationBounds, result.ChangedBounds);
+                    _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
+                    _atomicPublicationGroupingRevision = long.MinValue;
                     _lodCoordinator.InvalidateBounds(
                         result.ChangedBounds, committedVersion, _lodActiveHashes);
 

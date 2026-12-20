@@ -2,8 +2,20 @@
 
 **Актуально на:** 2026-12-20  
 **Репозиторий:** `Huh-HAH-heh/RimClone-Engine`  
-**Рабочая ветка:** `feature/adaptive-source-grid`  
+**Рабочая ветка:** `feature/gpu-driven-terrain`  
 **Правило Git:** продолжать в выбранной ветке; не создавать и не переключать ветки без прямой просьбы.
+
+## Последний разбор пустых участков — 2026-12-20
+
+- Новый архив: [20261220-163949-462-6260.zip](https://github.com/Huh-HAH-heh/logs/blob/main/20261220-163949-462-6260.zip). Длительность 233,6 с, 20 893 кадра, 89,8 FPS.
+- В этом прогоне LOD worker count был 1; очередь запросов держалась на 96, in-flight — 97, а missing packets имели медиану 47 439. Это не проблема скорости VMA upload: медиана indexed-upload была около 0,05–0,08 мс.
+- Schema 21 миграция включала диагностический профиль (1 worker, 8 nodes/frame, 1 ms capture budget). Schema 22 возвращает рабочий профиль: 2–6 workers по числу процессоров, 32 nodes/frame, 2,5 ms capture budget. Существующие установки schema 21 автоматически переходят на этот профиль.
+- Вероятный источник пустых квадратов: выбор LOD разрешал heuristic empty-collapse по ограниченной решётке 3×3×3. Узкая поверхность могла проходить между пробами и попадать в закэшированный surface-free узел. Кисть инвалидировала эти сведения, после чего узел перестраивался и поверхность появлялась.
+- `TerrainSourceHierarchy` теперь добавляет промежуточные X/Z-пробы на уровнях 32–128 м и явно возвращает, была ли пустота доказана аналитической границей или только выборкой. `TerrainLodSelector` трактует sample-based empty как дальний shortcut: перед тем как такой узел станет крупным на экране, он заново раскрывается и проверяется более мелкими детьми.
+- В terrain tests добавлен синтетический узкий овраг, который прежняя 3×3×3 решётка пропускала; вызовы тестов синхронизированы с новым API классификатора.
+- Vulkan теперь выбирает лучший совместимый физический адаптер по типу GPU и наличию `VK_EXT_mesh_shader` (с проверкой `meshShader` feature) / `VK_KHR_draw_indirect_count`. Это только выбор и телеметрия возможностей: эти расширения пока не включают реальный mesh/indirect pipeline.
+- CPU по-прежнему выполняет SDF sampling, Transvoxel extraction и подготовку мешей. Реальное GPU meshing, GPU culling/indirect и Mesh Shader pipeline остаются следующими отдельными этапами. Нельзя говорить, что эти задачи уже перенесены на GPU.
+- Build, terrain tests и проверка на реальном Vulkan-устройстве в этом окружении не запускались.
 
 ## Цель проекта
 
@@ -23,12 +35,12 @@
 
 - Камерный LOD worker после meshing также выполняет `TerrainGpuMeshAdapter.Build`: Vertex Cache → Overdraw → Vertex Fetch. Подготовленные CPU vertex/index arrays передаются вместе с `TerrainLodMeshPacket` и прикрепляются к `TerrainSurfacePacket`.
 - `VulkanTerrainRenderer.UploadTerrainVisual` использует готовый `PreparedGpuMesh`; нормальная LOD-публикация больше не запускает meshoptimizer в основном потоке.
-- Временная деформация активных мешей вынесена в фоновую single-flight задачу. Она строит preview от immutable BasePacket и snapshot текущего списка кистей, не трогая Vulkan.
+- Background single-flight preview строится от immutable BasePacket и snapshot списка кистей. На текущем этапе он оставлен только для topology-neutral Paint; геометрические кисти не смещают отдельные packet vertices до согласованного SDF remesh.
 - Preview-результат принимается только если renderer key по-прежнему ссылается на тот же BasePacket, ожидаемый VisualPacket hash не изменился, а ревизии кисти, draw-list и resident-мешей совпадают. Устаревшие пачки отбрасываются целиком, а не публикуются поверх новой геометрии. При замене SDF-пакета с тем же draw-list ключом поколение resident-мешей тоже меняется, а новая preview-подготовка планируется после пакетной загрузки.
-- После frame fence renderer публикует не более 8 preview replacements за кадр. Временный preview пропускает Overdraw optimization; подтверждённая SDF-геометрия проходит полный pipeline.
+- После frame fence renderer публикует не более 8 paint-preview replacements за кадр. Paint-preview пропускает meshlet/overdraw preparation; подтверждённая SDF-геометрия проходит полный pipeline.
 - При изменении списка FastLodEdits preview пересчитывается только для активного draw-list. Неактивные кэшированные узлы должны обновиться через SDF-инвалидацию до следующей публикации.
 
-**Ограничение:** preview Carve/Fill двигает существующие вершины, но не создаёт новую топологию. Реальные tunnel/cave openings появляются после асинхронного ремешинга изменённого SDF.
+**Ограничение:** geometry preview для Raise/Lower/Carve/Fill/Flatten/Smooth отключён: packet-local adjacency и нормали различаются по сторонам границы. Изменение поверхности становится видимым после согласованного SDF remesh. Paint-preview остаётся включён.
  
 ## Последнее исправление: редактирование террейна
 
@@ -75,6 +87,14 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 
 При регрессии нужны строки от `LOD_EDIT_INVALIDATE` до `LOD_COVERAGE_SWAP`, включая `LOD_BUILD_ERROR`, а также FPS и `LOD_UPLOAD_BATCH`.
 
+
+## Последнее исправление публикации LOD — 2026-12-20
+
+- Скриншот с красно-голубой сеткой соответствует двум проходам triangle-wireframe: красный pipeline рисует скрытые рёбра без depth test, голубой — видимые с depth test. Это не само по себе доказательство двух одновременно активных LOD.
+- Найдена отдельная проблема stale coverage: при построении root-групп учитывались только roots из новой выборки. Если root исчезал из новой выборки как surface-free, старый активный меш этого root не попадал в удаление. Теперь root-группы строятся по объединению новых target roots и roots старого active draw list; для retired-only roots создаются пустые target buckets, которые удаляют старую геометрию атомарно с соседями. Добавлено событие `LOD_RETIRED_ONLY_ROOTS`.
+- Повышен лимит публикации готовых LOD-пакетов с 8 до 24 за кадр. Это снимает дополнительный искусственный потолок, не меняя SDF, геометрию и LOD-качество. В следующем прогоне нужно сравнить main update p95, число uploads/frame, missing packets, heap и frame stalls.
+- Triangle-wireframe дорог сам по себе: каждый треугольник преобразуется в три линии, а затем рендерер проводит полный hidden pass и visible pass. При измерении генерации террейна следует отдельно сравнить обычный режим и wireframe, потому что debug overlay увеличивает работу CPU/GPU.
+
 ## Статус проверки
 
 Из этого окружения нет .NET SDK, поэтому Release build и terrain tests не запускались. Для последней серии правок нет подтверждённого CI результата. Код опубликован в рабочей ветке, но компиляцию и поведение необходимо подтвердить локально.
@@ -94,5 +114,27 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 - Meshlet generation runs after Vertex Cache / optional Overdraw / Vertex Fetch in the existing bounded worker path.
 - Each material/flag range is built independently with 64 max vertices, 32 min triangles and 124 max triangles.
 - Resident GpuChunk retains compact sphere and normal-cone bounds only. Scratch vertex-reference and local-triangle buffers are pooled and returned.
-- Transient deformation preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
+- Transient paint preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
 - Current renderer still uses indexed draw ranges. GPU storage buffers, VK_EXT_mesh_shader capability/pipeline, indexed-indirect cluster fallback, per-meshlet culling and hierarchical cluster LOD are not yet implemented. Do not describe this stage as Nanite or claim it reduces triangle count.
+
+## GPU-driven terrain migration — planning branch
+
+- Active implementation branch: `feature/gpu-driven-terrain`, created from `main` at merge commit `97710ea`.
+- Implementation plan: `docs/gpu-driven-terrain-plan.md`.
+- The plan starts with profiling/frame synchronization, then GPU indirect submission and culling, meshlet payload, GPU SDF meshing, GPU LOD, and optional Mesh Shaders.
+- Keep `TerrainWorldData` authoritative on CPU; GPU keeps a persistent render-side copy and receives only deltas.
+- CPU indexed rendering remains the fallback until each GPU path is validated.
+- No GPU stage is considered complete without CPU parity/regression tests, device validation and measured transfer/synchronization results.
+
+## Terrain log analysis and seam correction — 2026-12-20
+
+- Correct log archive: `Huh-HAH-heh/logs/20261220-145638-637-14024.zip`; analysis: `docs/performance-analysis-2026-12-20.md`.
+- The run had 21,239 frames / 260.5 s / 81.8 average FPS; queue saturation and 1 camera LOD worker were more prominent than VMA upload cost. Direct terrain command recording averaged about 2.43 ms at roughly 1,050 draws.
+- Old `lod_pending_capture` actually reported missing mesh packets, not snapshots waiting to be captured. New CSV fields distinguish missing packets from regular, urgent and retry capture backlogs.
+- Added low-overhead fixed atomic stage counters and once-per-second process CPU, managed allocation rate, private bytes, GC heap/fragmentation and GC deltas. Stages cover capture, SDF sampling, meshing, worker/queue, brush, preview, VMA upload, draw command recording, pure fence wait and post-fence drains.
+- Important profiler semantics: stage totals are summed CPU wall time across workers; worker build includes nested mesh-optimization time; VMA upload is CPU-side allocation/map/copy/flush, not GPU execution. Vulkan GPU timestamp queries are not yet implemented.
+- Fixed the frame-fence timer so it stops immediately after `WaitForFence`; retired-buffer and preview drains now have separate counters.
+- Geometry preview is now intentionally topology-safe: packet-local vertex displacement/smoothing is disabled because independently built packets have incomplete boundary adjacency and can move shared edges differently. Paint preview remains. Geometry-changing edits use the committed SDF remesh.
+- Edit publication now joins same-LOD root patches touched by changed SDF bounds (plus an LOD-scaled halo), in addition to existing Transvoxel transition dependencies. The union is retained until the selector accepts the changed source revision and all affected root tokens are published atomically.
+- Updated terrain tests to assert that geometry preview does not independently displace packets and that paint preview remains available.
+- No local Release build or terrain test run was possible here; run the test project and a brush stroke crossing a root boundary locally before considering the seam fix runtime-verified.

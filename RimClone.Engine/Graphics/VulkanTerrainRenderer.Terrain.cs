@@ -114,18 +114,26 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             var outputs = new List<FastLodPreviewOutput>(inputSnapshot.Length);
             foreach (FastLodPreviewInput input in inputSnapshot)
             {
+                long previewStarted = TerrainDiagnostics.BeginStage();
                 TerrainSurfacePacket visual = TerrainFastLodDeformer.ApplyAll(
                     input.BasePacket, editSnapshot);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.PreviewDeformation,
+                    previewStarted);
                 if (visual.GeometryHash == input.ExpectedVisualHash)
                     continue;
 
                 // Only displaced preview geometry is transient. Restoring the
                 // committed base packet gets the complete meshoptimizer pipeline.
                 bool transientPreview = !ReferenceEquals(visual, input.BasePacket);
+                long optimizationStarted = TerrainDiagnostics.BeginStage();
                 TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
                     visual,
                     optimizeOverdraw: !transientPreview,
                     buildMeshlets: !transientPreview);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.MeshOptimization,
+                    optimizationStarted);
                 visual.PreparedGpuMesh = prepared;
                 outputs.Add(new FastLodPreviewOutput(
                     input.BasePacket,
@@ -269,11 +277,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
-        TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
-            TerrainGpuMeshAdapter.Build(
+        TerrainGpuMeshData mesh;
+        if (packet.PreparedGpuMesh is TerrainGpuMeshData prepared)
+        {
+            mesh = prepared;
+        }
+        else
+        {
+            long optimizationStarted = TerrainDiagnostics.BeginStage();
+            mesh = TerrainGpuMeshAdapter.Build(
                 packet,
                 optimizeOverdraw: !transientPreview,
                 buildMeshlets: !transientPreview);
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.MeshOptimization,
+                optimizationStarted);
+        }
         // The prepared arrays are now consumed by the upload. Do not retain them
         // in the surface packets held by the GPU cache.
         basePacket.PreparedGpuMesh = null;
@@ -285,6 +304,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
+        long uploadStarted = TerrainDiagnostics.BeginStage();
         ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
         VkResult vertexResult = _allocator.CreateBuffer(
             new VkBufferCreateInfo
@@ -379,6 +399,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ? (long)mesh.Indices16.Length * sizeof(ushort)
             : (long)mesh.Indices32!.Length * sizeof(uint);
 
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.GpuBufferUpload,
+            uploadStarted,
+            newVertexBytes + newIndexBytes);
+
         TerrainDiagnostics.Gpu(
             $"UPLOAD_INDEXED tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
@@ -410,7 +435,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RetireTerrainChunk(GpuChunk chunk)
     {
-        _retiredTerrainChunks.Enqueue(chunk);
+        _retiredTerrainChunks.Enqueue(
+            new RetiredTerrainChunk(
+                chunk,
+                chunk.LastUsedSerial0,
+                chunk.LastUsedSerial1));
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
         _gpuVertexCount -= chunk.VertexCount;
@@ -420,12 +449,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuCpuIndexBytes -= chunk.CpuIndexBytes;
     }
 
-    // Called only after the previous frame fence has signaled.
+    // A retired mesh is released only after every submitted frame that
+    // referenced it has completed on the single graphics queue.
     private void DrainRetiredTerrainChunks(int maxChunks = 16)
     {
         int retired = 0;
-        while (retired < maxChunks && _retiredTerrainChunks.TryDequeue(out GpuChunk? chunk))
+        int remaining = _retiredTerrainChunks.Count;
+        while (remaining-- > 0 && retired < maxChunks)
         {
+            RetiredTerrainChunk item = _retiredTerrainChunks.Dequeue();
+            if (_frames[0].CompletedSerial < item.AfterSerial0 ||
+                _frames[1].CompletedSerial < item.AfterSerial1)
+            {
+                _retiredTerrainChunks.Enqueue(item);
+                continue;
+            }
+
+            GpuChunk chunk = item.Chunk;
             _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
             _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
             if (chunk.HasWireBuffer)
@@ -555,6 +595,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!chunk.HasWireBuffer || chunk.WireIndexCount == 0)
             return;
 
+        chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
         _commandBuffer.BindVertexBuffers(
             0,
             [chunk.Buffer],
@@ -579,6 +620,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
             return 0;
 
+        chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
         _commandBuffer.BindPipeline(
             VkPipelineBindPoint.Graphics,
             _terrainPipeline);
@@ -617,6 +659,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return drawCalls;
     }
 
+    private readonly record struct RetiredTerrainChunk(
+        GpuChunk Chunk,
+        long AfterSerial0,
+        long AfterSerial1);
+
     private sealed class GpuChunk
     {
         public TerrainSurfacePacket BasePacket { get; set; }
@@ -647,6 +694,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public ushort[]? CpuIndices16 { get; }
         public uint[]? CpuIndices32 { get; }
         public long CpuIndexBytes { get; }
+        public long LastUsedSerial0 { get; private set; }
+        public long LastUsedSerial1 { get; private set; }
+
+        public void MarkUsed(int frameIndex, long serial)
+        {
+            if (frameIndex == 0)
+                LastUsedSerial0 = serial;
+            else
+                LastUsedSerial1 = serial;
+        }
 
         public GpuChunk(
             VkBuffer buffer,

@@ -12,7 +12,7 @@ The current branch has a working volumetric-terrain path rather than a finished 
 - Persistent Vulkan VMA mesh buffers, geometry-hash suppression and root-wise incremental publication.
 - BRUTAL MeshOptimizer (Vertex Cache → Overdraw → Vertex Fetch → Meshlet build/bounds) runs in the LOD meshing workers; meshlets are partitioned per material/flag range and retained as compact per-chunk bounds metadata. The indexed Vulkan renderer remains the active fallback; GPU mesh shading and cluster culling are not enabled yet.
 - Runtime brush editing on copy-on-write SDF forks, local edit reselection without the camera LOD throttle, horizontal shader clipping and terrain diagnostics.
-- Temporary active-mesh deformation previews run on a background task, are tagged by brush revision, source packet/hash, draw-list generation and resident-mesh generation, and publish at most eight replacements per frame. Committed SDF geometry replaces the preview after remeshing.
+- Background active-mesh preview is currently limited to topology-neutral Paint and is tagged by brush revision, source packet/hash, draw-list generation and resident-mesh generation. Geometry-changing previews are disabled because packet-local vertex displacement tears at shared boundaries; the committed SDF remesh publishes coherent geometry.
 - A BRUTAL/Vulkan renderer with directional and ambient lighting, procedural sky and distance haze.
 
 ## Still required before calling it production-ready

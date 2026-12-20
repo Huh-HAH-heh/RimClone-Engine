@@ -256,10 +256,12 @@ internal static class TerrainSourceHierarchy
     internal static bool TryClassifyUniformForLod(
         ITerrainDensityView source,
         in TerrainSourceNodeKey key,
-        out short uniformDensity)
+        out short uniformDensity,
+        out bool conservativeProof)
     {
         ArgumentNullException.ThrowIfNull(source);
         uniformDensity = 0;
+        conservativeProof = false;
 
         int size = key.IntervalSize;
         if (key.X < 0 || key.Y < 0 || key.Z < 0 ||
@@ -274,6 +276,7 @@ internal static class TerrainSourceHierarchy
             TerrainNodeClassification.ProvenAir)
         {
             uniformDensity = summary.UniformDensity;
+            conservativeProof = true;
             return true;
         }
 
@@ -540,6 +543,95 @@ internal static class TerrainSourceHierarchy
                     firstMaterial = material;
                     firstFlags = flags;
                     hasSolidMetadata = true;
+                }
+            }
+        
+            // A 3x3x3 lattice can alias narrow height-field depressions and
+            // ridges: all 27 probes may have one sign while a real surface
+            // crosses the cell between them. Add an interleaved X/Z lattice
+            // for the camera LOD classifier's 32-128 m nodes. This is still
+            // far cheaper than capturing a full Transvoxel sample volume.
+            if (size is >= 32 and <= 128 &&
+                (minDensity > 0f || maxDensity <= 0f))
+            {
+                Span<float> offsets = stackalloc float[4]
+                    { 0.125f, 0.375f, 0.625f, 0.875f };
+
+                for (int iy = 1; iy <= 3; iy++)
+                {
+                    float ty = iy * 0.25f;
+                    float sampleY = key.Y + size * ty;
+                    int y = (int)MathF.Round(sampleY);
+
+                    for (int iz = 0; iz < offsets.Length; iz++)
+                    for (int ix = 0; ix < offsets.Length; ix++)
+                    {
+                        float tx = offsets[ix];
+                        float tz = offsets[iz];
+                        float sampleX = key.X + size * tx;
+                        float sampleZ = key.Z + size * tz;
+                        int x = (int)MathF.Round(sampleX);
+                        int z = (int)MathF.Round(sampleZ);
+
+                        float actual;
+                        ushort material;
+                        ushort flags;
+                        if (hasStoredData)
+                        {
+                            actual = source.GetDensity(x, y, z);
+                            material = actual > 0f
+                                ? source.GetMaterialId(x, y, z, knownSolid: true)
+                                : (ushort)0;
+                            flags = actual > 0f ? source.GetFlags(x, y, z) : (ushort)0;
+                        }
+                        else if (sampleX < 0f || sampleX > source.WidthSamples - 1 ||
+                                 sampleY < 0f || sampleY > source.HeightSamples - 1 ||
+                                 sampleZ < 0f || sampleZ > source.DepthSamples - 1)
+                        {
+                            actual = sampleY < 0f ? 8f : -1f;
+                            material = 0;
+                            flags = 0;
+                        }
+                        else
+                        {
+                            Vector3 worldPosition = source.OriginMeters +
+                                new Vector3(sampleX, sampleY, sampleZ) * spacing;
+                            actual = TerrainDensitySource.GetDensity(
+                                worldPosition, source.OriginMeters,
+                                source.WidthMeters, source.DepthMeters);
+                            material = actual > 0f
+                                ? TerrainDensitySource.GetMaterialId(
+                                    worldPosition, source.OriginMeters,
+                                    source.WidthMeters, source.DepthMeters)
+                                : (ushort)0;
+                            flags = 0;
+                        }
+
+                        float interpolated = corners.Evaluate(tx, ty, tz);
+                        maxDensityResidual = Math.Max(
+                            maxDensityResidual, MathF.Abs(actual - interpolated));
+                        minDensity = Math.Min(minDensity, actual);
+                        maxDensity = Math.Max(maxDensity, actual);
+                        float surfaceError = corners.SurfaceError(
+                            actual, interpolated, tx, ty, tz, size * spacing);
+                        maxSurfaceError = Math.Max(maxSurfaceError, surfaceError);
+
+                        if ((actual > 0f) != (interpolated > 0f))
+                            signMismatch = true;
+
+                        if (actual <= 0f)
+                            continue;
+
+                        if (hasSolidMetadata &&
+                            (material != firstMaterial || flags != firstFlags))
+                            hasMaterialBoundary = true;
+                        else if (!hasSolidMetadata)
+                        {
+                            firstMaterial = material;
+                            firstFlags = flags;
+                            hasSolidMetadata = true;
+                        }
+                    }
                 }
             }
         }

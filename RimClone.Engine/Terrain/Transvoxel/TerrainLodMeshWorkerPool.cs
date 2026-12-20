@@ -10,7 +10,8 @@ internal readonly record struct TerrainLodBuildRequest(
     long SelectionRevision,
     TerrainLodDrawCommand Command,
     TerrainTileSnapshot Snapshot,
-    int ChunkCells);
+    int ChunkCells,
+    long EnqueuedTimestamp);
 
 internal readonly record struct TerrainLodBuildResult(
     long SelectionRevision,
@@ -97,12 +98,14 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         TerrainTileSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        long enqueuedTimestamp = TerrainDiagnostics.BeginStage();
         Interlocked.Increment(ref _pendingRequests);
         if (_requests.Writer.TryWrite(new TerrainLodBuildRequest(
                 selectionRevision,
                 command,
                 snapshot,
-                _chunkCells)))
+                _chunkCells,
+                enqueuedTimestamp)))
             return true;
 
         Interlocked.Decrement(ref _pendingRequests);
@@ -126,6 +129,9 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 _requests.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 Interlocked.Decrement(ref _pendingRequests);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.WorkerQueueWait,
+                    request.EnqueuedTimestamp);
                 ActiveGeneration? active = Volatile.Read(ref _activeGeneration);
                 if (active is null ||
                     request.Snapshot.Version != active.SourceVersion ||
@@ -161,6 +167,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
 
                 double meshBuildMs = 0d;
                 double gpuPrepareMs = 0d;
+                long workerBuildStarted = TerrainDiagnostics.BeginStage();
                 try
                 {
                     long meshStarted = Stopwatch.GetTimestamp();
@@ -179,7 +186,11 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             TerrainLodPacketAdapter.GetRendererKey(built);
                         TerrainSurfacePacket surface =
                             TerrainLodPacketAdapter.ToSurfacePacket(built, rendererKey);
+                        long optimizationStarted = TerrainDiagnostics.BeginStage();
                         TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(surface);
+                        TerrainDiagnostics.RecordStage(
+                            TerrainProfileStage.MeshOptimization,
+                            optimizationStarted);
                         packet = built with { PreparedGpuMesh = prepared };
                         gpuPrepareMs = Stopwatch.GetElapsedTime(prepareStarted).TotalMilliseconds;
                     }
@@ -194,6 +205,10 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             $"message={exception.Message}");
                     }
                 }
+
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.WorkerBuild,
+                    workerBuildStarted);
 
                 if (traceBuild)
                 {

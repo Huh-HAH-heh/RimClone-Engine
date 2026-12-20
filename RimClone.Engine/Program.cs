@@ -442,7 +442,7 @@ internal static class Program
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
                     worldScene.LodStatistics,
-                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodMissingPacketCount,
                     worldScene.LodQueuedRequestCount,
                     worldScene.LodInFlightCount,
                     worldScene.LodDesiredChunkCount,
@@ -683,7 +683,10 @@ internal static class Program
             {
                 TerrainDiagnostics.RecordSnapshot(
                     worldScene.LodStatistics,
-                    worldScene.LodPendingCaptureCount,
+                    worldScene.LodMissingPacketCount,
+                    worldScene.LodRegularCaptureBacklogCount,
+                    worldScene.LodUrgentCaptureBacklogCount,
+                    worldScene.LodRetryCaptureBacklogCount,
                     worldScene.LodQueuedRequestCount,
                     worldScene.LodInFlightCount,
                     worldScene.LodDesiredChunkCount,

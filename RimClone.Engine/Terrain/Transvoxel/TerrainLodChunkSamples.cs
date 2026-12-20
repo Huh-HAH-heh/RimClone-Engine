@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Numerics;
 
+using RimClone.Engine.Diagnostics;
+
 namespace RimClone.Engine.Terrain;
 
 internal sealed class TerrainLodChunkSamples : IDisposable
@@ -87,6 +89,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int chunkCells,
         byte transitionMask)
     {
+        long samplingStarted = TerrainDiagnostics.BeginStage();
         ArgumentNullException.ThrowIfNull(source);
         if (node.Lod < 0 || chunkCells < 4)
             throw new ArgumentOutOfRangeException(nameof(node));
@@ -130,10 +133,16 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 }
             }
 
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.SdfSampling,
+                samplingStarted);
             return samples;
         }
         catch
         {
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.SdfSampling,
+                samplingStarted);
             samples.Dispose();
             throw;
         }
