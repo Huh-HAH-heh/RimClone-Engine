@@ -312,6 +312,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             {
                 TerrainSurfacePacket surface = TerrainLodPacketAdapter.ToSurfacePacket(
                     packet, rendererKey);
+                surface.PreparedGpuMesh = packet.PreparedGpuMesh;
                 _lodStagedKeys.Add(surface.Chunk);
                 _lodValidKeys.Add(surface.Chunk);
                 updated.Add(surface);
