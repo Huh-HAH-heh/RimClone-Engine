@@ -10,7 +10,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 {
     // Each small batch can publish finished tiles while subsequent batches are pending.
     private const int MaxConcurrentTileBuilds = 7;
-    private const int MaxLodGpuUploadsPerFrame = 8;
+    private const int MaxLodGpuUploadsPerFrame = 24;
     private const int MaxTilesPerBuildBatch = 128;
     private const int MaxPublishedTilesPerFrame = 128;
     private const int MaxSnapshotsPerFrame = 512;
