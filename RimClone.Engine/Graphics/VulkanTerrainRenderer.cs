@@ -96,8 +96,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             // snapshot. In-flight batches from the old coverage are rejected.
             _fastLodDrawListGeneration++;
             _fastLodPreparedRevision = -1;
-            StartFastLodPreviewPreparation();
         }
+
+        // Also picks up same-key mesh replacements uploaded earlier this frame.
+        StartFastLodPreviewPreparation();
     }
 
     public VulkanTerrainRenderer(GlfwWindow window)
