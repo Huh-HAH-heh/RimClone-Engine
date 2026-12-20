@@ -144,3 +144,32 @@ Interpretation:
 ## 8. Verification status
 
 The GitHub changes are committed to `feature/gpu-driven-terrain`. This environment has no .NET SDK, so a Release build and terrain tests were not run here. The updated preview test and boundary regression tests must be run locally before calling the seam correction verified.
+
+## 9. Fresh run: 2026-12-20 16:39 UTC
+
+Source archive: [`20261220-163949-462-6260.zip`](https://github.com/Huh-HAH-heh/logs/blob/main/20261220-163949-462-6260.zip) from `Huh-HAH-heh/logs`.
+
+- Duration 233.6 s; 20,893 frames; 89.8 average FPS.
+- Frame interval 11.13 ms median, p95 up to 33 ms, maximum 669.814 ms. Main-thread LOD update median approximately 1.19 ms, p95 up to 4 ms, maximum 660.731 ms. Background selector: 480 completed runs, 54.6 ms average, 2,891.6 ms maximum.
+- Worker count stayed at 1. Queue and in-flight counts were saturated at 96 and 97; missing packets median 47,439 / p95 50,446. The selected set had roughly 81k leaves, mostly 1 m. This points to a geometry-production/publication backlog, not a lack of selected LOD coverage.
+- Resource pressure was significant: managed heap peak approximately 790 MiB, private bytes peak approximately 1.46 GiB, allocation rate peak 610.9 MiB/s. Median process usage was about 1.43 CPU cores.
+- Per-second summed stage counters: SDF sampling median 880.3 ms/s; worker build median 1,000.9 ms/s; surface extraction median 89.8 ms/s; mesh optimization median 19.8 ms/s; CPU-side GPU buffer upload median 0.85 ms/s. Worker-build and queue-wait values are accumulated across jobs/workers, not single-operation latency. Upload remains a minor cost compared with CPU sampling/building.
+- Terrain command recording was about 48.3 ms/s median across the run. A retained event showed 2,210 draw calls / 2,128 visible chunks / 3,062 resident chunks in 2.19 ms, confirming the current renderer still records direct indexed draws on CPU.
+- A recorded local brush sequence was reconciled several seconds after its first commit in this run. The user's shorter ~0.5 s symptom is not a single fixed latency in this trace; queued mesh work and missing packets are the consistent signals.
+- Several fence stalls of roughly 17–25 ms were present, but there are no Vulkan GPU timestamp queries. The profiler's `gpu_buffer_upload_ms` remains CPU-side VMA allocation/map/copy/flush time, not GPU execution time.
+
+### Empty-region hypothesis and correction
+
+The camera selector could cache a node as surface-free after evaluating a sparse 3×3×3 lattice. A narrow valley or ridge between those probes could therefore be omitted until a brush edit invalidated the cached state and forced a local rebuild. This is a credible explanation for square holes that resolve after editing.
+
+The current fix has two safeguards:
+1. `TerrainSourceHierarchy` adds an interleaved X/Z probe lattice for 32–128 m candidate nodes and distinguishes analytical field-bound proofs from sample-based empty heuristics.
+2. `TerrainLodSelector` treats a sample-based empty result as a distant optimization only. As soon as the node's projected footprint becomes visibly large, it is split and re-evaluated instead of remaining permanently cached as empty.
+
+A synthetic narrow-valley regression test exercises a case that the old 3×3×3 lattice missed. This is a targeted mitigation, not a mathematical proof that no procedural feature can ever be missed; future source changes should add feature-specific conservative bounds or more exact interval tests.
+
+### Throughput and GPU changes
+
+- Settings schema 22 migrates schema-21 diagnostic settings back to the production profile: 2–6 LOD workers, 32 nodes/frame and 2.5 ms capture budget. Queue capacity was deliberately not increased because that would only retain more snapshots and increase memory pressure.
+- Physical-device selection now ranks compatible Vulkan devices by device type and optional mesh-shader / indirect-count extension availability. This only selects and reports capabilities; it does not yet use mesh shaders or GPU indirect drawing.
+- The dominant remaining work is still CPU SDF evaluation and Transvoxel mesh generation. Moving this work to GPU requires a distinct GPU-resident source/meshlet representation, compute or mesh pipeline, explicit synchronization, and a CPU reference fallback. The current CPU indexed path is retained until parity and hardware validation pass.
