@@ -213,7 +213,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 if (traceBuild)
                 {
                     TerrainDiagnostics.Checkpoint(
-                        $"LOD_WORKER_BUILD_END id={diagnosticId} 
+                        $"LOD_WORKER_BUILD_END id={diagnosticId} " +
                         $"packet={(packet is null ? "null" : "surface")} " +
                         $"triangles={packet?.TriangleCount ?? 0} " +
                         $"meshlets={packet?.PreparedGpuMesh?.MeshletCount ?? 0} " +
