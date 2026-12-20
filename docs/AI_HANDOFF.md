@@ -96,3 +96,12 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 - Resident GpuChunk retains compact sphere and normal-cone bounds only. Scratch vertex-reference and local-triangle buffers are pooled and returned.
 - Transient deformation preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
 - Current renderer still uses indexed draw ranges. GPU storage buffers, VK_EXT_mesh_shader capability/pipeline, indexed-indirect cluster fallback, per-meshlet culling and hierarchical cluster LOD are not yet implemented. Do not describe this stage as Nanite or claim it reduces triangle count.
+
+## GPU-driven terrain migration — planning branch
+
+- Active implementation branch: `feature/gpu-driven-terrain`, created from `main` at merge commit `97710ea`.
+- Implementation plan: `docs/gpu-driven-terrain-plan.md`.
+- The plan starts with profiling/frame synchronization, then GPU indirect submission and culling, meshlet payload, GPU SDF meshing, GPU LOD, and optional Mesh Shaders.
+- Keep `TerrainWorldData` authoritative on CPU; GPU keeps a persistent render-side copy and receives only deltas.
+- CPU indexed rendering remains the fallback until each GPU path is validated.
+- No GPU stage is considered complete without CPU parity/regression tests, device validation and measured transfer/synchronization results.
