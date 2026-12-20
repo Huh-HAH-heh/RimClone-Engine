@@ -131,10 +131,21 @@ var fastLodEdit = new TerrainFastLodEdit(
     CommittedSourceVersion: 0);
 TerrainSurfacePacket fastLodPreview =
     TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodEdit]);
-Check(!ReferenceEquals(fastLodPreview, fastLodSource) &&
-      fastLodPreview.Positions[0].Y > 0.9f &&
-      fastLodSource.Positions[0].Y == 0f,
-    "Fast LOD deformation creates a separate visual packet without mutating canonical data");
+Check(ReferenceEquals(fastLodPreview, fastLodSource) &&
+      fastLodPreview.Positions[0].Y == fastLodSource.Positions[0].Y,
+    "Geometry preview does not deform individual mesh packets before coherent SDF remeshing");
+
+var fastLodPaintEdit = fastLodEdit with
+{
+    Mode = TerrainLodFastEditMode.Paint,
+    Stroke = new TerrainBrushStroke(Vector3.Zero, 1f, 1f, 2)
+};
+TerrainSurfacePacket fastLodPaintPreview =
+    TerrainFastLodDeformer.ApplyAll(fastLodSource, [fastLodPaintEdit]);
+Check(!ReferenceEquals(fastLodPaintPreview, fastLodSource) &&
+      fastLodPaintPreview.MaterialIds[0] == 2 &&
+      fastLodSource.MaterialIds[0] == 1,
+    "Topology-neutral paint preview creates a separate packet without mutating canonical data");
 
 TerrainFastLodEdit committedFastLodEdit = fastLodEdit with { CommittedSourceVersion = 1 };
 var committedFastLodSource = new TerrainSurfacePacket(
