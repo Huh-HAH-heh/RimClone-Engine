@@ -201,6 +201,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                         $"LOD_WORKER_BUILD_END id={diagnosticId} " +
                         $"packet={(packet is null ? "null" : "surface")} " +
                         $"triangles={packet?.TriangleCount ?? 0} " +
+                        $"meshlets={packet?.PreparedGpuMesh?.MeshletCount ?? 0} " +
                         $"mesher={meshBuildMs:0.###}ms gpuPrepare={gpuPrepareMs:0.###}ms");
                 }
 

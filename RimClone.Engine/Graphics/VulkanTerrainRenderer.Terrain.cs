@@ -123,7 +123,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 // committed base packet gets the complete meshoptimizer pipeline.
                 bool transientPreview = !ReferenceEquals(visual, input.BasePacket);
                 TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
-                    visual, optimizeOverdraw: !transientPreview);
+                    visual,
+                    optimizeOverdraw: !transientPreview,
+                    buildMeshlets: !transientPreview);
                 visual.PreparedGpuMesh = prepared;
                 outputs.Add(new FastLodPreviewOutput(
                     input.BasePacket,
@@ -268,7 +270,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         TerrainGpuMeshData mesh = packet.PreparedGpuMesh ??
-            TerrainGpuMeshAdapter.Build(packet, optimizeOverdraw: !transientPreview);
+            TerrainGpuMeshAdapter.Build(
+                packet,
+                optimizeOverdraw: !transientPreview,
+                buildMeshlets: !transientPreview);
         // The prepared arrays are now consumed by the upload. Do not retain them
         // in the surface packets held by the GPU cache.
         basePacket.PreparedGpuMesh = null;
@@ -352,6 +357,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             newIndexBuffer,
             newIndexAllocation,
             mesh.DrawRanges,
+            mesh.Meshlets,
             packet.GeometryHash,
             mesh.Vertices.Length,
             newVertexBytes,
@@ -376,7 +382,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.Gpu(
             $"UPLOAD_INDEXED tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
-            $"triangles={packet.TriangleCount} vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
+            $"triangles={packet.TriangleCount} meshlets={mesh.MeshletCount} " +
+            $"vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"retiredPending={_retiredTerrainChunks.Count} total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
@@ -620,6 +627,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public VkBuffer IndexBuffer { get; }
         public VmaAllocation IndexAllocation { get; }
         public TerrainDrawRange[] DrawRanges { get; }
+        public TerrainMeshletBounds[] Meshlets { get; }
         public ulong GeometryHash { get; }
         public int VertexCount { get; }
         public long VertexBytes { get; }
@@ -646,6 +654,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkBuffer indexBuffer,
             VmaAllocation indexAllocation,
             TerrainDrawRange[] drawRanges,
+            TerrainMeshletBounds[] meshlets,
             ulong geometryHash,
             int vertexCount,
             long vertexBytes,
@@ -667,6 +676,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             IndexBuffer = indexBuffer;
             IndexAllocation = indexAllocation;
             DrawRanges = drawRanges;
+            Meshlets = meshlets;
             GeometryHash = geometryHash;
             VertexCount = vertexCount;
             VertexBytes = vertexBytes;

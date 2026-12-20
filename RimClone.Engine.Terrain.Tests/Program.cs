@@ -56,6 +56,39 @@ else
     Check(false, "BRUTAL vertex-fetch remap emits packed indices for a small mesh");
 }
 
+Check(optimizerMesh.MeshletCount >= 2 &&
+      optimizerMesh.Meshlets.Sum(static meshlet => meshlet.TriangleCount) ==
+          optimizerSourcePacket.TriangleCount,
+    "BRUTAL meshlet builder covers every source triangle exactly once");
+
+Check(optimizerMesh.Meshlets.All(static meshlet =>
+        meshlet.VertexCount is > 0 and <= 64 &&
+        meshlet.TriangleCount is > 0 and <= 124 &&
+        float.IsFinite(meshlet.Radius) && meshlet.Radius >= 0f &&
+        float.IsFinite(meshlet.Center.X) &&
+        float.IsFinite(meshlet.Center.Y) &&
+        float.IsFinite(meshlet.Center.Z) &&
+        float.IsFinite(meshlet.ConeAxis.X) &&
+        float.IsFinite(meshlet.ConeAxis.Y) &&
+        float.IsFinite(meshlet.ConeAxis.Z)),
+    "BRUTAL meshlets respect limits and produce finite culling bounds");
+
+Check(optimizerMesh.Meshlets
+        .Where(static meshlet => meshlet.MaterialId == 1 && meshlet.Flags == 3)
+        .Sum(static meshlet => meshlet.TriangleCount) == 1 &&
+      optimizerMesh.Meshlets
+        .Where(static meshlet => meshlet.MaterialId == 2 && meshlet.Flags == 7)
+        .Sum(static meshlet => meshlet.TriangleCount) == 1,
+    "BRUTAL meshlets never cross terrain material/flag ranges");
+
+TerrainGpuMeshData previewMesh = TerrainGpuMeshAdapter.Build(
+    optimizerSourcePacket,
+    optimizeOverdraw: false,
+    buildMeshlets: false);
+Check(previewMesh.MeshletCount == 0 &&
+      previewMesh.IndexCount == optimizerMesh.IndexCount,
+    "Transient preview skips meshlet generation but retains indexed fallback geometry");
+
 var preparedLodPacket = new TerrainLodMeshPacket(
     new TerrainLodNodeKey(0, 0, 0, 0),
     0,

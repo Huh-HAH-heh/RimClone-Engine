@@ -16,6 +16,7 @@
 - **Выбор LOD:** отдельный постоянный background worker; bounded Channel на один запрос с политикой latest-request-wins. Воркер читает immutable snapshot источника.
 - **Построение мешей:** отдельный bounded worker pool. Снимки узлов захватываются на потоке-владельце мира; meshing выполняется в фоне.
 - **Vulkan:** отдельные VMA vertex/index buffers на LOD-узел; неизменившаяся геометрия не загружается повторно. До двух готовых LOD-пакетов передаются Vulkan за кадр. Старые буферы освобождаются после frame fence, ограниченными порциями.
+- **Meshlets:** `TerrainGpuMeshAdapter.Build` после Vertex Fetch вызывает BRUTAL `BuildMeshletsFlex` отдельно для каждой пары `MaterialId + Flags`, с лимитами 64 вершины / 124 треугольника (минимум 32). Каждый кластер проходит `OptimizeMeshlet`, затем `ComputeMeshletBounds` сохраняет sphere и normal cone. Worker передаёт bounds через upload в `GpuChunk.Meshlets`. Temporary brush preview пропускает meshlet build.
 - **Камера:** движение не должно запускать полный обход octree в render loop.
 
 ## Последнее улучшение: динамическая деформация и CPU/GPU граница
@@ -51,6 +52,7 @@
 
 - Сам выбор LOD остаётся полным обходом мира, но выполняется на отдельном worker. После правки он обновляет локальные feature constraints и может заменить topology.
 - CPU snapshot capture и Vulkan allocation/upload всё ещё имеют работу на render thread; они ограничены бюджетами/порциями, но требуют измерения на целевом ПК.
+- Meshlet generation и bounds выполняются на CPU workers, но активный Vulkan draw path пока рендерит исходные indexed draw ranges. Meshlet-local vertex/triangle payload пока не сохраняется в GPU; per-meshlet culling, indirect cluster submission и Mesh Shader pipeline ещё не подключены.
 - Глобального GPU arena и indirect/multi-draw пока нет.
 - Оценка interpolation error через 27 probes — практическая оценка, не доказанная верхняя граница.
 - Проверены не все ориентации Transvoxel seam и не все комбинации переходов.
@@ -84,3 +86,13 @@ dotnet run --project RimClone.Engine.Terrain.Tests/RimClone.Engine.Terrain.Tests
 - Не делать повторный GPU upload, если геометрия физически не изменилась.
 - Сначала искать причину по исходникам и диагностике; не маскировать баг глобальным пересозданием мира.
 - После крупного изменения обновлять этот файл, сохраняя его кратким. Подробная архитектура остаётся в профильных документах, например `docs/terrain-camera-lod.md`.
+
+
+## BRUTAL meshlet preparation — current milestone
+
+- Existing BRUTAL MeshOptimizer package 2026.10.2 is used; no new runtime dependency.
+- Meshlet generation runs after Vertex Cache / optional Overdraw / Vertex Fetch in the existing bounded worker path.
+- Each material/flag range is built independently with 64 max vertices, 32 min triangles and 124 max triangles.
+- Resident GpuChunk retains compact sphere and normal-cone bounds only. Scratch vertex-reference and local-triangle buffers are pooled and returned.
+- Transient deformation preview skips meshlet generation; committed SDF geometry receives fresh meshlets.
+- Current renderer still uses indexed draw ranges. GPU storage buffers, VK_EXT_mesh_shader capability/pipeline, indexed-indirect cluster fallback, per-meshlet culling and hierarchical cluster LOD are not yet implemented. Do not describe this stage as Nanite or claim it reduces triangle count.

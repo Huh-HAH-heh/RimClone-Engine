@@ -276,3 +276,19 @@ The goal is not merely fewer triangles. The goal is fewer source evaluations and
 - Dual Contouring of Hermite Data: https://doi.org/10.1145/566654.566586
 - Manifold Dual Contouring: https://doi.org/10.1109/TVCG.2007.1012
 - View-dependent refinement and screen-space error: https://www.microsoft.com/en-us/research/publication/view-dependent-refinement-of-progressive-meshes/
+
+
+## BRUTAL meshlet preparation (2026-12-20)
+
+The active Ahwoo.Brutal.MeshOptimizer package (2026.10.2) exposes BuildMeshletsFlex, OptimizeMeshlet and ComputeMeshletBounds.
+
+The LOD worker's prepared-mesh path now runs meshlet generation after Vertex Cache -> optional Overdraw -> Vertex Fetch:
+
+1. Each TerrainDrawRange is partitioned independently. A meshlet never crosses a MaterialId/Flags boundary.
+2. BuildMeshletsFlex uses 64 maximum vertices, 32 minimum triangles and 124 maximum triangles. Cone weight and split factor are enabled to improve the usefulness of later bounds.
+3. OptimizeMeshlet reorders each cluster's local vertex and triangle payload.
+4. ComputeMeshletBounds generates a sphere and normal-cone bound. Compact bounds metadata is retained in TerrainGpuMeshData.Meshlets and then GpuChunk.Meshlets.
+
+Only compact bounds metadata is retained by the resident GpuChunk; meshlet-local vertex/triangle scratch arrays are pooled and returned after the worker finishes. This avoids duplicating the full topology in CPU memory before a Vulkan consumer exists. Transient brush previews skip meshlet building and still use ordinary indexed fallback geometry.
+
+**Current limitation:** this is the CPU preparation stage, not Nanite and not yet cluster rendering. VulkanTerrainRenderer still issues its existing indexed draw ranges. Meshlet payload GPU buffers, task/mesh shader pipelines, indirect cluster submission, and GPU frustum/backface/occlusion culling remain future work. Meshlets do not reduce triangle count; hierarchical cluster LOD must be implemented separately after culling is validated.
