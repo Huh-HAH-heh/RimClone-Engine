@@ -1009,6 +1009,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                     _pendingLodRootInvalidationBounds = MergeSampleBounds(
                         _pendingLodRootInvalidationBounds, result.ChangedBounds);
                     _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
+                    _atomicPublicationGroupingRevision = long.MinValue;
                     _lodCoordinator.InvalidateBounds(
                         result.ChangedBounds, committedVersion, _lodActiveHashes);
 
