@@ -97,7 +97,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreateDescriptorLayout();
             CreatePipelineLayout();
             CreatePipeline();
-            if (TerrainGpuSourceSampleBlock.ProceduralSdfEnabled)
+            if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
                 CreateProceduralSdfSupport();
 
             BuildRegularTables(
@@ -751,6 +751,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 CreateCountReadbackBuffer(slot);
 
             _proceduralSdfAvailable = true;
+            TerrainGpuSourceSampleBlock.EnableProceduralSdf();
             TerrainDiagnostics.Gpu(
                 "GPU_PROCEDURAL_SDF_PIPELINE ready countReadback=asynchronous");
         }
