@@ -33,11 +33,11 @@ Added in the first Phase 4A compute pass (runtime validation pending):
 - Timestamp results are consumed only after the matching slot fence signals, without the query WAIT flag or a separate readback stall. Results are aggregated into one diagnostic line per 120 samples.
 - Physical-device diagnostics now include graphics-queue timestamp support, valid timestamp bits and timestamp period.
 
-Still not implemented:
+Not implemented in the 2026-12-20 status snapshot below (updated implementation notes follow):
 - GPU indirect culling/submission and GPU-resident meshlet payload.
-- GPU procedural SDF evaluation and sparse edited-page lookup.
 - GPU Transvoxel transition-cell meshing, GPU LOD and GPU indirect visibility/culling.
 - Mesh Shader path.
+- GPU execution of brush falloff/smoothing and persistent GPU-resident sparse edit pages.
 
 ## Renderer material-submission reduction — 2026-12-21
 
