@@ -53,16 +53,29 @@ internal static class TerrainGpuProceduralSdfShader
             return t * t * (3.0 - 2.0 * t);
         }
 
-        int hashGradient(int x, int y, int seed)
+        uint arithmeticShiftRight(uint value, uint shift)
         {
-            int hash = x * 374761393 ^ y * 668265263 ^ seed * 1442695041;
-            hash = (hash ^ (hash >> 13)) * 1274126177;
-            return hash ^ (hash >> 16);
+            uint shifted = value >> shift;
+            if ((value & 0x80000000u) != 0u)
+                shifted |= (~0u) << (32u - shift);
+            return shifted;
+        }
+
+        uint hashGradient(int x, int y, int seed)
+        {
+            // Unsigned arithmetic gives the exact modulo-2^32 overflow of
+            // TerrainNoise.HashGradient without GLSL signed-overflow UB.
+            uint hash =
+                uint(x) * 374761393u ^
+                uint(y) * 668265263u ^
+                uint(seed) * 1442695041u;
+            hash = (hash ^ arithmeticShiftRight(hash, 13u)) * 1274126177u;
+            return hash ^ arithmeticShiftRight(hash, 16u);
         }
 
         float gradientDot(int x, int y, float dx, float dy, int seed)
         {
-            int gradient = hashGradient(x, y, seed) & 7;
+            uint gradient = hashGradient(x, y, seed) & 7u;
             const float diagonal = 0.70710678;
             if (gradient == 0) return dx;
             if (gradient == 1) return -dx;
