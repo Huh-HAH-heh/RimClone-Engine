@@ -451,7 +451,9 @@ internal static class TerrainGpuProceduralSdfShader
             else
             {
                 uint overrideOffset = index * 3u;
-                uint presence = inWorld ? overrideWords[overrideOffset + 2u] : 0u;
+                uint presence = inWorld && params.outputCapacity != 0u
+                    ? overrideWords[overrideOffset + 2u]
+                    : 0u;
                 if ((presence & 1u) != 0u)
                 {
                     int quantizedDensity = int(overrideWords[overrideOffset]);
@@ -470,11 +472,14 @@ internal static class TerrainGpuProceduralSdfShader
                     signedDensity = -evaluateDensity(local, world, width, depth);
                 }
 
-                uint packed = overrideWords[overrideOffset + 1u];
-                if ((presence & 2u) != 0u)
-                    resolvedMaterialFlags |= packed & 65535u;
-                if ((presence & 4u) != 0u)
-                    resolvedMaterialFlags |= packed & 0xffff0000u;
+                if (presence != 0u)
+                {
+                    uint packed = overrideWords[overrideOffset + 1u];
+                    if ((presence & 2u) != 0u)
+                        resolvedMaterialFlags |= packed & 65535u;
+                    if ((presence & 4u) != 0u)
+                        resolvedMaterialFlags |= packed & 0xffff0000u;
+                }
             }
 
             sourceWords[index * 2u] = floatBitsToUint(signedDensity);
