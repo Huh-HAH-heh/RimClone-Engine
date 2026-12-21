@@ -30,6 +30,8 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             return false;
         }
     }
+    public bool CanEvaluateProceduralSdfOnGpu =>
+        _clip is null && !HasStoredBlocks;
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
