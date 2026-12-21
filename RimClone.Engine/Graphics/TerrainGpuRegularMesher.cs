@@ -311,7 +311,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 mesh.EvaluateProceduralSdfOnGpu ? 1u : 0u
             };
 
-            if (mesh.EvaluateProceduralSdfOnGpu)
+            if (mesh.NeedsGpuSdf)
             {
                 commandBuffer.BindPipeline(
                     VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
@@ -374,24 +374,27 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 proceduralCountDispatched++;
             }
 
-            commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
-            commandBuffer.BindDescriptorSets(
-                VkPipelineBindPoint.Compute,
-                _pipelineLayout,
-                0,
-                sets,
-                Span<ByteSize32>.Empty);
-            commandBuffer.PushConstants(
-                _pipelineLayout,
-                VkShaderStageFlags.ComputeBit,
-                0,
-                MemoryMarshal.AsBytes(constants));
+            if (mesh.IsReady)
+            {
+                commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
+                commandBuffer.BindDescriptorSets(
+                    VkPipelineBindPoint.Compute,
+                    _pipelineLayout,
+                    0,
+                    sets,
+                    Span<ByteSize32>.Empty);
+                commandBuffer.PushConstants(
+                    _pipelineLayout,
+                    VkShaderStageFlags.ComputeBit,
+                    0,
+                    MemoryMarshal.AsBytes(constants));
 
-            int regularCellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
-            commandBuffer.Dispatch(
-                (regularCellCount + WorkgroupSize - 1) / WorkgroupSize,
-                1,
-                1);
+                int regularCellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
+                commandBuffer.Dispatch(
+                    (regularCellCount + WorkgroupSize - 1) / WorkgroupSize,
+                    1,
+                    1);
+            }
 
             mesh.MarkComputeUsed(frameIndex, frameSerial);
             slot.Jobs.Add(mesh);
@@ -456,11 +459,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
         {
             if (mesh.CountReadbackIndex >= 0)
+            {
                 readbackWords = Math.Max(
                     readbackWords,
                     mesh.CountReadbackIndex * _countStrideWords + 2);
+            }
         }
 
+        bool readbackValid = readbackWords == 0;
+        ReadOnlySpan<uint> counts = ReadOnlySpan<uint>.Empty;
         if (readbackWords > 0)
         {
             VkResult invalidate = _allocator.InvalidateAllocation(
@@ -469,26 +476,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ByteSize.Of<uint>(readbackWords));
             if (invalidate == VkResult.Success)
             {
-                ReadOnlySpan<uint> counts = new(
+                counts = new ReadOnlySpan<uint>(
                     (void*)slot.CountInfo.PMappedData, readbackWords);
-                foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
-                {
-                    int countIndex = mesh.CountReadbackIndex;
-                    if (countIndex < 0)
-                        continue;
-
-                    int countOffset = countIndex * _countStrideWords;
-                    uint actualActiveCells = counts[countOffset];
-                    uint actualTriangles = counts[countOffset + 1];
-                    int expectedTriangles = mesh.VertexCapacity / 3;
-                    bool matches =
-                        actualActiveCells == mesh.ActiveCellCount &&
-                        actualTriangles == expectedTriangles;
-                    TerrainDiagnostics.Gpu(
-                        $"GPU_PROCEDURAL_SDF_COUNTS {(matches ? "OK" : "MISMATCH")} " +
-                        $"node={mesh.Node} active={actualActiveCells}/{mesh.ActiveCellCount} " +
-                        $"triangles={actualTriangles}/{expectedTriangles}");
-                }
+                readbackValid = true;
             }
             else
             {
@@ -498,7 +488,74 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         }
 
         foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
-            mesh.ReleaseInputs();
+        {
+            int countIndex = mesh.CountReadbackIndex;
+            if (countIndex < 0)
+            {
+                // Regular mesh dispatch consumed its input samples in this slot.
+                mesh.ReleaseInputs();
+                continue;
+            }
+
+            if (mesh.IsRetired || mesh.IsReleased)
+            {
+                mesh.ReleaseAll();
+                continue;
+            }
+
+            if (!readbackValid)
+            {
+                mesh.ResetCountReadbackIndex();
+                _pending.Enqueue(mesh);
+                continue;
+            }
+
+            int countOffset = countIndex * _countStrideWords;
+            uint actualActiveCells = counts[countOffset];
+            uint actualTriangles = counts[countOffset + 1];
+            int cellCapacity = checked(mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells);
+            int triangleCapacity = checked(cellCapacity * _maxTrianglesPerCell);
+            if (actualActiveCells > cellCapacity ||
+                actualTriangles > triangleCapacity ||
+                (actualActiveCells == 0 && actualTriangles != 0))
+            {
+                TerrainDiagnostics.Gpu(
+                    $"GPU_PROCEDURAL_SDF_COUNTS_INVALID node={mesh.Node} " +
+                    $"active={actualActiveCells}/{cellCapacity} " +
+                    $"triangles={actualTriangles}/{triangleCapacity}");
+                mesh.ReleaseAll();
+                continue;
+            }
+
+            bool matches = !mesh.HasCpuCountReference ||
+                (actualActiveCells == mesh.ActiveCellCount &&
+                 actualTriangles == mesh.CpuTriangleCount);
+            TerrainDiagnostics.Gpu(
+                $"GPU_PROCEDURAL_SDF_COUNTS {(matches ? "OK" : "MISMATCH")} " +
+                $"node={mesh.Node} active={actualActiveCells}/" +
+                (mesh.HasCpuCountReference ? mesh.ActiveCellCount.ToString() : "cpu-skip") +
+                $" triangles={actualTriangles}/" +
+                (mesh.HasCpuCountReference ? mesh.CpuTriangleCount.ToString() : "cpu-skip"));
+
+            try
+            {
+                mesh.CompleteGpuCount(
+                    checked((int)actualActiveCells),
+                    checked((int)actualTriangles),
+                    VertexStrideBytes);
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Gpu(
+                    $"GPU_PROCEDURAL_SDF_OUTPUT_ALLOC_FAILED node={mesh.Node} " +
+                    $"type={exception.GetType().Name} message={exception.Message}");
+                mesh.ReleaseAll();
+                continue;
+            }
+
+            if (!mesh.IsEmpty)
+                _pending.Enqueue(mesh);
+        }
 
         slot.Jobs.Clear();
 
@@ -819,7 +876,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         FrameSlot slot,
         int jobIndex)
     {
-        VkDescriptorBufferInfo countBufferInfo = mesh.EvaluateProceduralSdfOnGpu
+        VkDescriptorBufferInfo countBufferInfo = mesh.NeedsGpuSdf
             ? new VkDescriptorBufferInfo
             {
                 Buffer = slot.CountBuffer,
@@ -833,8 +890,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 ToDescriptor(mesh.SamplesSlice),
                 ToDescriptor(_regularLookupTable),
-                ToDescriptor(mesh.VertexSlice),
-                ToDescriptor(mesh.IndirectSlice),
+                mesh.IsReady ? ToDescriptor(mesh.VertexSlice) : ToDescriptor(_dummyCountSlice),
+                mesh.IsReady ? ToDescriptor(mesh.IndirectSlice) : ToDescriptor(_dummyCountSlice),
                 countBufferInfo
             };
 
