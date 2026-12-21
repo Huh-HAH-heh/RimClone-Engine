@@ -514,15 +514,27 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             foreach (DescriptorPage page in slot.Pages)
                 page.Pool.Dispose();
             slot.Pages.Clear();
+
+            if (!slot.CountBuffer.IsNull())
+            {
+                _allocator.DestroyBuffer(slot.CountBuffer, slot.CountAllocation);
+                slot.CountBuffer = default;
+                slot.CountAllocation = default;
+                slot.CountInfo = default;
+            }
         }
 
         if (_regularLookupTable.Segment is not null)
             _arena.Free(_regularLookupTable);
+        if (_dummyCountSlice.Segment is not null)
+            _arena.Free(_dummyCountSlice);
 
         if (!_pipeline.IsNull())
             _device.DestroyPipeline(_pipeline, null);
         if (!_proceduralSdfPipeline.IsNull())
             _device.DestroyPipeline(_proceduralSdfPipeline, null);
+        if (!_proceduralCountPipeline.IsNull())
+            _device.DestroyPipeline(_proceduralCountPipeline, null);
         if (!_pipelineLayout.IsNull())
             _device.DestroyPipelineLayout(_pipelineLayout, null);
 
@@ -645,6 +657,111 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
     }
 
+    private void CreateProceduralSdfSupport()
+    {
+        try
+        {
+            CreateProceduralSdfPipeline();
+            CreateProceduralCountPipeline();
+            foreach (FrameSlot slot in _frameSlots)
+                CreateCountReadbackBuffer(slot);
+
+            _proceduralSdfAvailable = true;
+            TerrainDiagnostics.Gpu(
+                "GPU_PROCEDURAL_SDF_PIPELINE ready countReadback=asynchronous");
+        }
+        catch (Exception exception)
+        {
+            foreach (FrameSlot slot in _frameSlots)
+            {
+                if (!slot.CountBuffer.IsNull())
+                    _allocator.DestroyBuffer(slot.CountBuffer, slot.CountAllocation);
+                slot.CountBuffer = default;
+                slot.CountAllocation = default;
+                slot.CountInfo = default;
+            }
+
+            if (!_proceduralSdfPipeline.IsNull())
+                _device.DestroyPipeline(_proceduralSdfPipeline, null);
+            if (!_proceduralCountPipeline.IsNull())
+                _device.DestroyPipeline(_proceduralCountPipeline, null);
+            _proceduralSdfPipeline = default;
+            _proceduralCountPipeline = default;
+            _proceduralSdfAvailable = false;
+
+            TerrainDiagnostics.Gpu(
+                $"GPU_PROCEDURAL_SDF_DISABLED reason=initialization-failed " +
+                $"type={exception.GetType().Name} message={exception.Message}");
+        }
+    }
+
+    private void CreateCountReadbackBuffer(FrameSlot slot)
+    {
+        ByteSize size = ByteSize.Of<uint>(MaximumJobsPerFrame * 2);
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = size,
+                Usage = VkBufferUsageFlags.StorageBufferBit
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags =
+                    VmaAllocationCreateFlags.HostAccessRandomBit |
+                    VmaAllocationCreateFlags.MappedBit
+            },
+            out slot.CountBuffer,
+            out slot.CountAllocation,
+            out slot.CountInfo);
+
+        if (result != VkResult.Success)
+            throw new InvalidOperationException(
+                $"VMA GPU terrain count buffer allocation failed: {result}.");
+        if (slot.CountInfo.PMappedData.IsNull())
+        {
+            _allocator.DestroyBuffer(slot.CountBuffer, slot.CountAllocation);
+            slot.CountBuffer = default;
+            slot.CountAllocation = default;
+            slot.CountInfo = default;
+            throw new InvalidOperationException(
+                "VMA returned a non-mapped GPU terrain count buffer.");
+        }
+    }
+
+    private void CreateProceduralCountPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
+            TerrainGpuProceduralCountShader.Source,
+            ShaderKind.ComputeShader,
+            "terrain-procedural-count"u8,
+            "main"u8,
+            options);
+
+        VkShaderModule shaderModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+            null);
+        try
+        {
+            _proceduralCountPipeline = _device.CreateComputePipeline(
+                VkPipelineCache.NullHandle,
+                new VkComputePipelineCreateInfo
+                {
+                    Stage = Presets.ShaderStage.Compute(shaderModule),
+                    Layout = _pipelineLayout,
+                    BasePipelineIndex = -1
+                },
+                null);
+        }
+        finally
+        {
+            _device.DestroyShaderModule(shaderModule, null);
+        }
+    }
+
     private void CreateProceduralSdfPipeline()
     {
         using var compiler = ShaderC.CreateCompiler();
@@ -680,15 +797,27 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
     private void UpdateDescriptorSet(
         VkDescriptorSet descriptorSet,
-        TerrainGpuRegularMesh mesh)
+        TerrainGpuRegularMesh mesh,
+        FrameSlot slot,
+        int jobIndex)
     {
+        VkDescriptorBufferInfo countBufferInfo = mesh.EvaluateProceduralSdfOnGpu
+            ? new VkDescriptorBufferInfo
+            {
+                Buffer = slot.CountBuffer,
+                Offset = ByteSize.Of<uint>(jobIndex * 2),
+                Range = ByteSize.Of<uint>(2)
+            }
+            : ToDescriptor(_dummyCountSlice);
+
         Span<VkDescriptorBufferInfo> buffers =
             stackalloc VkDescriptorBufferInfo[BindingCount]
             {
                 ToDescriptor(mesh.SamplesSlice),
                 ToDescriptor(_regularLookupTable),
                 ToDescriptor(mesh.VertexSlice),
-                ToDescriptor(mesh.IndirectSlice)
+                ToDescriptor(mesh.IndirectSlice),
+                countBufferInfo
             };
 
         Span<VkWriteDescriptorSet> writes =
