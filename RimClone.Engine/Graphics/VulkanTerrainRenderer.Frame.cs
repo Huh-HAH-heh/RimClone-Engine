@@ -143,6 +143,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             // camera-driven LOD publication and causes the GPU arena to grow.
             long retiredDrainStarted = TerrainDiagnostics.BeginStage();
             DrainRetiredTerrainChunks();
+            DrainRetiredGpuDrawGroups();
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.RetiredBufferDrain,
                 retiredDrainStarted);
@@ -150,6 +151,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _terrainGpuRegularMesher?.RecordNext(
             _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
+
+        if (_terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0)
+        {
+            Span<Vector4> frustumPlanes = stackalloc Vector4[6];
+            frustum.CopyPlanes(frustumPlanes);
+            _terrainGpuDrawCuller.Record(
+                _commandBuffer,
+                _gpuDrawGroups,
+                frustumPlanes,
+                new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                curvatureCullingExpansion,
+                enableCulling: _terrainFrustumCulling && frustum.IsValid);
+        }
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -248,17 +262,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkPipelineBindPoint.Graphics,
                 _terrainPipeline);
 
-            foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+            if (_terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0)
             {
-                GpuChunk chunk = active.Chunk;
-                if (_terrainFrustumCulling &&
-                    !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
-                    continue;
+                terrainDrawCalls += DrawTerrainGroups(scenePushConstants, baseColor);
+                terrainDrawCalls += DrawGpuRegularChunks(
+                    frustum,
+                    _terrainFrustumCulling,
+                    curvatureCullingExpansion);
+                foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+                    terrainMaterialRanges += active.Chunk.DrawRanges.Length;
+                visibleTerrainChunks = _activeGpuChunks.Count;
+            }
+            else
+            {
+                foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+                {
+                    GpuChunk chunk = active.Chunk;
+                    if (_terrainFrustumCulling &&
+                        !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
+                        continue;
 
-                terrainMaterialRanges += chunk.DrawRanges.Length;
-                terrainDrawCalls += DrawTerrainChunk(
-                    chunk, scenePushConstants, baseColor);
-                visibleTerrainChunks++;
+                    terrainMaterialRanges += chunk.DrawRanges.Length;
+                    terrainDrawCalls += DrawTerrainChunk(
+                        chunk, scenePushConstants, baseColor);
+                    visibleTerrainChunks++;
+                }
             }
         }
 
