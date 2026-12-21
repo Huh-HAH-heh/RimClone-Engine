@@ -519,6 +519,7 @@ The source path is integrated but not runtime-accepted. Run a Release build, the
 Source-integrated as an opt-in stage:
 - `RIMCLONE_GPU_TERRAIN_MESH=1` enables regular GPU Transvoxel meshing.
 - `RIMCLONE_GPU_TERRAIN_SDF=1` additionally enables the procedural SDF compute pass. The SDF flag is ignored unless the GPU mesher is enabled.
+- Optional `RIMCLONE_GPU_TERRAIN_SDF_VALIDATE=1` keeps a CPU reference capture for eligible clean nodes and compares exact active-cell/triangle totals after GPU readback. A mismatch is rejected and the previous LOD stays visible. This mode intentionally restores CPU SDF sampling overhead and is for parity diagnostics only.
 - The compute shader ports the deterministic Perlin/fractal noise, landform composition (mountain belt, volcanic caldera, mesa, rimmed basin and central massif), cave capsules/ellipsoids, cliff field, surface perturbation and world-boundary sign convention.
 - It writes only the density word in the existing packed source buffer. The material/flag word is preserved as zero for clean procedural nodes; the following regular-cell shader resolves the material from world coordinates.
 - The renderer inserts a compute-write → compute-read memory barrier between the SDF, count and regular-cell meshing dispatches.
