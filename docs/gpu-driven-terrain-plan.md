@@ -513,3 +513,20 @@ Next required work:
 ### Acceptance required
 
 The source path is integrated but not runtime-accepted. Run a Release build, the terrain test project, Vulkan validation layers and a fixed-camera profile on the target device. Compare GPU regular geometry against CPU output across edited/unedited patches and every transition-mask orientation. Check `GPU_DRAW_GROUPS`, `gpuFrameMs`, `gpuTerrainMs`, `frame_fence_wait_ms`, arena segment/free/retired counts and missing LOD coverage. A shader overflow or any seam/material mismatch blocks enabling the corresponding GPU path by default.
+
+
+## GPU procedural SDF compute pass — 2026-12-21
+
+Source-integrated as an opt-in stage:
+- `RIMCLONE_GPU_TERRAIN_MESH=1` enables regular GPU Transvoxel meshing.
+- `RIMCLONE_GPU_TERRAIN_SDF=1` additionally enables the procedural SDF compute pass. The SDF flag is ignored unless the GPU mesher is enabled.
+- The compute shader ports the deterministic Perlin/fractal noise, landform composition (mountain belt, volcanic caldera, mesa, rimmed basin and central massif), cave capsules/ellipsoids, cliff field, surface perturbation and world-boundary sign convention.
+- It writes only the density word in the existing packed source buffer. The material/flag word is preserved as zero for clean procedural nodes; the following regular-cell shader resolves the material from world coordinates.
+- The renderer inserts a compute-write → compute-read memory barrier between the SDF and regular-cell meshing dispatches.
+- The pass is restricted to snapshots with no captured edited storage blocks, no clip and no active Transvoxel transition mask. Edited and transition nodes retain the established CPU source/transition path.
+- The new shader pipeline is compiled only when the SDF flag is enabled, so the ordinary GPU mesher path does not depend on the new shader compiling.
+
+Important limitation:
+- CPU SDF capture and CPU active-cell/triangle counting still run before the GPU pass. At this milestone the GPU recalculates the same source field into the GPU buffer, but CPU remains the capacity oracle and fallback. This is a parity/integration stage, not yet a CPU-time reduction.
+- Floating-point parity, shader compilation on the target driver, output-capacity overflow behavior, and seam/material behavior have not been validated on a Vulkan device. Keep the flag disabled by default.
+- The next required stage is GPU classification + triangle-count reduction, asynchronous compact count readback, and delayed exact output allocation. Only after that can clean transition-free nodes skip CPU SDF capture without allocating a worst-case multi-megabyte vertex buffer per node.
