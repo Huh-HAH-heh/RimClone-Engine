@@ -930,12 +930,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public ulong GeometryHash { get; }
         private readonly int _cpuVertexCount;
         private readonly long _cpuVertexBytes;
+        private readonly int _cpuTriangleCount;
         public int VertexCount =>
             _cpuVertexCount + (GpuRegularMesh?.VertexCapacity ?? 0);
         public long VertexBytes =>
             _cpuVertexBytes + (long)(GpuRegularMesh?.VertexSlice.DataSize.Bytes ?? 0);
         public long IndexBytes { get; }
-        public int TriangleCount { get; }
+        public int TriangleCount =>
+            _cpuTriangleCount + (GpuRegularMesh?.TriangleCount ?? 0);
         public Vector3 BoundsMin { get; }
         public Vector3 BoundsMax { get; }
 
@@ -991,7 +993,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _cpuVertexCount = vertexCount;
             _cpuVertexBytes = vertexBytes;
             IndexBytes = indexBytes;
-            TriangleCount = triangleCount;
+            _cpuTriangleCount = triangleCount;
             Uses16BitIndices = uses16BitIndices;
             IndexCount = indexCount;
             CpuIndices16 = cpuIndices16;
