@@ -500,11 +500,10 @@ Next required work:
 
 ### Remaining CPU work (explicit)
 
-- Procedural density evaluation and sparse edited-page lookup.
-- Main SDF sample capture and active-cell/triangle-count computation.
-- Active-cell/triangle-count computation used to size the GPU output range.
-- Transvoxel transition-face sampling and transition-cell generation.
-- CPU reference meshing, cache/bake management and gameplay/world authority.
+- Sparse edited-page lookup and SDF evaluation for edited/clipped nodes or nodes with active Transvoxel transition masks.
+- Transition face-sheet sampling and transition-cell generation.
+- LOD selection, snapshot capture, packet/cache/bake lifecycle and gameplay/world authority.
+- CPU indexed meshing remains the compatibility/fallback route when GPU regular meshing is not enabled.
 
 
 - The frame timestamp window now reports a separate `compute` interval around GPU regular meshing, the optional classifier and GPU draw culling. This avoids hiding compute time outside the graphics render-pass terrain timestamp. Results are consumed only after the matching frame fence.
@@ -526,7 +525,8 @@ Source-integrated as an opt-in stage:
 - A second GPU compute pass classifies the post-SDF samples with the same regular Transvoxel lookup table and atomically writes active-cell and triangle totals.
 - Only two 32-bit counters per processed node are read back, and only after the matching frame fence. The VMA readback is per-frame-slot, non-blocking from the render loop, and uses device-reported `minStorageBufferOffsetAlignment` for descriptor offsets. Logs report `GPU_PROCEDURAL_SDF_COUNTS OK/MISMATCH`.
 - The pass is restricted to snapshots with no captured edited storage blocks, no clip and no active Transvoxel transition mask. Edited and transition nodes retain the established CPU source/transition path.
-- The new shader pipelines and readback buffers are initialized only when the SDF flag is enabled. Initialization failure disables this stage and keeps the CPU-captured SDF + regular GPU mesher path.
+- The new shader pipelines and readback buffers are initialized only when the SDF flag is enabled. The runtime capture flag is enabled only after the SDF/count pipelines, per-frame readback buffers, regular lookup table and dummy storage descriptor are all ready. Initialization failure disables this stage and keeps the CPU-captured SDF + regular GPU mesher path.
+- `TerrainGpuProceduralSdfShader.Revision` is part of the GPU-only geometry hash. Increment it whenever the procedural SDF formula or GPU procedural material resolution changes.
 
 Current limits and validation:
 - For eligible unedited, unclipped, transition-free nodes, CPU capture allocates neither the main SDF sample array nor the material/flag array. The renderer allocates the sample storage range directly in the persistent GPU arena; the SDF compute writes both density and metadata words for every sample, including the halo. There is no CPU zero-fill, sample packing or SDF staging upload for these nodes. CPU active-cell/triangle counting is skipped. The GPU computes the full halo sample grid, classifies regular cells, and calculates exact active-cell/triangle totals.
