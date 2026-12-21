@@ -138,7 +138,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             GeometryHash = CalculateGeometryHash(
                 samples, materialFlags, sampleCount,
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
-                lodStep, originMeters, sampleSpacingMeters, transitionMask);
+                lodStep, originMeters, sampleSpacingMeters,
+                widthMeters, depthMeters, transitionMask);
         }
 
         BoundsMin = originMeters + new Vector3(minVoxelX, minVoxelY, minVoxelZ) * sampleSpacingMeters;
@@ -199,6 +200,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int step,
         Vector3 origin,
         float spacing,
+        float widthMeters,
+        float depthMeters,
         byte transitionMask)
     {
         const ulong offset = 14695981039346656037UL;
@@ -221,6 +224,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(origin.Y));
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(origin.Z));
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(spacing));
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(widthMeters));
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(depthMeters));
         hash = Mix(hash, transitionMask);
 
         for (int i = 0; i < count; i++)
