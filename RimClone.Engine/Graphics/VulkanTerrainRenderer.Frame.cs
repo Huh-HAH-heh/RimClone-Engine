@@ -44,6 +44,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         frame.CompletedSerial = frame.SubmittedSerial;
         ReadGpuTimestampResults(frame);
         _terrainGpuSdfClassifier?.CompleteFrame(_frameIndex);
+        _terrainGpuBufferArena.Poll();
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
@@ -115,6 +116,28 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
+        if (_terrainGpuBufferArena.SubmitPendingUploads())
+        {
+            VkMemoryBarrier terrainUploadBarrier = new()
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask =
+                    VkAccessFlags.VertexAttributeReadBit |
+                    VkAccessFlags.IndexReadBit |
+                    VkAccessFlags.IndirectCommandReadBit |
+                    VkAccessFlags.ShaderReadBit |
+                    VkAccessFlags.ShaderWriteBit
+            };
+            _commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.TransferBit,
+                VkPipelineStageFlags.VertexInputBit |
+                    VkPipelineStageFlags.DrawIndirectBit |
+                    VkPipelineStageFlags.ComputeShaderBit,
+                VkDependencyFlags.None,
+                [terrainUploadBarrier],
+                [],
+                []);
+        }
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];

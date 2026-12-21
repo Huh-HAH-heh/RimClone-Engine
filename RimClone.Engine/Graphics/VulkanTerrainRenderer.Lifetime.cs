@@ -22,6 +22,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _fastLodPreviewTask = null;
         _fastLodPreviewOutputs = null;
 
+        _terrainGpuBufferArena.SubmitPendingUploads();
         _device.WaitIdle();
         _terrainGpuSdfClassifier?.Dispose();
         _terrainGpuSdfClassifier = null;
@@ -29,15 +30,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             frame.CompletedSerial = long.MaxValue;
         DestroyGpuTimestampQueries();
 
-        foreach (GpuChunk chunk in _terrainChunks.Values)
-        {
-            _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
-            _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
-            if (chunk.HasWireBuffer)
-                _allocator.DestroyBuffer(chunk.WireIndexBuffer, chunk.WireIndexAllocation);
-        }
         _terrainChunks.Clear();
         DrainRetiredTerrainChunks(int.MaxValue);
+        _terrainGpuBufferArena.Dispose();
 
         foreach (FrameContext frame in _frames)
         {

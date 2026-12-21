@@ -1,0 +1,371 @@
+using System.Numerics;
+
+using Brutal;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+
+namespace RimClone.Engine.Graphics;
+
+/// <summary>
+/// Persistent device-local vertex/index storage. Brutal owns allocation,
+/// partitioning and staging-buffer reuse; this class only schedules terrain copies.
+/// All methods are called from the renderer thread.
+/// </summary>
+internal sealed class TerrainGpuBufferArena : IDisposable
+{
+    private const ulong DefaultSegmentBytes = 64UL * 1024UL * 1024UL;
+    private const ulong MinimumPartitionBytes = 256UL;
+
+    private readonly DeviceEx _device;
+    private readonly StagingPool _stagingPool;
+    private readonly List<Segment> _segments = new(4);
+
+    private CommandBuffer _uploadCommandBuffer;
+    private bool _recordingUploads;
+    private int _pendingCopies;
+    private bool _disposed;
+
+    internal readonly record struct BufferSlice(
+        Segment Segment,
+        BufferPartitionInfo Partition,
+        ByteSize DataSize)
+    {
+        public VkBuffer Buffer => Segment.Buffer.VkBuffer;
+        public ByteSize Offset => Partition.BindOffset;
+        public ByteSize64 Offset64 => new((ulong)Partition.BindOffset.Bytes);
+    }
+
+    internal readonly record struct ChunkAllocation(
+        BufferSlice Vertex,
+        BufferSlice Index);
+
+    internal sealed class Segment
+    {
+        public BufferEx Buffer { get; }
+        public BinaryTreeBufferPartitioner Partitioner { get; }
+        public ulong CapacityBytes { get; }
+
+        public Segment(BufferEx buffer, ulong capacityBytes)
+        {
+            Buffer = buffer;
+            CapacityBytes = capacityBytes;
+            Partitioner = new BinaryTreeBufferPartitioner(
+                buffer.AsPartition(),
+                minElementSize: ByteSize.Of((nuint)MinimumPartitionBytes));
+        }
+    }
+
+    public TerrainGpuBufferArena(DeviceEx device, Queue queue)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(queue);
+        _device = device;
+        _stagingPool = _device.CreateStagingPool(queue, initialCommandBufferCount: 2);
+    }
+
+    public int SegmentCount => _segments.Count;
+    public int PendingCopies => _pendingCopies;
+
+    public long ReservedBytes
+    {
+        get
+        {
+            long total = 0;
+            foreach (Segment segment in _segments)
+                total = checked(total + (long)segment.CapacityBytes);
+            return total;
+        }
+    }
+
+    public long FreeBytes
+    {
+        get
+        {
+            long total = 0;
+            foreach (Segment segment in _segments)
+                total = checked(total + (long)segment.Partitioner.FreeSpace.Bytes);
+            return total;
+        }
+    }
+
+    public int LivePartitions
+    {
+        get
+        {
+            int total = 0;
+            foreach (Segment segment in _segments)
+                total = checked(total + segment.Partitioner.Count);
+            return total;
+        }
+    }
+
+    public ChunkAllocation Upload(TerrainGpuMeshData mesh)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(mesh);
+
+        if (mesh.Vertices.Length == 0 || mesh.IndexCount == 0)
+            throw new ArgumentException("An empty terrain mesh cannot be uploaded.", nameof(mesh));
+
+        ByteSize vertexSize = ByteSize.Of(mesh.Vertices);
+        ByteSize indexSize = mesh.Indices16 is not null
+            ? ByteSize.Of(mesh.Indices16)
+            : ByteSize.Of(mesh.Indices32!);
+
+        Segment? owner = null;
+        ChunkAllocation allocation = default;
+        foreach (Segment segment in _segments)
+        {
+            if (!TryAllocateChunk(segment, vertexSize, indexSize, out allocation))
+                continue;
+
+            owner = segment;
+            break;
+        }
+
+        if (owner is null)
+        {
+            owner = CreateSegment(GetRequiredSegmentBytes(vertexSize, indexSize));
+            if (!TryAllocateChunk(owner, vertexSize, indexSize, out allocation))
+                throw new OutOfMemoryException(
+                    $"Terrain arena segment ({owner.CapacityBytes} bytes) could not fit vertex/index ranges.");
+        }
+
+        try
+        {
+            // StagingPool copies the source spans into reusable host-visible buffers.
+            // No CPU mapping or per-chunk device-local allocation is retained.
+            BufferEx vertexStaging =
+                _stagingPool.AddStagingBuffer<TerrainGpuVertex>(mesh.Vertices.AsSpan());
+
+            BufferEx indexStaging;
+            if (mesh.Indices16 is ushort[] indices16)
+                indexStaging = _stagingPool.AddStagingBuffer<ushort>(indices16.AsSpan());
+            else
+                indexStaging = _stagingPool.AddStagingBuffer<uint>(mesh.Indices32!.AsSpan());
+
+            CommandBuffer commandBuffer = GetUploadCommandBuffer();
+            RecordCopy(commandBuffer, vertexStaging, allocation.Vertex, vertexSize);
+            RecordCopy(commandBuffer, indexStaging, allocation.Index, indexSize);
+            return allocation;
+        }
+        catch
+        {
+            Free(allocation.Vertex);
+            Free(allocation.Index);
+            throw;
+        }
+    }
+
+    public BufferSlice UploadIndices(TerrainGpuIndexData indices)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (indices.Count == 0)
+            throw new ArgumentException("An empty index buffer cannot be uploaded.", nameof(indices));
+
+        ByteSize size = indices.Indices16 is ushort[] indices16
+            ? ByteSize.Of(indices16)
+            : ByteSize.Of(indices.Indices32!);
+
+        Segment? owner = null;
+        BufferSlice slice = default;
+        foreach (Segment segment in _segments)
+        {
+            if (!TryAllocateSingle(segment, size, out slice))
+                continue;
+
+            owner = segment;
+            break;
+        }
+
+        owner ??= CreateSegment(GetRequiredSegmentBytes(size));
+        if (slice.Segment is null && !TryAllocateSingle(owner, size, out slice))
+            throw new OutOfMemoryException(
+                $"Terrain arena segment ({owner.CapacityBytes} bytes) could not fit index range.");
+
+        try
+        {
+            BufferEx staging;
+            if (indices.Indices16 is ushort[] data16)
+                staging = _stagingPool.AddStagingBuffer<ushort>(data16.AsSpan());
+            else
+                staging = _stagingPool.AddStagingBuffer<uint>(indices.Indices32!.AsSpan());
+
+            CommandBuffer commandBuffer = GetUploadCommandBuffer();
+            RecordCopy(commandBuffer, staging, slice, size);
+            return slice;
+        }
+        catch
+        {
+            Free(slice);
+            throw;
+        }
+    }
+
+    public void Free(BufferSlice slice)
+    {
+        if (slice.Segment is null)
+            return;
+
+        slice.Partition.Free();
+    }
+
+    /// <summary>
+    /// Submits all copies recorded since the previous frame. The caller places a
+    /// transfer-to-consumer barrier in the graphics command buffer before drawing.
+    /// </summary>
+    public bool SubmitPendingUploads()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_recordingUploads || _pendingCopies == 0)
+            return false;
+
+        _uploadCommandBuffer.End();
+        _stagingPool.Submit();
+        _uploadCommandBuffer = default;
+        _recordingUploads = false;
+        _pendingCopies = 0;
+        return true;
+    }
+
+    /// <summary>Non-blocking staging/fence reclamation.</summary>
+    public bool Poll() => !_disposed && _stagingPool.WaitFor(0);
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        SubmitPendingUploads();
+        _stagingPool.Dispose();
+        foreach (Segment segment in _segments)
+            segment.Buffer.Dispose();
+        _segments.Clear();
+        _disposed = true;
+    }
+
+    private CommandBuffer GetUploadCommandBuffer()
+    {
+        if (_recordingUploads)
+            return _uploadCommandBuffer;
+
+        _uploadCommandBuffer = _stagingPool.NextCommandBuffer();
+        _uploadCommandBuffer.Begin(new VkCommandBufferBeginInfo
+        {
+            Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
+        });
+        _recordingUploads = true;
+        return _uploadCommandBuffer;
+    }
+
+    private void RecordCopy(
+        CommandBuffer commandBuffer,
+        BufferEx staging,
+        BufferSlice destination,
+        ByteSize size)
+    {
+        commandBuffer.CopyBuffer(
+            staging.VkBuffer,
+            destination.Buffer,
+            new VkBufferCopy
+            {
+                SrcOffset = ByteSize.Zero,
+                DstOffset = destination.Offset,
+                Size = size
+            });
+        _pendingCopies++;
+    }
+
+    private bool TryAllocateChunk(
+        Segment segment,
+        ByteSize vertexSize,
+        ByteSize indexSize,
+        out ChunkAllocation allocation)
+    {
+        allocation = default;
+        if (!segment.Partitioner.TryCreatePartition(
+                new BufferPartitionInfo.CreateInfo(vertexSize),
+                out BufferPartitionInfo vertexPartition))
+            return false;
+
+        if (!segment.Partitioner.TryCreatePartition(
+                new BufferPartitionInfo.CreateInfo(indexSize),
+                out BufferPartitionInfo indexPartition))
+        {
+            vertexPartition.Free();
+            return false;
+        }
+
+        allocation = new ChunkAllocation(
+            new BufferSlice(segment, vertexPartition, vertexSize),
+            new BufferSlice(segment, indexPartition, indexSize));
+        return true;
+    }
+
+    private bool TryAllocateSingle(
+        Segment segment,
+        ByteSize size,
+        out BufferSlice slice)
+    {
+        if (!segment.Partitioner.TryCreatePartition(
+                new BufferPartitionInfo.CreateInfo(size),
+                out BufferPartitionInfo partition))
+        {
+            slice = default;
+            return false;
+        }
+
+        slice = new BufferSlice(segment, partition, size);
+        return true;
+    }
+
+    private Segment CreateSegment(ulong capacityBytes)
+    {
+        var buffer = _device.CreateBuffer(new BufferEx.CreateInfo
+        {
+            Name = $"TerrainGpuArena[{_segments.Count}]",
+            BufferSize = ByteSize.Of((nuint)capacityBytes),
+            BufferUsage =
+                VkBufferUsageFlags.TransferDstBit |
+                VkBufferUsageFlags.VertexBufferBit |
+                VkBufferUsageFlags.IndexBufferBit |
+                VkBufferUsageFlags.StorageBufferBit |
+                VkBufferUsageFlags.IndirectBufferBit,
+            AllocPreference = MemoryPreference.PreferGpu
+        });
+
+        try
+        {
+            var segment = new Segment(buffer, capacityBytes);
+            _segments.Add(segment);
+            return segment;
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
+    private static ulong GetRequiredSegmentBytes(ByteSize vertexSize, ByteSize indexSize)
+    {
+        ulong vertexBlock = RoundUpPowerOfTwo((ulong)vertexSize.Bytes);
+        ulong indexBlock = RoundUpPowerOfTwo((ulong)indexSize.Bytes);
+        ulong required = checked(vertexBlock + indexBlock);
+        return Math.Max(DefaultSegmentBytes, RoundUpPowerOfTwo(required));
+    }
+
+    private static ulong GetRequiredSegmentBytes(ByteSize size) =>
+        Math.Max(DefaultSegmentBytes, RoundUpPowerOfTwo(RoundUpPowerOfTwo((ulong)size.Bytes)));
+
+    private static ulong RoundUpPowerOfTwo(ulong value)
+    {
+        if (value <= 1)
+            return 1;
+
+        ulong result = BitOperations.RoundUpToPowerOf2(value);
+        if (result == 0)
+            throw new OutOfMemoryException("Terrain GPU arena allocation size overflowed.");
+        return result;
+    }
+}

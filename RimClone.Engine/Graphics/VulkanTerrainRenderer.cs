@@ -31,6 +31,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly DeviceEx _device;
     private readonly Queue _graphicsQueue;
     private readonly VmaAllocator _allocator;
+    private readonly TerrainGpuBufferArena _terrainGpuBufferArena;
 
     private readonly VkSwapchainKHR _swapchain;
     private readonly VkFormat _colorFormat;
@@ -300,6 +301,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             });
 
         _graphicsQueue = _device.GetQueue(selectedQueueFamily, 0);
+        _terrainGpuBufferArena = new TerrainGpuBufferArena(_device, _graphicsQueue);
 
         _allocator = _device.CreateVmaAllocator(
             new VmaAllocatorCreateInfo
