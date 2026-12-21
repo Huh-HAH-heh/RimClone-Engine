@@ -438,6 +438,7 @@ internal static class TerrainGpuProceduralSdfShader
             }
 
             sourceWords[index * 2u] = floatBitsToUint(signedDensity);
+            sourceWords[index * 2u + 1u] = 0u;
         }
         """u8;
 }
