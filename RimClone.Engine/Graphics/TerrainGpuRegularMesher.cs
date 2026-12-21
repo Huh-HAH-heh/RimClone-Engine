@@ -306,6 +306,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 descriptorSet
             };
 
+            // Push slot 11 is the sparse-override presence flag for the SDF
+            // pass and becomes the vertex-capacity limit for the regular mesh pass.
             Span<uint> constants = stackalloc uint[18]
             {
                 (uint)mesh.ChunkCells,
