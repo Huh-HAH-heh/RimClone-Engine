@@ -257,8 +257,8 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
             return true;
         }
         catch (Exception exception) when (
-            exception is not OutOfMemoryException and
-            exception is not StackOverflowException and
+            exception is not OutOfMemoryException &&
+            exception is not StackOverflowException &&
             exception is not OperationCanceledException)
         {
             _unusableEntries.TryAdd(path, 0);
