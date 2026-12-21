@@ -301,11 +301,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
         if (terrainCommandMs >= 2d)
         {
+            string visibleMetric =
+                _terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0
+                    ? $"visibleChunks=gpu candidates={_activeGpuChunks.Count}"
+                    : $"visibleChunks={visibleTerrainChunks}";
             TerrainDiagnostics.Gpu(
-                $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
-                $"visibleChunks={visibleTerrainChunks} materialRanges={terrainMaterialRanges} " +
-                $"residentChunks={_terrainChunks.Count} culling={_terrainFrustumCulling} " +
-                $"elapsed={terrainCommandMs:0.###}ms");
+                $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} {visibleMetric} " +
+                $"materialRanges={terrainMaterialRanges} residentChunks={_terrainChunks.Count} " +
+                $"culling={_terrainFrustumCulling} elapsed={terrainCommandMs:0.###}ms");
         }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
