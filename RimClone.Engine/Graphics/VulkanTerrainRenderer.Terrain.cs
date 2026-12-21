@@ -15,6 +15,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int MaxFastLodPreviewUploadsPerFrame = 8;
 
+    private readonly record struct ActiveGpuTerrainChunk(
+        TerrainChunkCoord Coordinate,
+        GpuChunk Chunk);
+
+    private readonly List<ActiveGpuTerrainChunk> _activeGpuChunks = new(4096);
+    private readonly Dictionary<TerrainChunkCoord, int> _activeGpuChunkIndices = new(4096);
+    private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
+
     private readonly record struct FastLodPreviewInput(
         TerrainSurfacePacket BasePacket,
         ulong ExpectedVisualHash);
@@ -41,6 +49,71 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private FastLodPreviewOutput[]? _fastLodPreviewOutputs;
     private long _fastLodPreviewOutputRevision = -1;
     private int _fastLodPreviewOutputIndex;
+
+    private void RebuildActiveGpuChunks()
+    {
+        _activeTerrainKeys.Clear();
+        _activeGpuChunks.Clear();
+        _activeGpuChunkIndices.Clear();
+
+        if (_activeTerrainChunks is TerrainChunkCoord[] activeKeys)
+        {
+            foreach (TerrainChunkCoord coordinate in activeKeys)
+            {
+                if (!_activeTerrainKeys.Add(coordinate))
+                    continue;
+
+                if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+                    AddActiveGpuChunk(coordinate, chunk);
+            }
+
+            return;
+        }
+
+        foreach ((TerrainChunkCoord coordinate, GpuChunk chunk) in _terrainChunks)
+        {
+            if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
+                continue;
+
+            _activeTerrainKeys.Add(coordinate);
+            AddActiveGpuChunk(coordinate, chunk);
+        }
+    }
+
+    private void AddActiveGpuChunk(TerrainChunkCoord coordinate, GpuChunk chunk)
+    {
+        bool isActive = _activeTerrainChunks is null
+            ? coordinate.X >= 0 && coordinate.Y >= 0 && coordinate.Z >= 0
+            : _activeTerrainKeys.Contains(coordinate);
+        if (!isActive)
+            return;
+
+        var entry = new ActiveGpuTerrainChunk(coordinate, chunk);
+        if (_activeGpuChunkIndices.TryGetValue(coordinate, out int index))
+        {
+            _activeGpuChunks[index] = entry;
+            return;
+        }
+
+        _activeGpuChunkIndices.Add(coordinate, _activeGpuChunks.Count);
+        _activeGpuChunks.Add(entry);
+    }
+
+    private void RemoveActiveGpuChunk(TerrainChunkCoord coordinate)
+    {
+        if (!_activeGpuChunkIndices.Remove(coordinate, out int index))
+            return;
+
+        int lastIndex = _activeGpuChunks.Count - 1;
+        if (index != lastIndex)
+        {
+            ActiveGpuTerrainChunk moved = _activeGpuChunks[lastIndex];
+            _activeGpuChunks[index] = moved;
+            _activeGpuChunkIndices[moved.Coordinate] = index;
+        }
+
+        _activeGpuChunks.RemoveAt(lastIndex);
+    }
 
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
     {
@@ -395,7 +468,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         long newVertexBytes = (long)vertexSize.Bytes;
         long newIndexBytes = (long)indexSize.Bytes;
-        _terrainChunks[packet.Chunk] = new GpuChunk(
+        var uploadedChunk = new GpuChunk(
             newBuffer,
             newAllocation,
             newIndexBuffer,
@@ -414,6 +487,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packet,
             basePacket,
             effectivePreviewRevision);
+        _terrainChunks[packet.Chunk] = uploadedChunk;
+        AddActiveGpuChunk(packet.Chunk, uploadedChunk);
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
@@ -451,6 +526,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
                 continue;
 
+            RemoveActiveGpuChunk(coordinate);
             RetireTerrainChunk(chunk);
             TerrainDiagnostics.Gpu(
                 $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
@@ -507,23 +583,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!useDetailedSurface)
             return;
 
-        if (_activeTerrainChunks is TerrainChunkCoord[] active)
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
         {
-            foreach (TerrainChunkCoord coordinate in active)
-            {
-                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters)))
-                    continue;
-
-                EnsureWireBuffer(chunk);
-            }
-            return;
-        }
-
-        foreach (GpuChunk chunk in _terrainChunks.Values)
-        {
-            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
+            GpuChunk chunk = active.Chunk;
+            if (useFrustumCulling &&
+                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
                 continue;
+
             EnsureWireBuffer(chunk);
         }
     }
@@ -594,22 +660,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
 
-        if (_activeTerrainChunks is TerrainChunkCoord[] active)
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
         {
-            foreach (TerrainChunkCoord coordinate in active)
-            {
-                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters)))
-                    continue;
-                DrawWireChunk(chunk);
-            }
-            return;
-        }
-
-        foreach (GpuChunk chunk in _terrainChunks.Values)
-        {
-            if (useFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
+            GpuChunk chunk = active.Chunk;
+            if (useFrustumCulling &&
+                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
                 continue;
+
             DrawWireChunk(chunk);
         }
     }
@@ -637,17 +694,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     }
 
     private int DrawTerrainChunk(
-        TerrainChunkCoord coordinate,
+        GpuChunk chunk,
         Span<float> scenePushConstants,
         System.Numerics.Vector3 baseColor)
     {
-        if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
-            return 0;
-
         chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
-        _commandBuffer.BindPipeline(
-            VkPipelineBindPoint.Graphics,
-            _terrainPipeline);
         _commandBuffer.BindVertexBuffers(
             0,
             [chunk.Buffer],

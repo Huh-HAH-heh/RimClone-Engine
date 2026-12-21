@@ -126,6 +126,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _terrainFrustumCulling = enableFrustumCulling;
         if (drawListChanged)
         {
+            // Rebuild only when the logical draw list changes. Upload/remove operations
+            // maintain this resident-only index incrementally between rebuilds.
+            RebuildActiveGpuChunks();
+
             // New active nodes may have arrived after the last brush-preview
             // snapshot. In-flight batches from the old coverage are rejected.
             _fastLodDrawListGeneration++;

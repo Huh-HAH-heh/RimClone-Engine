@@ -207,31 +207,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int visibleTerrainChunks = 0;
         Vector3 baseColor = new(terrainColor.X, terrainColor.Y, terrainColor.Z);
 
-        if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
+        if (_activeGpuChunks.Count > 0)
         {
-            foreach (TerrainChunkCoord coordinate in activeChunks)
+            _commandBuffer.BindPipeline(
+                VkPipelineBindPoint.Graphics,
+                _terrainPipeline);
+
+            foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
             {
-                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
+                GpuChunk chunk = active.Chunk;
+                if (_terrainFrustumCulling &&
+                    !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
                     continue;
 
                 terrainDrawCalls += DrawTerrainChunk(
-                    coordinate, scenePushConstants, baseColor);
-                visibleTerrainChunks++;
-            }
-        }
-        else
-        {
-            foreach (KeyValuePair<TerrainChunkCoord, GpuChunk> pair in _terrainChunks)
-            {
-                TerrainChunkCoord coordinate = pair.Key;
-                GpuChunk chunk = pair.Value;
-                if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
-                    continue;
-
-                terrainDrawCalls += DrawTerrainChunk(
-                    coordinate, scenePushConstants, baseColor);
+                    chunk, scenePushConstants, baseColor);
                 visibleTerrainChunks++;
             }
         }
@@ -252,9 +242,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
-        if (_terrainChunks.ContainsKey(markerCoordinate))
+        if (_terrainChunks.TryGetValue(markerCoordinate, out GpuChunk? markerChunk))
         {
             // Markers are independent overlay geometry. Keep horizontal section.
+            _commandBuffer.BindPipeline(
+                VkPipelineBindPoint.Graphics,
+                _terrainPipeline);
             float terrainFlags = scenePushConstants[11];
             scenePushConstants[11] = showHorizontalSlice ? 1f : 0f;
             _commandBuffer.PushConstants(
@@ -262,7 +255,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainChunk(markerCoordinate, scenePushConstants, baseColor);
+            DrawTerrainChunk(markerChunk, scenePushConstants, baseColor);
 
             scenePushConstants[11] = terrainFlags;
             _commandBuffer.PushConstants(

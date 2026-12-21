@@ -31,6 +31,7 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
     private long _pendingBytes;
     private int _cacheHits;
     private int _cacheWrites;
+    private int _writeErrors;
     private int _writesSincePrune;
 
     private readonly record struct WriteRequest(
@@ -353,8 +354,12 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
                 exception is IOException or UnauthorizedAccessException or
                 ArgumentException or InvalidOperationException)
             {
-                TerrainDiagnostics.Meshing(
-                    $"LOD_BAKE_WRITE_ERROR type={exception.GetType().Name} message={exception.Message}");
+                int errors = Interlocked.Increment(ref _writeErrors);
+                if (errors <= 4 || (errors & 63) == 0)
+                {
+                    TerrainDiagnostics.Meshing(
+                        $"LOD_BAKE_WRITE_ERROR count={errors} type={exception.GetType().Name} message={exception.Message}");
+                }
             }
             finally
             {
@@ -368,60 +373,76 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
         string path = GetPath(request.Command, request.SourceFingerprint);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
+        string stage = "create-temp";
         try
         {
-            using var stream = new FileStream(
-                temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                64 * 1024, FileOptions.SequentialScan);
-            using var writer = new BinaryWriter(stream);
-
-            TerrainLodMeshPacket? packet = request.Packet;
-            bool hasSurface = packet is TerrainLodMeshPacket value && value.TriangleCount > 0;
-            TerrainGpuMeshData? gpu = hasSurface ? packet!.Value.PreparedGpuMesh : null;
-            if (hasSurface && gpu is null)
-                throw new InvalidOperationException("A baked surface packet must include prepared GPU data.");
-
-            writer.Write(Magic);
-            writer.Write(FormatVersion);
-            writer.Write(request.SourceFingerprint);
-            writer.Write(request.Command.Node.Lod);
-            writer.Write(request.Command.Node.X);
-            writer.Write(request.Command.Node.Y);
-            writer.Write(request.Command.Node.Z);
-            writer.Write(request.Command.TransitionMask);
-            writer.Write((byte)(hasSurface ? 1 : 0));
-            writer.Write((ushort)0);
-            writer.Write(hasSurface ? packet!.Value.GeometryHash : 0UL);
-
-            writer.Write(hasSurface ? packet!.Value.Positions.Length : 0);
-            writer.Write(hasSurface ? packet!.Value.Indices.Length : 0);
-            writer.Write(hasSurface ? packet!.Value.TriangleCount : 0);
-            writer.Write(hasSurface ? gpu!.Vertices.Length : 0);
-            writer.Write(hasSurface ? gpu!.IndexCount : 0);
-            writer.Write(hasSurface && !gpu!.Uses16BitIndices ? 1 : 0);
-            writer.Write(hasSurface ? gpu!.DrawRanges.Length : 0);
-            writer.Write(hasSurface ? gpu!.Meshlets.Length : 0);
-
-            if (hasSurface)
+            // Close the temp file before renaming it. On Windows the previous
+            // using-var lifetime kept FileShare.None open through File.Move,
+            // causing ERROR_SHARING_VIOLATION for every successful bake write.
+            using (var stream = new FileStream(
+                       temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                       64 * 1024, FileOptions.SequentialScan))
+            using (var writer = new BinaryWriter(stream))
             {
-                TerrainLodMeshPacket surface = packet!.Value;
-                WriteArray(writer, surface.Positions);
-                WriteArray(writer, surface.Normals);
-                WriteArray(writer, surface.Indices);
-                WriteArray(writer, surface.MaterialIds);
-                WriteArray(writer, surface.Flags);
-                WriteArray(writer, gpu!.Vertices);
-                if (gpu.Indices16 is not null)
-                    WriteArray(writer, gpu.Indices16);
-                else
-                    WriteArray(writer, gpu.Indices32!);
-                WriteArray(writer, gpu.DrawRanges);
-                WriteArray(writer, gpu.Meshlets);
+                stage = "serialize";
+                TerrainLodMeshPacket? packet = request.Packet;
+                bool hasSurface = packet is TerrainLodMeshPacket value && value.TriangleCount > 0;
+                TerrainGpuMeshData? gpu = hasSurface ? packet!.Value.PreparedGpuMesh : null;
+                if (hasSurface && gpu is null)
+                    throw new InvalidOperationException("A baked surface packet must include prepared GPU data.");
+
+                writer.Write(Magic);
+                writer.Write(FormatVersion);
+                writer.Write(request.SourceFingerprint);
+                writer.Write(request.Command.Node.Lod);
+                writer.Write(request.Command.Node.X);
+                writer.Write(request.Command.Node.Y);
+                writer.Write(request.Command.Node.Z);
+                writer.Write(request.Command.TransitionMask);
+                writer.Write((byte)(hasSurface ? 1 : 0));
+                writer.Write((ushort)0);
+                writer.Write(hasSurface ? packet!.Value.GeometryHash : 0UL);
+
+                writer.Write(hasSurface ? packet!.Value.Positions.Length : 0);
+                writer.Write(hasSurface ? packet!.Value.Indices.Length : 0);
+                writer.Write(hasSurface ? packet!.Value.TriangleCount : 0);
+                writer.Write(hasSurface ? gpu!.Vertices.Length : 0);
+                writer.Write(hasSurface ? gpu!.IndexCount : 0);
+                writer.Write(hasSurface && !gpu!.Uses16BitIndices ? 1 : 0);
+                writer.Write(hasSurface ? gpu!.DrawRanges.Length : 0);
+                writer.Write(hasSurface ? gpu!.Meshlets.Length : 0);
+
+                if (hasSurface)
+                {
+                    TerrainLodMeshPacket surface = packet!.Value;
+                    WriteArray(writer, surface.Positions);
+                    WriteArray(writer, surface.Normals);
+                    WriteArray(writer, surface.Indices);
+                    WriteArray(writer, surface.MaterialIds);
+                    WriteArray(writer, surface.Flags);
+                    WriteArray(writer, gpu!.Vertices);
+                    if (gpu.Indices16 is not null)
+                        WriteArray(writer, gpu.Indices16);
+                    else
+                        WriteArray(writer, gpu.Indices32!);
+                    WriteArray(writer, gpu.DrawRanges);
+                    WriteArray(writer, gpu.Meshlets);
+                }
+
+                stage = "flush";
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
             }
 
-            writer.Flush();
-            stream.Flush(flushToDisk: true);
+            stage = "rename";
             File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                $"stage={stage} file={Path.GetFileName(path)}: {exception.Message}",
+                exception);
         }
         finally
         {
