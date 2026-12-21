@@ -26,7 +26,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
     public Vector3 OriginMeters { get; }
     public long SourceVersion { get; }
     public byte TransitionMask { get; }
-    public float[] Main { get; }
+    private readonly float[]? _main;
+    public float[] Main => _main ?? Array.Empty<float>();
     public float[][] FaceSheets { get; } = new float[6][];
 
     private readonly TerrainTileSnapshot _source;
@@ -41,7 +42,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int minVoxelX,
         int minVoxelY,
         int minVoxelZ,
-        float[] main)
+        float[]? main)
     {
         _source = source;
         Node = node;
@@ -54,7 +55,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         MinVoxelZ = minVoxelZ;
         OriginMeters = source.OriginMeters;
         SourceVersion = source.Version;
-        Main = main;
+        _main = main;
     }
 
     public float MainAt(int x, int y, int z) =>
@@ -89,48 +90,57 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         if (_disposed || _mainDetached)
             throw new InvalidOperationException("Main SDF samples are no longer owned by this capture.");
 
-        uint[] materialFlags = ArrayPool<uint>.Shared.Rent(MainSampleCount);
+        bool evaluateProceduralSdfOnGpu =
+            TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
+            TransitionMask == 0 &&
+            _source.CanEvaluateProceduralSdfOnGpu;
+
+        uint[]? materialFlags = evaluateProceduralSdfOnGpu
+            ? null
+            : ArrayPool<uint>.Shared.Rent(MainSampleCount);
         try
         {
-            if (_source.HasStoredBlocks)
+            if (materialFlags is not null)
             {
-                int p = PointsPerAxis;
-                for (int z = 0; z < p; z++)
+                if (_source.HasStoredBlocks)
                 {
-                    int voxelZ = MinVoxelZ + (z - 1) * LodStep;
-                    for (int y = 0; y < p; y++)
+                    int p = PointsPerAxis;
+                    for (int z = 0; z < p; z++)
                     {
-                        int voxelY = MinVoxelY + (y - 1) * LodStep;
-                        int row = p * (y + p * z);
-                        for (int x = 0; x < p; x++)
+                        int voxelZ = MinVoxelZ + (z - 1) * LodStep;
+                        for (int y = 0; y < p; y++)
                         {
-                            int sampleIndex = row + x;
-                            if (Main[sampleIndex] >= 0f)
+                            int voxelY = MinVoxelY + (y - 1) * LodStep;
+                            int row = p * (y + p * z);
+                            for (int x = 0; x < p; x++)
                             {
-                                materialFlags[sampleIndex] = 0;
-                                continue;
-                            }
+                                int sampleIndex = row + x;
+                                if (Main[sampleIndex] >= 0f)
+                                {
+                                    materialFlags[sampleIndex] = 0;
+                                    continue;
+                                }
 
-                            int voxelX = MinVoxelX + (x - 1) * LodStep;
-                            ushort material = _source.GetMaterialId(
-                                voxelX, voxelY, voxelZ, knownSolid: true);
-                            ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
-                            materialFlags[sampleIndex] =
-                                (material == 0 ? 1u : material) | ((uint)flags << 16);
+                                int voxelX = MinVoxelX + (x - 1) * LodStep;
+                                ushort material = _source.GetMaterialId(
+                                    voxelX, voxelY, voxelZ, knownSolid: true);
+                                ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
+                                materialFlags[sampleIndex] =
+                                    (material == 0 ? 1u : material) | ((uint)flags << 16);
+                            }
                         }
                     }
                 }
-            }
-            else
-            {
-                // The GPU computes the deterministic procedural material bands.
-                // Clearing the pooled payload is required because pooled arrays
-                // may otherwise contain stale material/flag values.
-                Array.Clear(materialFlags, 0, MainSampleCount);
+                else
+                {
+                    // Zero selects the deterministic procedural material resolver
+                    // in the regular-cell compute shader.
+                    Array.Clear(materialFlags, 0, MainSampleCount);
+                }
             }
 
             var samples = new TerrainGpuSourceSampleBlock(
-                Main,
+                _main,
                 materialFlags,
                 MainSampleCount,
                 ChunkCells,
@@ -146,16 +156,13 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 TransitionMask,
                 _source.WidthMeters,
                 _source.DepthMeters,
-                evaluateProceduralSdfOnGpu:
-                    TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
-                    TransitionMask == 0 &&
-                    _source.CanEvaluateProceduralSdfOnGpu,
-                widthSamples: _source.WidthSamples,
-                heightSamples: _source.HeightSamples,
-                depthSamples: _source.DepthSamples);
+                evaluateProceduralSdfOnGpu,
+                _source.WidthSamples,
+                _source.HeightSamples,
+                _source.DepthSamples);
 
             _mainDetached = true;
-            materialFlags = null!;
+            materialFlags = null;
             return samples;
         }
         finally
@@ -191,26 +198,20 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int minY = checked(node.Y * chunkCells * step);
         int minZ = checked(node.Z * chunkCells * step);
         int p = chunkCells + 3;
-        float[] main = ArrayPool<float>.Shared.Rent(checked(p * p * p));
+        bool gpuProceduralSdf =
+            TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
+            transitionMask == 0 &&
+            source.CanEvaluateProceduralSdfOnGpu;
+        float[]? main = gpuProceduralSdf
+            ? null
+            : ArrayPool<float>.Shared.Rent(checked(p * p * p));
         var samples = new TerrainLodChunkSamples(
             source, node, chunkCells, transitionMask,
             minX, minY, minZ, main);
 
         try
         {
-            bool gpuProceduralSdf =
-                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
-                transitionMask == 0 &&
-                source.CanEvaluateProceduralSdfOnGpu;
-
-            if (gpuProceduralSdf)
-            {
-                // The compute pass overwrites every sample, including halo points.
-                // Clear the rented array so no previous pooled contents leak into
-                // the upload/hash/debug paths before that dispatch executes.
-                Array.Clear(main, 0, p * p * p);
-            }
-            else
+            if (!gpuProceduralSdf)
             {
                 // Keep X contiguous in both the destination buffer and 16³ source pages.
                 for (int z = 0; z < p; z++)
@@ -223,7 +224,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                         for (int x = 0; x < p; x++)
                         {
                             int voxelX = minX + (x - 1) * step;
-                            main[row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                            main![row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
                         }
                     }
                 }
@@ -259,8 +260,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             return;
 
         _disposed = true;
-        if (!_mainDetached)
-            ArrayPool<float>.Shared.Return(Main, clearArray: false);
+        if (!_mainDetached && _main is not null)
+            ArrayPool<float>.Shared.Return(_main, clearArray: false);
         for (int face = 0; face < FaceSheets.Length; face++)
         {
             float[]? sheet = FaceSheets[face];
