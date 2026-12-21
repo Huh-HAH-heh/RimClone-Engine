@@ -805,7 +805,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _commandBuffer.BindVertexBuffers(
                 0,
                 [group.VertexSegment.Buffer.VkBuffer],
-                [ByteSize64.Zero]);
+                [new ByteSize64(0)]);
             _commandBuffer.BindIndexBuffer(
                 group.IndexSegment.Buffer.VkBuffer,
                 ByteSize.Zero,
