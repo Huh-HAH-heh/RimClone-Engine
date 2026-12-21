@@ -15,10 +15,10 @@ using RimClone.Engine.Terrain;
 namespace RimClone.Engine.Graphics;
 
 /// <summary>
-/// GPU regular-cell Transvoxel extraction. CPU supplies immutable edited/transition
-/// samples; clean procedural nodes can generate their SDF and exact counts on the GPU.
-/// One compute invocation emits the triangles for one regular cell into a persistent
-/// vertex range. Transition faces remain CPU-side.
+/// GPU regular-cell Transvoxel extraction. Eligible nodes evaluate procedural SDF
+/// on the GPU and apply sparse immutable edit-page overrides uploaded by the CPU.
+/// GPU counts the exact regular topology and emits triangles into persistent ranges.
+/// Brush transactions remain CPU-authoritative; clipped and transition paths remain CPU-side.
 /// </summary>
 internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 {
