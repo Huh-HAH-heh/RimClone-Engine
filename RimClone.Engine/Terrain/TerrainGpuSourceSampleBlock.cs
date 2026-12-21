@@ -52,6 +52,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 
     private float[]? _samples;
     private uint[]? _materialFlags;
+    private uint[]? _editOverrides;
 
     public int SampleCount { get; }
     public int ChunkCells { get; }
@@ -102,6 +103,11 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         }
     }
 
+    public ReadOnlySpan<uint> EditOverrides =>
+        _editOverrides is null
+            ? ReadOnlySpan<uint>.Empty
+            : _editOverrides.AsSpan(0, checked(SampleCount * 3));
+
     public TerrainGpuSourceSampleBlock(
         float[] samples,
         int sampleCount,
@@ -135,7 +141,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         bool evaluateProceduralSdfOnGpu = false,
         int widthSamples = 0,
         int heightSamples = 0,
-        int depthSamples = 0)
+        int depthSamples = 0,
+        uint[]? editOverrides = null,
+        ulong editContentHash = 0)
     {
         if (sampleCount <= 0 ||
             (samples is null && !evaluateProceduralSdfOnGpu) ||
@@ -147,9 +155,12 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             throw new ArgumentOutOfRangeException(nameof(chunkCells));
         if (materialFlags is not null && sampleCount > materialFlags.Length)
             throw new ArgumentOutOfRangeException(nameof(materialFlags));
+        if (editOverrides is not null && checked(sampleCount * 3) > editOverrides.Length)
+            throw new ArgumentOutOfRangeException(nameof(editOverrides));
 
         _samples = samples;
         _materialFlags = materialFlags;
+        _editOverrides = editOverrides;
         SampleCount = sampleCount;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
@@ -194,7 +205,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
                 widthMeters, depthMeters, true,
-                widthSamples, heightSamples, depthSamples, transitionMask);
+                widthSamples, heightSamples, depthSamples, transitionMask,
+                evaluateProceduralSdfOnGpu ? editContentHash : 0UL);
         }
         else if (materialFlags is null)
         {
@@ -212,7 +224,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
                 widthMeters, depthMeters, false,
-                widthSamples, heightSamples, depthSamples, transitionMask);
+                widthSamples, heightSamples, depthSamples, transitionMask,
+                evaluateProceduralSdfOnGpu ? editContentHash : 0UL);
         }
 
         BoundsMin = originMeters + new Vector3(minVoxelX, minVoxelY, minVoxelZ) * sampleSpacingMeters;
@@ -279,7 +292,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int widthSamples,
         int heightSamples,
         int depthSamples,
-        byte transitionMask)
+        byte transitionMask,
+        ulong editContentHash)
     {
         const ulong offset = 14695981039346656037UL;
         const ulong prime = 1099511628211UL;
@@ -308,6 +322,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         hash = Mix(hash, (uint)heightSamples);
         hash = Mix(hash, (uint)depthSamples);
         hash = Mix(hash, transitionMask);
+        hash = Mix(hash, (uint)editContentHash);
+        hash = Mix(hash, (uint)(editContentHash >> 32));
 
         if (evaluateProceduralSdfOnGpu)
         {
@@ -334,5 +350,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         uint[]? materialFlags = Interlocked.Exchange(ref _materialFlags, null);
         if (materialFlags is not null)
             ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
+
+        uint[]? editOverrides = Interlocked.Exchange(ref _editOverrides, null);
+        if (editOverrides is not null)
+            ArrayPool<uint>.Shared.Return(editOverrides, clearArray: false);
     }
 }
