@@ -28,6 +28,12 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             "1",
             StringComparison.Ordinal);
 
+    internal static readonly bool ProceduralSdfValidationEnabled =
+        string.Equals(
+            Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_SDF_VALIDATE"),
+            "1",
+            StringComparison.Ordinal);
+
     internal static bool ProceduralSdfEnabled =>
         Volatile.Read(ref _proceduralSdfEnabled) != 0;
 
@@ -67,6 +73,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public int DepthSamples { get; }
     public int ActiveCellCount { get; }
     public int RequiredTriangleCount { get; }
+    public bool HasCpuCountReference { get; }
     public ulong GeometryHash { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
@@ -164,10 +171,22 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 
         if (evaluateProceduralSdfOnGpu)
         {
-            // The density payload is generated on the GPU. Do not classify
-            // zero-filled CPU placeholders or hash them as real terrain.
-            ActiveCellCount = 0;
-            RequiredTriangleCount = 0;
+            // The density payload is generated on the GPU. An optional validation
+            // capture keeps the CPU reference only for active-cell/triangle totals.
+            if (samples is not null)
+            {
+                var cpuCounts = CountActiveCells(samples, chunkCells, pointsPerAxis);
+                ActiveCellCount = cpuCounts.ActiveCells;
+                RequiredTriangleCount = cpuCounts.Triangles;
+                HasCpuCountReference = true;
+            }
+            else
+            {
+                ActiveCellCount = 0;
+                RequiredTriangleCount = 0;
+                HasCpuCountReference = false;
+            }
+
             GeometryHash = CalculateGeometryHash(
                 samples ?? Array.Empty<float>(),
                 materialFlags ?? Array.Empty<uint>(),
