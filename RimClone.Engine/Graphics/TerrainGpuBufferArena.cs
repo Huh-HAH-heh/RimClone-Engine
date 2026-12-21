@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Brutal;
+using Brutal.Memory;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 
@@ -58,9 +59,8 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     public TerrainGpuBufferArena(DeviceEx device, Queue queue)
     {
         ArgumentNullException.ThrowIfNull(device);
-        ArgumentNullException.ThrowIfNull(queue);
         _device = device;
-        _stagingPool = _device.CreateStagingPool(queue, initialCommandBufferCount: 2);
+        _stagingPool = _device.CreateStagingPool(queue, 2);
     }
 
     public int SegmentCount => _segments.Count;
