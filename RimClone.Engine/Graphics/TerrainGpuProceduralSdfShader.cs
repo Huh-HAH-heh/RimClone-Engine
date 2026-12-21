@@ -456,7 +456,10 @@ internal static class TerrainGpuProceduralSdfShader
                     : 0u;
                 if ((presence & 1u) != 0u)
                 {
-                    int quantizedDensity = int(overrideWords[overrideOffset]);
+                    uint densityBits = overrideWords[overrideOffset] & 65535u;
+                    int quantizedDensity = int(densityBits);
+                    if ((densityBits & 32768u) != 0u)
+                        quantizedDensity -= 65536;
                     signedDensity = -float(quantizedDensity) * (1.0 / 256.0);
                 }
                 else
