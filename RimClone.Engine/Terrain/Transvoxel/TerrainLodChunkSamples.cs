@@ -145,7 +145,14 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 TerrainGrid.SampleSpacingMeters,
                 TransitionMask,
                 _source.WidthMeters,
-                _source.DepthMeters);
+                _source.DepthMeters,
+                evaluateProceduralSdfOnGpu:
+                    TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
+                    TransitionMask == 0 &&
+                    _source.CanEvaluateProceduralSdfOnGpu,
+                widthSamples: _source.WidthSamples,
+                heightSamples: _source.HeightSamples,
+                depthSamples: _source.DepthSamples);
 
             _mainDetached = true;
             materialFlags = null!;
