@@ -241,39 +241,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         int proceduralSdfDispatched = 0;
         int proceduralCountDispatched = 0;
 
-        if (_proceduralSdfAvailable)
-        {
-            Span<uint> counters = new(
-                (void*)slot.CountInfo.PMappedData,
-                MaximumJobsPerFrame * _countStrideWords);
-            counters.Clear();
-
-            ByteSize counterBytes = ByteSize.Of<uint>(counters.Length);
-            VkResult flush = _allocator.FlushAllocation(
-                slot.CountAllocation, ByteSize.Zero, counterBytes);
-            if (flush != VkResult.Success)
-                throw new InvalidOperationException(
-                    $"GPU terrain count flush failed: {flush}.");
-
-            VkBufferMemoryBarrier hostWrites = new()
-            {
-                SrcAccessMask = VkAccessFlags.HostWriteBit,
-                DstAccessMask =
-                    VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
-                SrcQueueFamilyIndex = -1,
-                DstQueueFamilyIndex = -1,
-                Buffer = slot.CountBuffer,
-                Offset = ByteSize.Zero,
-                Size = counterBytes
-            };
-            commandBuffer.PipelineBarrier(
-                VkPipelineStageFlags.HostBit,
-                VkPipelineStageFlags.ComputeShaderBit,
-                VkDependencyFlags.None,
-                [],
-                [hostWrites],
-                []);
-        }
+        bool countBufferInitialized = false;
 
         while (slot.Jobs.Count < MaximumJobsPerFrame &&
                _pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
@@ -322,6 +290,41 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (mesh.NeedsGpuSdf)
             {
+                if (!countBufferInitialized)
+                {
+                    Span<uint> counters = new(
+                        (void*)slot.CountInfo.PMappedData,
+                        MaximumJobsPerFrame * _countStrideWords);
+                    counters.Clear();
+
+                    ByteSize counterBytes = ByteSize.Of<uint>(counters.Length);
+                    VkResult flush = _allocator.FlushAllocation(
+                        slot.CountAllocation, ByteSize.Zero, counterBytes);
+                    if (flush != VkResult.Success)
+                        throw new InvalidOperationException(
+                            $"GPU terrain count flush failed: {flush}.");
+
+                    VkBufferMemoryBarrier hostWrites = new()
+                    {
+                        SrcAccessMask = VkAccessFlags.HostWriteBit,
+                        DstAccessMask =
+                            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
+                        SrcQueueFamilyIndex = -1,
+                        DstQueueFamilyIndex = -1,
+                        Buffer = slot.CountBuffer,
+                        Offset = ByteSize.Zero,
+                        Size = counterBytes
+                    };
+                    commandBuffer.PipelineBarrier(
+                        VkPipelineStageFlags.HostBit,
+                        VkPipelineStageFlags.ComputeShaderBit,
+                        VkDependencyFlags.None,
+                        [],
+                        [hostWrites],
+                        []);
+                    countBufferInitialized = true;
+                }
+
                 commandBuffer.BindPipeline(
                     VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
                 commandBuffer.BindDescriptorSets(
