@@ -576,7 +576,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             mesh.Meshlets,
             packet.GeometryHash,
             mesh.Vertices.Length,
-            newVertexBytes,
+            (long)vertexSlice.DataSize.Bytes,
             newIndexBytes,
             packet.TriangleCount,
             mesh.Uses16BitIndices,
@@ -591,8 +591,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         AddActiveGpuChunk(packet.Chunk, uploadedChunk);
         _gpuDrawGroupsDirty = true;
 
-        _gpuVertexCount += mesh.Vertices.Length;
-        _gpuTriangleCount += packet.TriangleCount;
+        _gpuVertexCount += mesh.Vertices.Length + (gpuRegularMesh?.VertexCapacity ?? 0);
+        _gpuTriangleCount += packet.TriangleCount + (gpuRegularMesh?.TriangleCount ?? 0);
         _gpuVertexBytes += newVertexBytes;
         _gpuIndexBytes += newIndexBytes;
         _gpuCpuIndexBytes += mesh.Indices16 is not null
@@ -928,8 +928,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public TerrainDrawRange[] DrawRanges { get; }
         public TerrainMeshletBounds[] Meshlets { get; }
         public ulong GeometryHash { get; }
-        public int VertexCount { get; }
-        public long VertexBytes { get; }
+        private readonly int _cpuVertexCount;
+        private readonly long _cpuVertexBytes;
+        public int VertexCount =>
+            _cpuVertexCount + (GpuRegularMesh?.VertexCapacity ?? 0);
+        public long VertexBytes =>
+            _cpuVertexBytes + (long)(GpuRegularMesh?.VertexSlice.DataSize.Bytes ?? 0);
         public long IndexBytes { get; }
         public int TriangleCount { get; }
         public Vector3 BoundsMin { get; }
@@ -984,8 +988,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             DrawRanges = drawRanges;
             Meshlets = meshlets;
             GeometryHash = geometryHash;
-            VertexCount = vertexCount;
-            VertexBytes = vertexBytes;
+            _cpuVertexCount = vertexCount;
+            _cpuVertexBytes = vertexBytes;
             IndexBytes = indexBytes;
             TriangleCount = triangleCount;
             Uses16BitIndices = uses16BitIndices;
