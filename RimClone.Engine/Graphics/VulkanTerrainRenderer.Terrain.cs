@@ -506,7 +506,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.Gpu(
             $"UPLOAD_INDEXED tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
-            $"triangles={packet.TriangleCount} meshlets={mesh.MeshletCount} " +
+            $"triangles={packet.TriangleCount} materialRanges={mesh.DrawRanges.Length} " +
+            $"meshlets={mesh.MeshletCount} " +
             $"vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"retiredPending={_retiredTerrainChunks.Count} total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
