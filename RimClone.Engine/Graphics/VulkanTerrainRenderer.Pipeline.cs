@@ -219,10 +219,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
+                        layout(location = 2) in uint inMaterialFlags;
                         layout(location = 0) out vec3 baseColor;
                         layout(location = 1) out vec3 worldPosition;
                         layout(location = 2) out vec3 surfaceNormal;
                         layout(location = 3) out vec3 renderPosition;
+                        layout(location = 4) flat out uint materialFlags;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -322,6 +324,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             surfaceNormal = normalize(
                                 rotateFromRegionCentre(inNormal, inPosition, planetRadius));
                             baseColor = scene.terrainColor.rgb;
+                            materialFlags = inMaterialFlags;
                         }
                         """u8,
                         ShaderKind.VertexShader)),
@@ -335,6 +338,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 2) in vec3 surfaceNormal;
                         layout(location = 3) in vec3 renderPosition;
                         layout(location = 0) out vec4 outColor;
+                        layout(location = 4) flat in uint materialFlags;
+
+                        vec3 materialTint(uint materialId)
+                        {
+                            switch (materialId)
+                            {
+                                case 1u: return vec3(1.0, 1.0, 1.0);
+                                case 2u: return vec3(0.78, 0.62, 0.40);
+                                case 3u: return vec3(0.62, 0.72, 0.82);
+                                case 4u: return vec3(2.6, 0.62, 0.08);
+                                case 5u: return vec3(2.6, 2.1, 0.15);
+                                case 6u: return vec3(0.2, 2.5, 3.2);
+                                default: return vec3(0.88, 0.88, 0.88);
+                            }
+                        }
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -486,7 +504,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                                 vec3(0.88, 0.93, 0.99),
                                 exposedRock * 0.20);
 
-                            vec3 shadedColor = baseColor * illumination *
+                            vec3 materialColor = materialTint(materialFlags & 0xFFFFu);
+                            vec3 shadedColor = baseColor * materialColor * illumination *
                                 altitudeTint * rockTint +
                                 sunColor * specular +
                                 vec3(0.24, 0.34, 0.48) * rim;
@@ -545,7 +564,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 2)
+        var vertexInput = new VertexInput(1, 3)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
