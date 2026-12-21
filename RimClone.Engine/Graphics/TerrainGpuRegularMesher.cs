@@ -207,6 +207,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         FrameSlot slot = _frameSlots[frameIndex];
         int dispatched = 0;
+        int proceduralSdfDispatched = 0;
 
         while (_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
         {
@@ -268,6 +269,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
                     1,
                     1);
+                proceduralSdfDispatched++;
 
                 VkMemoryBarrier sourceReady = new()
                 {
@@ -324,7 +326,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 [barrier],
                 [],
                 []);
-            TerrainDiagnostics.Gpu($"GPU_REGULAR_MESH_DISPATCH jobs={dispatched}");
+            TerrainDiagnostics.Gpu(
+                $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} proceduralSdf={proceduralSdfDispatched}");
         }
 
         return dispatched;
