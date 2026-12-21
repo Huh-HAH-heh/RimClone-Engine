@@ -7,6 +7,7 @@ using Brutal;
 using Brutal.ShaderCApi;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
@@ -20,8 +21,9 @@ namespace RimClone.Engine.Graphics;
 /// </summary>
 internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 {
-    private const int BindingCount = 4;
+    private const int BindingCount = 5;
     private const int WorkgroupSize = 64;
+    private const int MaximumJobsPerFrame = 256;
     private const int DescriptorPageSets = 256;
     private const int MaxRegularTrianglesPerCell = 5;
     private const int VertexStrideBytes = 28;
@@ -39,10 +41,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private sealed class FrameSlot
     {
         public readonly List<DescriptorPage> Pages = new(2);
-        public readonly List<TerrainGpuRegularMesh> Jobs = new(128);
+        public readonly List<TerrainGpuRegularMesh> Jobs = new(MaximumJobsPerFrame);
+        public VkBuffer CountBuffer;
+        public VmaAllocation CountAllocation;
+        public VmaAllocationInfo CountInfo;
     }
 
     private readonly DeviceEx _device;
+    private readonly VmaAllocator _allocator;
     private readonly TerrainGpuBufferArena _arena;
     private readonly ConcurrentQueue<TerrainGpuRegularMesh> _pending = new();
     private readonly FrameSlot[] _frameSlots = [new(), new()];
@@ -51,15 +57,23 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipelineLayout _pipelineLayout;
     private VkPipeline _pipeline;
     private VkPipeline _proceduralSdfPipeline;
+    private VkPipeline _proceduralCountPipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
+    private TerrainGpuBufferArena.BufferSlice _dummyCountSlice;
+    private bool _proceduralSdfAvailable;
     private int _maxTrianglesPerCell;
     private bool _disposed;
 
-    public TerrainGpuRegularMesher(DeviceEx device, TerrainGpuBufferArena arena)
+    public TerrainGpuRegularMesher(
+        DeviceEx device,
+        VmaAllocator allocator,
+        TerrainGpuBufferArena arena)
     {
         ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(arena);
         _device = device;
+        _allocator = allocator;
         _arena = arena;
 
         if (System.Runtime.CompilerServices.Unsafe.SizeOf<TerrainGpuVertex>() != VertexStrideBytes)
@@ -73,19 +87,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreatePipelineLayout();
             CreatePipeline();
             if (TerrainGpuSourceSampleBlock.ProceduralSdfEnabled)
-            {
-                try
-                {
-                    CreateProceduralSdfPipeline();
-                    TerrainDiagnostics.Gpu("GPU_PROCEDURAL_SDF_PIPELINE ready");
-                }
-                catch (Exception exception)
-                {
-                    TerrainDiagnostics.Gpu(
-                        $"GPU_PROCEDURAL_SDF_DISABLED reason=pipeline-creation-failed " +
-                        $"type={exception.GetType().Name} message={exception.Message}");
-                }
-            }
+                CreateProceduralSdfSupport();
 
             BuildRegularTables(
                 out uint[] classes,
@@ -97,6 +99,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             cells.CopyTo(lookup, classes.Length);
             vertices.CopyTo(lookup, classes.Length + cells.Length);
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
+            _dummyCountSlice = _arena.UploadStorage<uint>([0u, 0u]);
         }
         catch
         {
@@ -182,7 +185,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.SampleSpacingMeters,
                 samples.WidthMeters,
                 samples.DepthMeters,
-                samples.EvaluateProceduralSdfOnGpu && !_proceduralSdfPipeline.IsNull(),
+                samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable,
                 samples.WidthSamples,
                 samples.HeightSamples,
                 samples.DepthSamples,
