@@ -184,8 +184,7 @@ internal sealed unsafe class TerrainGpuDrawCuller : IDisposable
         {
             if (!descriptorSet.IsNull() && page is not null)
             {
-                Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1] { descriptorSet };
-                _device.FreeDescriptorSets(page.Pool, sets);
+                FreeDescriptorSet(page, descriptorSet);
                 page.LiveSets--;
             }
 
@@ -203,11 +202,7 @@ internal sealed unsafe class TerrainGpuDrawCuller : IDisposable
         if (!_groups.Remove(group))
             return;
 
-        Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1]
-        {
-            group.DescriptorSet
-        };
-        _device.FreeDescriptorSets(group.Page.Pool, sets);
+        FreeDescriptorSet(group.Page, group.DescriptorSet);
         group.Page.LiveSets--;
 
         _arena.Free(group.IndirectSlice);
@@ -288,6 +283,12 @@ internal sealed unsafe class TerrainGpuDrawCuller : IDisposable
             []);
 
         return dispatched;
+    }
+
+    private void FreeDescriptorSet(DescriptorPage page, VkDescriptorSet descriptorSet)
+    {
+        Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1] { descriptorSet };
+        _device.FreeDescriptorSets(page.Pool, sets);
     }
 
     private static void WriteVector4(Span<uint> destination, int offset, Vector4 value)
@@ -448,11 +449,7 @@ internal sealed unsafe class TerrainGpuDrawCuller : IDisposable
         _disposed = true;
         foreach (DrawGroup group in _groups)
         {
-            Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1]
-            {
-                group.DescriptorSet
-            };
-            _device.FreeDescriptorSets(group.Page.Pool, sets);
+            FreeDescriptorSet(group.Page, group.DescriptorSet);
             _arena.Free(group.IndirectSlice);
             _arena.Free(group.ItemsSlice);
         }
