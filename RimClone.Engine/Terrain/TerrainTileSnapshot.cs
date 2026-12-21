@@ -20,6 +20,16 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     public long Version { get; }
     public float WidthMeters => _widthMeters;
     public float DepthMeters => _depthMeters;
+    public bool HasStoredBlocks
+    {
+        get
+        {
+            foreach (TerrainStorageBlock? block in _blocks)
+                if (block is not null)
+                    return true;
+            return false;
+        }
+    }
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
