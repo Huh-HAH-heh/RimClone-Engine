@@ -318,7 +318,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 BitConverter.SingleToUInt32Bits(mesh.OriginMeters.Z),
                 BitConverter.SingleToUInt32Bits(mesh.SampleSpacingMeters),
                 mesh.TransitionMask,
-                (uint)mesh.VertexCapacity,
+                mesh.NeedsGpuSdf
+                    ? (mesh.HasEditOverrides ? 1u : 0u)
+                    : (uint)mesh.VertexCapacity,
                 BitConverter.SingleToUInt32Bits(mesh.WidthMeters),
                 BitConverter.SingleToUInt32Bits(mesh.DepthMeters),
                 (uint)mesh.WidthSamples,
@@ -1354,6 +1356,7 @@ internal sealed class TerrainGpuRegularMesh
 
     public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
     public TerrainGpuBufferArena.BufferSlice EditOverridesSlice { get; }
+    public bool HasEditOverrides => _ownsEditOverridesSlice;
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; private set; }
     public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; private set; }
     public int VertexCapacity { get; private set; }
