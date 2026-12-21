@@ -124,7 +124,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(samples);
 
-        if (samples.MaterialFlags.IsEmpty || samples.ActiveCellCount == 0)
+        bool deferOutput = samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable;
+        if (samples.MaterialFlags.IsEmpty ||
+            (!deferOutput && samples.ActiveCellCount == 0))
         {
             samples.Dispose();
             return null;
@@ -136,13 +138,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         try
         {
-            int vertexCapacity = checked(samples.RequiredTriangleCount * 3);
-            if (vertexCapacity == 0)
+            int vertexCapacity = deferOutput
+                ? 0
+                : checked(samples.RequiredTriangleCount * 3);
+            if (!deferOutput && vertexCapacity == 0)
             {
                 samples.Dispose();
                 return null;
             }
-            nuint vertexBytes = checked((nuint)vertexCapacity * VertexStrideBytes);
 
             ReadOnlySpan<float> sourceSamples = samples.Samples;
             ReadOnlySpan<uint> sourceMaterials = samples.MaterialFlags;
@@ -164,20 +167,19 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ArrayPool<uint>.Shared.Return(packedSource, clearArray: false);
             }
 
-            vertexSlice = _arena.AllocateStorage(ByteSize.Of(vertexBytes));
+            if (!deferOutput)
+            {
+                nuint vertexBytes = checked((nuint)vertexCapacity * VertexStrideBytes);
+                vertexSlice = _arena.AllocateStorage(ByteSize.Of(vertexBytes));
 
-            // VkDrawIndirectCommand occupies the first four uints. The trailing
-            // capacity/overflow words are private compute metadata.
-            uint[] drawCommand =
-            [
-                0,
-                1,
-                0,
-                0,
-                checked((uint)vertexCapacity),
-                0
-            ];
-            indirectSlice = _arena.UploadStorage<uint>(drawCommand);
+                // VkDrawIndirectCommand occupies the first four uints. The trailing
+                // capacity/overflow words are private compute metadata.
+                Span<uint> drawCommand = stackalloc uint[6]
+                {
+                    0u, 1u, 0u, 0u, checked((uint)vertexCapacity), 0u
+                };
+                indirectSlice = _arena.UploadStorage<uint>(drawCommand);
+            }
 
             var mesh = new TerrainGpuRegularMesh(
                 _arena,
@@ -186,6 +188,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 indirectSlice,
                 vertexCapacity,
                 samples.ActiveCellCount,
+                samples.RequiredTriangleCount,
+                !deferOutput,
                 samples.Node,
                 samples.ChunkCells,
                 samples.PointsPerAxis,
@@ -197,7 +201,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.SampleSpacingMeters,
                 samples.WidthMeters,
                 samples.DepthMeters,
-                samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable,
+                deferOutput,
                 samples.WidthSamples,
                 samples.HeightSamples,
                 samples.DepthSamples,
@@ -1210,10 +1214,21 @@ internal sealed class TerrainGpuRegularMesh
     private int _released;
 
     public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
-    public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
-    public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; }
-    public int VertexCapacity { get; }
-    public int ActiveCellCount { get; }
+    public TerrainGpuBufferArena.BufferSlice VertexSlice { get; private set; }
+    public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; private set; }
+    public int VertexCapacity { get; private set; }
+    public int ActiveCellCount { get; private set; }
+    public int CpuTriangleCount { get; }
+    public bool HasCpuCountReference { get; }
+    public bool SdfComputed { get; private set; }
+    public bool IsEmpty { get; private set; }
+    public bool IsReady =>
+        !IsReleased &&
+        !IsEmpty &&
+        VertexCapacity > 0 &&
+        VertexSlice.Segment is not null &&
+        IndirectSlice.Segment is not null;
+    public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !SdfComputed;
     public int CountReadbackIndex { get; private set; } = -1;
     public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
@@ -1246,6 +1261,8 @@ internal sealed class TerrainGpuRegularMesh
         TerrainGpuBufferArena.BufferSlice indirectSlice,
         int vertexCapacity,
         int activeCellCount,
+        int cpuTriangleCount,
+        bool hasCpuCountReference,
         TerrainLodNodeKey node,
         int chunkCells,
         int pointsPerAxis,
@@ -1272,6 +1289,8 @@ internal sealed class TerrainGpuRegularMesh
         IndirectSlice = indirectSlice;
         VertexCapacity = vertexCapacity;
         ActiveCellCount = activeCellCount;
+        CpuTriangleCount = cpuTriangleCount;
+        HasCpuCountReference = hasCpuCountReference;
         Node = node;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
@@ -1295,6 +1314,54 @@ internal sealed class TerrainGpuRegularMesh
 
     public void SetCountReadbackIndex(int index) =>
         CountReadbackIndex = index;
+
+    public void CompleteGpuCount(int activeCellCount, int triangleCount, int vertexStrideBytes)
+    {
+        if (!EvaluateProceduralSdfOnGpu || SdfComputed)
+            throw new InvalidOperationException("GPU terrain SDF count completed in an invalid mesh state.");
+        if (activeCellCount < 0 || triangleCount < 0)
+            throw new ArgumentOutOfRangeException(nameof(triangleCount));
+
+        CountReadbackIndex = -1;
+        ActiveCellCount = activeCellCount;
+        SdfComputed = true;
+
+        if (triangleCount == 0)
+        {
+            IsEmpty = true;
+            ReleaseInputs();
+            return;
+        }
+
+        int vertexCapacity = checked(triangleCount * 3);
+        TerrainGpuBufferArena.BufferSlice vertexSlice = default;
+        TerrainGpuBufferArena.BufferSlice indirectSlice = default;
+        try
+        {
+            nuint vertexBytes = checked((nuint)vertexCapacity * (nuint)vertexStrideBytes);
+            vertexSlice = _arena.AllocateStorage(ByteSize.Of(vertexBytes));
+            Span<uint> drawCommand = stackalloc uint[6]
+            {
+                0u, 1u, 0u, 0u, checked((uint)vertexCapacity), 0u
+            };
+            indirectSlice = _arena.UploadStorage<uint>(drawCommand);
+
+            VertexSlice = vertexSlice;
+            IndirectSlice = indirectSlice;
+            VertexCapacity = vertexCapacity;
+        }
+        catch
+        {
+            if (indirectSlice.Segment is not null)
+                _arena.Free(indirectSlice);
+            if (vertexSlice.Segment is not null)
+                _arena.Free(vertexSlice);
+            SdfComputed = false;
+            throw;
+        }
+    }
+
+    public void ResetCountReadbackIndex() => CountReadbackIndex = -1;
 
     public void Retire() => IsRetired = true;
 
