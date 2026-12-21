@@ -22,7 +22,7 @@ namespace RimClone.Engine.Graphics;
 /// </summary>
 internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 {
-    private const int BindingCount = 5;
+    private const int BindingCount = 6;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     private const int MaximumProceduralSdfJobsPerFrame = 8;
@@ -65,6 +65,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipeline _proceduralCountPipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyCountSlice;
+    private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
     private bool _proceduralSdfAvailable;
     private int _maxTrianglesPerCell;
     private bool _disposed;
@@ -113,6 +114,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             vertices.CopyTo(lookup, classes.Length + cells.Length);
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
             _dummyCountSlice = _arena.UploadStorage<uint>([0u, 0u]);
+            _dummyEditOverridesSlice = _arena.UploadStorage<uint>([0u, 0u, 0u]);
 
             if (_proceduralSdfAvailable)
                 TerrainGpuSourceSampleBlock.EnableProceduralSdf();
@@ -142,6 +144,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         TerrainGpuBufferArena.BufferSlice sampleSlice = default;
         TerrainGpuBufferArena.BufferSlice vertexSlice = default;
         TerrainGpuBufferArena.BufferSlice indirectSlice = default;
+        TerrainGpuBufferArena.BufferSlice editOverridesSlice = _dummyEditOverridesSlice;
+        bool ownsEditOverridesSlice = false;
 
         try
         {
@@ -161,6 +165,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 // dispatch writes density and material/flag words in-place.
                 sampleSlice = _arena.AllocateStorage(
                     ByteSize.Of<uint>(packedWordCount));
+
+                ReadOnlySpan<uint> editOverrides = samples.EditOverrides;
+                if (!editOverrides.IsEmpty)
+                {
+                    editOverridesSlice = _arena.UploadStorage<uint>(editOverrides);
+                    ownsEditOverridesSlice = true;
+                }
             }
             else
             {
@@ -201,6 +212,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             var mesh = new TerrainGpuRegularMesh(
                 _arena,
                 sampleSlice,
+                editOverridesSlice,
+                ownsEditOverridesSlice,
                 vertexSlice,
                 indirectSlice,
                 vertexCapacity,
@@ -233,6 +246,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         }
         catch
         {
+            if (ownsEditOverridesSlice && editOverridesSlice.Segment is not null)
+                _arena.Free(editOverridesSlice);
             if (indirectSlice.Segment is not null)
                 _arena.Free(indirectSlice);
             if (vertexSlice.Segment is not null)
@@ -658,6 +673,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _arena.Free(_regularLookupTable);
         if (_dummyCountSlice.Segment is not null)
             _arena.Free(_dummyCountSlice);
+        if (_dummyEditOverridesSlice.Segment is not null)
+            _arena.Free(_dummyEditOverridesSlice);
 
         if (!_pipeline.IsNull())
             _device.DestroyPipeline(_pipeline, null);
@@ -948,7 +965,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ToDescriptor(_regularLookupTable),
                 mesh.IsReady ? ToDescriptor(mesh.VertexSlice) : ToDescriptor(_dummyCountSlice),
                 mesh.IsReady ? ToDescriptor(mesh.IndirectSlice) : ToDescriptor(_dummyCountSlice),
-                countBufferInfo
+                countBufferInfo,
+                mesh.EditOverridesSlice
             };
 
         Span<VkWriteDescriptorSet> writes =
@@ -1086,11 +1104,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         uint materialAt(uint x, uint y, uint z)
         {
             uint packed = sourceWords[sampleIndex(x, y, z) * 2u + 1u];
-            if (packed != 0u)
+            uint material = packed & 65535u;
+            uint flags = packed & 0xffff0000u;
+            if (material != 0u)
                 return packed;
 
-            // Zero means an unedited procedural solid sample. Reproduce
-            // TerrainDensitySource.GetMaterialId directly on the GPU.
+            // No explicit material override: resolve the procedural material,
+            // while preserving flags that may have been stored independently.
             float spacing = uintBitsToFloat(params.spacingBits);
             float localX = float(int(params.minX) + int(x) - 1) * spacing;
             float localY = float(int(params.minY) + int(y) - 1) * spacing;
@@ -1102,10 +1122,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 abs(localZ - centerZ) <= 60.0;
 
             if (insideMassif && localY >= 29.0 && localY < 48.0)
-                return 2u;
+                return 2u | flags;
             if (insideMassif && localY >= 54.0 && localY < 92.0)
-                return 3u;
-            return 1u;
+                return 3u | flags;
+            return 1u | flags;
         }
 
         vec3 gradientAt(uint x, uint y, uint z)
@@ -1330,8 +1350,10 @@ internal sealed class TerrainGpuRegularMesh
     private readonly TerrainGpuBufferArena _arena;
     private int _inputsReleased;
     private int _released;
+    private readonly bool _ownsEditOverridesSlice;
 
     public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
+    public TerrainGpuBufferArena.BufferSlice EditOverridesSlice { get; }
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; private set; }
     public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; private set; }
     public int VertexCapacity { get; private set; }
@@ -1376,6 +1398,8 @@ internal sealed class TerrainGpuRegularMesh
     public TerrainGpuRegularMesh(
         TerrainGpuBufferArena arena,
         TerrainGpuBufferArena.BufferSlice samplesSlice,
+        TerrainGpuBufferArena.BufferSlice editOverridesSlice,
+        bool ownsEditOverridesSlice,
         TerrainGpuBufferArena.BufferSlice vertexSlice,
         TerrainGpuBufferArena.BufferSlice indirectSlice,
         int vertexCapacity,
@@ -1404,6 +1428,8 @@ internal sealed class TerrainGpuRegularMesh
     {
         _arena = arena;
         SamplesSlice = samplesSlice;
+        EditOverridesSlice = editOverridesSlice;
+        _ownsEditOverridesSlice = ownsEditOverridesSlice;
         VertexSlice = vertexSlice;
         IndirectSlice = indirectSlice;
         VertexCapacity = vertexCapacity;
@@ -1501,6 +1527,8 @@ internal sealed class TerrainGpuRegularMesh
             return;
 
         _arena.Free(SamplesSlice);
+        if (_ownsEditOverridesSlice)
+            _arena.Free(EditOverridesSlice);
     }
 
     public void ReleaseAll()
