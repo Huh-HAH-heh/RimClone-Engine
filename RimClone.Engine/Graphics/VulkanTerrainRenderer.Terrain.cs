@@ -832,6 +832,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             GpuChunk chunk = active.Chunk;
             if (chunk.GpuRegularMesh is not TerrainGpuRegularMesh gpuMesh ||
+                !gpuMesh.IsReady ||
                 gpuMesh.IsReleased ||
                 (useFrustumCulling &&
                  !frustum.Intersects(
@@ -892,6 +893,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         if (chunk.GpuRegularMesh is TerrainGpuRegularMesh gpuMesh &&
+            gpuMesh.IsReady &&
             !gpuMesh.IsReleased)
         {
             _commandBuffer.BindVertexBuffers(
