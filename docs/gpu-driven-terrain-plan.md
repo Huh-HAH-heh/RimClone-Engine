@@ -551,7 +551,7 @@ Implemented on `feature/gpu-driven-terrain`:
 
 Still CPU-owned:
 - Brush falloff, smoothing neighbourhood reads, density quantization and copy-on-write page commits remain authoritative on CPU.
-- Transition-face samples and clipped source volumes still use the CPU path.
+- Clipped source volumes and transition-mask nodes still capture their main SDF on the CPU to keep regular/transition seam sampling consistent; their regular mesh may still use the GPU mesher. Transition face sheets remain CPU-generated.
 - The per-node sparse override packing is CPU work and is uploaded as a temporary immutable payload; a persistent GPU page table / residency cache is the next optimization.
 - GPU SDF/edit parity must be confirmed with `RIMCLONE_GPU_TERRAIN_SDF_VALIDATE=1` on the target Vulkan device. This validation compares active-cell and triangle totals, not every density bit.
 
