@@ -72,6 +72,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreateDescriptorLayout();
             CreatePipelineLayout();
             CreatePipeline();
+            if (TerrainGpuSourceSampleBlock.ProceduralSdfEnabled)
+                CreateProceduralSdfPipeline();
 
             BuildRegularTables(
                 out uint[] classes,
@@ -243,6 +245,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (mesh.EvaluateProceduralSdfOnGpu)
             {
+                if (_proceduralSdfPipeline.IsNull())
+                    throw new InvalidOperationException(
+                        "GPU procedural SDF was requested without its compute pipeline.");
+
                 commandBuffer.BindPipeline(
                     VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
                 commandBuffer.BindDescriptorSets(
@@ -493,15 +499,22 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _device.DestroyShaderModule(shaderModule, null);
         }
 
-        using var sdfSpirv = compiler.Compile(
+    }
+
+    private void CreateProceduralSdfPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
             TerrainGpuProceduralSdfShader.Source,
             ShaderKind.ComputeShader,
             "terrain-procedural-sdf"u8,
             "main"u8,
             options);
-        VkShaderModule sdfShaderModule = ShaderModuleExtensions.FromSpirv(
+
+        VkShaderModule shaderModule = ShaderModuleExtensions.FromSpirv(
             _device,
-            new ReadOnlySpan<byte>(sdfSpirv.GetBytes(), (int)sdfSpirv.GetLength()),
+            new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
             null);
         try
         {
@@ -509,7 +522,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 VkPipelineCache.NullHandle,
                 new VkComputePipelineCreateInfo
                 {
-                    Stage = Presets.ShaderStage.Compute(sdfShaderModule),
+                    Stage = Presets.ShaderStage.Compute(shaderModule),
                     Layout = _pipelineLayout,
                     BasePipelineIndex = -1
                 },
@@ -517,7 +530,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         }
         finally
         {
-            _device.DestroyShaderModule(sdfShaderModule, null);
+            _device.DestroyShaderModule(shaderModule, null);
         }
     }
 
