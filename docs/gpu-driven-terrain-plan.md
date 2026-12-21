@@ -499,6 +499,10 @@ Next required work:
 - Transvoxel transition-face sampling and transition-cell generation.
 - CPU reference meshing, cache/bake management and gameplay/world authority.
 
+
+- The frame timestamp window now reports a separate `compute` interval around GPU regular meshing, the optional classifier and GPU draw culling. This avoids hiding compute time outside the graphics render-pass terrain timestamp. Results are consumed only after the matching frame fence.
+- GPU draw culling is only instantiated when the selected graphics/present queue also advertises compute support. Pipeline initialization failure or missing `multiDrawIndirect` falls back to the CPU indexed draw path.
+
 ### Acceptance required
 
 The source path is integrated but not runtime-accepted. Run a Release build, the terrain test project, Vulkan validation layers and a fixed-camera profile on the target device. Compare GPU regular geometry against CPU output across edited/unedited patches and every transition-mask orientation. Check `GPU_DRAW_GROUPS`, `gpuFrameMs`, `gpuTerrainMs`, `frame_fence_wait_ms`, arena segment/free/retired counts and missing LOD coverage. A shader overflow or any seam/material mismatch blocks enabling the corresponding GPU path by default.
