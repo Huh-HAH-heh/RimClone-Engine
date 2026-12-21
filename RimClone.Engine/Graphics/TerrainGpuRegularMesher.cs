@@ -111,9 +111,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             vertices.CopyTo(lookup, classes.Length + cells.Length);
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
             _dummyCountSlice = _arena.UploadStorage<uint>([0u, 0u]);
+
+            if (_proceduralSdfAvailable)
+                TerrainGpuSourceSampleBlock.EnableProceduralSdf();
         }
         catch
         {
+            TerrainGpuSourceSampleBlock.DisableProceduralSdf();
             Dispose();
             throw;
         }
@@ -474,9 +478,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     }
 
     /// <summary>Call only after the matching frame fence has signalled.</summary>
-    public void CompleteFrame(int frameIndex)
+    public TerrainGpuMeshCompletion CompleteFrame(int frameIndex)
     {
         FrameSlot slot = _frameSlots[frameIndex];
+        long addedVertexBytes = 0;
+        int addedVertexCount = 0;
+        int addedTriangleCount = 0;
 
         int readbackWords = 0;
         foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
@@ -566,6 +573,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     checked((int)actualActiveCells),
                     checked((int)actualTriangles),
                     VertexStrideBytes);
+                addedVertexBytes += (long)mesh.VertexSlice.DataSize.Bytes;
+                addedVertexCount += mesh.VertexCapacity;
+                addedTriangleCount += mesh.TriangleCount;
             }
             catch (Exception exception)
             {
@@ -591,6 +601,11 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             page.Sets.Clear();
             page.Used = 0;
         }
+
+        return new TerrainGpuMeshCompletion(
+            addedVertexBytes,
+            addedVertexCount,
+            addedTriangleCount);
     }
 
     public void Dispose()
@@ -765,7 +780,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 CreateCountReadbackBuffer(slot);
 
             _proceduralSdfAvailable = true;
-            TerrainGpuSourceSampleBlock.EnableProceduralSdf();
             TerrainDiagnostics.Gpu(
                 "GPU_PROCEDURAL_SDF_PIPELINE ready countReadback=asynchronous");
         }
@@ -1289,6 +1303,11 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         """u8;
 }
 
+internal readonly record struct TerrainGpuMeshCompletion(
+    long VertexBytes,
+    int VertexCount,
+    int TriangleCount);
+
 internal sealed class TerrainGpuRegularMesh
 {
     private readonly TerrainGpuBufferArena _arena;
@@ -1301,6 +1320,7 @@ internal sealed class TerrainGpuRegularMesh
     public int VertexCapacity { get; private set; }
     public int ActiveCellCount { get; private set; }
     public int CpuTriangleCount { get; }
+    public int TriangleCount { get; private set; }
     public bool HasCpuCountReference { get; }
     public bool SdfComputed { get; private set; }
     public bool IsEmpty { get; private set; }
@@ -1372,6 +1392,7 @@ internal sealed class TerrainGpuRegularMesh
         VertexCapacity = vertexCapacity;
         ActiveCellCount = activeCellCount;
         CpuTriangleCount = cpuTriangleCount;
+        TriangleCount = cpuTriangleCount;
         HasCpuCountReference = hasCpuCountReference;
         Node = node;
         ChunkCells = chunkCells;
@@ -1406,6 +1427,7 @@ internal sealed class TerrainGpuRegularMesh
 
         CountReadbackIndex = -1;
         ActiveCellCount = activeCellCount;
+        TriangleCount = triangleCount;
         SdfComputed = true;
 
         if (triangleCount == 0)
