@@ -95,10 +95,14 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             TransitionMask == 0 &&
             _source.CanEvaluateProceduralSdfOnGpu;
 
+        ulong editContentHash = evaluateProceduralSdfOnGpu
+            ? _source.GetEditedContentHash(
+                MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep)
+            : 0UL;
         uint[]? materialFlags = evaluateProceduralSdfOnGpu
             ? null
             : ArrayPool<uint>.Shared.Rent(MainSampleCount);
-        uint[]? editOverrides = evaluateProceduralSdfOnGpu && _source.HasStoredBlocks
+        uint[]? editOverrides = editContentHash != 0
             ? ArrayPool<uint>.Shared.Rent(checked(MainSampleCount * 3))
             : null;
         try
@@ -175,10 +179,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 _source.HeightSamples,
                 _source.DepthSamples,
                 editOverrides,
-                evaluateProceduralSdfOnGpu
-                    ? _source.GetEditedContentHash(
-                        MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep)
-                    : 0UL);
+                editContentHash);
 
             _mainDetached = true;
             materialFlags = null;
