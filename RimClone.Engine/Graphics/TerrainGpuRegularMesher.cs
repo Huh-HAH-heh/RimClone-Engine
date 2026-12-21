@@ -763,6 +763,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _proceduralSdfPipeline = default;
             _proceduralCountPipeline = default;
             _proceduralSdfAvailable = false;
+            TerrainGpuSourceSampleBlock.DisableProceduralSdf();
 
             TerrainDiagnostics.Gpu(
                 $"GPU_PROCEDURAL_SDF_DISABLED reason=initialization-failed " +
