@@ -25,6 +25,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int BindingCount = 5;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
+    private const int MaximumProceduralSdfJobsPerFrame = 8;
     private const int DescriptorPageSets = 256;
     private const int CountReadbackBytes = sizeof(uint) * 2;
     private const int MaxRegularTrianglesPerCell = 5;
@@ -271,6 +272,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 // so its ranges are safe to release immediately here.
                 mesh.ReleaseAll();
                 continue;
+            }
+
+            if (mesh.NeedsGpuSdf &&
+                proceduralSdfDispatched >= MaximumProceduralSdfJobsPerFrame)
+            {
+                _pending.Enqueue(mesh);
+                break;
             }
 
             int jobIndex = slot.Jobs.Count;
