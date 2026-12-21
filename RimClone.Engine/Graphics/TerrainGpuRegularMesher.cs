@@ -601,6 +601,41 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 sampleAt(x, y, z + 1u) - sampleAt(x, y, z - 1u));
         }
 
+        vec3 applySecondaryShift(vec3 position, vec3 normal)
+        {
+            if (params.transitionMask == 0u)
+                return position;
+
+            float cell = float(params.step);
+            float maximum = float(params.cells) * cell;
+            vec3 delta = vec3(0.0);
+            bool anyNear = false;
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                float component = position[axis];
+                if (component < cell)
+                {
+                    anyNear = true;
+                    if ((params.transitionMask & (1u << uint(axis * 2))) == 0u)
+                        return position;
+                    delta[axis] = 0.25 * (cell - component);
+                }
+                else if (component > maximum - cell)
+                {
+                    anyNear = true;
+                    if ((params.transitionMask & (1u << uint(axis * 2 + 1))) == 0u)
+                        return position;
+                    delta[axis] = 0.25 * (maximum - cell - component);
+                }
+            }
+
+            if (!anyNear)
+                return position;
+
+            return position + (delta - normal * dot(normal, delta));
+        }
+
         void createVertex(
             uint cellX,
             uint cellY,
@@ -659,6 +694,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 : vec3(0.0, 1.0, 0.0);
 
             vec3 localPosition = p0 + t * (p1 - p0);
+            localPosition = applySecondaryShift(localPosition, normal);
             vec3 origin = vec3(
                 uintBitsToFloat(params.originXBits),
                 uintBitsToFloat(params.originYBits),
