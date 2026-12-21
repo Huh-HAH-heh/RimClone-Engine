@@ -271,6 +271,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         FrameSlot slot = _frameSlots[frameIndex];
         int dispatched = 0;
         int proceduralSdfDispatched = 0;
+        int proceduralEditedDispatched = 0;
         int proceduralCountDispatched = 0;
 
         bool countBufferInitialized = false;
@@ -386,6 +387,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     1,
                     1);
                 proceduralSdfDispatched++;
+                if (mesh.HasEditOverrides)
+                    proceduralEditedDispatched++;
 
                 VkMemoryBarrier sourceReady = new()
                 {
@@ -497,6 +500,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             TerrainDiagnostics.Gpu(
                 $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} " +
                 $"proceduralSdf={proceduralSdfDispatched} " +
+                $"proceduralEdited={proceduralEditedDispatched} " +
                 $"proceduralCount={proceduralCountDispatched}");
         }
 
