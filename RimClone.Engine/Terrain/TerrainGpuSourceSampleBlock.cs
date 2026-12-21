@@ -38,6 +38,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public byte TransitionMask { get; }
     public Vector3 OriginMeters { get; }
     public float SampleSpacingMeters { get; }
+    public float WidthMeters { get; }
+    public float DepthMeters { get; }
     public int ActiveCellCount { get; }
     public int RequiredTriangleCount { get; }
     public ulong GeometryHash { get; }
@@ -91,7 +93,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int lodStep,
         Vector3 originMeters,
         float sampleSpacingMeters,
-        byte transitionMask)
+        byte transitionMask,
+        float widthMeters = 0f,
+        float depthMeters = 0f)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (sampleCount <= 0 || sampleCount > samples.Length)
@@ -116,6 +120,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         LodStep = lodStep;
         OriginMeters = originMeters;
         SampleSpacingMeters = sampleSpacingMeters;
+        WidthMeters = widthMeters;
+        DepthMeters = depthMeters;
         TransitionMask = transitionMask;
 
         if (materialFlags is null)
