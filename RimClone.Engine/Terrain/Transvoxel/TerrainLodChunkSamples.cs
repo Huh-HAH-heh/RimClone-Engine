@@ -198,20 +198,33 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
         try
         {
-            // Keep X contiguous in both the destination buffer and 16³ source pages.
-            // The old Y-inner traversal wrote every p-th float and jumped between
-            // storage rows, reducing cache locality during every node capture.
-            for (int z = 0; z < p; z++)
+            bool gpuProceduralSdf =
+                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
+                transitionMask == 0 &&
+                source.CanEvaluateProceduralSdfOnGpu;
+
+            if (gpuProceduralSdf)
             {
-                int voxelZ = minZ + (z - 1) * step;
-                for (int y = 0; y < p; y++)
+                // The compute pass overwrites every sample, including halo points.
+                // Clear the rented array so no previous pooled contents leak into
+                // the upload/hash/debug paths before that dispatch executes.
+                Array.Clear(main, 0, p * p * p);
+            }
+            else
+            {
+                // Keep X contiguous in both the destination buffer and 16³ source pages.
+                for (int z = 0; z < p; z++)
                 {
-                    int voxelY = minY + (y - 1) * step;
-                    int row = p * (y + p * z);
-                    for (int x = 0; x < p; x++)
+                    int voxelZ = minZ + (z - 1) * step;
+                    for (int y = 0; y < p; y++)
                     {
-                        int voxelX = minX + (x - 1) * step;
-                        main[row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                        int voxelY = minY + (y - 1) * step;
+                        int row = p * (y + p * z);
+                        for (int x = 0; x < p; x++)
+                        {
+                            int voxelX = minX + (x - 1) * step;
+                            main[row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                        }
                     }
                 }
             }
