@@ -16,6 +16,12 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             "1",
             StringComparison.Ordinal);
 
+    internal static readonly bool ProceduralSdfEnabled =
+        string.Equals(
+            Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_SDF"),
+            "1",
+            StringComparison.Ordinal);
+
     internal static readonly bool CaptureEnabled =
         MeshEnabled ||
         string.Equals(
@@ -40,6 +46,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public float SampleSpacingMeters { get; }
     public float WidthMeters { get; }
     public float DepthMeters { get; }
+    public bool EvaluateProceduralSdfOnGpu { get; }
+    public int WidthSamples { get; }
+    public int HeightSamples { get; }
+    public int DepthSamples { get; }
     public int ActiveCellCount { get; }
     public int RequiredTriangleCount { get; }
     public ulong GeometryHash { get; }
@@ -95,7 +105,11 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         float sampleSpacingMeters,
         byte transitionMask,
         float widthMeters = 0f,
-        float depthMeters = 0f)
+        float depthMeters = 0f,
+        bool evaluateProceduralSdfOnGpu = false,
+        int widthSamples = 0,
+        int heightSamples = 0,
+        int depthSamples = 0)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (sampleCount <= 0 || sampleCount > samples.Length)
@@ -122,6 +136,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         SampleSpacingMeters = sampleSpacingMeters;
         WidthMeters = widthMeters;
         DepthMeters = depthMeters;
+        EvaluateProceduralSdfOnGpu = evaluateProceduralSdfOnGpu;
+        WidthSamples = widthSamples;
+        HeightSamples = heightSamples;
+        DepthSamples = depthSamples;
         TransitionMask = transitionMask;
 
         if (materialFlags is null)
@@ -139,7 +157,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 samples, materialFlags, sampleCount,
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
-                widthMeters, depthMeters, transitionMask);
+                widthMeters, depthMeters, evaluateProceduralSdfOnGpu,
+                widthSamples, heightSamples, depthSamples, transitionMask);
         }
 
         BoundsMin = originMeters + new Vector3(minVoxelX, minVoxelY, minVoxelZ) * sampleSpacingMeters;
@@ -202,6 +221,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         float spacing,
         float widthMeters,
         float depthMeters,
+        bool evaluateProceduralSdfOnGpu,
+        int widthSamples,
+        int heightSamples,
+        int depthSamples,
         byte transitionMask)
     {
         const ulong offset = 14695981039346656037UL;
@@ -226,6 +249,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(spacing));
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(widthMeters));
         hash = Mix(hash, BitConverter.SingleToUInt32Bits(depthMeters));
+        hash = Mix(hash, evaluateProceduralSdfOnGpu ? 1u : 0u);
+        hash = Mix(hash, (uint)widthSamples);
+        hash = Mix(hash, (uint)heightSamples);
+        hash = Mix(hash, (uint)depthSamples);
         hash = Mix(hash, transitionMask);
 
         for (int i = 0; i < count; i++)
