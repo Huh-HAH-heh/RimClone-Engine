@@ -149,6 +149,19 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             RequiredTriangleCount = 0;
             GeometryHash = 0;
         }
+        else if (evaluateProceduralSdfOnGpu)
+        {
+            // The density payload is generated on the GPU. Do not classify
+            // zero-filled CPU placeholders or hash them as real terrain.
+            ActiveCellCount = 0;
+            RequiredTriangleCount = 0;
+            GeometryHash = CalculateGeometryHash(
+                samples, materialFlags, sampleCount,
+                chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
+                lodStep, originMeters, sampleSpacingMeters,
+                widthMeters, depthMeters, true,
+                widthSamples, heightSamples, depthSamples, transitionMask);
+        }
         else
         {
             var cellCounts = CountActiveCells(samples, chunkCells, pointsPerAxis);
@@ -158,7 +171,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 samples, materialFlags, sampleCount,
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
-                widthMeters, depthMeters, evaluateProceduralSdfOnGpu,
+                widthMeters, depthMeters, false,
                 widthSamples, heightSamples, depthSamples, transitionMask);
         }
 
@@ -256,10 +269,17 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         hash = Mix(hash, (uint)depthSamples);
         hash = Mix(hash, transitionMask);
 
-        for (int i = 0; i < count; i++)
+        if (evaluateProceduralSdfOnGpu)
         {
-            hash = Mix(hash, BitConverter.SingleToUInt32Bits(samples[i]));
-            hash = Mix(hash, materialFlags[i]);
+            hash = Mix(hash, TerrainGpuProceduralSdfShader.Revision);
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                hash = Mix(hash, BitConverter.SingleToUInt32Bits(samples[i]));
+                hash = Mix(hash, materialFlags[i]);
+            }
         }
 
         return hash == 0 ? prime : hash;
