@@ -1427,11 +1427,11 @@ internal sealed class TerrainGpuRegularMesh
 
         CountReadbackIndex = -1;
         ActiveCellCount = activeCellCount;
-        TriangleCount = triangleCount;
         SdfComputed = true;
 
         if (triangleCount == 0)
         {
+            TriangleCount = 0;
             IsEmpty = true;
             ReleaseInputs();
             return;
@@ -1453,6 +1453,7 @@ internal sealed class TerrainGpuRegularMesh
             VertexSlice = vertexSlice;
             IndirectSlice = indirectSlice;
             VertexCapacity = vertexCapacity;
+            TriangleCount = triangleCount;
         }
         catch
         {
