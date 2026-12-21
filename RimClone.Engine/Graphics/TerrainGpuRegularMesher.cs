@@ -206,7 +206,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 vertexCapacity,
                 samples.ActiveCellCount,
                 samples.RequiredTriangleCount,
-                !deferOutput,
+                samples.HasCpuCountReference,
                 samples.Node,
                 samples.ChunkCells,
                 samples.PointsPerAxis,
@@ -575,6 +575,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 (mesh.HasCpuCountReference ? mesh.ActiveCellCount.ToString() : "cpu-skip") +
                 $" triangles={actualTriangles}/" +
                 (mesh.HasCpuCountReference ? mesh.CpuTriangleCount.ToString() : "cpu-skip"));
+
+            if (!matches && mesh.HasCpuCountReference)
+            {
+                // Validation mode must never publish a topology that differs
+                // from the CPU reference. Retaining the previous LOD is safer.
+                mesh.ReleaseAll();
+                continue;
+            }
 
             try
             {
