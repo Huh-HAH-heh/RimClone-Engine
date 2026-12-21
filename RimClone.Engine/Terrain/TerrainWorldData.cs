@@ -200,7 +200,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         for (int y = minBlockY; y <= maxBlockY; y++)
         for (int x = minBlockX; x <= maxBlockX; x++)
         {
-            _blocks.TryGetValue(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
+            TryGetBlock(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
             int index =
                 (x - minBlockX) +
                 (y - minBlockY) * blocksX +
@@ -276,7 +276,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         for (int y = minBlockY; y <= maxBlockY; y++)
         for (int x = minBlockX; x <= maxBlockX; x++)
         {
-            _blocks.TryGetValue(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
+            TryGetBlock(new TerrainStorageCoord(x, y, z), out TerrainStorageBlock? block);
             int index =
                 (x - minBlockX) +
                 (y - minBlockY) * blocksX +
@@ -629,6 +629,9 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
         maxLevel = Math.Max(maxLevel, 13);
 
         var index = new HashSet<TerrainSourceNodeKey>(_blocks.Count * 16);
+        if (_editForkBase is not null)
+            index.UnionWith(_editForkBase.GetStoredNodeIndex());
+
         foreach (TerrainStorageCoord block in _blocks.Keys)
         {
             int x = block.X * TerrainGrid.StorageBlockSize;
