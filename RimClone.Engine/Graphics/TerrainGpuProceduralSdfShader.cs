@@ -2,7 +2,7 @@ namespace RimClone.Engine.Graphics;
 
 internal static class TerrainGpuProceduralSdfShader
 {
-    internal const uint Revision = 1;
+    internal const uint Revision = 2;
 
     internal static ReadOnlySpan<byte> Source =>
         """
@@ -13,6 +13,11 @@ internal static class TerrainGpuProceduralSdfShader
         layout(set = 0, binding = 0, std430) buffer SourceSamples
         {
             uint sourceWords[];
+        };
+
+        layout(set = 0, binding = 5, std430) readonly buffer SourceOverrides
+        {
+            uint overrideWords[];
         };
 
         layout(push_constant) uniform SourcePush
@@ -427,6 +432,12 @@ internal static class TerrainGpuProceduralSdfShader
             int voxelZ = int(params.minZ) + (int(z) - 1) * int(params.step);
 
             float signedDensity;
+            uint resolvedMaterialFlags = 0u;
+            bool inWorld =
+                voxelX >= 0 && voxelX < int(params.widthSamples) &&
+                voxelY >= 0 && voxelY < int(params.heightSamples) &&
+                voxelZ >= 0 && voxelZ < int(params.depthSamples);
+
             if (voxelX < 0 || voxelX >= int(params.widthSamples) ||
                 voxelZ < 0 || voxelZ >= int(params.depthSamples) ||
                 voxelY >= int(params.heightSamples))
@@ -439,19 +450,35 @@ internal static class TerrainGpuProceduralSdfShader
             }
             else
             {
-                float spacing = uintBitsToFloat(params.spacingBits);
-                float width = uintBitsToFloat(params.widthMetersBits);
-                float depth = uintBitsToFloat(params.depthMetersBits);
-                vec3 local = vec3(float(voxelX), float(voxelY), float(voxelZ)) * spacing;
-                vec3 world = vec3(
-                    uintBitsToFloat(params.originXBits) + local.x,
-                    uintBitsToFloat(params.originYBits) + local.y,
-                    uintBitsToFloat(params.originZBits) + local.z);
-                signedDensity = -evaluateDensity(local, world, width, depth);
+                uint overrideOffset = index * 3u;
+                uint presence = inWorld ? overrideWords[overrideOffset + 2u] : 0u;
+                if ((presence & 1u) != 0u)
+                {
+                    int quantizedDensity = int(overrideWords[overrideOffset]);
+                    signedDensity = -float(quantizedDensity) * (1.0 / 256.0);
+                }
+                else
+                {
+                    float spacing = uintBitsToFloat(params.spacingBits);
+                    float width = uintBitsToFloat(params.widthMetersBits);
+                    float depth = uintBitsToFloat(params.depthMetersBits);
+                    vec3 local = vec3(float(voxelX), float(voxelY), float(voxelZ)) * spacing;
+                    vec3 world = vec3(
+                        uintBitsToFloat(params.originXBits) + local.x,
+                        uintBitsToFloat(params.originYBits) + local.y,
+                        uintBitsToFloat(params.originZBits) + local.z);
+                    signedDensity = -evaluateDensity(local, world, width, depth);
+                }
+
+                uint packed = overrideWords[overrideOffset + 1u];
+                if ((presence & 2u) != 0u)
+                    resolvedMaterialFlags |= packed & 65535u;
+                if ((presence & 4u) != 0u)
+                    resolvedMaterialFlags |= packed & 0xffff0000u;
             }
 
             sourceWords[index * 2u] = floatBitsToUint(signedDensity);
-            sourceWords[index * 2u + 1u] = 0u;
+            sourceWords[index * 2u + 1u] = resolvedMaterialFlags;
         }
         """u8;
 }
