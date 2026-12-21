@@ -202,18 +202,22 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
             transitionMask == 0 &&
             source.CanEvaluateProceduralSdfOnGpu;
-        float[]? main = gpuProceduralSdf
-            ? null
-            : ArrayPool<float>.Shared.Rent(checked(p * p * p));
+        bool captureCpuReference =
+            !gpuProceduralSdf ||
+            TerrainGpuSourceSampleBlock.ProceduralSdfValidationEnabled;
+        float[]? main = captureCpuReference
+            ? ArrayPool<float>.Shared.Rent(checked(p * p * p))
+            : null;
         var samples = new TerrainLodChunkSamples(
             source, node, chunkCells, transitionMask,
             minX, minY, minZ, main);
 
         try
         {
-            if (!gpuProceduralSdf)
+            if (main is not null)
             {
-                // Keep X contiguous in both the destination buffer and 16³ source pages.
+                // Optional validation mode captures a CPU reference while the
+                // GPU independently evaluates the procedural field.
                 for (int z = 0; z < p; z++)
                 {
                     int voxelZ = minZ + (z - 1) * step;
@@ -224,7 +228,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                         for (int x = 0; x < p; x++)
                         {
                             int voxelX = minX + (x - 1) * step;
-                            main![row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
+                            main[row + x] = -source.GetDensity(voxelX, voxelY, voxelZ);
                         }
                     }
                 }
