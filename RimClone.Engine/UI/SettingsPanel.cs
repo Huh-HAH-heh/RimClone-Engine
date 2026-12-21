@@ -229,6 +229,16 @@ internal sealed class SettingsPanel
         ImGui.Separator();
         ImGui.Text("Режим окна: оконный"u8);
         ImGui.Text("VSync: FIFO"u8);
+
+        bool frameRateLimitEnabled = settings.FrameRateLimitEnabled;
+        if (ImGui.Checkbox("Ограничить частоту кадров"u8, ref frameRateLimitEnabled))
+            settings.FrameRateLimitEnabled = frameRateLimitEnabled;
+
+        int frameRateLimit = settings.FrameRateLimit;
+        if (ImGui.SliderInt("Предел FPS"u8, ref frameRateLimit, 15, 240))
+            settings.FrameRateLimit = frameRateLimit;
+        ImGui.Text("Применяется сразу. FIFO/VSync дополнительно ограничивает FPS герцовкой монитора."u8);
+
         ImGui.Text("MSAA: 1x"u8);
     }
 

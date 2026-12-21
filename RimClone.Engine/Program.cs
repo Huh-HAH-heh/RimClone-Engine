@@ -60,6 +60,17 @@ internal static class Program
         ImGui.End();
     }
 
+    private static void LimitFrameRate(double frameStartTime, int targetFps)
+    {
+        if (targetFps <= 0)
+            return;
+
+        double deadline = frameStartTime + 1d / targetFps;
+        double remaining;
+        while ((remaining = deadline - Glfw.Time) > 0d)
+            Glfw.WaitEventsTimeout(remaining);
+    }
+
     private static void Main()
     {
         if (!Glfw.Init())
@@ -341,6 +352,7 @@ internal static class Program
 
         while (!window.ShouldClose)
         {
+            double frameStartTime = Glfw.Time;
             bool cameraBlocked =
                 mainMenu.IsOpen ||
                 settingsVisible ||
@@ -696,6 +708,10 @@ internal static class Program
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics);
             }
+
+            LimitFrameRate(
+                frameStartTime,
+                settings.FrameRateLimitEnabled ? settings.FrameRateLimit : 0);
         }
     }
 }

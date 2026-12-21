@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 22;
+    private const int CurrentSchemaVersion = 23;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -22,6 +22,8 @@ internal sealed class EngineSettings
 
     public int WindowWidth { get; set; } = 1600;
     public int WindowHeight { get; set; } = 900;
+    public bool FrameRateLimitEnabled { get; set; }
+    public int FrameRateLimit { get; set; } = 60;
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
@@ -314,6 +316,13 @@ internal sealed class EngineSettings
             SchemaVersion = 22;
         }
 
+        if (SchemaVersion < 23)
+        {
+            FrameRateLimitEnabled = false;
+            FrameRateLimit = 60;
+            SchemaVersion = 23;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -335,6 +344,7 @@ internal sealed class EngineSettings
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
         TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
+        FrameRateLimit = Math.Clamp(FrameRateLimit, 15, 240);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
