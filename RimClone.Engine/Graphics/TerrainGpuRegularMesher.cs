@@ -125,8 +125,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         ArgumentNullException.ThrowIfNull(samples);
 
         bool deferOutput = samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable;
-        if (samples.MaterialFlags.IsEmpty ||
-            (!deferOutput && samples.ActiveCellCount == 0))
+        if (samples.SampleCount <= 0 ||
+            (!deferOutput &&
+             (samples.MaterialFlags.IsEmpty || samples.ActiveCellCount == 0)))
         {
             samples.Dispose();
             return null;
@@ -147,24 +148,34 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 return null;
             }
 
-            ReadOnlySpan<float> sourceSamples = samples.Samples;
-            ReadOnlySpan<uint> sourceMaterials = samples.MaterialFlags;
             int packedWordCount = checked(samples.SampleCount * 2);
-            uint[] packedSource = ArrayPool<uint>.Shared.Rent(packedWordCount);
-            try
+            if (deferOutput)
             {
-                for (int i = 0; i < samples.SampleCount; i++)
-                {
-                    packedSource[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
-                    packedSource[i * 2 + 1] = sourceMaterials[i];
-                }
-
-                sampleSlice = _arena.UploadStorage<uint>(
-                    packedSource.AsSpan(0, packedWordCount));
+                // No CPU sample or metadata payload is needed. The SDF compute
+                // dispatch writes density and material/flag words in-place.
+                sampleSlice = _arena.AllocateStorage(
+                    ByteSize.Of<uint>(packedWordCount));
             }
-            finally
+            else
             {
-                ArrayPool<uint>.Shared.Return(packedSource, clearArray: false);
+                ReadOnlySpan<float> sourceSamples = samples.Samples;
+                ReadOnlySpan<uint> sourceMaterials = samples.MaterialFlags;
+                uint[] packedSource = ArrayPool<uint>.Shared.Rent(packedWordCount);
+                try
+                {
+                    for (int i = 0; i < samples.SampleCount; i++)
+                    {
+                        packedSource[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
+                        packedSource[i * 2 + 1] = sourceMaterials[i];
+                    }
+
+                    sampleSlice = _arena.UploadStorage<uint>(
+                        packedSource.AsSpan(0, packedWordCount));
+                }
+                finally
+                {
+                    ArrayPool<uint>.Shared.Return(packedSource, clearArray: false);
+                }
             }
 
             if (!deferOutput)
