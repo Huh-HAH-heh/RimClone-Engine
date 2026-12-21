@@ -491,10 +491,17 @@ Next required work:
 - Each group binds one vertex buffer and one index buffer and issues one multi-draw indirect call for its chunk range. Devices without the required feature retain the per-chunk CPU draw fallback.
 - Group metadata and indirect buffers are persistent arena allocations. Groups are rebuilt only when the active draw list or a resident mesh changes; replaced groups are retired after both frame-slot serials and staging transfer completion.
 
+### Additional material lookup offload — 2026-12-21
+
+- For snapshots whose captured source region contains no edited storage blocks, the CPU no longer performs a per-solid-sample material/flag lookup during GPU meshing capture. The packed metadata words are explicitly cleared, and the regular-cell compute shader reproduces the procedural material bands from sample coordinates and world dimensions.
+- Nodes whose capture contains any stored block retain the CPU material/flag path, so paint/material edits and flags are not lost. This is deliberately conservative: a stored block anywhere in the captured region keeps that node on the CPU metadata path.
+- World width/depth are passed in the compute push constants and included in the geometry hash.
+- This moves only procedural material classification; it does not yet move the base SDF sample loop or CPU output-capacity count.
+
 ### Remaining CPU work (explicit)
 
 - Procedural density evaluation and sparse edited-page lookup.
-- Main SDF sample capture and material/flag packing.
+- Main SDF sample capture and active-cell/triangle-count computation.
 - Active-cell/triangle-count computation used to size the GPU output range.
 - Transvoxel transition-face sampling and transition-cell generation.
 - CPU reference meshing, cache/bake management and gameplay/world authority.
