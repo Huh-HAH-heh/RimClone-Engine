@@ -56,6 +56,18 @@ Phase 0/1 now has a source implementation as described above, but is not accepte
 - Completed packet publication limit was raised from 8 to 24 per frame. This is a throughput cap, not a quality reduction. Validate frame-time spikes and heap growth in the next run before raising it further.
 - The two-color triangle wireframe is intentionally two passes: red hidden edges with depth testing disabled and cyan visible edges with depth testing enabled. The overlay expands each triangle to three line segments and runs both passes, so performance comparisons must record whether wireframe is enabled.
 
+## Persistent LOD bake cache — source implementation added
+
+- Completed Transvoxel node packets and their prepared GPU vertex/index/range/meshlet arrays are stored under the local application cache directory.
+- The existing coarse-bootstrap and camera-refinement flow is retained. A matching disk record bypasses per-node source snapshot capture, CPU Transvoxel meshing and meshoptimizer; fresh Vulkan buffers are still uploaded for the current device session.
+- Empty-node tombstones are cached as well, avoiding repeated scans of air-only nodes.
+- Cache identities include procedural-world configuration, node coordinates/LOD, transition mask and content hashes of edited source pages intersecting the node and its mesher halo. Source edits therefore invalidate only affected node records.
+- Writes are queued to a bounded background writer, flushed to temporary files and atomically renamed. Cache size is pruned when it exceeds its configured budget.
+- A cold visit still generates and saves missing nodes once; later visits reuse saved coarse coverage immediately as each node is loaded and restore detail progressively as requested by the camera.
+- Implementation is source-integrated on `feature/gpu-driven-terrain`; local .NET build, cache-corruption tests, cold/warm disk profile and Vulkan runtime validation remain pending.
+
+Details: [Persistent terrain LOD bake cache](terrain-lod-bake.md).
+
 ## 1. Goal and constraints
 
 The goal is not to maximize GPU utilization as a percentage. The goal is to minimize idle time caused by CPU/GPU dependencies and make the GPU execute a long sequence of useful terrain work without CPU readbacks between stages.

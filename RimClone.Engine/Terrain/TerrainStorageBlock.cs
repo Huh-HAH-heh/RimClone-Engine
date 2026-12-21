@@ -1,4 +1,5 @@
 using Brutal.Collections;
+using System.Runtime.InteropServices;
 
 namespace RimClone.Engine.Terrain;
 
@@ -11,6 +12,7 @@ internal sealed class TerrainStorageBlock
     public NativeList<ushort>? Materials { get; }
     public NativeList<ushort>? Flags { get; }
     public long Revision { get; }
+    public ulong ContentHash { get; }
     public bool HasDensity => Density is not null;
     public bool HasMaterials => Materials is not null;
     public bool HasFlags => Flags is not null;
@@ -28,6 +30,45 @@ internal sealed class TerrainStorageBlock
         Materials = materials;
         Flags = flags;
         Revision = revision;
+        ContentHash = CalculateContentHash(density, materials, flags);
+    }
+
+    private static ulong CalculateContentHash(
+        NativeList<short>? density,
+        NativeList<ushort>? materials,
+        NativeList<ushort>? flags)
+    {
+        ulong hash = 14695981039346656037UL;
+        hash = AppendHash(hash, density is null ? (byte)0 : (byte)1);
+        if (density is not null)
+            hash = AppendHash(hash, MemoryMarshal.AsBytes(density.AsSpan()));
+
+        hash = AppendHash(hash, materials is null ? (byte)0 : (byte)1);
+        if (materials is not null)
+            hash = AppendHash(hash, MemoryMarshal.AsBytes(materials.AsSpan()));
+
+        hash = AppendHash(hash, flags is null ? (byte)0 : (byte)1);
+        if (flags is not null)
+            hash = AppendHash(hash, MemoryMarshal.AsBytes(flags.AsSpan()));
+
+        return hash;
+    }
+
+    private static ulong AppendHash(ulong hash, byte value)
+    {
+        hash ^= value;
+        return hash * 1099511628211UL;
+    }
+
+    private static ulong AppendHash(ulong hash, ReadOnlySpan<byte> values)
+    {
+        foreach (byte value in values)
+        {
+            hash ^= value;
+            hash *= 1099511628211UL;
+        }
+
+        return hash;
     }
 
     ~TerrainStorageBlock()

@@ -88,13 +88,14 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         int chunkCells = 32,
         int maximumLod = 3,
         int workerCount = 4,
-        int queueCapacity = 32)
+        int queueCapacity = 32,
+        ulong worldBakeFingerprint = 0)
     {
         _chunkCells = chunkCells;
         _maximumLod = Math.Clamp(maximumLod, 0, 3);
         _selectionWorker = new TerrainLodSelectionWorker(chunkCells);
         _workers = new TerrainLodMeshWorkerPool(
-            workerCount, queueCapacity, chunkCells);
+            workerCount, queueCapacity, chunkCells, worldBakeFingerprint);
     }
 
     public void SetMaximumLod(int maximumLod)
@@ -737,10 +738,23 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (!_workers.CanAccept)
                 break;
 
-            long captureStarted = TerrainDiagnostics.BeginStage();
-            TerrainTileSnapshot snapshot = world.CaptureLodChunk(command.Node, _chunkCells);
-            TerrainDiagnostics.RecordStage(TerrainProfileStage.SnapshotCapture, captureStarted);
-            if (!_workers.TryEnqueue(_selectionRevision, command, snapshot))
+            ulong sourceFingerprint = world.GetLodBakeSourceFingerprint(
+                command.Node, _chunkCells);
+            TerrainTileSnapshot? snapshot = null;
+            if (!_workers.HasBake(command, sourceFingerprint))
+            {
+                long captureStarted = TerrainDiagnostics.BeginStage();
+                snapshot = world.CaptureLodChunk(command.Node, _chunkCells);
+                TerrainDiagnostics.RecordStage(
+                    TerrainProfileStage.SnapshotCapture, captureStarted);
+            }
+
+            if (!_workers.TryEnqueue(
+                    _selectionRevision,
+                    world.Version,
+                    command,
+                    snapshot,
+                    sourceFingerprint))
                 break;
             _inFlight.Add(inFlightKey);
 
@@ -798,7 +812,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 cachedGeometry.SourceVersion == result.SourceVersion)
                 continue;
 
-            if (result.Skipped)
+            if (result.Skipped || result.NeedsSnapshot)
             {
                 if (_retrySet.Add(result.Command))
                     _retryQueue.Enqueue(result.Command);
