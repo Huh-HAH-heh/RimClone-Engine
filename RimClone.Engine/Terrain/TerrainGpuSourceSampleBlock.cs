@@ -16,12 +16,20 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             "1",
             StringComparison.Ordinal);
 
-    internal static readonly bool ProceduralSdfEnabled =
+    private static int _proceduralSdfEnabled =
         MeshEnabled &&
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_SDF"),
             "1",
-            StringComparison.Ordinal);
+            StringComparison.Ordinal)
+            ? 1
+            : 0;
+
+    internal static bool ProceduralSdfEnabled =>
+        Volatile.Read(ref _proceduralSdfEnabled) != 0;
+
+    internal static void DisableProceduralSdf() =>
+        Volatile.Write(ref _proceduralSdfEnabled, 0);
 
     internal static readonly bool CaptureEnabled =
         MeshEnabled ||
