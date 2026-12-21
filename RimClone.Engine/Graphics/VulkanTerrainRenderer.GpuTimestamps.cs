@@ -7,20 +7,23 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
-    private const int GpuTimestampQueryCount = 10;
+    private const int GpuTimestampQueryCount = 12;
     private const int GpuTimestampFrameStart = 0;
-    private const int GpuTimestampSkyStart = 1;
-    private const int GpuTimestampSkyEnd = 2;
-    private const int GpuTimestampTerrainStart = 3;
-    private const int GpuTimestampTerrainEnd = 4;
-    private const int GpuTimestampOverlayStart = 5;
-    private const int GpuTimestampOverlayEnd = 6;
-    private const int GpuTimestampGuiStart = 7;
-    private const int GpuTimestampGuiEnd = 8;
-    private const int GpuTimestampFrameEnd = 9;
+    private const int GpuTimestampComputeStart = 1;
+    private const int GpuTimestampComputeEnd = 2;
+    private const int GpuTimestampSkyStart = 3;
+    private const int GpuTimestampSkyEnd = 4;
+    private const int GpuTimestampTerrainStart = 5;
+    private const int GpuTimestampTerrainEnd = 6;
+    private const int GpuTimestampOverlayStart = 7;
+    private const int GpuTimestampOverlayEnd = 8;
+    private const int GpuTimestampGuiStart = 9;
+    private const int GpuTimestampGuiEnd = 10;
+    private const int GpuTimestampFrameEnd = 11;
 
     private long _gpuTimestampSamples;
     private double _gpuFrameMilliseconds;
+    private double _gpuComputeMilliseconds;
     private double _gpuSkyMilliseconds;
     private double _gpuTerrainMilliseconds;
     private double _gpuOverlayMilliseconds;
@@ -131,6 +134,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
 
         double frameMs = GetTimestampMilliseconds(values[GpuTimestampFrameStart], values[GpuTimestampFrameEnd]);
+        double computeMs = GetTimestampMilliseconds(values[GpuTimestampComputeStart], values[GpuTimestampComputeEnd]);
         double skyMs = GetTimestampMilliseconds(values[GpuTimestampSkyStart], values[GpuTimestampSkyEnd]);
         double terrainMs = GetTimestampMilliseconds(values[GpuTimestampTerrainStart], values[GpuTimestampTerrainEnd]);
         double overlayMs = GetTimestampMilliseconds(values[GpuTimestampOverlayStart], values[GpuTimestampOverlayEnd]);
@@ -145,6 +149,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _gpuTimestampSamples++;
         _gpuFrameMilliseconds += frameMs;
+        _gpuComputeMilliseconds += computeMs;
         _gpuSkyMilliseconds += skyMs;
         _gpuTerrainMilliseconds += terrainMs;
         _gpuOverlayMilliseconds += overlayMs;
@@ -157,6 +162,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.Gpu(
             $"GPU_TIMESTAMP_WINDOW frames={_gpuTimestampSamples} " +
             $"avgFrame={_gpuFrameMilliseconds / samples:0.###}ms " +
+            $"compute={_gpuComputeMilliseconds / samples:0.###}ms " +
             $"sky={_gpuSkyMilliseconds / samples:0.###}ms " +
             $"terrain={_gpuTerrainMilliseconds / samples:0.###}ms " +
             $"overlay={_gpuOverlayMilliseconds / samples:0.###}ms " +
@@ -164,6 +170,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _gpuTimestampSamples = 0;
         _gpuFrameMilliseconds = 0d;
+        _gpuComputeMilliseconds = 0d;
         _gpuSkyMilliseconds = 0d;
         _gpuTerrainMilliseconds = 0d;
         _gpuOverlayMilliseconds = 0d;
