@@ -683,14 +683,33 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         while (remaining-- > 0 && retired < maxChunks)
         {
             RetiredTerrainChunk item = _retiredTerrainChunks.Dequeue();
-            if (_frames[0].CompletedSerial < item.AfterSerial0 ||
-                _frames[1].CompletedSerial < item.AfterSerial1)
+            GpuChunk chunk = item.Chunk;
+
+            // A requested LOD draw list can be held while a deferred GPU mesh
+            // finishes. During that hold, the old resident chunk/draw group may
+            // still be submitted again, so retirement fences must follow live
+            // last-use serials instead of only the snapshot taken at retirement.
+            long afterSerial0 = Math.Max(
+                item.AfterSerial0,
+                Math.Max(
+                    chunk.LastUsedSerial0,
+                    Math.Max(
+                        chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0,
+                        chunk.DrawGroup?.LastUsedSerial0 ?? 0)));
+            long afterSerial1 = Math.Max(
+                item.AfterSerial1,
+                Math.Max(
+                    chunk.LastUsedSerial1,
+                    Math.Max(
+                        chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0,
+                        chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
+
+            if (_frames[0].CompletedSerial < afterSerial0 ||
+                _frames[1].CompletedSerial < afterSerial1)
             {
                 _retiredTerrainChunks.Enqueue(item);
                 continue;
             }
-
-            GpuChunk chunk = item.Chunk;
             _terrainGpuBufferArena.Free(chunk.VertexSlice);
             _terrainGpuBufferArena.Free(chunk.IndexSlice);
             if (chunk.WireSlice is TerrainGpuBufferArena.BufferSlice wireSlice)
