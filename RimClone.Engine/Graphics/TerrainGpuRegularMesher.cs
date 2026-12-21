@@ -25,6 +25,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     private const int DescriptorPageSets = 256;
+    private const int CountReadbackBytes = sizeof(uint) * 2;
     private const int MaxRegularTrianglesPerCell = 5;
     private const int VertexStrideBytes = 28;
     private const int PushConstantBytes = 18 * sizeof(uint);
@@ -50,6 +51,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private readonly DeviceEx _device;
     private readonly VmaAllocator _allocator;
     private readonly TerrainGpuBufferArena _arena;
+    private readonly ulong _countStrideBytes;
+    private readonly int _countStrideWords;
     private readonly ConcurrentQueue<TerrainGpuRegularMesh> _pending = new();
     private readonly FrameSlot[] _frameSlots = [new(), new()];
 
@@ -67,7 +70,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     public TerrainGpuRegularMesher(
         DeviceEx device,
         VmaAllocator allocator,
-        TerrainGpuBufferArena arena)
+        TerrainGpuBufferArena arena,
+        ByteSize64 storageBufferOffsetAlignment)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(allocator);
@@ -75,6 +79,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         _device = device;
         _allocator = allocator;
         _arena = arena;
+
+        ulong alignmentBytes = Math.Max(
+            (ulong)sizeof(uint),
+            (ulong)storageBufferOffsetAlignment.Bytes);
+        _countStrideBytes = checked(
+            ((CountReadbackBytes + alignmentBytes - 1UL) / alignmentBytes) * alignmentBytes);
+        _countStrideWords = checked((int)(_countStrideBytes / sizeof(uint)));
 
         if (System.Runtime.CompilerServices.Unsafe.SizeOf<TerrainGpuVertex>() != VertexStrideBytes)
             throw new InvalidOperationException(
@@ -230,7 +241,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             Span<uint> counters = new(
                 (void*)slot.CountInfo.PMappedData,
-                MaximumJobsPerFrame * 2);
+                MaximumJobsPerFrame * _countStrideWords);
             counters.Clear();
 
             ByteSize counterBytes = ByteSize.Of<uint>(counters.Length);
@@ -403,7 +414,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (proceduralCountDispatched > 0)
             {
-                int counterWords = slot.Jobs.Count * 2;
+                int counterWords = slot.Jobs.Count * _countStrideWords;
                 VkBufferMemoryBarrier countsReady = new()
                 {
                     SrcAccessMask = VkAccessFlags.ShaderWriteBit,
@@ -441,7 +452,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
         {
             if (mesh.CountReadbackIndex >= 0)
-                readbackWords = Math.Max(readbackWords, mesh.CountReadbackIndex * 2 + 2);
+                readbackWords = Math.Max(
+                    readbackWords,
+                    mesh.CountReadbackIndex * _countStrideWords + 2);
         }
 
         if (readbackWords > 0)
@@ -460,8 +473,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     if (countIndex < 0)
                         continue;
 
-                    uint actualActiveCells = counts[countIndex * 2];
-                    uint actualTriangles = counts[countIndex * 2 + 1];
+                    int countOffset = countIndex * _countStrideWords;
+                    uint actualActiveCells = counts[countOffset];
+                    uint actualTriangles = counts[countOffset + 1];
                     int expectedTriangles = mesh.VertexCapacity / 3;
                     bool matches =
                         actualActiveCells == mesh.ActiveCellCount &&
@@ -697,7 +711,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
     private void CreateCountReadbackBuffer(FrameSlot slot)
     {
-        ByteSize size = ByteSize.Of<uint>(MaximumJobsPerFrame * 2);
+        ByteSize size = ByteSize.Of<uint>(MaximumJobsPerFrame * _countStrideWords);
         VkResult result = _allocator.CreateBuffer(
             new VkBufferCreateInfo
             {
@@ -805,7 +819,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             ? new VkDescriptorBufferInfo
             {
                 Buffer = slot.CountBuffer,
-                Offset = ByteSize.Of<uint>(jobIndex * 2),
+                Offset = new ByteSize64(_countStrideBytes * (ulong)jobIndex),
                 Range = ByteSize.Of<uint>(2)
             }
             : ToDescriptor(_dummyCountSlice);
