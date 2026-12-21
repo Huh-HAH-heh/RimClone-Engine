@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Numerics;
 
@@ -22,6 +23,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private readonly List<ActiveGpuTerrainChunk> _activeGpuChunks = new(4096);
     private readonly Dictionary<TerrainChunkCoord, int> _activeGpuChunkIndices = new(4096);
     private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
+
+    private readonly record struct GpuDrawGroupKey(
+        TerrainGpuBufferArena.Segment VertexSegment,
+        TerrainGpuBufferArena.Segment IndexSegment,
+        bool Uses16BitIndices);
+
+    private readonly record struct RetiredGpuDrawGroup(
+        TerrainGpuDrawCuller.DrawGroup Group,
+        long AfterSerial0,
+        long AfterSerial1);
+
+    private readonly List<TerrainGpuDrawCuller.DrawGroup> _gpuDrawGroups = new(8);
+    private readonly Queue<RetiredGpuDrawGroup> _retiredGpuDrawGroups = new();
+    private bool _gpuDrawGroupsDirty = true;
 
     private readonly record struct FastLodPreviewInput(
         TerrainSurfacePacket BasePacket,
@@ -52,6 +67,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RebuildActiveGpuChunks()
     {
+        _gpuDrawGroupsDirty = true;
         _activeTerrainKeys.Clear();
         _activeGpuChunks.Clear();
         _activeGpuChunkIndices.Clear();
@@ -113,6 +129,134 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         _activeGpuChunks.RemoveAt(lastIndex);
+    }
+
+    private void RebuildGpuDrawGroups()
+    {
+        if (!_gpuDrawGroupsDirty)
+            return;
+
+        _gpuDrawGroupsDirty = false;
+        if (_gpuDrawGroups.Count > 0)
+        {
+            foreach (TerrainGpuDrawCuller.DrawGroup oldGroup in _gpuDrawGroups)
+            {
+                _retiredGpuDrawGroups.Enqueue(new RetiredGpuDrawGroup(
+                    oldGroup,
+                    oldGroup.LastUsedSerial0,
+                    oldGroup.LastUsedSerial1));
+            }
+            _gpuDrawGroups.Clear();
+        }
+
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+            active.Chunk.DrawGroup = null;
+
+        TerrainGpuDrawCuller? culler = _terrainGpuDrawCuller;
+        if (culler is null || _activeGpuChunks.Count == 0)
+            return;
+
+        var grouped = new Dictionary<GpuDrawGroupKey, List<GpuChunk>>();
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        {
+            GpuChunk chunk = active.Chunk;
+            if (chunk.IndexCount <= 0 ||
+                chunk.VertexSlice.Segment is null ||
+                chunk.IndexSlice.Segment is null)
+                continue;
+
+            var key = new GpuDrawGroupKey(
+                chunk.VertexSlice.Segment,
+                chunk.IndexSlice.Segment,
+                chunk.Uses16BitIndices);
+            if (!grouped.TryGetValue(key, out List<GpuChunk>? chunks))
+            {
+                chunks = new List<GpuChunk>(128);
+                grouped.Add(key, chunks);
+            }
+            chunks.Add(chunk);
+        }
+
+        try
+        {
+            foreach ((GpuDrawGroupKey key, List<GpuChunk> chunks) in grouped)
+            {
+                int stride = key.Uses16BitIndices ? sizeof(ushort) : sizeof(uint);
+                for (int start = 0; start < chunks.Count; start += culler.MaxDrawCount)
+                {
+                    int count = Math.Min(culler.MaxDrawCount, chunks.Count - start);
+                    TerrainGpuDrawItem[] items =
+                        ArrayPool<TerrainGpuDrawItem>.Shared.Rent(count);
+                    try
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            GpuChunk chunk = chunks[start + i];
+                            uint firstIndex = checked((uint)(
+                                (ulong)chunk.IndexSlice.Offset.Bytes / (uint)stride));
+                            int vertexOffset = checked((int)(
+                                (ulong)chunk.VertexSlice.Offset.Bytes /
+                                (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<TerrainGpuVertex>()));
+
+                            items[i] = new TerrainGpuDrawItem(
+                                chunk.BoundsMin,
+                                chunk.BoundsMax,
+                                checked((uint)chunk.IndexCount),
+                                firstIndex,
+                                vertexOffset);
+                        }
+
+                        TerrainGpuDrawCuller.DrawGroup group = culler.CreateGroup(
+                            key.VertexSegment,
+                            key.IndexSegment,
+                            key.Uses16BitIndices,
+                            items.AsSpan(0, count));
+                        _gpuDrawGroups.Add(group);
+                        for (int i = 0; i < count; i++)
+                            chunks[start + i].DrawGroup = group;
+                    }
+                    finally
+                    {
+                        ArrayPool<TerrainGpuDrawItem>.Shared.Return(items, clearArray: false);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            foreach (TerrainGpuDrawCuller.DrawGroup group in _gpuDrawGroups)
+                culler.ReleaseGroup(group);
+            _gpuDrawGroups.Clear();
+            _gpuDrawGroupsDirty = true;
+            throw;
+        }
+
+        TerrainDiagnostics.Gpu(
+            $"GPU_DRAW_GROUPS rebuilt groups={_gpuDrawGroups.Count} chunks={_activeGpuChunks.Count}");
+    }
+
+    private void DrainRetiredGpuDrawGroups()
+    {
+        TerrainGpuDrawCuller? culler = _terrainGpuDrawCuller;
+        if (culler is null)
+        {
+            _retiredGpuDrawGroups.Clear();
+            return;
+        }
+
+        int remaining = _retiredGpuDrawGroups.Count;
+        while (remaining-- > 0)
+        {
+            RetiredGpuDrawGroup item = _retiredGpuDrawGroups.Dequeue();
+            if (_frames[0].CompletedSerial < item.AfterSerial0 ||
+                _frames[1].CompletedSerial < item.AfterSerial1)
+            {
+                _retiredGpuDrawGroups.Enqueue(item);
+                continue;
+            }
+
+            culler.ReleaseGroup(item.Group);
+        }
     }
 
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
@@ -445,6 +589,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             gpuRegularMesh);
         _terrainChunks[packet.Chunk] = uploadedChunk;
         AddActiveGpuChunk(packet.Chunk, uploadedChunk);
+        _gpuDrawGroupsDirty = true;
 
         _gpuVertexCount += mesh.Vertices.Length;
         _gpuTriangleCount += packet.TriangleCount;
@@ -489,6 +634,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             RemoveActiveGpuChunk(coordinate);
             RetireTerrainChunk(chunk);
+            _gpuDrawGroupsDirty = true;
             TerrainDiagnostics.Gpu(
                 $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
         }
@@ -500,8 +646,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _retiredTerrainChunks.Enqueue(
             new RetiredTerrainChunk(
                 chunk,
-                Math.Max(chunk.LastUsedSerial0, chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0),
-                Math.Max(chunk.LastUsedSerial1, chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0)));
+                Math.Max(
+                    Math.Max(chunk.LastUsedSerial0, chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0),
+                    chunk.DrawGroup?.LastUsedSerial0 ?? 0),
+                Math.Max(
+                    Math.Max(chunk.LastUsedSerial1, chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0),
+                    chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
         _gpuVertexCount -= chunk.VertexCount;
@@ -632,10 +782,82 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             firstInstance: 0);
     }
 
+    private int DrawTerrainGroups(
+        Span<float> scenePushConstants,
+        Vector3 baseColor)
+    {
+        if (_gpuDrawGroups.Count == 0)
+            return 0;
+
+        scenePushConstants[8] = baseColor.X;
+        scenePushConstants[9] = baseColor.Y;
+        scenePushConstants[10] = baseColor.Z;
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+
+        int drawCalls = 0;
+        foreach (TerrainGpuDrawCuller.DrawGroup group in _gpuDrawGroups)
+        {
+            group.MarkUsed(_frameIndex, _recordingFrameSerial);
+            _commandBuffer.BindVertexBuffers(
+                0,
+                [group.VertexSegment.Buffer.VkBuffer],
+                [ByteSize64.Zero]);
+            _commandBuffer.BindIndexBuffer(
+                group.IndexSegment.Buffer.VkBuffer,
+                ByteSize.Zero,
+                group.Uses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
+            _commandBuffer.DrawIndexedIndirect(
+                group.IndirectSlice.Buffer,
+                group.IndirectSlice.Offset64,
+                drawCount: group.DrawCount,
+                stride: (ByteSize32)sizeof(VkDrawIndexedIndirectCommand));
+            drawCalls++;
+        }
+
+        return drawCalls;
+    }
+
+    private int DrawGpuRegularChunks(
+        in TerrainCameraFrustum frustum,
+        bool useFrustumCulling,
+        float curvatureCullingExpansionMeters)
+    {
+        int drawCalls = 0;
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        {
+            GpuChunk chunk = active.Chunk;
+            if (chunk.GpuRegularMesh is not TerrainGpuRegularMesh gpuMesh ||
+                gpuMesh.IsReleased ||
+                (useFrustumCulling &&
+                 !frustum.Intersects(
+                     chunk.BoundsMin, chunk.BoundsMax,
+                     curvatureCullingExpansionMeters)))
+                continue;
+
+            chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
+            _commandBuffer.BindVertexBuffers(
+                0,
+                [gpuMesh.VertexSlice.Buffer],
+                [gpuMesh.VertexSlice.Offset64]);
+            _commandBuffer.DrawIndirect(
+                gpuMesh.IndirectSlice.Buffer,
+                gpuMesh.IndirectSlice.Offset64,
+                drawCount: 1,
+                stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
+            drawCalls++;
+        }
+
+        return drawCalls;
+    }
+
     private int DrawTerrainChunk(
         GpuChunk chunk,
         Span<float> scenePushConstants,
-        System.Numerics.Vector3 baseColor)
+        Vector3 baseColor)
     {
         chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
 
@@ -699,6 +921,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
         public TerrainGpuBufferArena.BufferSlice IndexSlice { get; }
         public TerrainGpuRegularMesh? GpuRegularMesh { get; }
+        public TerrainGpuDrawCuller.DrawGroup? DrawGroup { get; set; }
         public TerrainDrawRange[] DrawRanges { get; }
         public TerrainMeshletBounds[] Meshlets { get; }
         public ulong GeometryHash { get; }
