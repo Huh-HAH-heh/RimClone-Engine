@@ -126,7 +126,8 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
 
                     if (block.Materials is not null)
                     {
-                        materialFlags |= block.Materials.AsSpan()[localIndex];
+                        ushort material = block.Materials.AsSpan()[localIndex];
+                        materialFlags |= material == 0 ? 1u : material;
                         presence |= 2u;
                     }
 
