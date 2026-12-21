@@ -120,6 +120,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _gpuIndexBytes,
         _gpuCpuIndexBytes);
 
+    private TerrainChunkCoord[]? _heldTerrainDrawList;
+
     public void SetTerrainDrawList(
         TerrainChunkCoord[]? activeChunks,
         bool enableFrustumCulling)
@@ -131,19 +133,44 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         // deferred count/readback and exact output allocation have completed.
         // Keep the previous active cover until every requested replacement is
         // actually drawable; otherwise coarse parents disappear and expose holes.
+        TerrainChunkCoord waitingFor = default;
+        string? waitingReason = null;
         if (activeChunks is not null)
         {
             foreach (TerrainChunkCoord coordinate in activeChunks)
             {
                 if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
-                    return;
+                {
+                    waitingFor = coordinate;
+                    waitingReason = "missing-packet";
+                    break;
+                }
 
                 if (chunk.GpuRegularMesh is TerrainGpuRegularMesh gpuMesh &&
                     !gpuMesh.IsReady &&
                     !gpuMesh.IsEmpty)
-                    return;
+                {
+                    waitingFor = coordinate;
+                    waitingReason = gpuMesh.IsReleased ? "gpu-build-failed" : "gpu-pending";
+                    break;
+                }
             }
         }
+
+        if (waitingReason is not null)
+        {
+            if (!ReferenceEquals(_heldTerrainDrawList, activeChunks))
+            {
+                _heldTerrainDrawList = activeChunks;
+                TerrainDiagnostics.Gpu(
+                    $"LOD_DRAW_LIST_HOLD waitingFor={waitingFor} reason={waitingReason} " +
+                    $"requested={activeChunks!.Length} active={_activeTerrainChunks?.Length ?? _terrainChunks.Count} " +
+                    $"pendingRemovals={_pendingTerrainRemovals.Count}");
+            }
+            return;
+        }
+
+        _heldTerrainDrawList = null;
 
         // Removals are staged until the requested cover is ready. A coordinate
         // still present in the new draw list may have been replaced in-place.
