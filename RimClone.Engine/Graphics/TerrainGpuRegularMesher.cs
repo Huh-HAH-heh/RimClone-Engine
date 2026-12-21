@@ -25,7 +25,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int DescriptorPageSets = 256;
     private const int MaxRegularTrianglesPerCell = 5;
     private const int VertexStrideBytes = 28;
-    private const int PushConstantBytes = 14 * sizeof(uint);
+    private const int PushConstantBytes = 18 * sizeof(uint);
 
     private sealed class DescriptorPage
     {
@@ -50,6 +50,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private DescriptorSetLayoutEx? _descriptorSetLayout;
     private VkPipelineLayout _pipelineLayout;
     private VkPipeline _pipeline;
+    private VkPipeline _proceduralSdfPipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private int _maxTrianglesPerCell;
     private bool _disposed;
@@ -167,6 +168,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.SampleSpacingMeters,
                 samples.WidthMeters,
                 samples.DepthMeters,
+                samples.EvaluateProceduralSdfOnGpu,
+                samples.WidthSamples,
+                samples.HeightSamples,
+                samples.DepthSamples,
                 samples.TransitionMask,
                 samples.GeometryHash,
                 samples.BoundsMin,
@@ -209,21 +214,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
             UpdateDescriptorSet(descriptorSet, mesh);
 
-            if (dispatched == 0)
-                commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
-
             Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1]
             {
                 descriptorSet
             };
-            commandBuffer.BindDescriptorSets(
-                VkPipelineBindPoint.Compute,
-                _pipelineLayout,
-                0,
-                sets,
-                Span<ByteSize32>.Empty);
 
-            Span<uint> constants = stackalloc uint[14]
+            Span<uint> constants = stackalloc uint[18]
             {
                 (uint)mesh.ChunkCells,
                 (uint)mesh.PointsPerAxis,
@@ -238,9 +234,56 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 mesh.TransitionMask,
                 (uint)mesh.VertexCapacity,
                 BitConverter.SingleToUInt32Bits(mesh.WidthMeters),
-                BitConverter.SingleToUInt32Bits(mesh.DepthMeters)
+                BitConverter.SingleToUInt32Bits(mesh.DepthMeters),
+                (uint)mesh.WidthSamples,
+                (uint)mesh.HeightSamples,
+                (uint)mesh.DepthSamples,
+                mesh.EvaluateProceduralSdfOnGpu ? 1u : 0u
             };
 
+            if (mesh.EvaluateProceduralSdfOnGpu)
+            {
+                commandBuffer.BindPipeline(
+                    VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
+                commandBuffer.BindDescriptorSets(
+                    VkPipelineBindPoint.Compute,
+                    _pipelineLayout,
+                    0,
+                    sets,
+                    Span<ByteSize32>.Empty);
+                commandBuffer.PushConstants(
+                    _pipelineLayout,
+                    VkShaderStageFlags.ComputeBit,
+                    0,
+                    MemoryMarshal.AsBytes(constants));
+
+                int sampleCount = mesh.PointsPerAxis * mesh.PointsPerAxis * mesh.PointsPerAxis;
+                commandBuffer.Dispatch(
+                    (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
+                    1,
+                    1);
+
+                VkMemoryBarrier sourceReady = new()
+                {
+                    SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+                    DstAccessMask = VkAccessFlags.ShaderReadBit
+                };
+                commandBuffer.PipelineBarrier(
+                    VkPipelineStageFlags.ComputeShaderBit,
+                    VkPipelineStageFlags.ComputeShaderBit,
+                    VkDependencyFlags.None,
+                    [sourceReady],
+                    [],
+                    []);
+            }
+
+            commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
+            commandBuffer.BindDescriptorSets(
+                VkPipelineBindPoint.Compute,
+                _pipelineLayout,
+                0,
+                sets,
+                Span<ByteSize32>.Empty);
             commandBuffer.PushConstants(
                 _pipelineLayout,
                 VkShaderStageFlags.ComputeBit,
@@ -328,6 +371,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         if (!_pipeline.IsNull())
             _device.DestroyPipeline(_pipeline, null);
+        if (!_proceduralSdfPipeline.IsNull())
+            _device.DestroyPipeline(_proceduralSdfPipeline, null);
         if (!_pipelineLayout.IsNull())
             _device.DestroyPipelineLayout(_pipelineLayout, null);
 
@@ -446,6 +491,33 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         finally
         {
             _device.DestroyShaderModule(shaderModule, null);
+        }
+
+        using var sdfSpirv = compiler.Compile(
+            TerrainGpuProceduralSdfShader.Source,
+            ShaderKind.ComputeShader,
+            "terrain-procedural-sdf"u8,
+            "main"u8,
+            options);
+        VkShaderModule sdfShaderModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(sdfSpirv.GetBytes(), (int)sdfSpirv.GetLength()),
+            null);
+        try
+        {
+            _proceduralSdfPipeline = _device.CreateComputePipeline(
+                VkPipelineCache.NullHandle,
+                new VkComputePipelineCreateInfo
+                {
+                    Stage = Presets.ShaderStage.Compute(sdfShaderModule),
+                    Layout = _pipelineLayout,
+                    BasePipelineIndex = -1
+                },
+                null);
+        }
+        finally
+        {
+            _device.DestroyShaderModule(sdfShaderModule, null);
         }
     }
 
@@ -852,6 +924,10 @@ internal sealed class TerrainGpuRegularMesh
     public float SampleSpacingMeters { get; }
     public float WidthMeters { get; }
     public float DepthMeters { get; }
+    public bool EvaluateProceduralSdfOnGpu { get; }
+    public int WidthSamples { get; }
+    public int HeightSamples { get; }
+    public int DepthSamples { get; }
     public byte TransitionMask { get; }
     public ulong GeometryHash { get; }
     public Vector3 BoundsMin { get; }
@@ -878,6 +954,10 @@ internal sealed class TerrainGpuRegularMesh
         float sampleSpacingMeters,
         float widthMeters,
         float depthMeters,
+        bool evaluateProceduralSdfOnGpu,
+        int widthSamples,
+        int heightSamples,
+        int depthSamples,
         byte transitionMask,
         ulong geometryHash,
         Vector3 boundsMin,
@@ -899,6 +979,10 @@ internal sealed class TerrainGpuRegularMesh
         SampleSpacingMeters = sampleSpacingMeters;
         WidthMeters = widthMeters;
         DepthMeters = depthMeters;
+        EvaluateProceduralSdfOnGpu = evaluateProceduralSdfOnGpu;
+        WidthSamples = widthSamples;
+        HeightSamples = heightSamples;
+        DepthSamples = depthSamples;
         TransitionMask = transitionMask;
         GeometryHash = geometryHash;
         BoundsMin = boundsMin;
