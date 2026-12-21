@@ -30,8 +30,121 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             return false;
         }
     }
-    public bool CanEvaluateProceduralSdfOnGpu =>
-        _clip is null && !HasStoredBlocks;
+    public bool CanEvaluateProceduralSdfOnGpu => _clip is null;
+
+    public ulong GetEditedContentHash(
+        int minVoxelX, int minVoxelY, int minVoxelZ,
+        int pointsPerAxis, int step)
+    {
+        int minX = Math.Max(0, minVoxelX - step);
+        int minY = Math.Max(0, minVoxelY - step);
+        int minZ = Math.Max(0, minVoxelZ - step);
+        int maxX = Math.Min(WidthSamples - 1, minVoxelX + (pointsPerAxis - 2) * step);
+        int maxY = Math.Min(HeightSamples - 1, minVoxelY + (pointsPerAxis - 2) * step);
+        int maxZ = Math.Min(DepthSamples - 1, minVoxelZ + (pointsPerAxis - 2) * step);
+        if (minX > maxX || minY > maxY || minZ > maxZ)
+            return 0;
+
+        int blockMinX = minX / TerrainGrid.StorageBlockSize;
+        int blockMinY = minY / TerrainGrid.StorageBlockSize;
+        int blockMinZ = minZ / TerrainGrid.StorageBlockSize;
+        int blockMaxX = maxX / TerrainGrid.StorageBlockSize;
+        int blockMaxY = maxY / TerrainGrid.StorageBlockSize;
+        int blockMaxZ = maxZ / TerrainGrid.StorageBlockSize;
+        ulong hash = 14695981039346656037UL;
+        bool any = false;
+
+        for (int z = blockMinZ; z <= blockMaxZ; z++)
+        for (int y = blockMinY; y <= blockMaxY; y++)
+        for (int x = blockMinX; x <= blockMaxX; x++)
+        {
+            int blockIndex = GetBlockIndex(
+                x * TerrainGrid.StorageBlockSize,
+                y * TerrainGrid.StorageBlockSize,
+                z * TerrainGrid.StorageBlockSize);
+            TerrainStorageBlock? block = blockIndex >= 0 ? _blocks[blockIndex] : null;
+            if (block is null)
+                continue;
+
+            any = true;
+            hash = Mix(hash, (uint)x);
+            hash = Mix(hash, (uint)y);
+            hash = Mix(hash, (uint)z);
+            hash = Mix(hash, (uint)block.ContentHash);
+            hash = Mix(hash, (uint)(block.ContentHash >> 32));
+        }
+
+        return any ? hash : 0UL;
+    }
+
+    public void CopyGpuEditOverrides(
+        Span<uint> destination,
+        int pointsPerAxis,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int step)
+    {
+        int requiredWords = checked(pointsPerAxis * pointsPerAxis * pointsPerAxis * 3);
+        if (destination.Length < requiredWords)
+            throw new ArgumentException("GPU terrain edit override buffer is too small.", nameof(destination));
+
+        destination[..requiredWords].Clear();
+        for (int z = 0; z < pointsPerAxis; z++)
+        {
+            int voxelZ = minVoxelZ + (z - 1) * step;
+            if ((uint)voxelZ >= (uint)DepthSamples)
+                continue;
+
+            for (int y = 0; y < pointsPerAxis; y++)
+            {
+                int voxelY = minVoxelY + (y - 1) * step;
+                if ((uint)voxelY >= (uint)HeightSamples)
+                    continue;
+
+                int row = pointsPerAxis * (y + pointsPerAxis * z);
+                for (int x = 0; x < pointsPerAxis; x++)
+                {
+                    int voxelX = minVoxelX + (x - 1) * step;
+                    if ((uint)voxelX >= (uint)WidthSamples)
+                        continue;
+
+                    int blockIndex = GetBlockIndex(voxelX, voxelY, voxelZ);
+                    if (blockIndex < 0 || _blocks[blockIndex] is not TerrainStorageBlock block)
+                        continue;
+
+                    int localIndex = TerrainStorageBlock.GetLocalIndex(voxelX, voxelY, voxelZ);
+                    int outputIndex = (row + x) * 3;
+                    uint presence = 0;
+                    uint materialFlags = 0;
+
+                    if (block.Density is not null)
+                    {
+                        destination[outputIndex] = unchecked((uint)(int)block.Density.AsSpan()[localIndex]);
+                        presence |= 1u;
+                    }
+
+                    if (block.Materials is not null)
+                    {
+                        materialFlags |= block.Materials.AsSpan()[localIndex];
+                        presence |= 2u;
+                    }
+
+                    if (block.Flags is not null)
+                    {
+                        materialFlags |= (uint)block.Flags.AsSpan()[localIndex] << 16;
+                        presence |= 4u;
+                    }
+
+                    destination[outputIndex + 1] = materialFlags;
+                    destination[outputIndex + 2] = presence;
+                }
+            }
+        }
+    }
+
+    private static ulong Mix(ulong hash, uint value) =>
+        unchecked((hash ^ value) * 1099511628211UL);
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
