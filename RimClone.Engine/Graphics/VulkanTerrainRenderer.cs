@@ -139,6 +139,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _fastLodPreparedRevision = -1;
         }
 
+        // Rebuild only when active coverage or one of its resident meshes changed.
+        RebuildGpuDrawGroups();
+
         // Also picks up same-key mesh replacements uploaded earlier this frame.
         StartFastLodPreviewPreparation();
     }
