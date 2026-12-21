@@ -23,6 +23,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private readonly List<ActiveGpuTerrainChunk> _activeGpuChunks = new(4096);
     private readonly Dictionary<TerrainChunkCoord, int> _activeGpuChunkIndices = new(4096);
     private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
+    private readonly HashSet<TerrainChunkCoord> _pendingTerrainRemovals = new();
+    private readonly HashSet<TerrainChunkCoord> _requestedTerrainKeys = new();
 
     private readonly record struct GpuDrawGroupKey(
         TerrainGpuBufferArena.Segment VertexSegment,
@@ -627,17 +629,28 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     public void RemoveTerrainChunks(ReadOnlySpan<TerrainChunkCoord> coordinates)
     {
-        foreach (TerrainChunkCoord coordinate in coordinates)
+        if (_activeTerrainChunks is not null)
         {
-            if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
-                continue;
-
-            RemoveActiveGpuChunk(coordinate);
-            RetireTerrainChunk(chunk);
-            _gpuDrawGroupsDirty = true;
-            TerrainDiagnostics.Gpu(
-                $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
+            foreach (TerrainChunkCoord coordinate in coordinates)
+                if (_terrainChunks.ContainsKey(coordinate))
+                    _pendingTerrainRemovals.Add(coordinate);
+            return;
         }
+
+        foreach (TerrainChunkCoord coordinate in coordinates)
+            RemoveTerrainChunkImmediate(coordinate);
+    }
+
+    private void RemoveTerrainChunkImmediate(TerrainChunkCoord coordinate)
+    {
+        if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
+            return;
+
+        RemoveActiveGpuChunk(coordinate);
+        RetireTerrainChunk(chunk);
+        _gpuDrawGroupsDirty = true;
+        TerrainDiagnostics.Gpu(
+            $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
     }
 
     private void RetireTerrainChunk(GpuChunk chunk)
