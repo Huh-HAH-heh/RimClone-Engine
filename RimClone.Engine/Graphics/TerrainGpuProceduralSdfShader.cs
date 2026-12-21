@@ -33,7 +33,7 @@ internal static class TerrainGpuProceduralSdfShader
             uint originZBits;
             uint spacingBits;
             uint transitionMask;
-            uint outputCapacity;
+            uint hasEditOverrides;
             uint widthMetersBits;
             uint depthMetersBits;
             uint widthSamples;
@@ -451,7 +451,7 @@ internal static class TerrainGpuProceduralSdfShader
             else
             {
                 uint overrideOffset = index * 3u;
-                uint presence = inWorld && params.outputCapacity != 0u
+                uint presence = inWorld && params.hasEditOverrides != 0u
                     ? overrideWords[overrideOffset + 2u]
                     : 0u;
                 if ((presence & 1u) != 0u)
