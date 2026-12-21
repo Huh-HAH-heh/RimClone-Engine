@@ -362,7 +362,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         if (TerrainGpuSourceSampleBlock.MeshEnabled)
         {
             _terrainGpuRegularMesher = new TerrainGpuRegularMesher(
-                _device, _allocator, _terrainGpuBufferArena);
+                _device,
+                _allocator,
+                _terrainGpuBufferArena,
+                selectedProperties.Limits.MinStorageBufferOffsetAlignment);
             TerrainDiagnostics.Gpu(
                 TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
                     ? "GPU_PROCEDURAL_SDF requested for unedited transition-free nodes; validating counts asynchronously"
