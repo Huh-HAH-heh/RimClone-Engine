@@ -7,9 +7,9 @@ using RimClone.Engine.Graphics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Owns one immutable SDF sample block until it has been copied into GPU storage.
-/// Main samples use the same sign convention as the CPU Transvoxel mesher:
-/// negative = solid. Material and flags are packed into one uint per sample.
+/// Owns one immutable SDF input block until it has been copied into GPU storage.
+/// Main samples use the CPU Transvoxel sign convention (negative = solid).
+/// GPU SDF jobs may also carry sparse 16³ edit overrides (density + material/flags).
 /// </summary>
 internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 {
