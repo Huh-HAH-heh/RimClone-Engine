@@ -810,11 +810,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 group.IndexSegment.Buffer.VkBuffer,
                 ByteSize.Zero,
                 group.Uses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
-            _commandBuffer.DrawIndexedIndirect(
+            _commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
+                _commandBuffer.Handle,
                 group.IndirectSlice.Buffer,
                 group.IndirectSlice.Offset64,
-                drawCount: group.DrawCount,
-                stride: (ByteSize32)sizeof(VkDrawIndexedIndirectCommand));
+                group.DrawCount,
+                sizeof(VkDrawIndexedIndirectCommand));
             drawCalls++;
         }
 
