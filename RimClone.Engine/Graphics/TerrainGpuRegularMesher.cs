@@ -25,7 +25,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int DescriptorPageSets = 256;
     private const int MaxRegularTrianglesPerCell = 5;
     private const int VertexStrideBytes = 28;
-    private const int PushConstantBytes = 12 * sizeof(uint);
+    private const int PushConstantBytes = 14 * sizeof(uint);
 
     private sealed class DescriptorPage
     {
@@ -234,7 +234,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 BitConverter.SingleToUInt32Bits(mesh.OriginMeters.Z),
                 BitConverter.SingleToUInt32Bits(mesh.SampleSpacingMeters),
                 mesh.TransitionMask,
-                (uint)mesh.VertexCapacity
+                (uint)mesh.VertexCapacity,
+                BitConverter.SingleToUInt32Bits(mesh.WidthMeters),
+                BitConverter.SingleToUInt32Bits(mesh.DepthMeters)
             };
 
             commandBuffer.PushConstants(
@@ -576,6 +578,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             uint spacingBits;
             uint transitionMask;
             uint outputCapacity;
+            uint widthMetersBits;
+            uint depthMetersBits;
         } params;
 
         uint sampleIndex(uint x, uint y, uint z)
@@ -590,7 +594,27 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         uint materialAt(uint x, uint y, uint z)
         {
-            return sourceWords[sampleIndex(x, y, z) * 2u + 1u];
+            uint packed = sourceWords[sampleIndex(x, y, z) * 2u + 1u];
+            if (packed != 0u)
+                return packed;
+
+            // Zero means an unedited procedural solid sample. Reproduce
+            // TerrainDensitySource.GetMaterialId directly on the GPU.
+            float spacing = uintBitsToFloat(params.spacingBits);
+            float localX = float(int(params.minX) + int(x) - 1) * spacing;
+            float localY = float(int(params.minY) + int(y) - 1) * spacing;
+            float localZ = float(int(params.minZ) + int(z) - 1) * spacing;
+            float centerX = uintBitsToFloat(params.widthMetersBits) * 0.5;
+            float centerZ = uintBitsToFloat(params.depthMetersBits) * 0.5;
+            bool insideMassif =
+                abs(localX - centerX) <= 175.0 &&
+                abs(localZ - centerZ) <= 60.0;
+
+            if (insideMassif && localY >= 29.0 && localY < 48.0)
+                return 2u;
+            if (insideMassif && localY >= 54.0 && localY < 92.0)
+                return 3u;
+            return 1u;
         }
 
         vec3 gradientAt(uint x, uint y, uint z)
@@ -824,6 +848,8 @@ internal sealed class TerrainGpuRegularMesh
     public int LodStep { get; }
     public Vector3 OriginMeters { get; }
     public float SampleSpacingMeters { get; }
+    public float WidthMeters { get; }
+    public float DepthMeters { get; }
     public byte TransitionMask { get; }
     public ulong GeometryHash { get; }
     public Vector3 BoundsMin { get; }
@@ -848,6 +874,8 @@ internal sealed class TerrainGpuRegularMesh
         int lodStep,
         Vector3 originMeters,
         float sampleSpacingMeters,
+        float widthMeters,
+        float depthMeters,
         byte transitionMask,
         ulong geometryHash,
         Vector3 boundsMin,
@@ -867,6 +895,8 @@ internal sealed class TerrainGpuRegularMesh
         LodStep = lodStep;
         OriginMeters = originMeters;
         SampleSpacingMeters = sampleSpacingMeters;
+        WidthMeters = widthMeters;
+        DepthMeters = depthMeters;
         TransitionMask = transitionMask;
         GeometryHash = geometryHash;
         BoundsMin = boundsMin;
