@@ -38,6 +38,22 @@ Still not implemented:
 - GPU SDF evaluation, GPU Transvoxel meshing and GPU LOD.
 - Mesh Shader path.
 
+## Renderer material-submission reduction — 2026-12-21
+
+Implemented on `feature/gpu-driven-terrain`:
+- `TerrainGpuVertex` now carries packed `MaterialId | Flags << 16`.
+- The upload adapter duplicates a shared vertex only when it is referenced by triangles with different material/flag pairs. Meshoptimizer still runs before this expansion, and meshlet bounds are built from the final remapped topology.
+- The terrain fragment shader selects the material tint from the per-vertex flat attribute.
+- `DrawTerrainChunk` now submits one indexed draw for the complete chunk instead of one draw per material range. The CPU no longer changes material push constants between ranges.
+
+Trade-off:
+- Vertex storage can grow where material boundaries previously shared vertices. This is intentional and bounded by the number of material/flag groups touching a source vertex; compare `gpu_vertex_bytes` and `gpu_index_bytes` in the next profile.
+- This reduces CPU command recording and moves material selection into the GPU shader, but it is not GPU meshing. SDF sampling, Transvoxel regular/transition extraction, meshoptimizer and upload preparation are still CPU-side.
+- The CPU indexed path remains the actual geometry producer. Do not describe this commit as completion of the GPU terrain backend.
+
+Validation state:
+- Source and shader wiring were checked on the branch. A local .NET build and Vulkan runtime/validation-layer run were not performed in this session.
+
 The CPU indexed path remains the fallback. These Phase 0/1 changes are source-integrated but have not yet been built or run on a Vulkan device; treat the phases as pending acceptance until the local build, validation-layer run and fixed-camera profile pass.
 
 Implemented on this branch before beginning the GPU backend:
