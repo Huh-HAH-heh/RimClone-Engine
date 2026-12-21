@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 using Brutal;
 using Brutal.Memory;
@@ -135,14 +136,13 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         {
             // StagingPool copies the source spans into reusable host-visible buffers.
             // No CPU mapping or per-chunk device-local allocation is retained.
-            BufferEx vertexStaging =
-                _stagingPool.AddStagingBuffer<TerrainGpuVertex>(mesh.Vertices.AsSpan());
+            BufferEx vertexStaging = CreateStagingBuffer(mesh.Vertices);
 
             BufferEx indexStaging;
             if (mesh.Indices16 is ushort[] indices16)
-                indexStaging = _stagingPool.AddStagingBuffer<ushort>(indices16.AsSpan());
+                indexStaging = CreateStagingBuffer(indices16);
             else
-                indexStaging = _stagingPool.AddStagingBuffer<uint>(mesh.Indices32!.AsSpan());
+                indexStaging = CreateStagingBuffer(mesh.Indices32!);
 
             CommandBuffer commandBuffer = GetUploadCommandBuffer();
             RecordCopy(commandBuffer, vertexStaging, allocation.Vertex, vertexSize);
@@ -187,9 +187,9 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         {
             BufferEx staging;
             if (indices.Indices16 is ushort[] data16)
-                staging = _stagingPool.AddStagingBuffer<ushort>(data16.AsSpan());
+                staging = CreateStagingBuffer(data16);
             else
-                staging = _stagingPool.AddStagingBuffer<uint>(indices.Indices32!.AsSpan());
+                staging = CreateStagingBuffer(indices.Indices32!);
 
             CommandBuffer commandBuffer = GetUploadCommandBuffer();
             RecordCopy(commandBuffer, staging, slice, size);
@@ -271,9 +271,34 @@ internal sealed class TerrainGpuBufferArena : IDisposable
             {
                 SrcOffset = ByteSize.Zero,
                 DstOffset = destination.Offset,
-                Size = size
+                Size = AlignCopySize(size)
             });
         _pendingCopies++;
+    }
+
+    private BufferEx CreateStagingBuffer<T>(T[] source)
+        where T : unmanaged
+    {
+        Span<byte> sourceBytes = MemoryMarshal.AsBytes(source.AsSpan());
+        int alignedSize = checked((sourceBytes.Length + 3) & ~3);
+        BufferEx staging = _stagingPool.AddStagingBuffer(
+            ByteSize.Of((nuint)alignedSize));
+
+        using (var mapped = staging.Map())
+        {
+            Span<byte> destination = mapped.AsSpan<byte>();
+            sourceBytes.CopyTo(destination);
+            destination[sourceBytes.Length..alignedSize].Clear();
+        }
+
+        return staging;
+    }
+
+    private static ByteSize AlignCopySize(ByteSize size)
+    {
+        ulong bytes = (ulong)size.Bytes;
+        ulong aligned = checked((bytes + 3UL) & ~3UL);
+        return ByteSize.Of((nuint)aligned);
     }
 
     private bool TryAllocateChunk(
