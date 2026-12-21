@@ -351,7 +351,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         }
 
         if (TerrainGpuSourceSampleBlock.MeshEnabled)
+        {
             _terrainGpuRegularMesher = new TerrainGpuRegularMesher(_device, _terrainGpuBufferArena);
+            TerrainDiagnostics.Gpu(
+                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
+                    ? "GPU_PROCEDURAL_SDF enabled for unedited transition-free nodes; CPU SDF capture remains active for capacity/reference"
+                    : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
+        }
 
         _allocator = _device.CreateVmaAllocator(
             new VmaAllocatorCreateInfo
