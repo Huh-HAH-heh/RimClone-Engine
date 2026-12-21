@@ -90,6 +90,25 @@ internal readonly struct TerrainCameraFrustum
             new Vector4(-up + forward * verticalSlope, verticalSlope * cameraDistance));
     }
 
+    public void CopyPlanes(Span<Vector4> destination)
+    {
+        if (destination.Length < 6)
+            throw new ArgumentException("Six frustum planes are required.", nameof(destination));
+
+        if (!IsValid)
+        {
+            destination[..6].Clear();
+            return;
+        }
+
+        destination[0] = _near;
+        destination[1] = _far;
+        destination[2] = _left;
+        destination[3] = _right;
+        destination[4] = _bottom;
+        destination[5] = _top;
+    }
+
     /// <summary>
     /// Returns false only when the entire AABB is outside at least one frustum
     /// plane. Invalid camera or bounds data deliberately disables culling.
