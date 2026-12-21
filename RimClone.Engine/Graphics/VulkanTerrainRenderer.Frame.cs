@@ -133,10 +133,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 [],
                 []);
         }
-        else if (terrainUploadsCanRecycle)
+        if (terrainUploadsCanRecycle)
         {
-            // Releasing buddy partitions before submitted staging copies finish can
-            // let a later upload reuse a range that an older transfer still writes.
+            // Poll confirms that previously submitted staging transfers have
+            // completed. The batch submitted above targets only newly allocated
+            // slices, so it does not prevent recycling retired ranges. Requiring
+            // a completely upload-free frame starves reclamation during continuous
+            // camera-driven LOD publication and causes the GPU arena to grow.
             long retiredDrainStarted = TerrainDiagnostics.BeginStage();
             DrainRetiredTerrainChunks();
             TerrainDiagnostics.RecordStage(
