@@ -475,3 +475,30 @@ Next required work:
 2. Move procedural density evaluation to GPU while preserving clip bounds and sparse edited-page overrides; compare against `TerrainDensitySource` at all sample points near the zero isosurface.
 3. Move transition-cell meshing to GPU and prove seam parity across all six faces and 2:1 LOD neighbors.
 4. Replace CPU active-cell sizing with bounded GPU prefix-sum allocation before claiming source capture is GPU-driven.
+
+## GPU terrain execution added — 2026-12-21
+
+### Regular-cell geometry and submission
+
+- The opt-in `RIMCLONE_GPU_TERRAIN_MESH=1` path dispatches regular Transvoxel cell extraction on compute and writes unindexed triangle vertices plus an indirect draw command to persistent GPU arena ranges.
+- CPU still captures the signed SDF lattice, resolves material/flag metadata, counts active cells and computes an exact output-capacity bound. Transition face sheets and their transition triangles remain CPU-generated. The regular GPU path now applies the same secondary vertex shift as the CPU Transvoxel regular-cell path at transition boundaries.
+- The CPU indexed mesh remains the fallback and still provides transition-face geometry. GPU and CPU packets are not yet a full replacement of one another for every LOD/mask combination.
+
+### GPU frustum culling and indirect draws
+
+- When the physical device reports and enables `multiDrawIndirect` with `maxDrawIndirectCount > 1`, active CPU-indexed chunks are grouped by shared vertex arena segment, index arena segment and index format.
+- A compute pass evaluates the six existing conservative frustum planes against one AABB per chunk and writes `VkDrawIndexedIndirectCommand` records. Invisible chunks receive `indexCount = 0`; no per-frame visibility readback is used.
+- Each group binds one vertex buffer and one index buffer and issues one multi-draw indirect call for its chunk range. Devices without the required feature retain the per-chunk CPU draw fallback.
+- Group metadata and indirect buffers are persistent arena allocations. Groups are rebuilt only when the active draw list or a resident mesh changes; replaced groups are retired after both frame-slot serials and staging transfer completion.
+
+### Remaining CPU work (explicit)
+
+- Procedural density evaluation and sparse edited-page lookup.
+- Main SDF sample capture and material/flag packing.
+- Active-cell/triangle-count computation used to size the GPU output range.
+- Transvoxel transition-face sampling and transition-cell generation.
+- CPU reference meshing, cache/bake management and gameplay/world authority.
+
+### Acceptance required
+
+The source path is integrated but not runtime-accepted. Run a Release build, the terrain test project, Vulkan validation layers and a fixed-camera profile on the target device. Compare GPU regular geometry against CPU output across edited/unedited patches and every transition-mask orientation. Check `GPU_DRAW_GROUPS`, `gpuFrameMs`, `gpuTerrainMs`, `frame_fence_wait_ms`, arena segment/free/retired counts and missing LOD coverage. A shader overflow or any seam/material mismatch blocks enabling the corresponding GPU path by default.
