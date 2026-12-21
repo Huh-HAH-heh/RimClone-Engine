@@ -44,15 +44,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         frame.CompletedSerial = frame.SubmittedSerial;
         ReadGpuTimestampResults(frame);
         _terrainGpuSdfClassifier?.CompleteFrame(_frameIndex);
-        _terrainGpuBufferArena.Poll();
+        bool terrainUploadsCanRecycle = _terrainGpuBufferArena.Poll();
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
-
-        long retiredDrainStarted = TerrainDiagnostics.BeginStage();
-        DrainRetiredTerrainChunks();
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.RetiredBufferDrain,
-            retiredDrainStarted);
 
         long previewDrainStarted = TerrainDiagnostics.BeginStage();
         DrainFastLodPreviewPreparation();
@@ -116,7 +110,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
-        if (_terrainGpuBufferArena.SubmitPendingUploads())
+        bool submittedTerrainUploads = _terrainGpuBufferArena.SubmitPendingUploads();
+        if (submittedTerrainUploads)
         {
             VkMemoryBarrier terrainUploadBarrier = new()
             {
@@ -137,6 +132,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 [terrainUploadBarrier],
                 [],
                 []);
+        }
+        else if (terrainUploadsCanRecycle)
+        {
+            // Releasing buddy partitions before submitted staging copies finish can
+            // let a later upload reuse a range that an older transfer still writes.
+            long retiredDrainStarted = TerrainDiagnostics.BeginStage();
+            DrainRetiredTerrainChunks();
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.RetiredBufferDrain,
+                retiredDrainStarted);
         }
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
 
