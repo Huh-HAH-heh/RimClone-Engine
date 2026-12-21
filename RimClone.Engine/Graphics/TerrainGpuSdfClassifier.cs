@@ -495,19 +495,22 @@ internal sealed unsafe class TerrainGpuSdfClassifier : IDisposable
         };
 
         Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[3];
-        for (int i = 0; i < writes.Length; i++)
+        fixed (VkDescriptorBufferInfo* bufferInfoPointer = buffers)
         {
-            writes[i] = new VkWriteDescriptorSet
+            for (int i = 0; i < writes.Length; i++)
             {
-                DstSet = slot.DescriptorSet,
-                DstBinding = i,
-                DescriptorCount = 1,
-                DescriptorType = VkDescriptorType.StorageBuffer,
-                BufferInfo = &buffers[i]
-            };
-        }
+                writes[i] = new VkWriteDescriptorSet
+                {
+                    DstSet = slot.DescriptorSet,
+                    DstBinding = i,
+                    DescriptorCount = 1,
+                    DescriptorType = VkDescriptorType.StorageBuffer,
+                    BufferInfo = bufferInfoPointer + i
+                };
+            }
 
-        _device.UpdateDescriptorSets(writes, []);
+            _device.UpdateDescriptorSets(writes, []);
+        }
     }
 
     private static ReadOnlySpan<byte> ComputeShader =>
