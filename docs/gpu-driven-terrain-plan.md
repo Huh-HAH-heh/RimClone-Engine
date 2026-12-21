@@ -537,3 +537,22 @@ Current limits and validation:
 - CPU parity is still available for non-skipped nodes. GPU-generated nodes log their active-cell and triangle counts without a CPU reference. Count bounds are checked against cell capacity and the Transvoxel maximum.
 - Floating-point parity, shader compilation on the target driver, output-capacity overflow behavior, and seam/material behavior have not been validated on a Vulkan device. Keep the flag disabled by default until the target PC runs the count comparison and visual checks.
 - GPU-generated vertex bytes/counts/triangles are added to renderer statistics when their exact count readback completes; the resident chunk reports its live generated allocation so retirement subtracts the same value.
+
+
+## Sparse edited-page input for GPU SDF — 2026-12-21
+
+Implemented on `feature/gpu-driven-terrain`:
+- Unclipped source snapshots can use the GPU SDF path even when they contain edited 16³ storage blocks.
+- CPU no longer evaluates procedural density for eligible edited nodes. It exports only per-sampled-position overrides from the intersecting immutable storage pages; the GPU evaluates the procedural base field and applies density/material/flag overrides before cell counting and mesh generation.
+- Override records distinguish density, material and flags independently. Quantized density uses the same signed-short / 256 representation as the authoritative CPU pages.
+- The per-node geometry hash includes the content hashes and coordinates of intersecting edited pages, preventing stale GPU mesh reuse after a brush changes a page.
+- Clean nodes bind a small dummy override buffer, but a push-constant guard prevents the shader from reading it. Edited nodes bind a correctly sized immutable override payload until the SDF dispatch has completed.
+- Dispatch diagnostics now report `proceduralEdited` separately from all `proceduralSdf` jobs.
+
+Still CPU-owned:
+- Brush falloff, smoothing neighbourhood reads, density quantization and copy-on-write page commits remain authoritative on CPU.
+- Transition-face samples and clipped source volumes still use the CPU path.
+- The per-node sparse override packing is CPU work and is uploaded as a temporary immutable payload; a persistent GPU page table / residency cache is the next optimization.
+- GPU SDF/edit parity must be confirmed with `RIMCLONE_GPU_TERRAIN_SDF_VALIDATE=1` on the target Vulkan device. This validation compares active-cell and triangle totals, not every density bit.
+
+No local .NET build or Vulkan runtime test was available in this session. Treat the changes as source-integrated and pending target-device validation.
