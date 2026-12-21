@@ -148,6 +148,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 TerrainProfileStage.RetiredBufferDrain,
                 retiredDrainStarted);
         }
+        WriteGpuTimestamp(frame, GpuTimestampComputeStart, VkPipelineStageFlags.ComputeShaderBit);
         _terrainGpuRegularMesher?.RecordNext(
             _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
@@ -164,6 +165,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 curvatureCullingExpansion,
                 enableCulling: _terrainFrustumCulling && frustum.IsValid);
         }
+
+        WriteGpuTimestamp(frame, GpuTimestampComputeEnd, VkPipelineStageFlags.ComputeShaderBit);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
