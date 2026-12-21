@@ -74,7 +74,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             hash = Mix(hash, (uint)(block.ContentHash >> 32));
         }
 
-        return any ? hash : 0UL;
+        return !any ? 0UL : hash == 0UL ? 1UL : hash;
     }
 
     public void CopyGpuEditOverrides(
