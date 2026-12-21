@@ -258,7 +258,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             VkBufferMemoryBarrier hostWrites = new()
             {
                 SrcAccessMask = VkAccessFlags.HostWriteBit,
-                DstAccessMask = VkAccessFlags.ShaderWriteBit,
+                DstAccessMask =
+                    VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
                 SrcQueueFamilyIndex = -1,
                 DstQueueFamilyIndex = -1,
                 Buffer = slot.CountBuffer,
@@ -277,8 +278,16 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         while (slot.Jobs.Count < MaximumJobsPerFrame &&
                _pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
         {
-            if (mesh.IsReleased || mesh.IsRetired)
+            if (mesh.IsReleased)
                 continue;
+            if (mesh.IsRetired)
+            {
+                // A deferred second-stage mesh can be retired while it is
+                // waiting in the compute queue. It has not been recorded yet,
+                // so its ranges are safe to release immediately here.
+                mesh.ReleaseAll();
+                continue;
+            }
 
             int jobIndex = slot.Jobs.Count;
             VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
