@@ -165,6 +165,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.LodStep,
                 samples.OriginMeters,
                 samples.SampleSpacingMeters,
+                samples.WidthMeters,
+                samples.DepthMeters,
                 samples.TransitionMask,
                 samples.GeometryHash,
                 samples.BoundsMin,
@@ -221,7 +223,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 sets,
                 Span<ByteSize32>.Empty);
 
-            Span<uint> constants = stackalloc uint[12]
+            Span<uint> constants = stackalloc uint[14]
             {
                 (uint)mesh.ChunkCells,
                 (uint)mesh.PointsPerAxis,
