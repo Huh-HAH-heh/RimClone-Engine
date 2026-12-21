@@ -217,20 +217,56 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     /// </summary>
     public int RecordNext(CommandBuffer commandBuffer, int frameIndex, long frameSerial)
     {
-        if (_disposed)
+        if (_disposed || _pending.IsEmpty)
             return 0;
 
         FrameSlot slot = _frameSlots[frameIndex];
         int dispatched = 0;
         int proceduralSdfDispatched = 0;
+        int proceduralCountDispatched = 0;
 
-        while (_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+        if (_proceduralSdfAvailable)
+        {
+            Span<uint> counters = new(
+                (void*)slot.CountInfo.PMappedData,
+                MaximumJobsPerFrame * 2);
+            counters.Clear();
+
+            ByteSize counterBytes = ByteSize.Of<uint>(counters.Length);
+            VkResult flush = _allocator.FlushAllocation(
+                slot.CountAllocation, ByteSize.Zero, counterBytes);
+            if (flush != VkResult.Success)
+                throw new InvalidOperationException(
+                    $"GPU terrain count flush failed: {flush}.");
+
+            VkBufferMemoryBarrier hostWrites = new()
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = slot.CountBuffer,
+                Offset = ByteSize.Zero,
+                Size = counterBytes
+            };
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.HostBit,
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkDependencyFlags.None,
+                [],
+                [hostWrites],
+                []);
+        }
+
+        while (slot.Jobs.Count < MaximumJobsPerFrame &&
+               _pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
         {
             if (mesh.IsReleased || mesh.IsRetired)
                 continue;
 
+            int jobIndex = slot.Jobs.Count;
             VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
-            UpdateDescriptorSet(descriptorSet, mesh);
+            UpdateDescriptorSet(descriptorSet, mesh, slot, jobIndex);
 
             Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1]
             {
@@ -294,6 +330,32 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     [sourceReady],
                     [],
                     []);
+
+                commandBuffer.BindPipeline(
+                    VkPipelineBindPoint.Compute, _proceduralCountPipeline);
+                commandBuffer.BindDescriptorSets(
+                    VkPipelineBindPoint.Compute,
+                    _pipelineLayout,
+                    0,
+                    sets,
+                    Span<ByteSize32>.Empty);
+                Span<uint> countConstants = stackalloc uint[2]
+                {
+                    (uint)mesh.ChunkCells,
+                    (uint)mesh.PointsPerAxis
+                };
+                commandBuffer.PushConstants(
+                    _pipelineLayout,
+                    VkShaderStageFlags.ComputeBit,
+                    0,
+                    MemoryMarshal.AsBytes(countConstants));
+                int cellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
+                commandBuffer.Dispatch(
+                    (cellCount + WorkgroupSize - 1) / WorkgroupSize,
+                    1,
+                    1);
+                mesh.SetCountReadbackIndex(jobIndex);
+                proceduralCountDispatched++;
             }
 
             commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
@@ -309,9 +371,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 0,
                 MemoryMarshal.AsBytes(constants));
 
-            int cellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
+            int regularCellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
             commandBuffer.Dispatch(
-                (cellCount + WorkgroupSize - 1) / WorkgroupSize,
+                (regularCellCount + WorkgroupSize - 1) / WorkgroupSize,
                 1,
                 1);
 
@@ -337,8 +399,33 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 [barrier],
                 [],
                 []);
+
+            if (proceduralCountDispatched > 0)
+            {
+                int counterWords = slot.Jobs.Count * 2;
+                VkBufferMemoryBarrier countsReady = new()
+                {
+                    SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+                    DstAccessMask = VkAccessFlags.HostReadBit,
+                    SrcQueueFamilyIndex = -1,
+                    DstQueueFamilyIndex = -1,
+                    Buffer = slot.CountBuffer,
+                    Offset = ByteSize.Zero,
+                    Size = ByteSize.Of<uint>(counterWords)
+                };
+                commandBuffer.PipelineBarrier(
+                    VkPipelineStageFlags.ComputeShaderBit,
+                    VkPipelineStageFlags.HostBit,
+                    VkDependencyFlags.None,
+                    [],
+                    [countsReady],
+                    []);
+            }
+
             TerrainDiagnostics.Gpu(
-                $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} proceduralSdf={proceduralSdfDispatched}");
+                $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} " +
+                $"proceduralSdf={proceduralSdfDispatched} " +
+                $"proceduralCount={proceduralCountDispatched}");
         }
 
         return dispatched;
