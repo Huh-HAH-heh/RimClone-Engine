@@ -205,6 +205,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
         int terrainDrawCalls = 0;
         int visibleTerrainChunks = 0;
+        int terrainMaterialRanges = 0;
         Vector3 baseColor = new(terrainColor.X, terrainColor.Y, terrainColor.Z);
 
         if (_activeGpuChunks.Count > 0)
@@ -220,6 +221,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
                     continue;
 
+                terrainMaterialRanges += chunk.DrawRanges.Length;
                 terrainDrawCalls += DrawTerrainChunk(
                     chunk, scenePushConstants, baseColor);
                 visibleTerrainChunks++;
@@ -236,8 +238,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             TerrainDiagnostics.Gpu(
                 $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
-                $"visibleChunks={visibleTerrainChunks} residentChunks={_terrainChunks.Count} " +
-                $"culling={_terrainFrustumCulling} elapsed={terrainCommandMs:0.###}ms");
+                $"visibleChunks={visibleTerrainChunks} materialRanges={terrainMaterialRanges} " +
+                $"residentChunks={_terrainChunks.Count} culling={_terrainFrustumCulling} " +
+                $"elapsed={terrainCommandMs:0.###}ms");
         }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
