@@ -320,13 +320,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _graphicsQueue = _device.GetQueue(selectedQueueFamily, 0);
         _terrainGpuBufferArena = new TerrainGpuBufferArena(_device, _graphicsQueue);
-        if (selectedMultiDrawIndirect && selectedMaxDrawIndirectCount > 1)
+        if (selectedMultiDrawIndirect &&
+            selectedQueueSupportsCompute &&
+            selectedMaxDrawIndirectCount > 1)
         {
-            _terrainGpuDrawCuller = new TerrainGpuDrawCuller(
-                _device, _terrainGpuBufferArena, selectedMaxDrawIndirectCount);
-            TerrainDiagnostics.Gpu(
-                $"GPU_DRAW_CULLER enabled maxDrawIndirectCount={selectedMaxDrawIndirectCount}");
+            try
+            {
+                _terrainGpuDrawCuller = new TerrainGpuDrawCuller(
+                    _device, _terrainGpuBufferArena, selectedMaxDrawIndirectCount);
+                TerrainDiagnostics.Gpu(
+                    $"GPU_DRAW_CULLER enabled maxDrawIndirectCount={selectedMaxDrawIndirectCount}");
+            }
+            catch (Exception exception)
+            {
+                _terrainGpuDrawCuller?.Dispose();
+                _terrainGpuDrawCuller = null;
+                TerrainDiagnostics.Gpu(
+                    $"GPU_DRAW_CULLER_DISABLED reason=initialization-failed " +
+                    $"type={exception.GetType().Name} message={exception.Message}");
+            }
         }
+        else
+        {
+            string reason = !selectedMultiDrawIndirect
+                ? "multi-draw-indirect-unsupported"
+                : !selectedQueueSupportsCompute
+                    ? "graphics-queue-compute-unsupported"
+                    : "max-draw-indirect-count-one";
+            TerrainDiagnostics.Gpu($"GPU_DRAW_CULLER_DISABLED reason={reason}");
+        }
+
         if (TerrainGpuSourceSampleBlock.MeshEnabled)
             _terrainGpuRegularMesher = new TerrainGpuRegularMesher(_device, _terrainGpuBufferArena);
 
