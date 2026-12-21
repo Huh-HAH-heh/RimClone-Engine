@@ -92,31 +92,41 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         uint[] materialFlags = ArrayPool<uint>.Shared.Rent(MainSampleCount);
         try
         {
-            int p = PointsPerAxis;
-            for (int z = 0; z < p; z++)
+            if (_source.HasStoredBlocks)
             {
-                int voxelZ = MinVoxelZ + (z - 1) * LodStep;
-                for (int y = 0; y < p; y++)
+                int p = PointsPerAxis;
+                for (int z = 0; z < p; z++)
                 {
-                    int voxelY = MinVoxelY + (y - 1) * LodStep;
-                    int row = p * (y + p * z);
-                    for (int x = 0; x < p; x++)
+                    int voxelZ = MinVoxelZ + (z - 1) * LodStep;
+                    for (int y = 0; y < p; y++)
                     {
-                        int sampleIndex = row + x;
-                        if (Main[sampleIndex] >= 0f)
+                        int voxelY = MinVoxelY + (y - 1) * LodStep;
+                        int row = p * (y + p * z);
+                        for (int x = 0; x < p; x++)
                         {
-                            materialFlags[sampleIndex] = 0;
-                            continue;
-                        }
+                            int sampleIndex = row + x;
+                            if (Main[sampleIndex] >= 0f)
+                            {
+                                materialFlags[sampleIndex] = 0;
+                                continue;
+                            }
 
-                        int voxelX = MinVoxelX + (x - 1) * LodStep;
-                        ushort material = _source.GetMaterialId(
-                            voxelX, voxelY, voxelZ, knownSolid: true);
-                        ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
-                        materialFlags[sampleIndex] =
-                            (material == 0 ? 1u : material) | ((uint)flags << 16);
+                            int voxelX = MinVoxelX + (x - 1) * LodStep;
+                            ushort material = _source.GetMaterialId(
+                                voxelX, voxelY, voxelZ, knownSolid: true);
+                            ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
+                            materialFlags[sampleIndex] =
+                                (material == 0 ? 1u : material) | ((uint)flags << 16);
+                        }
                     }
                 }
+            }
+            else
+            {
+                // The GPU computes the deterministic procedural material bands.
+                // Clearing the pooled payload is required because pooled arrays
+                // may otherwise contain stale material/flag values.
+                Array.Clear(materialFlags, 0, MainSampleCount);
             }
 
             var samples = new TerrainGpuSourceSampleBlock(
@@ -133,7 +143,9 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 LodStep,
                 OriginMeters,
                 TerrainGrid.SampleSpacingMeters,
-                TransitionMask);
+                TransitionMask,
+                _source.WidthMeters,
+                _source.DepthMeters);
 
             _mainDetached = true;
             materialFlags = null!;
