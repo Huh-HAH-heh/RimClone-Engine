@@ -84,6 +84,68 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
     public TerrainTileSnapshot Source => _source;
 
+    public TerrainGpuSourceSampleBlock DetachMainForGpuMeshing()
+    {
+        if (_disposed || _mainDetached)
+            throw new InvalidOperationException("Main SDF samples are no longer owned by this capture.");
+
+        uint[] materialFlags = ArrayPool<uint>.Shared.Rent(MainSampleCount);
+        try
+        {
+            int p = PointsPerAxis;
+            for (int z = 0; z < p; z++)
+            {
+                int voxelZ = MinVoxelZ + (z - 1) * LodStep;
+                for (int y = 0; y < p; y++)
+                {
+                    int voxelY = MinVoxelY + (y - 1) * LodStep;
+                    int row = p * (y + p * z);
+                    for (int x = 0; x < p; x++)
+                    {
+                        int sampleIndex = row + x;
+                        if (Main[sampleIndex] >= 0f)
+                        {
+                            materialFlags[sampleIndex] = 0;
+                            continue;
+                        }
+
+                        int voxelX = MinVoxelX + (x - 1) * LodStep;
+                        ushort material = _source.GetMaterialId(
+                            voxelX, voxelY, voxelZ, knownSolid: true);
+                        ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
+                        materialFlags[sampleIndex] =
+                            (material == 0 ? 1u : material) | ((uint)flags << 16);
+                    }
+                }
+            }
+
+            var samples = new TerrainGpuSourceSampleBlock(
+                Main,
+                materialFlags,
+                MainSampleCount,
+                ChunkCells,
+                PointsPerAxis,
+                Node,
+                SourceVersion,
+                MinVoxelX,
+                MinVoxelY,
+                MinVoxelZ,
+                LodStep,
+                OriginMeters,
+                TerrainGrid.SampleSpacingMeters,
+                TransitionMask);
+
+            _mainDetached = true;
+            materialFlags = null!;
+            return samples;
+        }
+        finally
+        {
+            if (materialFlags is not null)
+                ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
+        }
+    }
+
     public TerrainGpuSourceSampleBlock DetachMainForGpuClassification()
     {
         if (_disposed || _mainDetached)

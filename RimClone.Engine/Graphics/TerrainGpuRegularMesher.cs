@@ -1,0 +1,867 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+using Brutal;
+using Brutal.ShaderCApi;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+
+using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
+
+namespace RimClone.Engine.Graphics;
+
+/// <summary>
+/// GPU regular-cell Transvoxel extraction. CPU supplies immutable SDF samples and
+/// material metadata; one compute invocation emits the triangles for one regular
+/// cell directly into a persistent vertex buffer. Transition faces remain CPU-side.
+/// </summary>
+internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
+{
+    private const int BindingCount = 4;
+    private const int WorkgroupSize = 64;
+    private const int DescriptorPageSets = 256;
+    private const int MaxRegularTrianglesPerCell = 5;
+    private const int VertexStrideBytes = 28;
+    private const int PushConstantBytes = 12 * sizeof(uint);
+
+    private sealed class DescriptorPage
+    {
+        public DescriptorPoolEx Pool { get; }
+        public List<VkDescriptorSet> Sets { get; } = new(DescriptorPageSets);
+        public int Used { get; set; }
+
+        public DescriptorPage(DescriptorPoolEx pool) => Pool = pool;
+    }
+
+    private sealed class FrameSlot
+    {
+        public readonly List<DescriptorPage> Pages = new(2);
+        public readonly List<TerrainGpuRegularMesh> Jobs = new(128);
+    }
+
+    private readonly DeviceEx _device;
+    private readonly TerrainGpuBufferArena _arena;
+    private readonly ConcurrentQueue<TerrainGpuRegularMesh> _pending = new();
+    private readonly FrameSlot[] _frameSlots = [new(), new()];
+
+    private DescriptorSetLayoutEx? _descriptorSetLayout;
+    private VkPipelineLayout _pipelineLayout;
+    private VkPipeline _pipeline;
+    private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
+    private int _maxTrianglesPerCell;
+    private bool _disposed;
+
+    public TerrainGpuRegularMesher(DeviceEx device, TerrainGpuBufferArena arena)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(arena);
+        _device = device;
+        _arena = arena;
+
+        if (System.Runtime.CompilerServices.Unsafe.SizeOf<TerrainGpuVertex>() != VertexStrideBytes)
+            throw new InvalidOperationException(
+                $"GPU terrain vertex stride mismatch. Shader writes {VertexStrideBytes} bytes, " +
+                $"but TerrainGpuVertex occupies {System.Runtime.CompilerServices.Unsafe.SizeOf<TerrainGpuVertex>()} bytes.");
+
+        try
+        {
+            CreateDescriptorLayout();
+            CreatePipelineLayout();
+            CreatePipeline();
+
+            BuildRegularTables(
+                out uint[] classes,
+                out uint[] cells,
+                out uint[] vertices,
+                out _maxTrianglesPerCell);
+            uint[] lookup = new uint[classes.Length + cells.Length + vertices.Length];
+            classes.CopyTo(lookup, 0);
+            cells.CopyTo(lookup, classes.Length);
+            vertices.CopyTo(lookup, classes.Length + cells.Length);
+            _regularLookupTable = _arena.UploadStorage<uint>(lookup);
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    public TerrainGpuRegularMesh? Enqueue(TerrainGpuSourceSampleBlock samples)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(samples);
+
+        if (samples.MaterialFlags.IsEmpty || samples.ActiveCellCount == 0)
+        {
+            samples.Dispose();
+            return null;
+        }
+
+        TerrainGpuBufferArena.BufferSlice sampleSlice = default;
+        TerrainGpuBufferArena.BufferSlice vertexSlice = default;
+        TerrainGpuBufferArena.BufferSlice indirectSlice = default;
+
+        try
+        {
+            int vertexCapacity = checked(samples.RequiredTriangleCount * 3);
+            if (vertexCapacity == 0)
+            {
+                samples.Dispose();
+                return null;
+            }
+            nuint vertexBytes = checked((nuint)vertexCapacity * VertexStrideBytes);
+
+            ReadOnlySpan<float> sourceSamples = samples.Samples;
+            ReadOnlySpan<uint> sourceMaterials = samples.MaterialFlags;
+            int packedWordCount = checked(samples.SampleCount * 2);
+            uint[] packedSource = ArrayPool<uint>.Shared.Rent(packedWordCount);
+            try
+            {
+                for (int i = 0; i < samples.SampleCount; i++)
+                {
+                    packedSource[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
+                    packedSource[i * 2 + 1] = sourceMaterials[i];
+                }
+
+                sampleSlice = _arena.UploadStorage<uint>(
+                    packedSource.AsSpan(0, packedWordCount));
+            }
+            finally
+            {
+                ArrayPool<uint>.Shared.Return(packedSource, clearArray: false);
+            }
+
+            vertexSlice = _arena.AllocateStorage(ByteSize.Of(vertexBytes));
+
+            // VkDrawIndirectCommand occupies the first four uints. The trailing
+            // capacity/overflow words are private compute metadata.
+            uint[] drawCommand =
+            [
+                0,
+                1,
+                0,
+                0,
+                checked((uint)vertexCapacity),
+                0
+            ];
+            indirectSlice = _arena.UploadStorage<uint>(drawCommand);
+
+            var mesh = new TerrainGpuRegularMesh(
+                _arena,
+                sampleSlice,
+                vertexSlice,
+                indirectSlice,
+                vertexCapacity,
+                samples.ActiveCellCount,
+                samples.ChunkCells,
+                samples.PointsPerAxis,
+                samples.MinVoxelX,
+                samples.MinVoxelY,
+                samples.MinVoxelZ,
+                samples.LodStep,
+                samples.OriginMeters,
+                samples.SampleSpacingMeters,
+                samples.TransitionMask,
+                samples.GeometryHash,
+                samples.BoundsMin,
+                samples.BoundsMax);
+
+            _pending.Enqueue(mesh);
+            samples.Dispose();
+            return mesh;
+        }
+        catch
+        {
+            if (indirectSlice.Segment is not null)
+                _arena.Free(indirectSlice);
+            if (vertexSlice.Segment is not null)
+                _arena.Free(vertexSlice);
+            if (sampleSlice.Segment is not null)
+                _arena.Free(sampleSlice);
+            samples.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Records all queued regular-cell jobs into the current graphics command buffer.
+    /// The transfer-to-compute barrier must already have been recorded by the caller.
+    /// </summary>
+    public int RecordNext(CommandBuffer commandBuffer, int frameIndex, long frameSerial)
+    {
+        if (_disposed)
+            return 0;
+
+        FrameSlot slot = _frameSlots[frameIndex];
+        int dispatched = 0;
+
+        while (_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+        {
+            if (mesh.IsReleased || mesh.IsRetired)
+                continue;
+
+            VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
+            UpdateDescriptorSet(descriptorSet, mesh);
+
+            if (dispatched == 0)
+                commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
+
+            Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1]
+            {
+                descriptorSet
+            };
+            commandBuffer.BindDescriptorSets(
+                VkPipelineBindPoint.Compute,
+                _pipelineLayout,
+                0,
+                sets,
+                Span<ByteSize32>.Empty);
+
+            Span<uint> constants = stackalloc uint[12]
+            {
+                (uint)mesh.ChunkCells,
+                (uint)mesh.PointsPerAxis,
+                (uint)mesh.MinVoxelX,
+                (uint)mesh.MinVoxelY,
+                (uint)mesh.MinVoxelZ,
+                (uint)mesh.LodStep,
+                BitConverter.SingleToUInt32Bits(mesh.OriginMeters.X),
+                BitConverter.SingleToUInt32Bits(mesh.OriginMeters.Y),
+                BitConverter.SingleToUInt32Bits(mesh.OriginMeters.Z),
+                BitConverter.SingleToUInt32Bits(mesh.SampleSpacingMeters),
+                mesh.TransitionMask,
+                (uint)mesh.VertexCapacity
+            };
+
+            commandBuffer.PushConstants(
+                _pipelineLayout,
+                VkShaderStageFlags.ComputeBit,
+                0,
+                MemoryMarshal.AsBytes(constants));
+
+            int cellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
+            commandBuffer.Dispatch(
+                (cellCount + WorkgroupSize - 1) / WorkgroupSize,
+                1,
+                1);
+
+            mesh.MarkComputeUsed(frameIndex, frameSerial);
+            slot.Jobs.Add(mesh);
+            dispatched++;
+        }
+
+        if (dispatched > 0)
+        {
+            VkMemoryBarrier barrier = new()
+            {
+                SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+                DstAccessMask =
+                    VkAccessFlags.VertexAttributeReadBit |
+                    VkAccessFlags.IndirectCommandReadBit
+            };
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkPipelineStageFlags.VertexInputBit |
+                    VkPipelineStageFlags.DrawIndirectBit,
+                VkDependencyFlags.None,
+                [barrier],
+                [],
+                []);
+            TerrainDiagnostics.Gpu($"GPU_REGULAR_MESH_DISPATCH jobs={dispatched}");
+        }
+
+        return dispatched;
+    }
+
+    /// <summary>Call only after the matching frame fence has signalled.</summary>
+    public void CompleteFrame(int frameIndex)
+    {
+        FrameSlot slot = _frameSlots[frameIndex];
+
+        foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
+            mesh.ReleaseInputs();
+
+        slot.Jobs.Clear();
+
+        foreach (DescriptorPage page in slot.Pages)
+        {
+            if (page.Sets.Count == 0)
+                continue;
+
+            _device.FreeDescriptorSets(page.Pool, CollectionsMarshal.AsSpan(page.Sets));
+            page.Sets.Clear();
+            page.Used = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+
+        while (_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+            mesh.ReleaseAll();
+
+        foreach (FrameSlot slot in _frameSlots)
+        {
+            foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
+                mesh.ReleaseAll();
+            slot.Jobs.Clear();
+
+            foreach (DescriptorPage page in slot.Pages)
+                page.Pool.Dispose();
+            slot.Pages.Clear();
+        }
+
+        if (_regularLookupTable.Segment is not null)
+            _arena.Free(_regularLookupTable);
+
+        if (!_pipeline.IsNull())
+            _device.DestroyPipeline(_pipeline, null);
+        if (!_pipelineLayout.IsNull())
+            _device.DestroyPipelineLayout(_pipelineLayout, null);
+
+        _descriptorSetLayout?.Dispose();
+        _descriptorSetLayout = null;
+    }
+
+    private VkDescriptorSet AllocateDescriptorSet(FrameSlot slot)
+    {
+        DescriptorPage? page = slot.Pages.Count == 0
+            ? null
+            : slot.Pages[^1];
+
+        if (page is null || page.Used >= DescriptorPageSets)
+        {
+            page = new DescriptorPage(CreateDescriptorPool());
+            slot.Pages.Add(page);
+        }
+
+        VkDescriptorSet set = _device.AllocateDescriptorSet(
+            page.Pool, _descriptorSetLayout!);
+        page.Sets.Add(set);
+        page.Used++;
+        return set;
+    }
+
+    private DescriptorPoolEx CreateDescriptorPool()
+    {
+        Span<VkDescriptorPoolSize> sizes = stackalloc VkDescriptorPoolSize[1]
+        {
+            new()
+            {
+                Type = VkDescriptorType.StorageBuffer,
+                DescriptorCount = BindingCount * DescriptorPageSets
+            }
+        };
+
+        DescriptorPoolEx.CreateInfo createInfo = new()
+        {
+            MaxSets = DescriptorPageSets,
+            Flags = VkDescriptorPoolCreateFlags.FreeDescriptorSetBit,
+            PoolSizes = sizes
+        };
+        return _device.CreateDescriptorPool(createInfo, null);
+    }
+
+    private void CreateDescriptorLayout()
+    {
+        Span<VkDescriptorSetLayoutBinding> bindings =
+            stackalloc VkDescriptorSetLayoutBinding[BindingCount];
+
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            bindings[i] = new VkDescriptorSetLayoutBinding
+            {
+                Binding = i,
+                DescriptorType = VkDescriptorType.StorageBuffer,
+                DescriptorCount = 1,
+                StageFlags = VkShaderStageFlags.ComputeBit
+            };
+        }
+
+        DescriptorSetLayoutEx.CreateInfo createInfo = new()
+        {
+            Bindings = bindings
+        };
+        _descriptorSetLayout = _device.CreateDescriptorSetLayout(createInfo, null);
+    }
+
+    private void CreatePipelineLayout()
+    {
+        Span<VkDescriptorSetLayout> layouts = stackalloc VkDescriptorSetLayout[1]
+        {
+            _descriptorSetLayout!.Handle
+        };
+        Span<VkPushConstantRange> pushConstants = stackalloc VkPushConstantRange[1]
+        {
+            new()
+            {
+                StageFlags = VkShaderStageFlags.ComputeBit,
+                Offset = (ByteSize32)0,
+                Size = (ByteSize32)PushConstantBytes
+            }
+        };
+
+        _pipelineLayout = _device.CreatePipelineLayout(layouts, pushConstants, null);
+    }
+
+    private void CreatePipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
+            ComputeShader,
+            ShaderKind.ComputeShader,
+            "terrain-transvoxel-regular"u8,
+            "main"u8,
+            options);
+
+        VkShaderModule shaderModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+            null);
+        try
+        {
+            _pipeline = _device.CreateComputePipeline(
+                VkPipelineCache.NullHandle,
+                new VkComputePipelineCreateInfo
+                {
+                    Stage = Presets.ShaderStage.Compute(shaderModule),
+                    Layout = _pipelineLayout,
+                    BasePipelineIndex = -1
+                },
+                null);
+        }
+        finally
+        {
+            _device.DestroyShaderModule(shaderModule, null);
+        }
+    }
+
+    private void UpdateDescriptorSet(
+        VkDescriptorSet descriptorSet,
+        TerrainGpuRegularMesh mesh)
+    {
+        Span<VkDescriptorBufferInfo> buffers =
+            stackalloc VkDescriptorBufferInfo[BindingCount]
+            {
+                ToDescriptor(mesh.SamplesSlice),
+                ToDescriptor(_regularLookupTable),
+                ToDescriptor(mesh.VertexSlice),
+                ToDescriptor(mesh.IndirectSlice)
+            };
+
+        Span<VkWriteDescriptorSet> writes =
+            stackalloc VkWriteDescriptorSet[BindingCount];
+        fixed (VkDescriptorBufferInfo* bufferInfoPointer = buffers)
+        {
+            for (int i = 0; i < writes.Length; i++)
+            {
+                writes[i] = new VkWriteDescriptorSet
+                {
+                    DstSet = descriptorSet,
+                    DstBinding = i,
+                    DescriptorCount = 1,
+                    DescriptorType = VkDescriptorType.StorageBuffer,
+                    BufferInfo = bufferInfoPointer + i
+                };
+            }
+
+            _device.UpdateDescriptorSets(writes, []);
+        }
+    }
+
+    private static VkDescriptorBufferInfo ToDescriptor(
+        TerrainGpuBufferArena.BufferSlice slice) =>
+        new()
+        {
+            Buffer = slice.Buffer,
+            Offset = slice.Offset64,
+            Range = new ByteSize64((ulong)slice.DataSize.Bytes)
+        };
+
+    private static void BuildRegularTables(
+        out uint[] classes,
+        out uint[] cellData,
+        out uint[] vertexData,
+        out int maxTriangles)
+    {
+        classes = new uint[TransvoxelDataTables.regularCellClass.Length];
+        if (classes.Length != 256 || TransvoxelDataTables.regularCellData.Length != 16)
+            throw new InvalidOperationException("Unexpected Transvoxel regular lookup-table dimensions.");
+        for (int i = 0; i < classes.Length; i++)
+            classes[i] = checked((uint)TransvoxelDataTables.regularCellClass[i]);
+
+        cellData = new uint[TransvoxelDataTables.regularCellData.Length * 16];
+        maxTriangles = 0;
+        for (int i = 0; i < TransvoxelDataTables.regularCellData.Length; i++)
+        {
+            TransvoxelDataTables.RegularCellData source =
+                TransvoxelDataTables.regularCellData[i];
+            int offset = i * 16;
+            cellData[offset] = checked((uint)source.geometryCounts);
+            maxTriangles = Math.Max(maxTriangles, source.GetTriangleCount());
+
+            for (int v = 0; v < 15; v++)
+                cellData[offset + 1 + v] = checked((uint)source.vertexIndex[v]);
+        }
+
+        vertexData = new uint[256 * 12];
+        for (int caseCode = 0; caseCode < 256; caseCode++)
+        {
+            int[] source = TransvoxelDataTables.regularVertexData[caseCode];
+            if (source.Length > 12)
+                throw new InvalidOperationException(
+                    $"Transvoxel regular case {caseCode} uses {source.Length} vertices; GPU table capacity is 12.");
+
+            int offset = caseCode * 12;
+            for (int v = 0; v < source.Length; v++)
+                vertexData[offset + v] = checked((uint)source[v]);
+        }
+
+        if (maxTriangles is < 1 or > MaxRegularTrianglesPerCell)
+            throw new InvalidOperationException(
+                $"Unsupported Transvoxel regular triangle bound: {maxTriangles}.");
+    }
+
+    private static ReadOnlySpan<byte> ComputeShader =>
+        """
+        #version 450
+
+        layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+        layout(set = 0, binding = 0, std430) readonly buffer SourceSamples
+        {
+            uint sourceWords[];
+        };
+
+        layout(set = 0, binding = 1, std430) readonly buffer RegularLookup
+        {
+            uint lookupWords[];
+        };
+
+        layout(set = 0, binding = 2, std430) writeonly buffer OutputVertices
+        {
+            uint outputWords[];
+        };
+
+        layout(set = 0, binding = 3, std430) buffer DrawArguments
+        {
+            uint vertexCount;
+            uint instanceCount;
+            uint firstVertex;
+            uint firstInstance;
+            uint vertexCapacity;
+            uint overflow;
+        } drawArgs;
+
+        layout(push_constant) uniform MeshPush
+        {
+            uint cells;
+            uint points;
+            uint minX;
+            uint minY;
+            uint minZ;
+            uint step;
+            uint originXBits;
+            uint originYBits;
+            uint originZBits;
+            uint spacingBits;
+            uint transitionMask;
+            uint outputCapacity;
+        } params;
+
+        uint sampleIndex(uint x, uint y, uint z)
+        {
+            return x + params.points * (y + params.points * z);
+        }
+
+        float sampleAt(uint x, uint y, uint z)
+        {
+            return uintBitsToFloat(sourceWords[sampleIndex(x, y, z) * 2u]);
+        }
+
+        uint materialAt(uint x, uint y, uint z)
+        {
+            return sourceWords[sampleIndex(x, y, z) * 2u + 1u];
+        }
+
+        vec3 gradientAt(uint x, uint y, uint z)
+        {
+            return vec3(
+                sampleAt(x + 1u, y, z) - sampleAt(x - 1u, y, z),
+                sampleAt(x, y + 1u, z) - sampleAt(x, y - 1u, z),
+                sampleAt(x, y, z + 1u) - sampleAt(x, y, z - 1u));
+        }
+
+        void createVertex(
+            uint cellX,
+            uint cellY,
+            uint cellZ,
+            uint edgeCode,
+            float cornerDensity[8],
+            out vec3 worldPosition,
+            out vec3 normal)
+        {
+            uint v0 = (edgeCode >> 4u) & 15u;
+            uint v1 = edgeCode & 15u;
+
+            // Canonicalize each lattice edge so adjacent cells evaluate shared
+            // vertices with the same endpoint order and floating-point operations.
+            uint sample0 = sampleIndex(
+                cellX + 1u + (v0 & 1u),
+                cellY + 1u + ((v0 >> 1u) & 1u),
+                cellZ + 1u + ((v0 >> 2u) & 1u));
+            uint sample1 = sampleIndex(
+                cellX + 1u + (v1 & 1u),
+                cellY + 1u + ((v1 >> 1u) & 1u),
+                cellZ + 1u + ((v1 >> 2u) & 1u));
+            if (sample0 > sample1)
+            {
+                uint swap = v0;
+                v0 = v1;
+                v1 = swap;
+            }
+
+            float d0 = cornerDensity[v0];
+            float d1 = cornerDensity[v1];
+            float t = d1 == 0.0 ? 1.0 : (d0 == 0.0 ? 0.0 : d0 / (d0 - d1));
+
+            vec3 p0 = vec3(
+                float(cellX + (v0 & 1u)),
+                float(cellY + ((v0 >> 1u) & 1u)),
+                float(cellZ + ((v0 >> 2u) & 1u))) * float(params.step);
+            vec3 p1 = vec3(
+                float(cellX + (v1 & 1u)),
+                float(cellY + ((v1 >> 1u) & 1u)),
+                float(cellZ + ((v1 >> 2u) & 1u))) * float(params.step);
+
+            uint x0 = cellX + 1u + (v0 & 1u);
+            uint y0 = cellY + 1u + ((v0 >> 1u) & 1u);
+            uint z0 = cellZ + 1u + ((v0 >> 2u) & 1u);
+            uint x1 = cellX + 1u + (v1 & 1u);
+            uint y1 = cellY + 1u + ((v1 >> 1u) & 1u);
+            uint z1 = cellZ + 1u + ((v1 >> 2u) & 1u);
+
+            vec3 g0 = gradientAt(x0, y0, z0);
+            vec3 g1 = gradientAt(x1, y1, z1);
+            vec3 gradient = g0 + t * (g1 - g0);
+            float gradientLengthSquared = dot(gradient, gradient);
+            normal = gradientLengthSquared > 1e-12
+                ? gradient * inversesqrt(gradientLengthSquared)
+                : vec3(0.0, 1.0, 0.0);
+
+            vec3 localPosition = p0 + t * (p1 - p0);
+            vec3 origin = vec3(
+                uintBitsToFloat(params.originXBits),
+                uintBitsToFloat(params.originYBits),
+                uintBitsToFloat(params.originZBits));
+            float spacing = uintBitsToFloat(params.spacingBits);
+            worldPosition = origin +
+                (vec3(
+                    float(int(params.minX)),
+                    float(int(params.minY)),
+                    float(int(params.minZ))) + localPosition) * spacing;
+        }
+
+        void writeVertex(uint vertex, vec3 position, vec3 normal, uint material)
+        {
+            uint dst = vertex * 7u;
+            outputWords[dst + 0u] = floatBitsToUint(position.x);
+            outputWords[dst + 1u] = floatBitsToUint(position.y);
+            outputWords[dst + 2u] = floatBitsToUint(position.z);
+            outputWords[dst + 3u] = floatBitsToUint(normal.x);
+            outputWords[dst + 4u] = floatBitsToUint(normal.y);
+            outputWords[dst + 5u] = floatBitsToUint(normal.z);
+            outputWords[dst + 6u] = material;
+        }
+
+        void main()
+        {
+            uint index = gl_GlobalInvocationID.x;
+            uint cellCount = params.cells * params.cells * params.cells;
+            if (index >= cellCount)
+                return;
+
+            uint x = index % params.cells;
+            uint y = (index / params.cells) % params.cells;
+            uint z = index / (params.cells * params.cells);
+
+            uint baseX = x + 1u;
+            uint baseY = y + 1u;
+            uint baseZ = z + 1u;
+            float cornerDensity[8];
+            uint caseCode = 0u;
+
+            for (uint corner = 0u; corner < 8u; corner++)
+            {
+                uint sx = baseX + (corner & 1u);
+                uint sy = baseY + ((corner >> 1u) & 1u);
+                uint sz = baseZ + ((corner >> 2u) & 1u);
+                float d = sampleAt(sx, sy, sz);
+                cornerDensity[corner] = d;
+                if (d < 0.0)
+                    caseCode |= 1u << corner;
+            }
+
+            if (caseCode == 0u || caseCode == 255u)
+                return;
+
+            uint classIndex = lookupWords[caseCode];
+            uint cellOffset = 256u + classIndex * 16u;
+            uint geometryCounts = lookupWords[cellOffset];
+            uint triangleCount = geometryCounts & 15u;
+            if (triangleCount == 0u)
+                return;
+
+            uint material = 1u;
+            for (uint corner = 0u; corner < 8u; corner++)
+            {
+                if (cornerDensity[corner] >= 0.0)
+                    continue;
+                uint sx = baseX + (corner & 1u);
+                uint sy = baseY + ((corner >> 1u) & 1u);
+                uint sz = baseZ + ((corner >> 2u) & 1u);
+                uint packed = materialAt(sx, sy, sz);
+                material = (packed & 65535u) == 0u ? 1u : packed;
+                break;
+            }
+
+            for (uint triangle = 0u; triangle < triangleCount; triangle++)
+            {
+                uint vIndex0 = lookupWords[cellOffset + 1u + triangle * 3u];
+                uint vIndex1 = lookupWords[cellOffset + 2u + triangle * 3u];
+                uint vIndex2 = lookupWords[cellOffset + 3u + triangle * 3u];
+
+                vec3 p0, p1, p2;
+                vec3 n0, n1, n2;
+                uint vertexOffset = 512u + caseCode * 12u;
+                createVertex(x, y, z, lookupWords[vertexOffset + vIndex0], cornerDensity, p0, n0);
+                createVertex(x, y, z, lookupWords[vertexOffset + vIndex1], cornerDensity, p1, n1);
+                createVertex(x, y, z, lookupWords[vertexOffset + vIndex2], cornerDensity, p2, n2);
+
+                vec3 area = cross(p1 - p0, p2 - p0);
+                if (dot(area, area) < 1e-12)
+                    continue;
+
+                uint firstVertex = atomicAdd(drawArgs.vertexCount, 3u);
+                if (firstVertex + 3u > min(drawArgs.vertexCapacity, params.outputCapacity))
+                {
+                    atomicOr(drawArgs.overflow, 1u);
+                    atomicMin(
+                        drawArgs.vertexCount,
+                        min(drawArgs.vertexCapacity, params.outputCapacity));
+                    continue;
+                }
+
+                writeVertex(firstVertex + 0u, p0, n0, material);
+                writeVertex(firstVertex + 1u, p1, n1, material);
+                writeVertex(firstVertex + 2u, p2, n2, material);
+            }
+        }
+        """u8;
+}
+
+internal sealed class TerrainGpuRegularMesh
+{
+    private readonly TerrainGpuBufferArena _arena;
+    private int _inputsReleased;
+    private int _released;
+
+    public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
+    public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
+    public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; }
+    public int VertexCapacity { get; }
+    public int ActiveCellCount { get; }
+    public int ChunkCells { get; }
+    public int PointsPerAxis { get; }
+    public int MinVoxelX { get; }
+    public int MinVoxelY { get; }
+    public int MinVoxelZ { get; }
+    public int LodStep { get; }
+    public Vector3 OriginMeters { get; }
+    public float SampleSpacingMeters { get; }
+    public byte TransitionMask { get; }
+    public ulong GeometryHash { get; }
+    public Vector3 BoundsMin { get; }
+    public Vector3 BoundsMax { get; }
+    public bool IsRetired { get; private set; }
+    public bool IsReleased => Volatile.Read(ref _released) != 0;
+    public long LastUsedSerial0 { get; private set; }
+    public long LastUsedSerial1 { get; private set; }
+
+    public TerrainGpuRegularMesh(
+        TerrainGpuBufferArena arena,
+        TerrainGpuBufferArena.BufferSlice samplesSlice,
+        TerrainGpuBufferArena.BufferSlice vertexSlice,
+        TerrainGpuBufferArena.BufferSlice indirectSlice,
+        int vertexCapacity,
+        int activeCellCount,
+        int chunkCells,
+        int pointsPerAxis,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int lodStep,
+        Vector3 originMeters,
+        float sampleSpacingMeters,
+        byte transitionMask,
+        ulong geometryHash,
+        Vector3 boundsMin,
+        Vector3 boundsMax)
+    {
+        _arena = arena;
+        SamplesSlice = samplesSlice;
+        VertexSlice = vertexSlice;
+        IndirectSlice = indirectSlice;
+        VertexCapacity = vertexCapacity;
+        ActiveCellCount = activeCellCount;
+        ChunkCells = chunkCells;
+        PointsPerAxis = pointsPerAxis;
+        MinVoxelX = minVoxelX;
+        MinVoxelY = minVoxelY;
+        MinVoxelZ = minVoxelZ;
+        LodStep = lodStep;
+        OriginMeters = originMeters;
+        SampleSpacingMeters = sampleSpacingMeters;
+        TransitionMask = transitionMask;
+        GeometryHash = geometryHash;
+        BoundsMin = boundsMin;
+        BoundsMax = boundsMax;
+    }
+
+    public void Retire() => IsRetired = true;
+
+    public void MarkComputeUsed(int frameIndex, long serial)
+    {
+        if (frameIndex == 0)
+            LastUsedSerial0 = serial;
+        else
+            LastUsedSerial1 = serial;
+    }
+
+    public void ReleaseInputs()
+    {
+        if (Interlocked.Exchange(ref _inputsReleased, 1) != 0)
+            return;
+
+        _arena.Free(SamplesSlice);
+    }
+
+    public void ReleaseAll()
+    {
+        if (Interlocked.Exchange(ref _released, 1) != 0)
+            return;
+
+        ReleaseInputs();
+        _arena.Free(VertexSlice);
+        _arena.Free(IndirectSlice);
+    }
+}

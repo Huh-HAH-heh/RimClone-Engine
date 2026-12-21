@@ -35,7 +35,8 @@ Added in the first Phase 4A compute pass (runtime validation pending):
 
 Still not implemented:
 - GPU indirect culling/submission and GPU-resident meshlet payload.
-- GPU SDF evaluation, GPU Transvoxel meshing and GPU LOD.
+- GPU procedural SDF evaluation and sparse edited-page lookup.
+- GPU Transvoxel transition-cell meshing, GPU LOD and GPU indirect visibility/culling.
 - Mesh Shader path.
 
 ## Renderer material-submission reduction — 2026-12-21
@@ -441,3 +442,36 @@ Next steps, in order:
 3. GPU Transvoxel transition-cell generation and CPU-oracle parity at all LOD boundaries.
 4. Switch indexed draw to GPU-generated output only after full parity; preserve CPU fallback and unchanged-geometry cache.
 5. Move procedural SDF evaluation and sparse edited-page lookup to GPU only after uploaded-sample meshing is correct.
+
+
+## Phase 4A.1 — GPU regular Transvoxel geometry (source-integrated, opt-in)
+
+Added on `feature/gpu-driven-terrain`:
+- `RIMCLONE_GPU_TERRAIN_MESH=1` creates a compute pipeline from the existing Brutal ShaderC path and uploads the existing Transvoxel regular-cell lookup tables once into persistent storage-buffer ranges.
+- A compute invocation handles one regular cell: it reads the immutable signed-density lattice, resolves the Transvoxel case/edge interpolation, computes central-difference normals, applies the same secondary transition shift, and writes packed position/normal/material/flag vertices directly into a device-local arena range.
+- The compute pass writes a Vulkan `VkDrawIndirectCommand`; the renderer draws the output with `DrawIndirect`. There is no geometry readback.
+- The renderer can now publish a GPU-only regular mesh when the CPU transition packet is empty. When transition faces exist, the CPU transition mesh and GPU regular mesh are drawn together.
+- GPU mode bypasses the existing CPU mesh bake because its format stores CPU meshes rather than the GPU source sample block; CPU mode retains the existing bake behavior.
+- Input sample and material/flag storage ranges are released only after the frame-slot fence that consumed the compute dispatch. Generated vertex and indirect ranges stay resident with the owning terrain chunk and retire against the last-use frame serials.
+- Frustum bounds union the full node bounds with any CPU transition-face bounds. GPU-only nodes are excluded from the CPU wireframe path rather than passing empty CPU index arrays into it.
+- Geometry hashes include the source density and material/flag payload, so unchanged physical source data still follows the existing no-rebuild/no-reupload path.
+- Shared edge endpoints are evaluated in a canonical sample-index order to avoid adjacent cells interpolating the same edge in opposite floating-point order.
+- The output is currently triangle soup (three vertices per triangle), allocated to the exact CPU-counted triangle total. This avoids a readback but duplicates shared vertices; a GPU prefix-sum/indexed output path is still needed for lower VRAM use.
+- This phase uses Vulkan Compute + `DrawIndirect`; it does not enable or use `VK_EXT_mesh_shader`.
+
+Still CPU-side in this phase:
+- `TerrainLodChunkSamples.Capture` evaluates the base density source and applies the CPU snapshot's sparse edited 16³ pages.
+- Active-cell classification, exact triangle-count/output-capacity calculation and per-sample material/flag packing still run on CPU.
+- Transvoxel transition faces remain CPU-generated. The GPU path emits only regular cells and must not be treated as a complete adaptive-LOD mesher.
+- CPU packet construction, worker scheduling and source revision publication remain on CPU. CPU meshoptimizer is bypassed for GPU-generated regular cells; it still processes any CPU transition packet.
+
+Validation:
+- This change is source-integrated but not accepted yet. No local .NET build, shader compilation on the target machine, Vulkan validation-layer run, visual comparison or performance profile was available in this session.
+- The path is opt-in and the default CPU indexed renderer remains unchanged. Enable only for a local test run with `RIMCLONE_GPU_TERRAIN_MESH=1`.
+- Until parity tests pass, do not merge this into `main` or make it the default.
+
+Next required work:
+1. Add CPU-oracle parity fixtures for the 256 regular cases, material boundaries, exact-zero samples, and transition-shift boundaries.
+2. Move procedural density evaluation to GPU while preserving clip bounds and sparse edited-page overrides; compare against `TerrainDensitySource` at all sample points near the zero isosurface.
+3. Move transition-cell meshing to GPU and prove seam parity across all six faces and 2:1 LOD neighbors.
+4. Replace CPU active-cell sizing with bounded GPU prefix-sum allocation before claiming source capture is GPU-driven.

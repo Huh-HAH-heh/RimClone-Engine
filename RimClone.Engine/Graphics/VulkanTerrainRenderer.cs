@@ -45,6 +45,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
     private TerrainGpuSdfClassifier? _terrainGpuSdfClassifier;
+    private TerrainGpuRegularMesher? _terrainGpuRegularMesher;
 
     private const int FramesInFlight = 2;
     private CommandBuffer _commandBuffer;
@@ -302,6 +303,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _graphicsQueue = _device.GetQueue(selectedQueueFamily, 0);
         _terrainGpuBufferArena = new TerrainGpuBufferArena(_device, _graphicsQueue);
+        if (TerrainGpuSourceSampleBlock.MeshEnabled)
+            _terrainGpuRegularMesher = new TerrainGpuRegularMesher(_device, _terrainGpuBufferArena);
 
         _allocator = _device.CreateVmaAllocator(
             new VmaAllocatorCreateInfo
@@ -437,12 +440,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         for (int i = 0; i < _renderFinished.Length; i++)
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
-        if (TerrainGpuSourceSampleBlock.CaptureEnabled)
+        if (TerrainGpuSourceSampleBlock.CaptureEnabled &&
+            !TerrainGpuSourceSampleBlock.MeshEnabled)
         {
             _terrainGpuSdfClassifier = new TerrainGpuSdfClassifier(_device, _allocator);
             TerrainDiagnostics.Gpu(
                 "GPU_SDF_CLASSIFIER enabled; CPU Transvoxel remains authoritative");
         }
+
+        if (_terrainGpuRegularMesher is not null)
+            TerrainDiagnostics.Gpu(
+                "GPU_REGULAR_TRANSVOXEL enabled; CPU SDF sampling and transition faces remain active");
 
         InitializeGpuTimestampQueries();
     }

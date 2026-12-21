@@ -26,7 +26,8 @@ internal sealed class TerrainLodTransvoxelMesher
             snapshot, command.Node, chunkCells, command.TransitionMask);
 
         long extractionStarted = TerrainDiagnostics.BeginStage();
-        if (!HasSurfaceSamples(samples))
+        bool gpuRegularMeshing = TerrainGpuSourceSampleBlock.MeshEnabled;
+        if (!gpuRegularMeshing && !HasSurfaceSamples(samples))
         {
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.SurfaceExtraction,
@@ -34,7 +35,8 @@ internal sealed class TerrainLodTransvoxelMesher
             return null;
         }
 
-        _regular.Generate(samples, _buffers);
+        if (!gpuRegularMeshing)
+            _regular.Generate(samples, _buffers);
 
         for (int face = 0; face < 6; face++)
         {
@@ -46,7 +48,22 @@ internal sealed class TerrainLodTransvoxelMesher
             TerrainProfileStage.SurfaceExtraction,
             extractionStarted);
 
-        if (_buffers.IsEmpty)
+        TerrainGpuSourceSampleBlock? gpuSourceSamples =
+            TerrainGpuSourceSampleBlock.MeshEnabled
+                ? samples.DetachMainForGpuMeshing()
+                : TerrainGpuSourceSampleBlock.CaptureEnabled
+                    ? samples.DetachMainForGpuClassification()
+                    : null;
+
+        // A GPU-only packet is meaningful only when it contains regular cells.
+        // If all samples are uniform, let the coordinator cache it as surface-free.
+        if (gpuSourceSamples is { ActiveCellCount: 0 } emptyGpuSamples)
+        {
+            emptyGpuSamples.Dispose();
+            gpuSourceSamples = null;
+        }
+
+        if (_buffers.IsEmpty && gpuSourceSamples is null)
             return null;
 
         Vector3[] positions = _buffers.Positions.ToArray();
@@ -57,11 +74,8 @@ internal sealed class TerrainLodTransvoxelMesher
         ushort[] materials = _buffers.MaterialIds.ToArray();
         ushort[] flags = _buffers.Flags.ToArray();
         ulong hash = CalculateHash(positions, normals, indices, materials, flags);
-
-        TerrainGpuSourceSampleBlock? gpuSourceSamples =
-            TerrainGpuSourceSampleBlock.CaptureEnabled
-                ? samples.DetachMainForGpuClassification()
-                : null;
+        if (gpuSourceSamples is { GeometryHash: not 0 } gpuGeometry)
+            hash = unchecked((hash ^ gpuGeometry.GeometryHash) * 1099511628211UL);
 
         return new TerrainLodMeshPacket(
             command.Node,

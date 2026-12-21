@@ -100,6 +100,48 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         }
     }
 
+    public BufferSlice AllocateStorage(ByteSize size)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (size.Bytes == 0)
+            throw new ArgumentOutOfRangeException(nameof(size));
+
+        foreach (Segment segment in _segments)
+        {
+            if (TryAllocateSingle(segment, size, out BufferSlice existing))
+                return existing;
+        }
+
+        Segment owner = CreateSegment(GetRequiredSegmentBytes(size));
+        if (!TryAllocateSingle(owner, size, out BufferSlice slice))
+            throw new OutOfMemoryException(
+                $"Terrain GPU arena segment ({owner.CapacityBytes} bytes) could not fit storage range.");
+        return slice;
+    }
+
+    public BufferSlice UploadStorage<T>(ReadOnlySpan<T> source)
+        where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (source.IsEmpty)
+            throw new ArgumentException("An empty storage upload is not valid.", nameof(source));
+
+        ByteSize size = ByteSize.Of((nuint)checked(source.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>()));
+        BufferSlice slice = AllocateStorage(size);
+        try
+        {
+            BufferEx staging = CreateStagingBuffer(source);
+            CommandBuffer commandBuffer = GetUploadCommandBuffer();
+            RecordCopy(commandBuffer, staging, slice, size);
+            return slice;
+        }
+        catch
+        {
+            Free(slice);
+            throw;
+        }
+    }
+
     public ChunkAllocation Upload(TerrainGpuMeshData mesh)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -277,9 +319,13 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     }
 
     private BufferEx CreateStagingBuffer<T>(T[] source)
+        where T : unmanaged =>
+        CreateStagingBuffer<T>(source.AsSpan());
+
+    private BufferEx CreateStagingBuffer<T>(ReadOnlySpan<T> source)
         where T : unmanaged
     {
-        Span<byte> sourceBytes = MemoryMarshal.AsBytes(source.AsSpan());
+        ReadOnlySpan<byte> sourceBytes = MemoryMarshal.AsBytes(source);
         int alignedSize = checked((sourceBytes.Length + 3) & ~3);
         BufferEx staging = _stagingPool.AddStagingBuffer(
             ByteSize.Of((nuint)alignedSize));

@@ -43,6 +43,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         frame.CompletedSerial = frame.SubmittedSerial;
         ReadGpuTimestampResults(frame);
+        _terrainGpuRegularMesher?.CompleteFrame(_frameIndex);
         _terrainGpuSdfClassifier?.CompleteFrame(_frameIndex);
         bool terrainUploadsCanRecycle = _terrainGpuBufferArena.Poll();
         _recordingFrameSerial = ++_nextFrameSerial;
@@ -146,6 +147,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 TerrainProfileStage.RetiredBufferDrain,
                 retiredDrainStarted);
         }
+        _terrainGpuRegularMesher?.RecordNext(
+            _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];

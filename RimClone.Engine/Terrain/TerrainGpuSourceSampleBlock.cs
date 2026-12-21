@@ -1,27 +1,48 @@
 using System.Buffers;
+using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// Transfers ownership of one immutable LOD SDF sample array from the CPU mesher
-/// to the optional GPU classification pass. The array remains pooled and is
-/// returned only after the corresponding frame-slot fence has completed.
+/// Owns one immutable SDF sample block until it has been copied into GPU storage.
+/// Main samples use the same sign convention as the CPU Transvoxel mesher:
+/// negative = solid. Material and flags are packed into one uint per sample.
 /// </summary>
 internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 {
+    internal static readonly bool MeshEnabled =
+        string.Equals(
+            Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_MESH"),
+            "1",
+            StringComparison.Ordinal);
+
     internal static readonly bool CaptureEnabled =
+        MeshEnabled ||
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_CLASSIFY"),
             "1",
             StringComparison.Ordinal);
 
     private float[]? _samples;
+    private uint[]? _materialFlags;
 
     public int SampleCount { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
     public TerrainLodNodeKey Node { get; }
     public long SourceVersion { get; }
+    public int MinVoxelX { get; }
+    public int MinVoxelY { get; }
+    public int MinVoxelZ { get; }
+    public int LodStep { get; }
+    public byte TransitionMask { get; }
+    public Vector3 OriginMeters { get; }
+    public float SampleSpacingMeters { get; }
+    public int ActiveCellCount { get; }
+    public int RequiredTriangleCount { get; }
+    public ulong GeometryHash { get; }
+    public Vector3 BoundsMin { get; }
+    public Vector3 BoundsMax { get; }
 
     public ReadOnlySpan<float> Samples
     {
@@ -33,6 +54,16 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         }
     }
 
+    public ReadOnlySpan<uint> MaterialFlags
+    {
+        get
+        {
+            uint[] materialFlags = _materialFlags
+                ?? throw new ObjectDisposedException(nameof(TerrainGpuSourceSampleBlock));
+            return materialFlags.AsSpan(0, SampleCount);
+        }
+    }
+
     public TerrainGpuSourceSampleBlock(
         float[] samples,
         int sampleCount,
@@ -40,6 +71,27 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int pointsPerAxis,
         TerrainLodNodeKey node,
         long sourceVersion)
+        : this(
+            samples, null, sampleCount, chunkCells, pointsPerAxis, node,
+            sourceVersion, 0, 0, 0, 1, Vector3.Zero, 1f, 0)
+    {
+    }
+
+    public TerrainGpuSourceSampleBlock(
+        float[] samples,
+        uint[]? materialFlags,
+        int sampleCount,
+        int chunkCells,
+        int pointsPerAxis,
+        TerrainLodNodeKey node,
+        long sourceVersion,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int lodStep,
+        Vector3 originMeters,
+        float sampleSpacingMeters,
+        byte transitionMask)
     {
         ArgumentNullException.ThrowIfNull(samples);
         if (sampleCount <= 0 || sampleCount > samples.Length)
@@ -48,13 +100,130 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             pointsPerAxis != chunkCells + 3 ||
             sampleCount != pointsPerAxis * pointsPerAxis * pointsPerAxis)
             throw new ArgumentOutOfRangeException(nameof(chunkCells));
+        if (materialFlags is not null && sampleCount > materialFlags.Length)
+            throw new ArgumentOutOfRangeException(nameof(materialFlags));
 
         _samples = samples;
+        _materialFlags = materialFlags;
         SampleCount = sampleCount;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
         Node = node;
         SourceVersion = sourceVersion;
+        MinVoxelX = minVoxelX;
+        MinVoxelY = minVoxelY;
+        MinVoxelZ = minVoxelZ;
+        LodStep = lodStep;
+        OriginMeters = originMeters;
+        SampleSpacingMeters = sampleSpacingMeters;
+        TransitionMask = transitionMask;
+
+        if (materialFlags is null)
+        {
+            ActiveCellCount = 0;
+            RequiredTriangleCount = 0;
+            GeometryHash = 0;
+        }
+        else
+        {
+            var cellCounts = CountActiveCells(samples, chunkCells, pointsPerAxis);
+            ActiveCellCount = cellCounts.ActiveCells;
+            RequiredTriangleCount = cellCounts.Triangles;
+            GeometryHash = CalculateGeometryHash(
+                samples, materialFlags, sampleCount,
+                chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
+                lodStep, originMeters, sampleSpacingMeters, transitionMask);
+        }
+
+        BoundsMin = originMeters + new Vector3(minVoxelX, minVoxelY, minVoxelZ) * sampleSpacingMeters;
+        BoundsMax = BoundsMin + new Vector3(
+            chunkCells * lodStep,
+            chunkCells * lodStep,
+            chunkCells * lodStep) * sampleSpacingMeters;
+    }
+
+    private static (int ActiveCells, int Triangles) CountActiveCells(
+        float[] samples,
+        int cells,
+        int points)
+    {
+        int active = 0;
+        int triangles = 0;
+        int row = points;
+        int slice = points * points;
+        for (int z = 0; z < cells; z++)
+        for (int y = 0; y < cells; y++)
+        {
+            int baseIndex = (z + 1) * slice + (y + 1) * row + 1;
+            for (int x = 0; x < cells; x++)
+            {
+                int index = baseIndex + x;
+                int code = 0;
+                for (int corner = 0; corner < 8; corner++)
+                {
+                    int sampleIndex = index +
+                        (corner & 1) +
+                        (((corner >> 1) & 1) * row) +
+                        (((corner >> 2) & 1) * slice);
+                    if (samples[sampleIndex] < 0f)
+                        code |= 1 << corner;
+                }
+
+                if (code is not 0 and not 255)
+                {
+                    active++;
+                    int cellClass = TransvoxelDataTables.regularCellClass[code];
+                    triangles += TransvoxelDataTables.regularCellData[cellClass].GetTriangleCount();
+                }
+            }
+        }
+
+        return (active, triangles);
+    }
+
+    private static ulong CalculateGeometryHash(
+        float[] samples,
+        uint[] materialFlags,
+        int count,
+        int cells,
+        TerrainLodNodeKey node,
+        int minX,
+        int minY,
+        int minZ,
+        int step,
+        Vector3 origin,
+        float spacing,
+        byte transitionMask)
+    {
+        const ulong offset = 14695981039346656037UL;
+        const ulong prime = 1099511628211UL;
+        ulong hash = offset;
+
+        static ulong Mix(ulong value, uint word) =>
+            unchecked((value ^ word) * 1099511628211UL);
+
+        hash = Mix(hash, (uint)cells);
+        hash = Mix(hash, (uint)node.Lod);
+        hash = Mix(hash, (uint)node.X);
+        hash = Mix(hash, (uint)node.Y);
+        hash = Mix(hash, (uint)node.Z);
+        hash = Mix(hash, (uint)minX);
+        hash = Mix(hash, (uint)minY);
+        hash = Mix(hash, (uint)minZ);
+        hash = Mix(hash, (uint)step);
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(origin.X));
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(origin.Y));
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(origin.Z));
+        hash = Mix(hash, BitConverter.SingleToUInt32Bits(spacing));
+        hash = Mix(hash, transitionMask);
+
+        for (int i = 0; i < count; i++)
+        {
+            hash = Mix(hash, BitConverter.SingleToUInt32Bits(samples[i]));
+            hash = Mix(hash, materialFlags[i]);
+        }
+
+        return hash == 0 ? prime : hash;
     }
 
     public void Dispose()
@@ -62,5 +231,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         float[]? samples = Interlocked.Exchange(ref _samples, null);
         if (samples is not null)
             ArrayPool<float>.Shared.Return(samples, clearArray: false);
+
+        uint[]? materialFlags = Interlocked.Exchange(ref _materialFlags, null);
+        if (materialFlags is not null)
+            ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
     }
 }

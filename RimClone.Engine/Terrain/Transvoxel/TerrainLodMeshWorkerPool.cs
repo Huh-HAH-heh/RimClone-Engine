@@ -185,11 +185,12 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 try
                 {
                     long bakeReadStarted = Stopwatch.GetTimestamp();
-                    fromBake = _bakeStore.TryLoad(
-                        request.Command,
-                        request.SourceFingerprint,
-                        request.SourceVersion,
-                        out packet);
+                    fromBake = !TerrainGpuSourceSampleBlock.MeshEnabled &&
+                        _bakeStore.TryLoad(
+                            request.Command,
+                            request.SourceFingerprint,
+                            request.SourceVersion,
+                            out packet);
                     bakeReadMs = Stopwatch.GetElapsedTime(bakeReadStarted).TotalMilliseconds;
 
                     if (!fromBake && request.Snapshot is null)
@@ -208,7 +209,8 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             request.ChunkCells);
                         meshBuildMs = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
 
-                        if (packet is TerrainLodMeshPacket built && built.TriangleCount > 0)
+                        if (packet is TerrainLodMeshPacket built &&
+                            (built.TriangleCount > 0 || built.GpuSourceSamples is not null))
                         {
                             long prepareStarted = Stopwatch.GetTimestamp();
                             TerrainChunkCoord rendererKey =
@@ -230,10 +232,13 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
 
                         // Empty nodes are persisted too, preventing repeated SDF scans
                         // of the same air-only volumes on later visits.
-                        _bakeStore.QueueSave(
-                            request.Command,
-                            request.SourceFingerprint,
-                            packet);
+                        if (!TerrainGpuSourceSampleBlock.MeshEnabled)
+                        {
+                            _bakeStore.QueueSave(
+                                request.Command,
+                                request.SourceFingerprint,
+                                packet);
+                        }
                     }
 
                     if (traceBuild)
