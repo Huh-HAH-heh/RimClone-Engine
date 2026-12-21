@@ -73,7 +73,19 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreatePipelineLayout();
             CreatePipeline();
             if (TerrainGpuSourceSampleBlock.ProceduralSdfEnabled)
-                CreateProceduralSdfPipeline();
+            {
+                try
+                {
+                    CreateProceduralSdfPipeline();
+                    TerrainDiagnostics.Gpu("GPU_PROCEDURAL_SDF_PIPELINE ready");
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Gpu(
+                        $"GPU_PROCEDURAL_SDF_DISABLED reason=pipeline-creation-failed " +
+                        $"type={exception.GetType().Name} message={exception.Message}");
+                }
+            }
 
             BuildRegularTables(
                 out uint[] classes,
@@ -170,7 +182,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.SampleSpacingMeters,
                 samples.WidthMeters,
                 samples.DepthMeters,
-                samples.EvaluateProceduralSdfOnGpu,
+                samples.EvaluateProceduralSdfOnGpu && !_proceduralSdfPipeline.IsNull(),
                 samples.WidthSamples,
                 samples.HeightSamples,
                 samples.DepthSamples,
@@ -246,10 +258,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (mesh.EvaluateProceduralSdfOnGpu)
             {
-                if (_proceduralSdfPipeline.IsNull())
-                    throw new InvalidOperationException(
-                        "GPU procedural SDF was requested without its compute pipeline.");
-
                 commandBuffer.BindPipeline(
                     VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
                 commandBuffer.BindDescriptorSets(
