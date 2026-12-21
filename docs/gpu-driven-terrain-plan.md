@@ -522,9 +522,11 @@ Source-integrated as an opt-in stage:
 - `RIMCLONE_GPU_TERRAIN_SDF=1` additionally enables the procedural SDF compute pass. The SDF flag is ignored unless the GPU mesher is enabled.
 - The compute shader ports the deterministic Perlin/fractal noise, landform composition (mountain belt, volcanic caldera, mesa, rimmed basin and central massif), cave capsules/ellipsoids, cliff field, surface perturbation and world-boundary sign convention.
 - It writes only the density word in the existing packed source buffer. The material/flag word is preserved as zero for clean procedural nodes; the following regular-cell shader resolves the material from world coordinates.
-- The renderer inserts a compute-write → compute-read memory barrier between the SDF and regular-cell meshing dispatches.
+- The renderer inserts a compute-write → compute-read memory barrier between the SDF, count and regular-cell meshing dispatches.
+- A second GPU compute pass classifies the post-SDF samples with the same regular Transvoxel lookup table and atomically writes active-cell and triangle totals.
+- Only two 32-bit counters per processed node are read back, and only after the matching frame fence. The VMA readback is per-frame-slot, non-blocking from the render loop, and uses device-reported `minStorageBufferOffsetAlignment` for descriptor offsets. Logs report `GPU_PROCEDURAL_SDF_COUNTS OK/MISMATCH`.
 - The pass is restricted to snapshots with no captured edited storage blocks, no clip and no active Transvoxel transition mask. Edited and transition nodes retain the established CPU source/transition path.
-- The new shader pipeline is compiled only when the SDF flag is enabled, so the ordinary GPU mesher path does not depend on the new shader compiling.
+- The new shader pipelines and readback buffers are initialized only when the SDF flag is enabled. Initialization failure disables this stage and keeps the CPU-captured SDF + regular GPU mesher path.
 
 Important limitation:
 - CPU SDF capture and CPU active-cell/triangle counting still run before the GPU pass. At this milestone the GPU recalculates the same source field into the GPU buffer, but CPU remains the capacity oracle and fallback. This is a parity/integration stage, not yet a CPU-time reduction.
