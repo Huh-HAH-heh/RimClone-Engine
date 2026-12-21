@@ -175,6 +175,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 indirectSlice,
                 vertexCapacity,
                 samples.ActiveCellCount,
+                samples.Node,
                 samples.ChunkCells,
                 samples.PointsPerAxis,
                 samples.MinVoxelX,
@@ -435,6 +436,48 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     public void CompleteFrame(int frameIndex)
     {
         FrameSlot slot = _frameSlots[frameIndex];
+
+        int readbackWords = 0;
+        foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
+        {
+            if (mesh.CountReadbackIndex >= 0)
+                readbackWords = Math.Max(readbackWords, mesh.CountReadbackIndex * 2 + 2);
+        }
+
+        if (readbackWords > 0)
+        {
+            VkResult invalidate = _allocator.InvalidateAllocation(
+                slot.CountAllocation,
+                ByteSize.Zero,
+                ByteSize.Of<uint>(readbackWords));
+            if (invalidate == VkResult.Success)
+            {
+                ReadOnlySpan<uint> counts = new(
+                    (void*)slot.CountInfo.PMappedData, readbackWords);
+                foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
+                {
+                    int countIndex = mesh.CountReadbackIndex;
+                    if (countIndex < 0)
+                        continue;
+
+                    uint actualActiveCells = counts[countIndex * 2];
+                    uint actualTriangles = counts[countIndex * 2 + 1];
+                    int expectedTriangles = mesh.VertexCapacity / 3;
+                    bool matches =
+                        actualActiveCells == mesh.ActiveCellCount &&
+                        actualTriangles == expectedTriangles;
+                    TerrainDiagnostics.Gpu(
+                        $"GPU_PROCEDURAL_SDF_COUNTS {(matches ? "OK" : "MISMATCH")} " +
+                        $"node={mesh.Node} active={actualActiveCells}/{mesh.ActiveCellCount} " +
+                        $"triangles={actualTriangles}/{expectedTriangles}");
+                }
+            }
+            else
+            {
+                TerrainDiagnostics.Gpu(
+                    $"GPU_PROCEDURAL_SDF_COUNTS_READBACK_ERROR result={invalidate}");
+            }
+        }
 
         foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
             mesh.ReleaseInputs();
@@ -1028,6 +1071,8 @@ internal sealed class TerrainGpuRegularMesh
     public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; }
     public int VertexCapacity { get; }
     public int ActiveCellCount { get; }
+    public int CountReadbackIndex { get; private set; } = -1;
+    public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
     public int MinVoxelX { get; }
@@ -1058,6 +1103,7 @@ internal sealed class TerrainGpuRegularMesh
         TerrainGpuBufferArena.BufferSlice indirectSlice,
         int vertexCapacity,
         int activeCellCount,
+        TerrainLodNodeKey node,
         int chunkCells,
         int pointsPerAxis,
         int minVoxelX,
@@ -1083,6 +1129,7 @@ internal sealed class TerrainGpuRegularMesh
         IndirectSlice = indirectSlice;
         VertexCapacity = vertexCapacity;
         ActiveCellCount = activeCellCount;
+        Node = node;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
         MinVoxelX = minVoxelX;
@@ -1102,6 +1149,9 @@ internal sealed class TerrainGpuRegularMesh
         BoundsMin = boundsMin;
         BoundsMax = boundsMax;
     }
+
+    public void SetCountReadbackIndex(int index) =>
+        CountReadbackIndex = index;
 
     public void Retire() => IsRetired = true;
 
