@@ -350,15 +350,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             TerrainDiagnostics.Gpu($"GPU_DRAW_CULLER_DISABLED reason={reason}");
         }
 
-        if (TerrainGpuSourceSampleBlock.MeshEnabled)
-        {
-            _terrainGpuRegularMesher = new TerrainGpuRegularMesher(_device, _terrainGpuBufferArena);
-            TerrainDiagnostics.Gpu(
-                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
-                    ? "GPU_PROCEDURAL_SDF enabled for unedited transition-free nodes; CPU SDF capture remains active for capacity/reference"
-                    : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
-        }
-
         _allocator = _device.CreateVmaAllocator(
             new VmaAllocatorCreateInfo
             {
@@ -367,6 +358,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Device = _device,
                 VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3
             });
+
+        if (TerrainGpuSourceSampleBlock.MeshEnabled)
+        {
+            _terrainGpuRegularMesher = new TerrainGpuRegularMesher(
+                _device, _allocator, _terrainGpuBufferArena);
+            TerrainDiagnostics.Gpu(
+                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
+                    ? "GPU_PROCEDURAL_SDF requested for unedited transition-free nodes; validating counts asynchronously"
+                    : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
+        }
 
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
