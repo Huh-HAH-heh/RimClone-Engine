@@ -708,30 +708,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ByteSize.Zero,
             chunk.Uses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
 
-        int drawCalls = 0;
-        foreach (TerrainDrawRange range in chunk.DrawRanges)
-        {
-            Brutal.Numerics.float3 material =
-                TerrainGpuMeshAdapter.GetMaterialColor(range.MaterialId);
-            scenePushConstants[8] = baseColor.X * material.X;
-            scenePushConstants[9] = baseColor.Y * material.Y;
-            scenePushConstants[10] = baseColor.Z * material.Z;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+        scenePushConstants[8] = baseColor.X;
+        scenePushConstants[9] = baseColor.Y;
+        scenePushConstants[10] = baseColor.Z;
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
 
-            _commandBuffer.DrawIndexed(
-                range.IndexCount,
-                instanceCount: 1,
-                firstIndex: range.FirstIndex,
-                vertexOffset: 0,
-                firstInstance: 0);
-            drawCalls++;
-        }
+        if (chunk.IndexCount == 0)
+            return 0;
 
-        return drawCalls;
+        _commandBuffer.DrawIndexed(
+            chunk.IndexCount,
+            instanceCount: 1,
+            firstIndex: 0,
+            vertexOffset: 0,
+            firstInstance: 0);
+        return 1;
     }
 
     private readonly record struct RetiredTerrainChunk(
