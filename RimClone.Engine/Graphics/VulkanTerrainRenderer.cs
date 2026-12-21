@@ -125,8 +125,46 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool enableFrustumCulling)
     {
         bool drawListChanged = !ReferenceEquals(_activeTerrainChunks, activeChunks);
-        _activeTerrainChunks = activeChunks;
         _terrainFrustumCulling = enableFrustumCulling;
+
+        // GPU-procedural nodes are published by the LOD worker before their
+        // deferred count/readback and exact output allocation have completed.
+        // Keep the previous active cover until every requested replacement is
+        // actually drawable; otherwise coarse parents disappear and expose holes.
+        if (activeChunks is not null)
+        {
+            foreach (TerrainChunkCoord coordinate in activeChunks)
+            {
+                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+                    return;
+
+                if (chunk.GpuRegularMesh is TerrainGpuRegularMesh gpuMesh &&
+                    !gpuMesh.IsReady &&
+                    !gpuMesh.IsEmpty)
+                    return;
+            }
+        }
+
+        // Removals are staged until the requested cover is ready. A coordinate
+        // still present in the new draw list may have been replaced in-place.
+        if (_pendingTerrainRemovals.Count > 0)
+        {
+            _requestedTerrainKeys.Clear();
+            if (activeChunks is not null)
+            {
+                foreach (TerrainChunkCoord coordinate in activeChunks)
+                    _requestedTerrainKeys.Add(coordinate);
+            }
+
+            foreach (TerrainChunkCoord coordinate in _pendingTerrainRemovals)
+            {
+                if (!_requestedTerrainKeys.Contains(coordinate))
+                    RemoveTerrainChunkImmediate(coordinate);
+            }
+            _pendingTerrainRemovals.Clear();
+        }
+
+        _activeTerrainChunks = activeChunks;
         if (drawListChanged)
         {
             // Rebuild only when the logical draw list changes. Upload/remove operations
