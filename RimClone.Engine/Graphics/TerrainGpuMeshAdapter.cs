@@ -66,11 +66,13 @@ internal struct TerrainGpuVertex
 {
     public float3 Position;
     public float3 Normal;
+    public uint MaterialFlags;
 
-    public TerrainGpuVertex(float3 position, float3 normal)
+    public TerrainGpuVertex(float3 position, float3 normal, uint materialFlags = 0)
     {
         Position = position;
         Normal = normal;
+        MaterialFlags = materialFlags;
     }
 }
 
@@ -211,6 +213,11 @@ internal static class TerrainGpuMeshAdapter
             vertices = fetchOptimizedVertices;
         }
 
+        // A vertex shared by triangles of different materials cannot carry one
+        // unambiguous material ID. Duplicate only at material boundaries, then the
+        // fragment shader shades the whole chunk in one indexed draw.
+        vertices = ExpandMaterialVertices(vertices, optimizedIndices, ranges);
+
         // Build meshlets from the final cache/fetch-optimized topology.
         // Transient brush previews skip this CPU work and keep indexed fallback.
         TerrainMeshletBounds[] meshlets =
@@ -234,6 +241,43 @@ internal static class TerrainGpuMeshAdapter
 
         return new TerrainGpuMeshData(
             vertices, null, indices32, ranges, meshlets, packet.GeometryHash);
+    }
+
+    private static TerrainGpuVertex[] ExpandMaterialVertices(
+        TerrainGpuVertex[] sourceVertices,
+        int[] indices,
+        TerrainDrawRange[] ranges)
+    {
+        if (indices.Length == 0 || ranges.Length == 0)
+            return sourceVertices;
+
+        var remap = new int[sourceVertices.Length];
+        var expanded = new List<TerrainGpuVertex>(sourceVertices.Length);
+
+        foreach (TerrainDrawRange range in ranges)
+        {
+            Array.Fill(remap, -1);
+            uint materialFlags = (uint)range.MaterialId | ((uint)range.Flags << 16);
+
+            int end = range.FirstIndex + range.IndexCount;
+            for (int i = range.FirstIndex; i < end; i++)
+            {
+                int sourceIndex = indices[i];
+                int expandedIndex = remap[sourceIndex];
+                if (expandedIndex < 0)
+                {
+                    TerrainGpuVertex vertex = sourceVertices[sourceIndex];
+                    vertex.MaterialFlags = materialFlags;
+                    expandedIndex = expanded.Count;
+                    expanded.Add(vertex);
+                    remap[sourceIndex] = expandedIndex;
+                }
+
+                indices[i] = expandedIndex;
+            }
+        }
+
+        return expanded.ToArray();
     }
 
     private static unsafe TerrainMeshletBounds[] BuildMeshlets(
