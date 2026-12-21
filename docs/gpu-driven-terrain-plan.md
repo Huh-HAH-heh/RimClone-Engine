@@ -528,7 +528,9 @@ Source-integrated as an opt-in stage:
 - The pass is restricted to snapshots with no captured edited storage blocks, no clip and no active Transvoxel transition mask. Edited and transition nodes retain the established CPU source/transition path.
 - The new shader pipelines and readback buffers are initialized only when the SDF flag is enabled. Initialization failure disables this stage and keeps the CPU-captured SDF + regular GPU mesher path.
 
-Important limitation:
-- CPU SDF capture and CPU active-cell/triangle counting still run before the GPU pass. At this milestone the GPU recalculates the same source field into the GPU buffer, but CPU remains the capacity oracle and fallback. This is a parity/integration stage, not yet a CPU-time reduction.
-- Floating-point parity, shader compilation on the target driver, output-capacity overflow behavior, and seam/material behavior have not been validated on a Vulkan device. Keep the flag disabled by default.
-- The next required stage is GPU classification + triangle-count reduction, asynchronous compact count readback, and delayed exact output allocation. Only after that can clean transition-free nodes skip CPU SDF capture without allocating a worst-case multi-megabyte vertex buffer per node.
+Current limits and validation:
+- For eligible unedited, unclipped, transition-free nodes, CPU capture now clears the pooled sample payload instead of evaluating the SDF. CPU active-cell/triangle counting is skipped. The GPU computes the full halo sample grid, classifies regular cells, and calculates exact active-cell/triangle totals.
+- The CPU reads back only two 32-bit counters per node after the corresponding frame fence. It allocates the exact vertex range and queues the node for the regular-cell mesh dispatch in a following frame. SDF sample buffers remain alive until that second dispatch completes. No full density or geometry readback occurs.
+- Edited, clipped and transition nodes continue to use CPU source/transition capture and the established fallback. Procedural SDF setup failure disables the runtime SDF flag before terrain jobs are captured, retaining CPU sampling plus regular GPU meshing.
+- CPU parity is still available for non-skipped nodes. GPU-generated nodes log their active-cell and triangle counts without a CPU reference. Count bounds are checked against cell capacity and the Transvoxel maximum.
+- Floating-point parity, shader compilation on the target driver, output-capacity overflow behavior, and seam/material behavior have not been validated on a Vulkan device. Keep the flag disabled by default until the target PC runs the count comparison and visual checks.
