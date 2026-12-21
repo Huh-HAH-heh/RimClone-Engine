@@ -44,7 +44,7 @@ internal sealed unsafe class TerrainGpuDrawCuller : IDisposable
     private const int DescriptorPageCapacity = 256;
     private const int PushConstantBytes = 128;
 
-    private sealed class DescriptorPage
+    internal sealed class DescriptorPage
     {
         public DescriptorPoolEx Pool { get; }
         public int LiveSets { get; set; }
