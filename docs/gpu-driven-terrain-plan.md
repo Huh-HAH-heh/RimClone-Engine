@@ -526,6 +526,7 @@ Source-integrated as an opt-in stage:
 - Only two 32-bit counters per processed node are read back, and only after the matching frame fence. The VMA readback is per-frame-slot, non-blocking from the render loop, and uses device-reported `minStorageBufferOffsetAlignment` for descriptor offsets. Logs report `GPU_PROCEDURAL_SDF_COUNTS OK/MISMATCH`.
 - The pass is restricted to snapshots with no captured edited storage blocks, no clip and no active Transvoxel transition mask. Edited and transition nodes retain the established CPU source/transition path.
 - The new shader pipelines and readback buffers are initialized only when the SDF flag is enabled. The runtime capture flag is enabled only after the SDF/count pipelines, per-frame readback buffers, regular lookup table and dummy storage descriptor are all ready. Initialization failure disables this stage and keeps the CPU-captured SDF + regular GPU mesher path.
+- Renderer publication is gated by actual GPU mesh readiness, not only by CPU packet creation. LOD removals are staged until every key in the requested draw list has a ready GPU output (or the GPU reports an empty result); the previous active coarse cover remains drawable during SDF/count/readback/output allocation. A failed GPU build holds the previous cover and emits `LOD_DRAW_LIST_HOLD` instead of replacing it with a hole.
 - `TerrainGpuProceduralSdfShader.Revision` is part of the GPU-only geometry hash. Increment it whenever the procedural SDF formula or GPU procedural material resolution changes.
 
 Current limits and validation:
