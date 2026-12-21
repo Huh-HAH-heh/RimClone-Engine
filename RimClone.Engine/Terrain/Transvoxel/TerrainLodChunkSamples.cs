@@ -98,8 +98,22 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         uint[]? materialFlags = evaluateProceduralSdfOnGpu
             ? null
             : ArrayPool<uint>.Shared.Rent(MainSampleCount);
+        uint[]? editOverrides = evaluateProceduralSdfOnGpu && _source.HasStoredBlocks
+            ? ArrayPool<uint>.Shared.Rent(checked(MainSampleCount * 3))
+            : null;
         try
         {
+            if (editOverrides is not null)
+            {
+                _source.CopyGpuEditOverrides(
+                    editOverrides.AsSpan(0, MainSampleCount * 3),
+                    PointsPerAxis,
+                    MinVoxelX,
+                    MinVoxelY,
+                    MinVoxelZ,
+                    LodStep);
+            }
+
             if (materialFlags is not null)
             {
                 if (_source.HasStoredBlocks)
@@ -159,16 +173,24 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 evaluateProceduralSdfOnGpu,
                 _source.WidthSamples,
                 _source.HeightSamples,
-                _source.DepthSamples);
+                _source.DepthSamples,
+                editOverrides,
+                evaluateProceduralSdfOnGpu
+                    ? _source.GetEditedContentHash(
+                        MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep)
+                    : 0UL);
 
             _mainDetached = true;
             materialFlags = null;
+            editOverrides = null;
             return samples;
         }
         finally
         {
             if (materialFlags is not null)
                 ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
+            if (editOverrides is not null)
+                ArrayPool<uint>.Shared.Return(editOverrides, clearArray: false);
         }
     }
 
