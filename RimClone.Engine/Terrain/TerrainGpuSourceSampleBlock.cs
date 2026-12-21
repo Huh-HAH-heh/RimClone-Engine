@@ -75,6 +75,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     {
         get
         {
+            if (EvaluateProceduralSdfOnGpu)
+                return ReadOnlySpan<float>.Empty;
             float[] samples = _samples
                 ?? throw new ObjectDisposedException(nameof(TerrainGpuSourceSampleBlock));
             return samples.AsSpan(0, SampleCount);
@@ -85,6 +87,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     {
         get
         {
+            if (EvaluateProceduralSdfOnGpu)
+                return ReadOnlySpan<uint>.Empty;
             uint[] materialFlags = _materialFlags
                 ?? throw new ObjectDisposedException(nameof(TerrainGpuSourceSampleBlock));
             return materialFlags.AsSpan(0, SampleCount);
@@ -105,7 +109,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     }
 
     public TerrainGpuSourceSampleBlock(
-        float[] samples,
+        float[]? samples,
         uint[]? materialFlags,
         int sampleCount,
         int chunkCells,
@@ -126,8 +130,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int heightSamples = 0,
         int depthSamples = 0)
     {
-        ArgumentNullException.ThrowIfNull(samples);
-        if (sampleCount <= 0 || sampleCount > samples.Length)
+        if (sampleCount <= 0 ||
+            (samples is null && !evaluateProceduralSdfOnGpu) ||
+            (samples is not null && sampleCount > samples.Length))
             throw new ArgumentOutOfRangeException(nameof(sampleCount));
         if (chunkCells is < 4 or > 32 ||
             pointsPerAxis != chunkCells + 3 ||
@@ -157,32 +162,34 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         DepthSamples = depthSamples;
         TransitionMask = transitionMask;
 
-        if (materialFlags is null)
-        {
-            ActiveCellCount = 0;
-            RequiredTriangleCount = 0;
-            GeometryHash = 0;
-        }
-        else if (evaluateProceduralSdfOnGpu)
+        if (evaluateProceduralSdfOnGpu)
         {
             // The density payload is generated on the GPU. Do not classify
             // zero-filled CPU placeholders or hash them as real terrain.
             ActiveCellCount = 0;
             RequiredTriangleCount = 0;
             GeometryHash = CalculateGeometryHash(
-                samples, materialFlags, sampleCount,
+                samples ?? Array.Empty<float>(),
+                materialFlags ?? Array.Empty<uint>(),
+                sampleCount,
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
                 widthMeters, depthMeters, true,
                 widthSamples, heightSamples, depthSamples, transitionMask);
         }
+        else if (materialFlags is null)
+        {
+            ActiveCellCount = 0;
+            RequiredTriangleCount = 0;
+            GeometryHash = 0;
+        }
         else
         {
-            var cellCounts = CountActiveCells(samples, chunkCells, pointsPerAxis);
+            var cellCounts = CountActiveCells(samples!, chunkCells, pointsPerAxis);
             ActiveCellCount = cellCounts.ActiveCells;
             RequiredTriangleCount = cellCounts.Triangles;
             GeometryHash = CalculateGeometryHash(
-                samples, materialFlags, sampleCount,
+                samples!, materialFlags, sampleCount,
                 chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
                 lodStep, originMeters, sampleSpacingMeters,
                 widthMeters, depthMeters, false,
