@@ -466,6 +466,51 @@ internal static class TerrainGpuMeshAdapter
         return new TerrainGpuIndexData(null, wireIndices32);
     }
 
+    public static TerrainGpuIndexData BuildWireIndicesForTriangleList(int triangleCount)
+    {
+        if (triangleCount <= 0)
+            return default;
+
+        int vertexCount = checked(triangleCount * 3);
+        int indexCount = checked(triangleCount * 6);
+        if (vertexCount <= ushort.MaxValue + 1)
+        {
+            var indices = new ushort[indexCount];
+            int write = 0;
+            for (int triangle = 0; triangle < triangleCount; triangle++)
+            {
+                ushort a = checked((ushort)(triangle * 3));
+                ushort b = checked((ushort)(triangle * 3 + 1));
+                ushort c = checked((ushort)(triangle * 3 + 2));
+                indices[write++] = a;
+                indices[write++] = b;
+                indices[write++] = b;
+                indices[write++] = c;
+                indices[write++] = c;
+                indices[write++] = a;
+            }
+
+            return new TerrainGpuIndexData(indices, null);
+        }
+
+        var indices32 = new uint[indexCount];
+        int write32 = 0;
+        for (int triangle = 0; triangle < triangleCount; triangle++)
+        {
+            uint a = checked((uint)(triangle * 3));
+            uint b = a + 1u;
+            uint c = a + 2u;
+            indices32[write32++] = a;
+            indices32[write32++] = b;
+            indices32[write32++] = b;
+            indices32[write32++] = c;
+            indices32[write32++] = c;
+            indices32[write32++] = a;
+        }
+
+        return new TerrainGpuIndexData(null, indices32);
+    }
+
     public static float3 GetMaterialColor(ushort materialId) => materialId switch
     {
         1 => new float3(1f, 1f, 1f),
