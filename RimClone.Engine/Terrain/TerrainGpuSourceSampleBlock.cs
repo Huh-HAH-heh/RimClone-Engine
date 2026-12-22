@@ -13,11 +13,17 @@ namespace RimClone.Engine.Terrain;
 /// </summary>
 internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 {
-    internal static readonly bool MeshEnabled =
+    private static int _meshEnabled =
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_MESH"),
             "1",
-            StringComparison.Ordinal);
+            StringComparison.Ordinal) ? 1 : 0;
+
+    internal static bool MeshEnabled =>
+        Volatile.Read(ref _meshEnabled) != 0;
+
+    internal static void DisableMesh() =>
+        Volatile.Write(ref _meshEnabled, 0);
 
     private static int _proceduralSdfEnabled;
 
@@ -43,12 +49,14 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     internal static void DisableProceduralSdf() =>
         Volatile.Write(ref _proceduralSdfEnabled, 0);
 
-    internal static readonly bool CaptureEnabled =
-        MeshEnabled ||
+    private static readonly bool ClassifierRequested =
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_CLASSIFY"),
             "1",
             StringComparison.Ordinal);
+
+    internal static bool CaptureEnabled =>
+        MeshEnabled || ClassifierRequested;
 
     private float[]? _samples;
     private uint[]? _materialFlags;
