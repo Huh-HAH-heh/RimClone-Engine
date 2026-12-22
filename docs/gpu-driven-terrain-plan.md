@@ -566,3 +566,11 @@ Implemented on `feature/gpu-driven-terrain`:
 - A failed GPU node is never classified as surface-free. The renderer continues holding the last complete active LOD cover, avoiding publication of a hole while the failed replacement is unresolved.
 
 Validation: source changes were checked on the branch. A local .NET build, shader compilation and Vulkan runtime/validation-layer run were not available; the fallback and retry paths still require target-device validation.
+
+## Vulkan compute-queue fallback — 2026-12-22
+
+- Physical-device selection now prefers a graphics/present queue that also supports compute when a GPU terrain path is requested.
+- A device with only a graphics/present queue remains eligible. In that case GPU terrain capture/meshing/classification is disabled before scene workers create packets, and the renderer continues through CPU Transvoxel.
+- When multiple eligible devices are present, compute-capable candidates receive priority while GPU terrain is requested.
+
+Validation: source inspection only. No local .NET SDK or shader compiler is installed in this environment; target-device queue selection and CPU fallback still require runtime verification.
