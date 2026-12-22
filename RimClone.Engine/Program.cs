@@ -683,6 +683,22 @@ internal static class Program
                 guiBackend,
                 ImGui.GetDrawData());
 
+            // A terminal GPU-SDF failure is retried once by the renderer.
+            // Rebuild only the failed LOD command through CPU Transvoxel; the
+            // existing complete cover stays active until the replacement uploads.
+            while (renderer.TryDequeueGpuTerrainFailure(
+                       out TerrainLodNodeKey failedNode,
+                       out byte failedTransitionMask))
+            {
+                if (!worldScene.RequestCpuTerrainFallback(
+                        failedNode, failedTransitionMask))
+                {
+                    TerrainDiagnostics.Gpu(
+                        $"GPU_TERRAIN_FALLBACK_NOT_ACTIVE node={failedNode} " +
+                        $"mask={failedTransitionMask}");
+                }
+            }
+
             if (TerrainDiagnostics.RecordFrameTiming(
                     frameIntervalMs,
                     lodUpdateMs,
