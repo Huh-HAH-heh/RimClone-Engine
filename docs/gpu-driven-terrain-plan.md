@@ -556,3 +556,13 @@ Still CPU-owned:
 - GPU SDF/edit parity must be confirmed with `RIMCLONE_GPU_TERRAIN_SDF_VALIDATE=1` on the target Vulkan device. This validation compares active-cell and triangle totals, not every density bit.
 
 No local .NET build or Vulkan runtime test was available in this session. Treat the changes as source-integrated and pending target-device validation.
+
+## GPU render failure containment — 2026-12-22
+
+Implemented on `feature/gpu-driven-terrain`:
+
+- GPU regular-mesher initialization is now an optional path. If its compute pipeline or lookup-table setup fails, the renderer disables GPU mesh/SDF capture and subsequent terrain packets use the CPU Transvoxel backend instead of aborting renderer startup.
+- GPU procedural-SDF count readback, count validation/parity and output-allocation failures receive one bounded retry. A second failure releases the failed job and reports `GPU_PROCEDURAL_SDF_FAILED`.
+- A failed GPU node is never classified as surface-free. The renderer continues holding the last complete active LOD cover, avoiding publication of a hole while the failed replacement is unresolved.
+
+Validation: source changes were checked on the branch. A local .NET build, shader compilation and Vulkan runtime/validation-layer run were not available; the fallback and retry paths still require target-device validation.
