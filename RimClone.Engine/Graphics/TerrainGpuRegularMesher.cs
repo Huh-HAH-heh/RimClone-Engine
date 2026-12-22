@@ -510,6 +510,25 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         return dispatched;
     }
 
+    private void RetryGpuSdfOrRelease(TerrainGpuRegularMesh mesh, string reason)
+    {
+        if (mesh.TryScheduleGpuSdfRetry())
+        {
+            _pending.Enqueue(mesh);
+            TerrainDiagnostics.Gpu(
+                $"GPU_PROCEDURAL_SDF_RETRY node={mesh.Node} " +
+                $"attempt={mesh.GpuSdfRetryCount}/1 reason={reason}");
+            return;
+        }
+
+        // Keep the old active LOD cover drawable. A failed GPU node must never
+        // be treated as an empty node or published as valid replacement geometry.
+        mesh.ReleaseAll();
+        TerrainDiagnostics.Gpu(
+            $"GPU_PROCEDURAL_SDF_FAILED node={mesh.Node} " +
+            $"attempts={mesh.GpuSdfRetryCount} reason={reason} fallback=previous-cover");
+    }
+
     /// <summary>Call only after the matching frame fence has signalled.</summary>
     public TerrainGpuMeshCompletion CompleteFrame(int frameIndex)
     {
@@ -568,8 +587,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (!readbackValid)
             {
-                mesh.ResetCountReadbackIndex();
-                _pending.Enqueue(mesh);
+                RetryGpuSdfOrRelease(mesh, "count-readback-invalid");
                 continue;
             }
 
@@ -586,7 +604,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     $"GPU_PROCEDURAL_SDF_COUNTS_INVALID node={mesh.Node} " +
                     $"active={actualActiveCells}/{cellCapacity} " +
                     $"triangles={actualTriangles}/{triangleCapacity}");
-                mesh.ReleaseAll();
+                RetryGpuSdfOrRelease(mesh, "count-out-of-range");
                 continue;
             }
 
@@ -603,8 +621,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             if (!matches && mesh.HasCpuCountReference)
             {
                 // Validation mode must never publish a topology that differs
-                // from the CPU reference. Retaining the previous LOD is safer.
-                mesh.ReleaseAll();
+                // from the CPU reference. Retry once, then retain the previous LOD.
+                RetryGpuSdfOrRelease(mesh, "cpu-parity-mismatch");
                 continue;
             }
 
@@ -623,7 +641,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 TerrainDiagnostics.Gpu(
                     $"GPU_PROCEDURAL_SDF_OUTPUT_ALLOC_FAILED node={mesh.Node} " +
                     $"type={exception.GetType().Name} message={exception.Message}");
-                mesh.ReleaseAll();
+                RetryGpuSdfOrRelease(mesh, "output-allocation-failed");
                 continue;
             }
 
@@ -1359,6 +1377,7 @@ internal sealed class TerrainGpuRegularMesh
     private readonly TerrainGpuBufferArena _arena;
     private int _inputsReleased;
     private int _released;
+    private int _gpuSdfRetryCount;
     private readonly bool _ownsEditOverridesSlice;
 
     public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
@@ -1381,6 +1400,7 @@ internal sealed class TerrainGpuRegularMesh
         IndirectSlice.Segment is not null;
     public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !SdfComputed;
     public int CountReadbackIndex { get; private set; } = -1;
+    public int GpuSdfRetryCount => _gpuSdfRetryCount;
     public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
@@ -1520,6 +1540,20 @@ internal sealed class TerrainGpuRegularMesh
     }
 
     public void ResetCountReadbackIndex() => CountReadbackIndex = -1;
+
+    public bool TryScheduleGpuSdfRetry()
+    {
+        if (!EvaluateProceduralSdfOnGpu ||
+            SdfComputed ||
+            IsRetired ||
+            IsReleased ||
+            _gpuSdfRetryCount >= 1)
+            return false;
+
+        _gpuSdfRetryCount++;
+        CountReadbackIndex = -1;
+        return true;
+    }
 
     public void Retire() => IsRetired = true;
 
