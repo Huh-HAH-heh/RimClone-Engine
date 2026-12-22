@@ -53,6 +53,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _device.DestroyCommandPool(_commandPool, null);
 
+        _device.DestroyPipeline(_terrainGpuWireVisiblePipeline, null);
+        _device.DestroyPipeline(_terrainGpuWireHiddenPipeline, null);
         _device.DestroyPipeline(_terrainWireVisiblePipeline, null);
         _device.DestroyPipeline(_terrainWireHiddenPipeline, null);
         _device.DestroyPipeline(_terrainPipeline, null);
