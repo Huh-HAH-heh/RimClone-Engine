@@ -237,6 +237,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"GPU_DRAW_GROUPS rebuilt groups={_gpuDrawGroups.Count} chunks={_activeGpuChunks.Count}");
     }
 
+    public bool TryDequeueGpuTerrainFailure(
+        out TerrainLodNodeKey node,
+        out byte transitionMask)
+    {
+        TerrainGpuRegularMesher? mesher = _terrainGpuRegularMesher;
+        if (mesher is not null &&
+            mesher.TryDequeueFailure(out node, out transitionMask))
+            return true;
+
+        node = default;
+        transitionMask = 0;
+        return false;
+    }
+
     private void DrainRetiredGpuDrawGroups()
     {
         TerrainGpuDrawCuller? culler = _terrainGpuDrawCuller;
