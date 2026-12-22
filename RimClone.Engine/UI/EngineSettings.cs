@@ -340,9 +340,6 @@ internal sealed class EngineSettings
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
             TerrainLodCaptureBudgetMs = 2.5f;
 
-        if (SchemaVersion < 24)
-            SchemaVersion = 24;
-
         TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
         TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 3f);
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
@@ -351,7 +348,7 @@ internal sealed class EngineSettings
         FrameRateLimit = Math.Clamp(FrameRateLimit, 15, 240);
         if (!float.IsFinite(TriangleWireframeRadiusMeters))
             TriangleWireframeRadiusMeters = 500f;
-        TriangleWireframeRadiusMeters = Math.Clamp(TriangleWireframeRadiusMeters, 25f, 2500f);
+        TriangleWireframeRadiusMeters = Math.Clamp(TriangleWireframeRadiusMeters, 25f, 5000f);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
