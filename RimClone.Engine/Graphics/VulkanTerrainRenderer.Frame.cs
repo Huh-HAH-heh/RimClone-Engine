@@ -100,8 +100,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector2 wireframeCameraXZ = new(
             cameraTarget.X - MathF.Sin(yaw) * cameraHorizontalOffset,
             cameraTarget.Z + MathF.Cos(yaw) * cameraHorizontalOffset);
+        // The CPU broad phase uses uncurved chunk bounds; double the curvature
+        // allowance so it can never hide a chunk the exact shader-space radius includes.
         float wireframeChunkRadius =
-            wireframeRadius + curvatureCullingExpansion + 1f;
+            wireframeRadius + curvatureCullingExpansion * 2f + 1f;
 
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(
