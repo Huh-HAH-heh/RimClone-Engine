@@ -24,6 +24,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool showHorizontalSlice,
         bool useDetailedSurface,
         bool showTriangleWireframe,
+        float triangleWireframeRadiusMeters,
         Vector4 detailBounds,
         Vector2 detailYBounds,
         Vector4 brushPreview,
@@ -343,6 +344,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (showTriangleWireframe)
         {
             float baseFlags = scenePushConstants[11];
+            // Wireframe shaders use push-constant offset 112; the terrain and
+            // sky passes have already consumed the sun color stored at this slot.
+            scenePushConstants[28] = Math.Clamp(
+                triangleWireframeRadiusMeters, 25f, 2500f);
 
             scenePushConstants[11] = baseFlags + 4f;
             _commandBuffer.PushConstants(
