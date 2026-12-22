@@ -975,7 +975,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 mesh.IsReady ? ToDescriptor(mesh.VertexSlice) : ToDescriptor(_dummyCountSlice),
                 mesh.IsReady ? ToDescriptor(mesh.IndirectSlice) : ToDescriptor(_dummyCountSlice),
                 countBufferInfo,
-                mesh.EditOverridesSlice
+                ToDescriptor(mesh.EditOverridesSlice)
             };
 
         Span<VkWriteDescriptorSet> writes =
