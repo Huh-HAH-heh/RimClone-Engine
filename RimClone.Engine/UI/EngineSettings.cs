@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 23;
+    private const int CurrentSchemaVersion = 24;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -36,6 +36,7 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public float TriangleWireframeRadiusMeters { get; set; } = 500f;
     public int TerrainLodMaximumLevel { get; set; } = 3;
     public float TerrainLodTargetErrorPixels { get; set; } = 1.0f;
     public int TerrainLodNodesPerFrame { get; set; } = 32;
@@ -339,12 +340,18 @@ internal sealed class EngineSettings
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
             TerrainLodCaptureBudgetMs = 2.5f;
 
+        if (SchemaVersion < 24)
+            SchemaVersion = 24;
+
         TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
         TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 3f);
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
         TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
         FrameRateLimit = Math.Clamp(FrameRateLimit, 15, 240);
+        if (!float.IsFinite(TriangleWireframeRadiusMeters))
+            TriangleWireframeRadiusMeters = 500f;
+        TriangleWireframeRadiusMeters = Math.Clamp(TriangleWireframeRadiusMeters, 25f, 2500f);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
