@@ -668,6 +668,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 0) out vec3 worldPosition;
+                        layout(location = 1) out vec2 wirePositionXZ;
+                        layout(location = 2) flat out vec2 cameraPositionXZ;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -679,6 +681,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                            layout(offset = 112) float wireRadiusMeters;
                         } scene;
 
                         vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
@@ -718,6 +721,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
+                            wirePositionXZ = renderPosition.xz;
+                            vec3 cameraPosition = renderTarget + vec3(
+                                -sy * scene.cameraDistance * cp,
+                                scene.cameraDistance * sp,
+                                cy * scene.cameraDistance * cp);
+                            cameraPositionXZ = cameraPosition.xz;
                             float viewY = yawPosition.y * cp - yawPosition.z * sp;
                             float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
@@ -741,6 +750,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         #version 450
 
                         layout(location = 0) in vec3 worldPosition;
+                        layout(location = 1) in vec2 wirePositionXZ;
+                        layout(location = 2) flat in vec2 cameraPositionXZ;
                         layout(location = 0) out vec4 outColor;
 
                         layout(push_constant) uniform ScenePush
@@ -753,10 +764,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                            layout(offset = 112) float wireRadiusMeters;
                         } scene;
 
                         void main()
                         {
+                            if (scene.wireRadiusMeters > 0.0)
+                            {
+                                vec2 radiusDelta = wirePositionXZ - cameraPositionXZ;
+                                if (dot(radiusDelta, radiusDelta) >
+                                    scene.wireRadiusMeters * scene.wireRadiusMeters)
+                                    discard;
+                            }
+
                             int renderFlags = int(scene.terrainColor.w + 0.5);
 
                             if ((renderFlags & 1) != 0 &&
@@ -875,6 +895,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 0) out vec3 worldPosition;
                         layout(location = 1) out vec3 barycentric;
+                        layout(location = 2) out vec2 wirePositionXZ;
+                        layout(location = 3) flat out vec2 cameraPositionXZ;
 
                         layout(push_constant) uniform ScenePush
                         {
@@ -886,6 +908,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                            layout(offset = 112) float wireRadiusMeters;
                         } scene;
 
                         vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
@@ -931,6 +954,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                             float cp = cos(scene.pitch);
                             float sp = sin(scene.pitch);
+                            wirePositionXZ = renderPosition.xz;
+                            vec3 cameraPosition = renderTarget + vec3(
+                                -sy * scene.cameraDistance * cp,
+                                scene.cameraDistance * sp,
+                                cy * scene.cameraDistance * cp);
+                            cameraPositionXZ = cameraPosition.xz;
                             float viewY = yawPosition.y * cp - yawPosition.z * sp;
                             float viewZ = yawPosition.y * sp + yawPosition.z * cp;
 
@@ -955,6 +984,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         layout(location = 0) in vec3 worldPosition;
                         layout(location = 1) in vec3 barycentric;
+                        layout(location = 2) in vec2 wirePositionXZ;
+                        layout(location = 3) flat in vec2 cameraPositionXZ;
                         layout(location = 0) out vec4 outColor;
 
                         layout(push_constant) uniform ScenePush
@@ -967,10 +998,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                             layout(offset = 32) vec4 terrainColor;
                             layout(offset = 48) vec4 detailBounds;
                             layout(offset = 64) vec4 detailYBounds;
+                            layout(offset = 112) float wireRadiusMeters;
                         } scene;
 
                         void main()
                         {
+                            if (scene.wireRadiusMeters > 0.0)
+                            {
+                                vec2 radiusDelta = wirePositionXZ - cameraPositionXZ;
+                                if (dot(radiusDelta, radiusDelta) >
+                                    scene.wireRadiusMeters * scene.wireRadiusMeters)
+                                    discard;
+                            }
+
                             int renderFlags = int(scene.terrainColor.w + 0.5);
 
                             if ((renderFlags & 1) != 0 &&
