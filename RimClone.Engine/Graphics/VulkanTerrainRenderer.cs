@@ -428,15 +428,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         if (TerrainGpuSourceSampleBlock.MeshEnabled)
         {
-            _terrainGpuRegularMesher = new TerrainGpuRegularMesher(
-                _device,
-                _allocator,
-                _terrainGpuBufferArena,
-                selectedProperties.Limits.MinStorageBufferOffsetAlignment);
-            TerrainDiagnostics.Gpu(
-                TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
-                    ? "GPU_PROCEDURAL_SDF requested for unedited transition-free nodes; validating counts asynchronously"
-                    : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
+            try
+            {
+                _terrainGpuRegularMesher = new TerrainGpuRegularMesher(
+                    _device,
+                    _allocator,
+                    _terrainGpuBufferArena,
+                    selectedProperties.Limits.MinStorageBufferOffsetAlignment);
+                TerrainDiagnostics.Gpu(
+                    TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
+                        ? "GPU_PROCEDURAL_SDF requested for unedited transition-free nodes; validating counts asynchronously"
+                        : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
+            }
+            catch (Exception exception)
+            {
+                // GPU compute is an optional fast path. If its pipeline or lookup
+                // resources cannot initialize, rebuild all future packets through
+                // the CPU Transvoxel path instead of aborting renderer startup.
+                _terrainGpuRegularMesher = null;
+                TerrainGpuSourceSampleBlock.DisableProceduralSdf();
+                TerrainGpuSourceSampleBlock.DisableMesh();
+                TerrainDiagnostics.Gpu(
+                    $"GPU_REGULAR_TRANSVOXEL_DISABLED reason=initialization-failed " +
+                    $"type={exception.GetType().Name} message={exception.Message} " +
+                    "fallback=cpu-transvoxel");
+            }
         }
 
         VkSurfaceCapabilitiesKHR capabilities =
