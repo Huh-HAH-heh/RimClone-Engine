@@ -98,6 +98,46 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             workerCount, queueCapacity, chunkCells, worldBakeFingerprint);
     }
 
+    public bool RequestCpuRebuild(
+        TerrainLodNodeKey node,
+        byte transitionMask)
+    {
+        TerrainLodDrawCommand command = default;
+        bool found = false;
+        foreach (TerrainLodDrawCommand candidate in _commands)
+        {
+            if (candidate.Node != node || candidate.TransitionMask != transitionMask)
+                continue;
+
+            command = candidate;
+            found = true;
+            break;
+        }
+
+        if (!found || !_desiredSet.Contains(command))
+            return false;
+
+        // A terminal GPU-SDF failure switches future captures to the proven
+        // CPU Transvoxel path. Existing GPU chunks remain drawable until replaced.
+        TerrainGpuSourceSampleBlock.DisableProceduralSdf();
+        TerrainGpuSourceSampleBlock.DisableMesh();
+        TerrainGpuSourceSampleBlock.DisableClassifier();
+
+        _packetCache.Remove(command);
+        _previousPatchGeometry.Remove(node);
+        _retryAttempts.Remove(command);
+        if (_missingSet.Add(command))
+            _missingPackets++;
+
+        RebuildCaptureQueue();
+        _workers.SetActiveGeneration(_selectedSourceVersion, _desiredSet);
+        LastBuildError = null;
+        TerrainDiagnostics.Meshing(
+            $"LOD_GPU_FALLBACK_QUEUED node={node} mask={transitionMask} " +
+            $"version={_selectedSourceVersion} missing={_missingPackets} backend=cpu-transvoxel");
+        return true;
+    }
+
     public void SetMaximumLod(int maximumLod)
     {
         if (maximumLod is < 0 or > 3)
@@ -803,6 +843,21 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 _selectedMaximumLod != _maximumLod ||
                 !_desiredSet.Contains(result.Command))
                 continue;
+
+            // A worker may have captured GPU-only data just before a runtime
+            // failure disabled the backend. Discard that packet and recapture
+            // this command through CPU Transvoxel.
+            if (!TerrainGpuSourceSampleBlock.MeshEnabled && gpuSamples is not null)
+            {
+                _packetCache.Remove(result.Command);
+                if (_missingSet.Add(result.Command))
+                    _missingPackets++;
+                RebuildCaptureQueue();
+                TerrainDiagnostics.Meshing(
+                    $"LOD_GPU_PACKET_REJECTED node={result.Command.Node} " +
+                    $"mask={result.Command.TransitionMask} fallback=cpu-transvoxel");
+                continue;
+            }
 
             // A late worker completion must not replace a same-version
             // surface-free classification with a redundant mesh packet.
