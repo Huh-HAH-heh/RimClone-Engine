@@ -493,6 +493,17 @@ internal sealed class SettingsPanel
             settings.ShowTriangleWireframe = showTriangles;
         if (showTriangles)
         {
+            float wireframeRadius = settings.TriangleWireframeRadiusMeters;
+            if (ImGui.SliderFloat(
+                    "Радиус треугольной сетки"u8,
+                    ref wireframeRadius,
+                    25f,
+                    2500f,
+                    "%.0f м"u8))
+                settings.TriangleWireframeRadiusMeters = wireframeRadius;
+
+            ImGui.Text("Ограничивается только горизонтальная дальность XZ от камеры."u8);
+            ImGui.Text("Высота, стены и внутренние поверхности по глубине не обрезаются."u8);
             ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
             ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Голубой — видимые рёбра");
         }
