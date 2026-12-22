@@ -673,6 +673,7 @@ internal static class Program
                 showHorizontalSlice,
                 worldScene.UseDetailedSurface,
                 settings.ShowTriangleWireframe,
+                settings.TriangleWireframeRadiusMeters,
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
                 brushPreview,
