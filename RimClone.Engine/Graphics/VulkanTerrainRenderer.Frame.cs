@@ -94,11 +94,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainWorldData.WorldHeightMeters * maximumRegionDistance / planetRadius;
         float curvatureCullingExpansion =
             MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
+        float wireframeRadius = Math.Clamp(
+            triangleWireframeRadiusMeters, 25f, 2500f);
+        float cameraHorizontalOffset = cameraDistance * MathF.Cos(pitch);
+        Vector2 wireframeCameraXZ = new(
+            cameraTarget.X - MathF.Sin(yaw) * cameraHorizontalOffset,
+            cameraTarget.Z + MathF.Cos(yaw) * cameraHorizontalOffset);
+        float wireframeChunkRadius =
+            wireframeRadius + curvatureCullingExpansion + 1f;
 
         if (showTriangleWireframe)
             EnsureTerrainWireBuffers(
                 useDetailedSurface, frustum, _terrainFrustumCulling,
-                curvatureCullingExpansion);
+                curvatureCullingExpansion, wireframeCameraXZ,
+                wireframeChunkRadius);
         _device.AcquireNextImageKHR(
             _swapchain,
             -1,
@@ -346,8 +355,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             float baseFlags = scenePushConstants[11];
             // Wireframe shaders use push-constant offset 112; the terrain and
             // sky passes have already consumed the sun color stored at this slot.
-            scenePushConstants[28] = Math.Clamp(
-                triangleWireframeRadiusMeters, 25f, 2500f);
+            scenePushConstants[28] = wireframeRadius;
 
             scenePushConstants[11] = baseFlags + 4f;
             _commandBuffer.PushConstants(
@@ -357,10 +365,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(
                 _terrainWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
+                wireframeCameraXZ, wireframeChunkRadius);
             DrawGpuRegularWireframeDetails(
                 _terrainGpuWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
+                wireframeCameraXZ, wireframeChunkRadius);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -370,10 +380,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(
                 _terrainWireVisiblePipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
+                wireframeCameraXZ, wireframeChunkRadius);
             DrawGpuRegularWireframeDetails(
                 _terrainGpuWireVisiblePipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
+                wireframeCameraXZ, wireframeChunkRadius);
         }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
