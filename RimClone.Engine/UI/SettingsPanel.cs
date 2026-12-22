@@ -498,7 +498,7 @@ internal sealed class SettingsPanel
                     "Радиус треугольной сетки"u8,
                     ref wireframeRadius,
                     25f,
-                    2500f,
+                    5000f,
                     "%.0f м"u8))
                 settings.TriangleWireframeRadiusMeters = wireframeRadius;
 
