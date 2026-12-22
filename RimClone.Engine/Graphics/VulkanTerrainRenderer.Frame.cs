@@ -353,6 +353,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             DrawTerrainWireframeDetails(
                 _terrainWireHiddenPipeline, useDetailedSurface,
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+            DrawGpuRegularWireframeDetails(
+                _terrainGpuWireHiddenPipeline, useDetailedSurface,
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -362,6 +365,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 MemoryMarshal.AsBytes(scenePushConstants));
             DrawTerrainWireframeDetails(
                 _terrainWireVisiblePipeline, useDetailedSurface,
+                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+            DrawGpuRegularWireframeDetails(
+                _terrainGpuWireVisiblePipeline, useDetailedSurface,
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion);
         }
 
