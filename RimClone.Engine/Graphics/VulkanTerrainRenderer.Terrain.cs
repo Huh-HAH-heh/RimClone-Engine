@@ -667,7 +667,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
-        _gpuIndexBytes -= chunk.GpuRegularWireIndexBytes;
         _gpuVertexCount -= chunk.VertexCount;
         _gpuTriangleCount -= chunk.TriangleCount;
         _gpuVertexBytes -= chunk.VertexBytes;
@@ -715,8 +714,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _terrainGpuBufferArena.Free(chunk.IndexSlice);
             if (chunk.WireSlice is TerrainGpuBufferArena.BufferSlice wireSlice)
                 _terrainGpuBufferArena.Free(wireSlice);
-            if (chunk.GpuRegularWireSlice is TerrainGpuBufferArena.BufferSlice gpuWireSlice)
-                _terrainGpuBufferArena.Free(gpuWireSlice);
             chunk.GpuRegularMesh?.ReleaseAll();
             retired++;
         }
@@ -769,47 +766,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
         }
 
-        EnsureGpuRegularWireBuffer(chunk);
-    }
-
-    private void EnsureGpuRegularWireBuffer(GpuChunk chunk)
-    {
-        if (chunk.HasGpuRegularWireBuffer)
-            return;
-
-        if (chunk.GpuRegularMesh is not TerrainGpuRegularMesh mesh)
-        {
-            chunk.HasGpuRegularWireBuffer = true;
-            return;
-        }
-
-        if (mesh.IsReleased || mesh.IsEmpty)
-        {
-            chunk.HasGpuRegularWireBuffer = true;
-            return;
-        }
-
-        // GPU SDF output is asynchronous. Revisit this chunk on later frames
-        // until its regular triangle list has a completed vertex range.
-        if (!mesh.IsReady)
-            return;
-
-        TerrainGpuIndexData wire =
-            TerrainGpuMeshAdapter.BuildWireIndicesForTriangleList(mesh.TriangleCount);
-        if (wire.Count == 0)
-        {
-            chunk.HasGpuRegularWireBuffer = true;
-            return;
-        }
-
-        TerrainGpuBufferArena.BufferSlice wireSlice =
-            _terrainGpuBufferArena.UploadIndices(wire);
-        chunk.GpuRegularWireSlice = wireSlice;
-        chunk.GpuRegularWireIndexCount = wire.Count;
-        chunk.GpuRegularWireUses16BitIndices = wire.Uses16BitIndices;
-        chunk.GpuRegularWireIndexBytes = (long)wireSlice.DataSize.Bytes;
-        chunk.HasGpuRegularWireBuffer = true;
-        _gpuIndexBytes += chunk.GpuRegularWireIndexBytes;
     }
 
     private void DrawTerrainWireframeDetails(
@@ -837,50 +793,62 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void DrawWireChunk(GpuChunk chunk)
     {
-        if (chunk.HasWireBuffer &&
-            chunk.WireIndexCount > 0 &&
-            chunk.WireSlice is TerrainGpuBufferArena.BufferSlice wireSlice)
-        {
-            chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
-            _commandBuffer.BindVertexBuffers(
-                0,
-                [chunk.VertexSlice.Buffer],
-                [chunk.VertexSlice.Offset64]);
-            _commandBuffer.BindIndexBuffer(
-                wireSlice.Buffer,
-                wireSlice.Offset,
-                chunk.WireUses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
-            _commandBuffer.DrawIndexed(
-                chunk.WireIndexCount,
-                instanceCount: 1,
-                firstIndex: 0,
-                vertexOffset: 0,
-                firstInstance: 0);
-        }
-
-        if (chunk.GpuRegularWireSlice is not TerrainGpuBufferArena.BufferSlice gpuWireSlice ||
-            chunk.GpuRegularWireIndexCount == 0 ||
-            chunk.GpuRegularMesh is not TerrainGpuRegularMesh mesh ||
-            !mesh.IsReady ||
-            mesh.IsReleased)
+        if (!chunk.HasWireBuffer ||
+            chunk.WireIndexCount == 0 ||
+            chunk.WireSlice is not TerrainGpuBufferArena.BufferSlice wireSlice)
             return;
 
         chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
-        mesh.MarkComputeUsed(_frameIndex, _recordingFrameSerial);
         _commandBuffer.BindVertexBuffers(
             0,
-            [mesh.VertexSlice.Buffer],
-            [mesh.VertexSlice.Offset64]);
+            [chunk.VertexSlice.Buffer],
+            [chunk.VertexSlice.Offset64]);
         _commandBuffer.BindIndexBuffer(
-            gpuWireSlice.Buffer,
-            gpuWireSlice.Offset,
-            chunk.GpuRegularWireUses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
+            wireSlice.Buffer,
+            wireSlice.Offset,
+            chunk.WireUses16BitIndices ? VkIndexType.UInt16 : VkIndexType.UInt32);
         _commandBuffer.DrawIndexed(
-            chunk.GpuRegularWireIndexCount,
+            chunk.WireIndexCount,
             instanceCount: 1,
             firstIndex: 0,
             vertexOffset: 0,
             firstInstance: 0);
+    }
+
+    private void DrawGpuRegularWireframeDetails(
+        VkPipeline pipeline,
+        bool useDetailedSurface,
+        in TerrainCameraFrustum frustum,
+        bool useFrustumCulling,
+        float curvatureCullingExpansionMeters)
+    {
+        if (!useDetailedSurface)
+            return;
+
+        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        {
+            GpuChunk chunk = active.Chunk;
+            TerrainGpuRegularMesh? mesh = chunk.GpuRegularMesh;
+            if (mesh is null || !mesh.IsReady || mesh.IsReleased ||
+                (useFrustumCulling &&
+                 !frustum.Intersects(
+                     chunk.BoundsMin, chunk.BoundsMax,
+                     curvatureCullingExpansionMeters)))
+                continue;
+
+            chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
+            mesh.MarkComputeUsed(_frameIndex, _recordingFrameSerial);
+            _commandBuffer.BindVertexBuffers(
+                0,
+                [mesh.VertexSlice.Buffer],
+                [mesh.VertexSlice.Offset64]);
+            _commandBuffer.DrawIndirect(
+                mesh.IndirectSlice.Buffer,
+                mesh.IndirectSlice.Offset64,
+                drawCount: 1,
+                stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
+        }
     }
 
     private int DrawTerrainGroups(
@@ -1047,11 +1015,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public bool WireUses16BitIndices { get; set; }
         public int WireIndexCount { get; set; }
         public long WireIndexBytes { get; set; }
-        public TerrainGpuBufferArena.BufferSlice? GpuRegularWireSlice { get; set; }
-        public bool HasGpuRegularWireBuffer { get; set; }
-        public bool GpuRegularWireUses16BitIndices { get; set; }
-        public int GpuRegularWireIndexCount { get; set; }
-        public long GpuRegularWireIndexBytes { get; set; }
         public bool Uses16BitIndices { get; }
         public int IndexCount { get; }
         public ushort[]? CpuIndices16 { get; }
