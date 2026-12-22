@@ -57,6 +57,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private readonly ulong _countStrideBytes;
     private readonly int _countStrideWords;
     private readonly ConcurrentQueue<TerrainGpuRegularMesh> _pending = new();
+    private readonly ConcurrentQueue<(TerrainLodNodeKey Node, byte TransitionMask)> _failedNodes = new();
     private readonly FrameSlot[] _frameSlots = [new(), new()];
 
     private DescriptorSetLayoutEx? _descriptorSetLayout;
@@ -510,6 +511,22 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         return dispatched;
     }
 
+    public bool TryDequeueFailure(
+        out TerrainLodNodeKey node,
+        out byte transitionMask)
+    {
+        if (_failedNodes.TryDequeue(out var failure))
+        {
+            node = failure.Node;
+            transitionMask = failure.TransitionMask;
+            return true;
+        }
+
+        node = default;
+        transitionMask = 0;
+        return false;
+    }
+
     private void RetryGpuSdfOrRelease(TerrainGpuRegularMesh mesh, string reason)
     {
         if (mesh.TryScheduleGpuSdfRetry())
@@ -521,12 +538,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             return;
         }
 
-        // Keep the old active LOD cover drawable. A failed GPU node must never
-        // be treated as an empty node or published as valid replacement geometry.
+        // Never publish this node as empty. Ask the LOD coordinator to rebuild it
+        // with CPU Transvoxel while its previous complete cover remains active.
         mesh.ReleaseAll();
+        _failedNodes.Enqueue((mesh.Node, mesh.TransitionMask));
         TerrainDiagnostics.Gpu(
             $"GPU_PROCEDURAL_SDF_FAILED node={mesh.Node} " +
-            $"attempts={mesh.GpuSdfRetryCount} reason={reason} fallback=previous-cover");
+            $"attempts={mesh.GpuSdfRetryCount} reason={reason} fallback=cpu-transvoxel");
     }
 
     /// <summary>Call only after the matching frame fence has signalled.</summary>
