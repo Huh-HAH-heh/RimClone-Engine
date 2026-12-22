@@ -95,7 +95,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float curvatureCullingExpansion =
             MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
         float wireframeRadius = Math.Clamp(
-            triangleWireframeRadiusMeters, 25f, 2500f);
+            triangleWireframeRadiusMeters, 25f, 5000f);
         float cameraHorizontalOffset = cameraDistance * MathF.Cos(pitch);
         Vector2 wireframeCameraXZ = new(
             cameraTarget.X - MathF.Sin(yaw) * cameraHorizontalOffset,
