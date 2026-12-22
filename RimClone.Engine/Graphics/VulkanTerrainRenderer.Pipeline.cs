@@ -847,4 +847,223 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             null);
     }
+
+    private VkPipeline CreateTerrainGpuRegularWirePipeline(bool depthTest)
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+
+        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
+        {
+            using var spirv = compiler.Compile(
+                source, kind, "terrain-gpu-wire"u8, "main"u8, options);
+
+            return ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+                null);
+        }
+
+        using var shaderStages = new ShaderStages(
+            _device,
+            [
+                Presets.ShaderStage.Vertex(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec3 inPosition;
+                        layout(location = 0) out vec3 worldPosition;
+                        layout(location = 1) out vec3 barycentric;
+
+                        layout(push_constant) uniform ScenePush
+                        {
+                            float yaw;
+                            float pitch;
+                            float cameraDistance;
+                            float aspectRatio;
+                            layout(offset = 16) vec4 cameraTarget;
+                            layout(offset = 32) vec4 terrainColor;
+                            layout(offset = 48) vec4 detailBounds;
+                            layout(offset = 64) vec4 detailYBounds;
+                        } scene;
+
+                        vec3 curveToPlanetLocal(vec3 localPosition, float planetRadius)
+                        {
+                            if (planetRadius <= 0.0)
+                                return localPosition;
+
+                            vec2 tangent = localPosition.xz;
+                            float surfaceDistance = length(tangent);
+                            if (surfaceDistance < 0.0001)
+                                return vec3(0.0, localPosition.y, 0.0);
+
+                            float angle = surfaceDistance / planetRadius;
+                            float radialDistance = planetRadius + localPosition.y;
+                            float tangentScale = radialDistance * sin(angle) / surfaceDistance;
+                            return vec3(
+                                tangent.x * tangentScale,
+                                localPosition.y - 2.0 * radialDistance * sin(angle * 0.5) * sin(angle * 0.5),
+                                tangent.y * tangentScale);
+                        }
+
+                        void main()
+                        {
+                            worldPosition = inPosition;
+                            int triangleVertex = gl_VertexIndex % 3;
+                            barycentric = triangleVertex == 0
+                                ? vec3(1.0, 0.0, 0.0)
+                                : (triangleVertex == 1
+                                    ? vec3(0.0, 1.0, 0.0)
+                                    : vec3(0.0, 0.0, 1.0));
+                            float planetRadius = scene.detailYBounds.z;
+                            vec3 renderPosition = curveToPlanetLocal(inPosition, planetRadius);
+                            vec3 renderTarget = curveToPlanetLocal(scene.cameraTarget.xyz, planetRadius);
+                            vec3 relativePosition = renderPosition - renderTarget;
+
+                            float cy = cos(scene.yaw);
+                            float sy = sin(scene.yaw);
+                            vec3 yawPosition = vec3(
+                                relativePosition.x * cy + relativePosition.z * sy,
+                                relativePosition.y,
+                                -relativePosition.x * sy + relativePosition.z * cy
+                            );
+
+                            float cp = cos(scene.pitch);
+                            float sp = sin(scene.pitch);
+                            float viewY = yawPosition.y * cp - yawPosition.z * sp;
+                            float viewZ = yawPosition.y * sp + yawPosition.z * cp;
+
+                            float depth = max(scene.cameraDistance - viewZ, 0.1);
+                            float focal = 2.25;
+                            float nearPlane = 0.1;
+                            float farPlane = 12000.0;
+
+                            gl_Position = vec4(
+                                yawPosition.x * focal / scene.aspectRatio,
+                                -viewY * focal,
+                                ((depth - nearPlane) / (farPlane - nearPlane)) * depth,
+                                depth
+                            );
+                        }
+                        """u8,
+                        ShaderKind.VertexShader)),
+                Presets.ShaderStage.Fragment(
+                    CompileShader(
+                        """
+                        #version 450
+
+                        layout(location = 0) in vec3 worldPosition;
+                        layout(location = 1) in vec3 barycentric;
+                        layout(location = 0) out vec4 outColor;
+
+                        layout(push_constant) uniform ScenePush
+                        {
+                            float yaw;
+                            float pitch;
+                            float cameraDistance;
+                            float aspectRatio;
+                            layout(offset = 16) vec4 cameraTarget;
+                            layout(offset = 32) vec4 terrainColor;
+                            layout(offset = 48) vec4 detailBounds;
+                            layout(offset = 64) vec4 detailYBounds;
+                        } scene;
+
+                        void main()
+                        {
+                            int renderFlags = int(scene.terrainColor.w + 0.5);
+
+                            if ((renderFlags & 1) != 0 &&
+                                worldPosition.y > scene.cameraTarget.w)
+                                discard;
+
+                            if ((renderFlags & 2) != 0 &&
+                                worldPosition.x >= scene.detailBounds.x &&
+                                worldPosition.x <= scene.detailBounds.z &&
+                                worldPosition.z >= scene.detailBounds.y &&
+                                worldPosition.z <= scene.detailBounds.w &&
+                                worldPosition.y >= scene.detailYBounds.x &&
+                                worldPosition.y <= scene.detailYBounds.y)
+                                discard;
+
+                            bool visibleEdge = (renderFlags & 8) != 0;
+                            vec3 edgeColor = visibleEdge
+                                ? vec3(0.18, 0.95, 1.0)
+                                : vec3(1.0, 0.24, 0.14);
+                            float edgeDistance = min(barycentric.x, min(barycentric.y, barycentric.z));
+                            float edgeWidth = max(fwidth(edgeDistance) * 1.5, 0.0001);
+                            float edgeAlpha = 1.0 - smoothstep(edgeWidth * 0.4, edgeWidth, edgeDistance);
+                            if (edgeAlpha < 0.08)
+                                discard;
+                            outColor = vec4(edgeColor, 1.0);
+                        }
+                        """u8,
+                        ShaderKind.FragmentShader))
+            ],
+            null);
+
+        var vertexInput = new VertexInput(1, 2)
+            .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
+
+        var viewport = new VkViewport
+        {
+            Width = _extent.Width,
+            Height = _extent.Height,
+            MinDepth = 0.0f,
+            MaxDepth = 1.0f
+        };
+
+        var scissor = new VkRect2D(_extent);
+        var viewportState = new VkPipelineViewportStateCreateInfo
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor
+        };
+
+        VkPipelineDepthStencilStateCreateInfo depthStencilState = new()
+        {
+            DepthTestEnable = depthTest,
+            DepthWriteEnable = false,
+            DepthCompareOp = VkCompareOp.LessOrEqual,
+            DepthBoundsTestEnable = false,
+            StencilTestEnable = false
+        };
+
+        VkPipelineColorBlendAttachmentState blendAttachment = new()
+        {
+            BlendEnable = false,
+            ColorWriteMask =
+                VkColorComponentFlags.RBit |
+                VkColorComponentFlags.GBit |
+                VkColorComponentFlags.BBit |
+                VkColorComponentFlags.ABit
+        };
+
+        VkPipelineColorBlendStateCreateInfo colorBlendState = new()
+        {
+            AttachmentCount = 1,
+            Attachments = &blendAttachment
+        };
+
+        return _device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = vertexInput,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportState,
+                RasterizationState = Presets.Rasterization.Fill.CullNone,
+                MultisampleState = Presets.Multisample.None,
+                DepthStencilState = &depthStencilState,
+                ColorBlendState = &colorBlendState,
+                Layout = _terrainPipelineLayout,
+                RenderPass = _renderPass,
+                Subpass = 0
+            },
+            null);
+    }
 }
