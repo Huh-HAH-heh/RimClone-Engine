@@ -235,8 +235,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     /// </summary>
     public bool RequestCpuTerrainFallback(
         TerrainLodNodeKey node,
-        byte transitionMask) =>
-        _lodCoordinator.RequestCpuRebuild(node, transitionMask);
+        byte transitionMask)
+    {
+        if (!_lodCoordinator.RequestCpuRebuild(node, transitionMask))
+            return false;
+
+        // Re-open publication for this root (and any connected transition roots).
+        // The active draw list remains intact until the CPU replacement is ready.
+        InvalidateRootCoverageForBounds(node.Bounds(32));
+        return true;
+    }
 
     public TerrainSurfaceChangeSet UpdateCameraLod(
         Vector3 cameraTarget,
