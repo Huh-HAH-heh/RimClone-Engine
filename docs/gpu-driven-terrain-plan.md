@@ -574,3 +574,12 @@ Validation: source changes were checked on the branch. A local .NET build, shade
 - When multiple eligible devices are present, compute-capable candidates receive priority while GPU terrain is requested.
 
 Validation: source inspection only. No local .NET SDK or shader compiler is installed in this environment; target-device queue selection and CPU fallback still require runtime verification.
+
+## Per-node runtime CPU fallback — 2026-12-22
+
+- After one retry, a terminal procedural-GPU-SDF failure is reported with the LOD node and transition mask.
+- The scene invalidates that node's cache entry and root publication token, disables further GPU-only captures, and queues a fresh CPU Transvoxel build.
+- In-flight GPU-only worker results are discarded after the backend is disabled; the command is recaptured through the CPU path.
+- The previous active LOD coverage remains resident until the CPU replacement is uploaded and the connected root/transition publication is ready.
+
+Validation: source path inspected across mesher → renderer → Program → scene → LOD coordinator. A local C# build, shader compilation and Vulkan runtime test were not possible in this environment.
