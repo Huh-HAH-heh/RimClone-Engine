@@ -49,14 +49,17 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     internal static void DisableProceduralSdf() =>
         Volatile.Write(ref _proceduralSdfEnabled, 0);
 
-    private static readonly bool ClassifierRequested =
+    private static int _classifierEnabled =
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_CLASSIFY"),
             "1",
-            StringComparison.Ordinal);
+            StringComparison.Ordinal) ? 1 : 0;
 
     internal static bool CaptureEnabled =>
-        MeshEnabled || ClassifierRequested;
+        MeshEnabled || Volatile.Read(ref _classifierEnabled) != 0;
+
+    internal static void DisableClassifier() =>
+        Volatile.Write(ref _classifierEnabled, 0);
 
     private float[]? _samples;
     private uint[]? _materialFlags;
