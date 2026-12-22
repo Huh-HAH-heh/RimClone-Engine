@@ -233,6 +233,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
     /// are published independently, while unfinished roots retain their prior cover.
     /// </summary>
+    public bool RequestCpuTerrainFallback(
+        TerrainLodNodeKey node,
+        byte transitionMask) =>
+        _lodCoordinator.RequestCpuRebuild(node, transitionMask);
+
     public TerrainSurfaceChangeSet UpdateCameraLod(
         Vector3 cameraTarget,
         float cameraYaw,
