@@ -319,8 +319,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 _ => 0
             };
 
-            // Prefer hardware that can run the future GPU-driven path, but keep
-            // both extensions optional until their pipelines are actually enabled.
+            // Prefer a compute-capable device whenever a GPU terrain stage was
+            // requested, but keep a graphics-only device as a valid CPU fallback.
+            if (TerrainGpuSourceSampleBlock.CaptureEnabled && candidateQueueSupportsCompute)
+                score += 20_000;
+
+            // Both extensions remain optional until their pipelines are enabled.
             if (supportsMeshShaderFeature)
                 score += 500;
             if (supportsIndirectCount)
