@@ -265,19 +265,26 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             {
                 bool supportsGraphics =
                     (families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0;
-
                 bool supportsCompute =
                     (families[i].QueueFlags & VkQueueFlags.ComputeBit) != 0;
 
-                if (supportsGraphics &&
-                    candidate.GetSurfaceSupportKHR(i, _surface) &&
-                    (!TerrainGpuSourceSampleBlock.CaptureEnabled || supportsCompute))
+                if (!supportsGraphics || !candidate.GetSurfaceSupportKHR(i, _surface))
+                    continue;
+
+                // Prefer a graphics/present queue that can also execute compute,
+                // but keep the device eligible when the optional GPU terrain path
+                // is unavailable on this queue family.
+                if (candidateQueueFamily < 0 ||
+                    (TerrainGpuSourceSampleBlock.CaptureEnabled &&
+                     supportsCompute && !candidateQueueSupportsCompute))
                 {
                     candidateQueueFamily = i;
                     candidateTimestampValidBits = families[i].TimestampValidBits;
                     candidateQueueSupportsCompute = supportsCompute;
-                    break;
                 }
+
+                if (!TerrainGpuSourceSampleBlock.CaptureEnabled || supportsCompute)
+                    break;
             }
 
             if (candidateQueueFamily < 0)
@@ -338,9 +345,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
-                TerrainGpuSourceSampleBlock.CaptureEnabled
-                    ? "GPU SDF classification is enabled, but no queue family supports graphics, presentation and compute."
-                    : "No Vulkan GPU supports both graphics and presentation.");
+                "No Vulkan GPU supports both graphics and presentation.");
+
+        if (TerrainGpuSourceSampleBlock.CaptureEnabled &&
+            !selectedQueueSupportsCompute)
+        {
+            TerrainGpuSourceSampleBlock.DisableProceduralSdf();
+            TerrainGpuSourceSampleBlock.DisableMesh();
+            TerrainGpuSourceSampleBlock.DisableClassifier();
+            TerrainDiagnostics.Gpu(
+                "GPU_TERRAIN_DISABLED reason=no-graphics-compute-queue fallback=cpu-transvoxel");
+        }
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
