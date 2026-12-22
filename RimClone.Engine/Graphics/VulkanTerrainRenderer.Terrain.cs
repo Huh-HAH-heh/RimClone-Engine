@@ -719,11 +719,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
     }
 
+    private static bool IntersectsHorizontalRadius(
+        GpuChunk chunk,
+        in Vector2 center,
+        float radius)
+    {
+        float dx = center.X < chunk.BoundsMin.X
+            ? chunk.BoundsMin.X - center.X
+            : center.X > chunk.BoundsMax.X
+                ? center.X - chunk.BoundsMax.X
+                : 0f;
+        float dz = center.Y < chunk.BoundsMin.Z
+            ? chunk.BoundsMin.Z - center.Y
+            : center.Y > chunk.BoundsMax.Z
+                ? center.Y - chunk.BoundsMax.Z
+                : 0f;
+        return dx * dx + dz * dz <= radius * radius;
+    }
+
     private void EnsureTerrainWireBuffers(
         bool useDetailedSurface,
         in TerrainCameraFrustum frustum,
         bool useFrustumCulling,
-        float curvatureCullingExpansionMeters)
+        float curvatureCullingExpansionMeters,
+        in Vector2 cameraPositionXZ,
+        float wireframeRadiusMeters)
     {
         if (!useDetailedSurface)
             return;
@@ -731,8 +751,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
         {
             GpuChunk chunk = active.Chunk;
-            if (useFrustumCulling &&
-                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
+            if (!IntersectsHorizontalRadius(chunk, cameraPositionXZ, wireframeRadiusMeters) ||
+                (useFrustumCulling &&
+                 !frustum.Intersects(
+                     chunk.BoundsMin, chunk.BoundsMax,
+                     curvatureCullingExpansionMeters)))
                 continue;
 
             EnsureWireBuffer(chunk);
@@ -773,7 +796,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool useDetailedSurface,
         in TerrainCameraFrustum frustum,
         bool useFrustumCulling,
-        float curvatureCullingExpansionMeters)
+        float curvatureCullingExpansionMeters,
+        in Vector2 cameraPositionXZ,
+        float wireframeRadiusMeters)
     {
         if (!useDetailedSurface)
             return;
@@ -783,8 +808,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
         {
             GpuChunk chunk = active.Chunk;
-            if (useFrustumCulling &&
-                !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansionMeters))
+            if (!IntersectsHorizontalRadius(chunk, cameraPositionXZ, wireframeRadiusMeters) ||
+                (useFrustumCulling &&
+                 !frustum.Intersects(
+                     chunk.BoundsMin, chunk.BoundsMax,
+                     curvatureCullingExpansionMeters)))
                 continue;
 
             DrawWireChunk(chunk);
@@ -820,7 +848,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool useDetailedSurface,
         in TerrainCameraFrustum frustum,
         bool useFrustumCulling,
-        float curvatureCullingExpansionMeters)
+        float curvatureCullingExpansionMeters,
+        in Vector2 cameraPositionXZ,
+        float wireframeRadiusMeters)
     {
         if (!useDetailedSurface)
             return;
@@ -831,6 +861,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             GpuChunk chunk = active.Chunk;
             TerrainGpuRegularMesh? mesh = chunk.GpuRegularMesh;
             if (mesh is null || !mesh.IsReady || mesh.IsReleased ||
+                !IntersectsHorizontalRadius(chunk, cameraPositionXZ, wireframeRadiusMeters) ||
                 (useFrustumCulling &&
                  !frustum.Intersects(
                      chunk.BoundsMin, chunk.BoundsMax,
