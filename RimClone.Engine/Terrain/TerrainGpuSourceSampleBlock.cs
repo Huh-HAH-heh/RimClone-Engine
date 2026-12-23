@@ -13,6 +13,12 @@ namespace RimClone.Engine.Terrain;
 /// </summary>
 internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 {
+    internal static readonly bool StrictMeshRequested =
+        string.Equals(
+            Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_MESH"),
+            "1",
+            StringComparison.Ordinal);
+
     private static int _meshEnabled =
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_MESH"),

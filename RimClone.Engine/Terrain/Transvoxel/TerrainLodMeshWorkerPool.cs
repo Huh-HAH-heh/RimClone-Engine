@@ -218,7 +218,9 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             TerrainSurfacePacket surface =
                                 TerrainLodPacketAdapter.ToSurfacePacket(built, rendererKey);
                             long optimizationStarted = TerrainDiagnostics.BeginStage();
-                            TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(surface);
+                            TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
+                                surface,
+                                buildMeshlets: false);
                             TerrainDiagnostics.RecordStage(
                                 TerrainProfileStage.MeshOptimization,
                                 optimizationStarted);

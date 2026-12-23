@@ -683,9 +683,8 @@ internal static class Program
                 guiBackend,
                 ImGui.GetDrawData());
 
-            // A terminal GPU-SDF failure is retried once by the renderer.
-            // Rebuild only the failed LOD command through CPU Transvoxel; the
-            // existing complete cover stays active until the replacement uploads.
+            // Failed regular GPU mesh nodes may use the existing CPU Transvoxel
+            // fallback in non-strict mode. Strict GPU mode aborts before this path.
             while (renderer.TryDequeueGpuTerrainFailure(
                        out TerrainLodNodeKey failedNode,
                        out byte failedTransitionMask))

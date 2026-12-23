@@ -132,7 +132,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _terrainFrustumCulling = enableFrustumCulling;
 
         // GPU-procedural nodes are published by the LOD worker before their
-        // deferred count/readback and exact output allocation have completed.
+        // compute dispatch and overflow status have completed on the GPU.
         // Keep the previous active cover until every requested replacement is
         // actually drawable; otherwise coarse parents disappear and expose holes.
         TerrainChunkCoord waitingFor = default;
@@ -354,6 +354,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         if (TerrainGpuSourceSampleBlock.CaptureEnabled &&
             !selectedQueueSupportsCompute)
         {
+            TerrainDiagnostics.Gpu(
+                "GPU_TERRAIN_ERROR reason=no-graphics-compute-queue");
+            if (TerrainGpuSourceSampleBlock.StrictMeshRequested)
+                throw new NotSupportedException(
+                    "RIMCLONE_GPU_TERRAIN_MESH=1 requires a graphics queue with compute support.");
             TerrainGpuSourceSampleBlock.DisableProceduralSdf();
             TerrainGpuSourceSampleBlock.DisableMesh();
             TerrainGpuSourceSampleBlock.DisableClassifier();
@@ -456,14 +461,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                     selectedProperties.Limits.MinStorageBufferOffsetAlignment);
                 TerrainDiagnostics.Gpu(
                     TerrainGpuSourceSampleBlock.ProceduralSdfEnabled
-                        ? "GPU_PROCEDURAL_SDF requested for unedited transition-free nodes; validating counts asynchronously"
+                        ? "GPU_PROCEDURAL_SDF active for eligible nodes; bounded GPU output checked asynchronously"
                         : "GPU_PROCEDURAL_SDF disabled; regular GPU meshing consumes CPU-captured SDF samples");
             }
             catch (Exception exception)
             {
-                // GPU compute is an optional fast path. If its pipeline or lookup
-                // resources cannot initialize, rebuild all future packets through
-                // the CPU Transvoxel path instead of aborting renderer startup.
+                TerrainDiagnostics.Gpu(
+                    $"GPU_REGULAR_TRANSVOXEL_ERROR type={exception.GetType().Name} " +
+                    $"message={exception.Message} strict={TerrainGpuSourceSampleBlock.StrictMeshRequested}");
+                if (TerrainGpuSourceSampleBlock.StrictMeshRequested)
+                    throw new InvalidOperationException(
+                        "GPU regular Transvoxel initialization failed in strict GPU terrain mode.",
+                        exception);
+                // Non-strict mode retains the existing CPU fallback.
                 _terrainGpuRegularMesher = null;
                 TerrainGpuSourceSampleBlock.DisableProceduralSdf();
                 TerrainGpuSourceSampleBlock.DisableMesh();
