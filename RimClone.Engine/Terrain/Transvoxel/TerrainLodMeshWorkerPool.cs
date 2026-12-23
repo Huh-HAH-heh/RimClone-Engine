@@ -91,6 +91,10 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     public bool HasBake(
         in TerrainLodDrawCommand command,
         ulong sourceFingerprint) =>
+        // GPU meshing needs a fresh immutable source snapshot. The worker only
+        // reads a baked CPU mesh when GPU meshing is disabled, so do not let a
+        // matching disk entry suppress snapshot capture in the GPU path.
+        !TerrainGpuSourceSampleBlock.MeshEnabled &&
         _bakeStore.Contains(command, sourceFingerprint);
 
     public void SetActiveGeneration(
