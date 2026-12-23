@@ -517,7 +517,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _pending.Enqueue(mesh);
             TerrainDiagnostics.Gpu(
                 $"GPU_TERRAIN_COUNT_RETRY node={mesh.Node} " +
-                $"attempt={mesh.GpuSdfRetryCount}/1 reason={reason}");
+                $"attempt={mesh.GpuCountRetryCount}/1 reason={reason}");
             return;
         }
 
@@ -527,7 +527,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         _failedNodes.Enqueue((mesh.Node, mesh.TransitionMask));
         TerrainDiagnostics.Gpu(
             $"GPU_TERRAIN_COUNT_FAILED node={mesh.Node} " +
-            $"attempts={mesh.GpuSdfRetryCount} reason={reason} fallback=cpu-transvoxel");
+            $"attempts={mesh.GpuCountRetryCount} reason={reason} fallback=cpu-transvoxel");
     }
 
     /// <summary>Call only after the matching frame fence has signalled.</summary>
