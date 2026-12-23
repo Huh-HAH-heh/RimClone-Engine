@@ -33,6 +33,7 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
     private int _cacheWrites;
     private int _writeErrors;
     private int _writesSincePrune;
+    private int _missingAfterProbe;
 
     private readonly record struct WriteRequest(
         TerrainLodDrawCommand Command,
@@ -102,7 +103,21 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
 
         string path = GetPath(command, sourceFingerprint);
         if (!File.Exists(path))
+        {
+            // Contains() can observe a bake immediately before another process
+            // prunes it. Remember the miss so the coordinator captures a fresh
+            // snapshot on its retry instead of probing the same dead path forever.
+            _unusableEntries.TryAdd(path, 0);
+            int misses = Interlocked.Increment(ref _missingAfterProbe);
+            if (misses <= 4 || (misses & 255) == 0)
+            {
+                TerrainDiagnostics.Meshing(
+                    $"LOD_BAKE_PROBE_MISS count={misses} node={command.Node.Lod}:" +
+                    $"{command.Node.X},{command.Node.Y},{command.Node.Z} " +
+                    $"source={sourceFingerprint:X16} action=recapture");
+            }
             return false;
+        }
 
         try
         {
@@ -436,6 +451,7 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
 
             stage = "rename";
             File.Move(temporary, path, overwrite: true);
+            _unusableEntries.TryRemove(path, out _);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException)
