@@ -363,7 +363,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(
                     visual,
                     optimizeOverdraw: !transientPreview,
-                    buildMeshlets: false);
+                    buildMeshlets: !transientPreview);
                 TerrainDiagnostics.RecordStage(
                     TerrainProfileStage.MeshOptimization,
                     optimizationStarted);
@@ -534,12 +534,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             else if (_terrainGpuSdfClassifier is not null)
                 _terrainGpuSdfClassifier.Enqueue(gpuSamples);
             else
-            {
                 gpuSamples.Dispose();
-                if (TerrainGpuSourceSampleBlock.StrictMeshRequested)
-                    throw new InvalidOperationException(
-                        "GPU terrain samples reached the renderer without an initialized GPU mesher.");
-            }
         }
 
         TerrainGpuMeshData mesh;
@@ -553,7 +548,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             mesh = TerrainGpuMeshAdapter.Build(
                 packet,
                 optimizeOverdraw: !transientPreview,
-                buildMeshlets: false);
+                buildMeshlets: !transientPreview);
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.MeshOptimization,
                 optimizationStarted);
@@ -612,8 +607,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         AddActiveGpuChunk(packet.Chunk, uploadedChunk);
         _gpuDrawGroupsDirty = true;
 
-        _gpuVertexCount += mesh.Vertices.Length;
-        _gpuTriangleCount += packet.TriangleCount;
+        _gpuVertexCount += mesh.Vertices.Length + (gpuRegularMesh?.VertexCapacity ?? 0);
+        _gpuTriangleCount += packet.TriangleCount + (gpuRegularMesh?.TriangleCount ?? 0);
         _gpuVertexBytes += newVertexBytes;
         _gpuIndexBytes += newIndexBytes;
         _gpuCpuIndexBytes += mesh.Indices16 is not null
@@ -630,7 +625,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
             $"triangles={packet.TriangleCount} materialRanges={mesh.DrawRanges.Length} " +
             $"meshlets={mesh.MeshletCount} " +
-            $"reservedVertices={(gpuRegularMesh?.VertexCapacity ?? 0)} overflow=pending " +
+            $"gpuRegularCapacity={(gpuRegularMesh?.VertexCapacity ?? 0)} " +
             $"vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"arenaSegments={_terrainGpuBufferArena.SegmentCount} " +
