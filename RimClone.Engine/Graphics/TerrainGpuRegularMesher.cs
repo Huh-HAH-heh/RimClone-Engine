@@ -64,7 +64,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipelineLayout _pipelineLayout;
     private VkPipeline _pipeline;
     private VkPipeline _proceduralSdfPipeline;
-    private VkPipeline _proceduralCountPipeline;
+    private VkPipeline _regularCountPipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyCountSlice;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
@@ -391,7 +391,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 }
 
                 commandBuffer.BindPipeline(
-                    VkPipelineBindPoint.Compute, _proceduralCountPipeline);
+                    VkPipelineBindPoint.Compute, _regularCountPipeline);
                 commandBuffer.BindDescriptorSets(
                     VkPipelineBindPoint.Compute,
                     _pipelineLayout,
@@ -516,7 +516,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             _pending.Enqueue(mesh);
             TerrainDiagnostics.Gpu(
-                $"GPU_PROCEDURAL_SDF_RETRY node={mesh.Node} " +
+                $"GPU_TERRAIN_COUNT_RETRY node={mesh.Node} " +
                 $"attempt={mesh.GpuSdfRetryCount}/1 reason={reason}");
             return;
         }
@@ -526,7 +526,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         mesh.ReleaseAll();
         _failedNodes.Enqueue((mesh.Node, mesh.TransitionMask));
         TerrainDiagnostics.Gpu(
-            $"GPU_PROCEDURAL_SDF_FAILED node={mesh.Node} " +
+            $"GPU_TERRAIN_COUNT_FAILED node={mesh.Node} " +
             $"attempts={mesh.GpuSdfRetryCount} reason={reason} fallback=cpu-transvoxel");
     }
 
@@ -566,7 +566,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             else
             {
                 TerrainDiagnostics.Gpu(
-                    $"GPU_PROCEDURAL_SDF_COUNTS_READBACK_ERROR result={invalidate}");
+                    $"GPU_TERRAIN_COUNTS_READBACK_ERROR result={invalidate}");
             }
         }
 
@@ -602,7 +602,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 (actualActiveCells == 0 && actualTriangles != 0))
             {
                 TerrainDiagnostics.Gpu(
-                    $"GPU_PROCEDURAL_SDF_COUNTS_INVALID node={mesh.Node} " +
+                    $"GPU_TERRAIN_COUNTS_INVALID node={mesh.Node} " +
                     $"active={actualActiveCells}/{cellCapacity} " +
                     $"triangles={actualTriangles}/{triangleCapacity}");
                 RetryGpuCountOrRelease(mesh, "count-out-of-range");
@@ -613,7 +613,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 (actualActiveCells == mesh.ActiveCellCount &&
                  actualTriangles == mesh.CpuTriangleCount);
             TerrainDiagnostics.Gpu(
-                $"GPU_PROCEDURAL_SDF_COUNTS {(matches ? "OK" : "MISMATCH")} " +
+                $"GPU_TERRAIN_COUNTS {(matches ? "OK" : "MISMATCH")} " +
                 $"node={mesh.Node} active={actualActiveCells}/" +
                 (mesh.HasCpuCountReference ? mesh.ActiveCellCount.ToString() : "cpu-skip") +
                 $" triangles={actualTriangles}/" +
@@ -640,7 +640,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             catch (Exception exception)
             {
                 TerrainDiagnostics.Gpu(
-                    $"GPU_PROCEDURAL_SDF_OUTPUT_ALLOC_FAILED node={mesh.Node} " +
+                    $"GPU_TERRAIN_OUTPUT_ALLOC_FAILED node={mesh.Node} " +
                     $"type={exception.GetType().Name} message={exception.Message}");
                 RetryGpuCountOrRelease(mesh, "output-allocation-failed");
                 continue;
@@ -708,8 +708,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _device.DestroyPipeline(_pipeline, null);
         if (!_proceduralSdfPipeline.IsNull())
             _device.DestroyPipeline(_proceduralSdfPipeline, null);
-        if (!_proceduralCountPipeline.IsNull())
-            _device.DestroyPipeline(_proceduralCountPipeline, null);
+        if (!_regularCountPipeline.IsNull())
+            _device.DestroyPipeline(_regularCountPipeline, null);
         if (!_pipelineLayout.IsNull())
             _device.DestroyPipelineLayout(_pipelineLayout, null);
 
@@ -834,7 +834,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
     private void CreateCountSupport()
     {
-        CreateProceduralCountPipeline();
+        CreateRegularCountPipeline();
         foreach (FrameSlot slot in _frameSlots)
             CreateCountReadbackBuffer(slot);
     }
@@ -846,16 +846,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreateProceduralSdfPipeline();
             _proceduralSdfAvailable = true;
             TerrainDiagnostics.Gpu(
-                "GPU_PROCEDURAL_SDF_PIPELINE ready countReadback=asynchronous");
+                "GPU_PROCEDURAL_SDF_PIPELINE ready; regular GPU count pipeline remains active");
         }
         catch (Exception exception)
         {
             if (!_proceduralSdfPipeline.IsNull())
                 _device.DestroyPipeline(_proceduralSdfPipeline, null);
-            if (!_proceduralCountPipeline.IsNull())
-                _device.DestroyPipeline(_proceduralCountPipeline, null);
             _proceduralSdfPipeline = default;
-            _proceduralCountPipeline = default;
+            // The regular-cell count pipeline is independent of SDF generation.
+            // Keep it alive so uploaded CPU source samples still mesh on the GPU.
             _proceduralSdfAvailable = false;
             TerrainGpuSourceSampleBlock.DisableProceduralSdf();
 
@@ -899,7 +898,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         }
     }
 
-    private void CreateProceduralCountPipeline()
+    private void CreateRegularCountPipeline()
     {
         using var compiler = ShaderC.CreateCompiler();
         using var options = ShaderC.CreateCompilerOptions();
@@ -916,7 +915,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             null);
         try
         {
-            _proceduralCountPipeline = _device.CreateComputePipeline(
+            _regularCountPipeline = _device.CreateComputePipeline(
                 VkPipelineCache.NullHandle,
                 new VkComputePipelineCreateInfo
                 {
