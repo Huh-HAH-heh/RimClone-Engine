@@ -95,14 +95,13 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             TransitionMask == 0 &&
             _source.CanEvaluateProceduralSdfOnGpu;
 
-        ulong editContentHash = evaluateProceduralSdfOnGpu
-            ? _source.GetEditedContentHash(
-                MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep)
-            : 0UL;
+        // The cache key uses only intersecting edited 16³ pages, never the full sample array.
+        ulong editContentHash = _source.GetEditedContentHash(
+            MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep);
         uint[]? materialFlags = evaluateProceduralSdfOnGpu
             ? null
             : ArrayPool<uint>.Shared.Rent(MainSampleCount);
-        uint[]? editOverrides = editContentHash != 0
+        uint[]? editOverrides = evaluateProceduralSdfOnGpu && editContentHash != 0
             ? ArrayPool<uint>.Shared.Rent(checked(MainSampleCount * 3))
             : null;
         try

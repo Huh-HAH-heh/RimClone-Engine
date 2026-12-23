@@ -102,8 +102,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             CreateDescriptorLayout();
             CreatePipelineLayout();
             CreatePipeline();
-            if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
-                CreateProceduralSdfSupport();
+            CreateCountSupport();
 
             BuildRegularTables(
                 out uint[] classes,
@@ -117,6 +116,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
             _dummyCountSlice = _arena.UploadStorage<uint>([0u, 0u]);
             _dummyEditOverridesSlice = _arena.UploadStorage<uint>([0u, 0u, 0u]);
+
+            if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
+                CreateProceduralSdfSupport();
 
             if (_proceduralSdfAvailable)
                 TerrainGpuSourceSampleBlock.EnableProceduralSdf();
@@ -136,8 +138,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         bool deferOutput = samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable;
         if (samples.SampleCount <= 0 ||
-            (!deferOutput &&
-             (samples.MaterialFlags.IsEmpty || samples.ActiveCellCount == 0)))
+            (!samples.EvaluateProceduralSdfOnGpu && samples.MaterialFlags.IsEmpty))
         {
             samples.Dispose();
             return null;
@@ -151,15 +152,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         try
         {
-            int vertexCapacity = deferOutput
-                ? 0
-                : checked(samples.RequiredTriangleCount * 3);
-            if (!deferOutput && vertexCapacity == 0)
-            {
-                samples.Dispose();
-                return null;
-            }
-
+            // Count every job on the GPU before allocating the exact output range.
+            const int vertexCapacity = 0;
             int packedWordCount = checked(samples.SampleCount * 2);
             if (deferOutput)
             {
@@ -195,20 +189,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 {
                     ArrayPool<uint>.Shared.Return(packedSource, clearArray: false);
                 }
-            }
-
-            if (!deferOutput)
-            {
-                nuint vertexBytes = checked((nuint)vertexCapacity * VertexStrideBytes);
-                vertexSlice = _arena.AllocateStorage(ByteSize.Of(vertexBytes));
-
-                // VkDrawIndirectCommand occupies the first four uints. The trailing
-                // capacity/overflow words are private compute metadata.
-                Span<uint> drawCommand = stackalloc uint[6]
-                {
-                    0u, 1u, 0u, 0u, checked((uint)vertexCapacity), 0u
-                };
-                indirectSlice = _arena.UploadStorage<uint>(drawCommand);
             }
 
             var mesh = new TerrainGpuRegularMesh(
@@ -274,7 +254,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         int dispatched = 0;
         int proceduralSdfDispatched = 0;
         int proceduralEditedDispatched = 0;
-        int proceduralCountDispatched = 0;
+        int countDispatched = 0;
 
         bool countBufferInitialized = false;
 
@@ -336,6 +316,45 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (mesh.NeedsGpuSdf)
             {
+                commandBuffer.BindPipeline(
+                    VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
+                commandBuffer.BindDescriptorSets(
+                    VkPipelineBindPoint.Compute,
+                    _pipelineLayout,
+                    0,
+                    sets,
+                    Span<ByteSize32>.Empty);
+                commandBuffer.PushConstants(
+                    _pipelineLayout,
+                    VkShaderStageFlags.ComputeBit,
+                    0,
+                    MemoryMarshal.AsBytes(constants));
+
+                int sampleCount = mesh.PointsPerAxis * mesh.PointsPerAxis * mesh.PointsPerAxis;
+                commandBuffer.Dispatch(
+                    (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
+                    1,
+                    1);
+                proceduralSdfDispatched++;
+                if (mesh.HasEditOverrides)
+                    proceduralEditedDispatched++;
+
+                VkMemoryBarrier sourceReady = new()
+                {
+                    SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+                    DstAccessMask = VkAccessFlags.ShaderReadBit
+                };
+                commandBuffer.PipelineBarrier(
+                    VkPipelineStageFlags.ComputeShaderBit,
+                    VkPipelineStageFlags.ComputeShaderBit,
+                    VkDependencyFlags.None,
+                    [sourceReady],
+                    [],
+                    []);
+            }
+
+            if (mesh.NeedsGpuCount)
+            {
                 if (!countBufferInitialized)
                 {
                     Span<uint> counters = new(
@@ -372,42 +391,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 }
 
                 commandBuffer.BindPipeline(
-                    VkPipelineBindPoint.Compute, _proceduralSdfPipeline);
-                commandBuffer.BindDescriptorSets(
-                    VkPipelineBindPoint.Compute,
-                    _pipelineLayout,
-                    0,
-                    sets,
-                    Span<ByteSize32>.Empty);
-                commandBuffer.PushConstants(
-                    _pipelineLayout,
-                    VkShaderStageFlags.ComputeBit,
-                    0,
-                    MemoryMarshal.AsBytes(constants));
-
-                int sampleCount = mesh.PointsPerAxis * mesh.PointsPerAxis * mesh.PointsPerAxis;
-                commandBuffer.Dispatch(
-                    (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
-                    1,
-                    1);
-                proceduralSdfDispatched++;
-                if (mesh.HasEditOverrides)
-                    proceduralEditedDispatched++;
-
-                VkMemoryBarrier sourceReady = new()
-                {
-                    SrcAccessMask = VkAccessFlags.ShaderWriteBit,
-                    DstAccessMask = VkAccessFlags.ShaderReadBit
-                };
-                commandBuffer.PipelineBarrier(
-                    VkPipelineStageFlags.ComputeShaderBit,
-                    VkPipelineStageFlags.ComputeShaderBit,
-                    VkDependencyFlags.None,
-                    [sourceReady],
-                    [],
-                    []);
-
-                commandBuffer.BindPipeline(
                     VkPipelineBindPoint.Compute, _proceduralCountPipeline);
                 commandBuffer.BindDescriptorSets(
                     VkPipelineBindPoint.Compute,
@@ -431,7 +414,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     1,
                     1);
                 mesh.SetCountReadbackIndex(jobIndex);
-                proceduralCountDispatched++;
+                countDispatched++;
             }
 
             if (mesh.IsReady)
@@ -479,7 +462,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 [],
                 []);
 
-            if (proceduralCountDispatched > 0)
+            if (countDispatched > 0)
             {
                 int counterWords = slot.Jobs.Count * _countStrideWords;
                 VkBufferMemoryBarrier countsReady = new()
@@ -505,7 +488,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} " +
                 $"proceduralSdf={proceduralSdfDispatched} " +
                 $"proceduralEdited={proceduralEditedDispatched} " +
-                $"proceduralCount={proceduralCountDispatched}");
+                $"gpuCount={countDispatched}");
         }
 
         return dispatched;
@@ -527,9 +510,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         return false;
     }
 
-    private void RetryGpuSdfOrRelease(TerrainGpuRegularMesh mesh, string reason)
+    private void RetryGpuCountOrRelease(TerrainGpuRegularMesh mesh, string reason)
     {
-        if (mesh.TryScheduleGpuSdfRetry())
+        if (mesh.TryScheduleGpuCountRetry())
         {
             _pending.Enqueue(mesh);
             TerrainDiagnostics.Gpu(
@@ -605,7 +588,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             if (!readbackValid)
             {
-                RetryGpuSdfOrRelease(mesh, "count-readback-invalid");
+                RetryGpuCountOrRelease(mesh, "count-readback-invalid");
                 continue;
             }
 
@@ -622,7 +605,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     $"GPU_PROCEDURAL_SDF_COUNTS_INVALID node={mesh.Node} " +
                     $"active={actualActiveCells}/{cellCapacity} " +
                     $"triangles={actualTriangles}/{triangleCapacity}");
-                RetryGpuSdfOrRelease(mesh, "count-out-of-range");
+                RetryGpuCountOrRelease(mesh, "count-out-of-range");
                 continue;
             }
 
@@ -640,7 +623,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 // Validation mode must never publish a topology that differs
                 // from the CPU reference. Retry once, then retain the previous LOD.
-                RetryGpuSdfOrRelease(mesh, "cpu-parity-mismatch");
+                RetryGpuCountOrRelease(mesh, "cpu-parity-mismatch");
                 continue;
             }
 
@@ -659,7 +642,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 TerrainDiagnostics.Gpu(
                     $"GPU_PROCEDURAL_SDF_OUTPUT_ALLOC_FAILED node={mesh.Node} " +
                     $"type={exception.GetType().Name} message={exception.Message}");
-                RetryGpuSdfOrRelease(mesh, "output-allocation-failed");
+                RetryGpuCountOrRelease(mesh, "output-allocation-failed");
                 continue;
             }
 
@@ -849,30 +832,24 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
     }
 
+    private void CreateCountSupport()
+    {
+        CreateProceduralCountPipeline();
+        foreach (FrameSlot slot in _frameSlots)
+            CreateCountReadbackBuffer(slot);
+    }
+
     private void CreateProceduralSdfSupport()
     {
         try
         {
             CreateProceduralSdfPipeline();
-            CreateProceduralCountPipeline();
-            foreach (FrameSlot slot in _frameSlots)
-                CreateCountReadbackBuffer(slot);
-
             _proceduralSdfAvailable = true;
             TerrainDiagnostics.Gpu(
                 "GPU_PROCEDURAL_SDF_PIPELINE ready countReadback=asynchronous");
         }
         catch (Exception exception)
         {
-            foreach (FrameSlot slot in _frameSlots)
-            {
-                if (!slot.CountBuffer.IsNull())
-                    _allocator.DestroyBuffer(slot.CountBuffer, slot.CountAllocation);
-                slot.CountBuffer = default;
-                slot.CountAllocation = default;
-                slot.CountInfo = default;
-            }
-
             if (!_proceduralSdfPipeline.IsNull())
                 _device.DestroyPipeline(_proceduralSdfPipeline, null);
             if (!_proceduralCountPipeline.IsNull())
@@ -994,7 +971,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         FrameSlot slot,
         int jobIndex)
     {
-        VkDescriptorBufferInfo countBufferInfo = mesh.NeedsGpuSdf
+        VkDescriptorBufferInfo countBufferInfo = mesh.NeedsGpuCount
             ? new VkDescriptorBufferInfo
             {
                 Buffer = slot.CountBuffer,
@@ -1408,7 +1385,7 @@ internal sealed class TerrainGpuRegularMesh
     public int CpuTriangleCount { get; }
     public int TriangleCount { get; private set; }
     public bool HasCpuCountReference { get; }
-    public bool SdfComputed { get; private set; }
+    public bool GpuCountCompleted { get; private set; }
     public bool IsEmpty { get; private set; }
     public bool IsReady =>
         !IsReleased &&
@@ -1416,9 +1393,10 @@ internal sealed class TerrainGpuRegularMesh
         VertexCapacity > 0 &&
         VertexSlice.Segment is not null &&
         IndirectSlice.Segment is not null;
-    public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !SdfComputed;
+    public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !GpuCountCompleted;
+    public bool NeedsGpuCount => !GpuCountCompleted;
     public int CountReadbackIndex { get; private set; } = -1;
-    public int GpuSdfRetryCount => _gpuSdfRetryCount;
+    public int GpuCountRetryCount => _gpuSdfRetryCount;
     public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
@@ -1511,14 +1489,14 @@ internal sealed class TerrainGpuRegularMesh
 
     public void CompleteGpuCount(int activeCellCount, int triangleCount, int vertexStrideBytes)
     {
-        if (!EvaluateProceduralSdfOnGpu || SdfComputed)
-            throw new InvalidOperationException("GPU terrain SDF count completed in an invalid mesh state.");
+        if (GpuCountCompleted || IsReleased || IsRetired)
+            throw new InvalidOperationException("GPU terrain count completed in an invalid mesh state.");
         if (activeCellCount < 0 || triangleCount < 0)
             throw new ArgumentOutOfRangeException(nameof(triangleCount));
 
         CountReadbackIndex = -1;
         ActiveCellCount = activeCellCount;
-        SdfComputed = true;
+        GpuCountCompleted = true;
 
         if (triangleCount == 0)
         {
@@ -1552,17 +1530,16 @@ internal sealed class TerrainGpuRegularMesh
                 _arena.Free(indirectSlice);
             if (vertexSlice.Segment is not null)
                 _arena.Free(vertexSlice);
-            SdfComputed = false;
+            GpuCountCompleted = false;
             throw;
         }
     }
 
     public void ResetCountReadbackIndex() => CountReadbackIndex = -1;
 
-    public bool TryScheduleGpuSdfRetry()
+    public bool TryScheduleGpuCountRetry()
     {
-        if (!EvaluateProceduralSdfOnGpu ||
-            SdfComputed ||
+        if (GpuCountCompleted ||
             IsRetired ||
             IsReleased ||
             _gpuSdfRetryCount >= 1)

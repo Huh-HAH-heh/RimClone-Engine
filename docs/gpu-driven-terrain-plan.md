@@ -583,3 +583,15 @@ Validation: source inspection only. No local .NET SDK or shader compiler is inst
 - The previous active LOD coverage remains resident until the CPU replacement is uploaded and the connected root/transition publication is ready.
 
 Validation: source path inspected across mesher → renderer → Program → scene → LOD coordinator. A local C# build, shader compilation and Vulkan runtime test were not possible in this environment.
+
+
+## GPU count-first regular meshing — 2026-12-23
+
+- GPU regular meshing is now the default path; set `RIMCLONE_GPU_TERRAIN_MESH=0` to force the CPU compatibility renderer.
+- Procedural SDF compute is requested by default when GPU meshing is enabled; set `RIMCLONE_GPU_TERRAIN_SDF=0` to retain CPU source sampling.
+- The Transvoxel regular-cell count shader now runs for **every** GPU mesh job, not just procedural-SDF jobs. CPU no longer scans every cell to count active cases/triangles or uses that count to size GPU output.
+- All jobs use count-first GPU processing: optional procedural SDF → GPU active-cell/triangle count → two-counter asynchronous readback → exact persistent GPU output allocation → GPU regular-cell generation. CPU sees only two counters per node, not per-cell geometry.
+- The CPU count scan remains available only with the explicit `RIMCLONE_GPU_TERRAIN_SDF_VALIDATE=1` validation switch.
+- Geometry cache identity uses node/LOD/transition parameters, the procedural-field revision and the hash of only intersecting edited source pages. It no longer hashes every SDF/material sample on CPU.
+- This removes two avoidable O(cells³) CPU loops from the regular GPU path. It does **not** yet remove CPU SDF capture for clipped/transition nodes, CPU face-sheet/transition meshing, CPU material packing in those cases, or CPU LOD traversal; these remain migration targets.
+- Runtime acceptance is pending: Release build, shader compilation, Vulkan validation, seam checks and fixed-camera profile on target hardware are still required.

@@ -55,15 +55,6 @@ internal sealed class TerrainLodTransvoxelMesher
                     ? samples.DetachMainForGpuClassification()
                     : null;
 
-        // A GPU-only packet is meaningful only when it contains regular cells.
-        // If all samples are uniform, let the coordinator cache it as surface-free.
-        if (gpuSourceSamples is
-            { ActiveCellCount: 0, EvaluateProceduralSdfOnGpu: false } emptyGpuSamples)
-        {
-            emptyGpuSamples.Dispose();
-            gpuSourceSamples = null;
-        }
-
         if (_buffers.IsEmpty && gpuSourceSamples is null)
             return null;
 

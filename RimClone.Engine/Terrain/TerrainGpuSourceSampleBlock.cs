@@ -16,8 +16,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     private static int _meshEnabled =
         string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_MESH"),
-            "1",
-            StringComparison.Ordinal) ? 1 : 0;
+            "0",
+            StringComparison.Ordinal) ? 0 : 1;
 
     internal static bool MeshEnabled =>
         Volatile.Read(ref _meshEnabled) != 0;
@@ -29,9 +29,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
 
     internal static readonly bool ProceduralSdfRequested =
         MeshEnabled &&
-        string.Equals(
+        !string.Equals(
             Environment.GetEnvironmentVariable("RIMCLONE_GPU_TERRAIN_SDF"),
-            "1",
+            "0",
             StringComparison.Ordinal);
 
     internal static readonly bool ProceduralSdfValidationEnabled =
@@ -191,53 +191,28 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         DepthSamples = depthSamples;
         TransitionMask = transitionMask;
 
-        if (evaluateProceduralSdfOnGpu)
+        bool validateCpuCounts =
+            ProceduralSdfValidationEnabled && samples is not null;
+        if (validateCpuCounts)
         {
-            // The density payload is generated on the GPU. An optional validation
-            // capture keeps the CPU reference only for active-cell/triangle totals.
-            if (samples is not null)
-            {
-                var cpuCounts = CountActiveCells(samples, chunkCells, pointsPerAxis);
-                ActiveCellCount = cpuCounts.ActiveCells;
-                RequiredTriangleCount = cpuCounts.Triangles;
-                HasCpuCountReference = true;
-            }
-            else
-            {
-                ActiveCellCount = 0;
-                RequiredTriangleCount = 0;
-                HasCpuCountReference = false;
-            }
-
-            GeometryHash = CalculateGeometryHash(
-                samples ?? Array.Empty<float>(),
-                materialFlags ?? Array.Empty<uint>(),
-                sampleCount,
-                chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
-                lodStep, originMeters, sampleSpacingMeters,
-                widthMeters, depthMeters, true,
-                widthSamples, heightSamples, depthSamples, transitionMask,
-                evaluateProceduralSdfOnGpu ? editContentHash : 0UL);
-        }
-        else if (materialFlags is null)
-        {
-            ActiveCellCount = 0;
-            RequiredTriangleCount = 0;
-            GeometryHash = 0;
+            var cpuCounts = CountActiveCells(samples!, chunkCells, pointsPerAxis);
+            ActiveCellCount = cpuCounts.ActiveCells;
+            RequiredTriangleCount = cpuCounts.Triangles;
+            HasCpuCountReference = true;
         }
         else
         {
-            var cellCounts = CountActiveCells(samples!, chunkCells, pointsPerAxis);
-            ActiveCellCount = cellCounts.ActiveCells;
-            RequiredTriangleCount = cellCounts.Triangles;
-            GeometryHash = CalculateGeometryHash(
-                samples!, materialFlags, sampleCount,
-                chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
-                lodStep, originMeters, sampleSpacingMeters,
-                widthMeters, depthMeters, false,
-                widthSamples, heightSamples, depthSamples, transitionMask,
-                evaluateProceduralSdfOnGpu ? editContentHash : 0UL);
+            ActiveCellCount = 0;
+            RequiredTriangleCount = 0;
+            HasCpuCountReference = false;
         }
+
+        GeometryHash = CalculateGeometryHash(
+            chunkCells, node, minVoxelX, minVoxelY, minVoxelZ,
+            lodStep, originMeters, sampleSpacingMeters,
+            widthMeters, depthMeters, evaluateProceduralSdfOnGpu,
+            widthSamples, heightSamples, depthSamples, transitionMask,
+            editContentHash);
 
         BoundsMin = originMeters + new Vector3(minVoxelX, minVoxelY, minVoxelZ) * sampleSpacingMeters;
         BoundsMax = BoundsMin + new Vector3(
@@ -286,9 +261,6 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     }
 
     private static ulong CalculateGeometryHash(
-        float[] samples,
-        uint[] materialFlags,
-        int count,
         int cells,
         TerrainLodNodeKey node,
         int minX,
@@ -336,18 +308,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         hash = Mix(hash, (uint)editContentHash);
         hash = Mix(hash, (uint)(editContentHash >> 32));
 
-        if (evaluateProceduralSdfOnGpu)
-        {
-            hash = Mix(hash, TerrainGpuProceduralSdfShader.Revision);
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-            {
-                hash = Mix(hash, BitConverter.SingleToUInt32Bits(samples[i]));
-                hash = Mix(hash, materialFlags[i]);
-            }
-        }
+        // Base terrain is deterministic. Local edit-page content hashes identify
+        // physical changes without rescanning every SDF/material sample on the CPU.
+        // The field revision invalidates cached GPU geometry when its formula changes.
+        hash = Mix(hash, TerrainGpuProceduralSdfShader.Revision);
 
         return hash == 0 ? prime : hash;
     }
