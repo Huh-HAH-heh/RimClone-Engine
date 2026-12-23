@@ -42,6 +42,11 @@ internal static class TerrainCubeFaceExtensions
 /// </summary>
 internal readonly record struct TerrainLodNodeKey(int Lod, int X, int Y, int Z)
 {
+    // Do not use the synthesized record ToString here: it also prints the
+    // computed Parent property, whose value is another TerrainLodNodeKey.
+    // That creates unbounded Parent -> ToString recursion in diagnostics.
+    public override string ToString() => $"Lod={Lod}, X={X}, Y={Y}, Z={Z}";
+
     public int Step => 1 << Lod;
 
     public int SizeCells(int chunkCells) => checked(chunkCells << Lod);
