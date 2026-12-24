@@ -71,6 +71,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipeline _proceduralSdfPipeline;
     private VkPipeline _regularCountPipeline;
     private VkPipeline _regularAllocationPipeline;
+    private VkPipeline _regularFinalizePipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
     private bool _proceduralSdfAvailable;
@@ -559,7 +560,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             dispatched++;
             outputPage.RecordedJobs++;
             if (outputPage.RecordedJobs == outputPage.MeshCount)
-                RecordPageStatusReadback(commandBuffer, slot, outputPage);
+                RecordPageStatusReadback(commandBuffer, slot, outputPage, descriptorSet);
         }
 
         if (dispatched > 0)
@@ -593,26 +594,42 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private void RecordPageStatusReadback(
         CommandBuffer commandBuffer,
         FrameSlot slot,
-        TerrainGpuOutputPage outputPage)
+        TerrainGpuOutputPage outputPage,
+        VkDescriptorSet descriptorSet)
     {
         if (outputPage.ReadbackRecorded || outputPage.MeshCount == 0)
             return;
 
         outputPage.ReadbackRecorded = true;
         ulong destinationOffset = checked((ulong)outputPage.ReadbackIndex * _countStrideBytes);
+
+        Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1] { descriptorSet };
+        commandBuffer.BindPipeline(
+            VkPipelineBindPoint.Compute,
+            _regularFinalizePipeline);
+        commandBuffer.BindDescriptorSets(
+            VkPipelineBindPoint.Compute,
+            _pipelineLayout,
+            0,
+            sets,
+            Span<ByteSize32>.Empty);
+        commandBuffer.Dispatch(1, 1, 1);
+
         VkBufferMemoryBarrier allocatorReady = new()
         {
             SrcAccessMask = VkAccessFlags.ShaderWriteBit,
-            DstAccessMask = VkAccessFlags.TransferReadBit,
+            DstAccessMask = VkAccessFlags.TransferReadBit |
+                VkAccessFlags.IndirectCommandReadBit,
             SrcQueueFamilyIndex = -1,
             DstQueueFamilyIndex = -1,
             Buffer = outputPage.AllocatorSlice.Buffer,
             Offset = outputPage.AllocatorSlice.Offset,
-            Size = ByteSize.Of<uint>(2)
+            Size = outputPage.AllocatorSlice.DataSize
         };
         commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.ComputeShaderBit,
-            VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.TransferBit |
+                VkPipelineStageFlags.DrawIndirectBit,
             VkDependencyFlags.None,
             [],
             [allocatorReady],
@@ -931,6 +948,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _device.DestroyPipeline(_regularCountPipeline, null);
         if (!_regularAllocationPipeline.IsNull())
             _device.DestroyPipeline(_regularAllocationPipeline, null);
+        if (!_regularFinalizePipeline.IsNull())
+            _device.DestroyPipeline(_regularFinalizePipeline, null);
         if (!_pipelineLayout.IsNull())
             _device.DestroyPipelineLayout(_pipelineLayout, null);
 
@@ -1057,6 +1076,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     {
         CreateRegularCountPipeline();
         CreateRegularAllocationPipeline();
+        CreateRegularFinalizePipeline();
         foreach (FrameSlot slot in _frameSlots)
             CreateCountReadbackBuffer(slot);
     }
@@ -1171,6 +1191,39 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         try
         {
             _regularAllocationPipeline = _device.CreateComputePipeline(
+                VkPipelineCache.NullHandle,
+                new VkComputePipelineCreateInfo
+                {
+                    Stage = Presets.ShaderStage.Compute(shaderModule),
+                    Layout = _pipelineLayout,
+                    BasePipelineIndex = -1
+                },
+                null);
+        }
+        finally
+        {
+            _device.DestroyShaderModule(shaderModule, null);
+        }
+    }
+
+    private void CreateRegularFinalizePipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
+            FinalizeDrawShader,
+            ShaderKind.ComputeShader,
+            "terrain-regular-page-finalize"u8,
+            "main"u8,
+            options);
+
+        VkShaderModule shaderModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), (int)spirv.GetLength()),
+            null);
+        try
+        {
+            _regularFinalizePipeline = _device.CreateComputePipeline(
                 VkPipelineCache.NullHandle,
                 new VkComputePipelineCreateInfo
                 {
@@ -1307,6 +1360,33 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             throw new InvalidOperationException(
                 $"Unsupported Transvoxel regular triangle bound: {maxTriangles}.");
     }
+
+    private static ReadOnlySpan<byte> FinalizeDrawShader =>
+        """
+        #version 450
+
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+        layout(set = 0, binding = 6, std430) buffer OutputAllocator
+        {
+            uint nextVertex;
+            uint overflow;
+            uint drawVertexCount;
+            uint drawInstanceCount;
+            uint drawFirstVertex;
+            uint drawFirstInstance;
+        } allocator;
+
+        void main()
+        {
+            allocator.drawVertexCount = allocator.overflow == 0u
+                ? allocator.nextVertex
+                : 0u;
+            allocator.drawInstanceCount = 1u;
+            allocator.drawFirstVertex = 0u;
+            allocator.drawFirstInstance = 0u;
+        }
+        """u8;
 
     private static ReadOnlySpan<byte> AllocationShader =>
         """
