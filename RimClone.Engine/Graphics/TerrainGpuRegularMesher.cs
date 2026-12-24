@@ -256,6 +256,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private TerrainGpuOutputPage GetWritableOutputPage()
     {
         if (_enqueuePage is null ||
+            _enqueuePage.IsReleased ||
             _enqueuePage.IsSealed ||
             _enqueuePage.MeshCount >= MaximumMeshesPerOutputPage)
         {
