@@ -33,7 +33,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int DescriptorPageSets = 256;
     private const int CountReadbackBytes = sizeof(uint) * 2;
     private const int MaxRegularTrianglesPerCell = 5;
-    private const int VertexStrideBytes = 28;
+    internal const int VertexStrideBytes = 32;
     private const int PushConstantBytes = 18 * sizeof(uint);
 
     private sealed class DescriptorPage
@@ -226,7 +226,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.BoundsMax);
 
             outputPage.Add(mesh);
-            if (outputPage.MeshCount >= MaximumMeshesPerOutputPage)
+            if (outputPage.IsFull)
                 _enqueuePage = null;
 
             _pending.Enqueue(mesh);
@@ -536,6 +536,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 []);
 
             constants[11] = outputPage.CapacityVertices;
+            constants[14] = checked((uint)mesh.PageMeshIndex);
             commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _pipeline);
             commandBuffer.BindDescriptorSets(
                 VkPipelineBindPoint.Compute,
@@ -1335,6 +1336,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             uint nextVertex;
             uint overflow;
+            uint drawVertexCount;
+            uint drawInstanceCount;
+            uint drawFirstVertex;
+            uint drawFirstInstance;
         } allocator;
 
         layout(push_constant) uniform AllocationPush
@@ -1416,6 +1421,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             uint nextVertex;
             uint overflow;
+            uint drawVertexCount;
+            uint drawInstanceCount;
+            uint drawFirstVertex;
+            uint drawFirstInstance;
         } allocator;
 
         layout(push_constant) uniform MeshPush
@@ -1434,6 +1443,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             uint outputCapacity;
             uint widthMetersBits;
             uint depthMetersBits;
+            uint pageMeshIndex;
         } params;
 
         uint sampleIndex(uint x, uint y, uint z)
@@ -1589,7 +1599,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         void writeVertex(uint vertex, vec3 position, vec3 normal, uint material)
         {
-            uint dst = vertex * 7u;
+            uint dst = vertex * 8u;
             outputWords[dst + 0u] = floatBitsToUint(position.x);
             outputWords[dst + 1u] = floatBitsToUint(position.y);
             outputWords[dst + 2u] = floatBitsToUint(position.z);
@@ -1597,6 +1607,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             outputWords[dst + 4u] = floatBitsToUint(normal.y);
             outputWords[dst + 5u] = floatBitsToUint(normal.z);
             outputWords[dst + 6u] = material;
+            outputWords[dst + 7u] = params.pageMeshIndex;
         }
 
         void main()
@@ -1695,6 +1706,7 @@ internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
     private readonly List<TerrainGpuRegularMesh> _meshes = new(MaximumMeshesPerOutputPage);
+    private int _nextMeshIndex;
     private int _liveMeshCount;
     private int _proceduralSdfJobCount;
     private bool _allMeshesHaveCpuReference = true;
@@ -1703,9 +1715,13 @@ internal sealed class TerrainGpuOutputPage
 
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
     public TerrainGpuBufferArena.BufferSlice AllocatorSlice { get; }
+    public ByteSize64 DrawIndirectOffset => new(
+        checked((ulong)AllocatorSlice.Offset.Bytes + sizeof(uint) * 2UL));
     public ulong CapacityBytes { get; }
-    public uint CapacityVertices => checked((uint)(CapacityBytes / 28UL));
+    public uint CapacityVertices => checked(
+        (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
     public int MeshCount => _meshes.Count;
+    public bool IsFull => _nextMeshIndex >= MaximumMeshesPerOutputPage;
     public int LiveMeshCount => _liveMeshCount;
     public int ProceduralSdfJobCount => _proceduralSdfJobCount;
     public bool HasCpuCountReference => _allMeshesHaveCpuReference && _meshes.Count > 0;
@@ -1717,7 +1733,8 @@ internal sealed class TerrainGpuOutputPage
     public bool ReadbackRecorded { get; set; }
     public bool IsReady { get; private set; }
     public uint UsedVertices { get; private set; }
-    public long UsedBytes => checked((long)UsedVertices * 28L);
+    public long UsedBytes => checked(
+        (long)UsedVertices * TerrainGpuRegularMesher.VertexStrideBytes);
     public bool IsReleased => Volatile.Read(ref _released) != 0;
 
     public TerrainGpuOutputPage(TerrainGpuBufferArena arena, ulong capacityBytes)
@@ -1727,7 +1744,7 @@ internal sealed class TerrainGpuOutputPage
         VertexSlice = _arena.AllocateStorage(ByteSize.Of((nuint)capacityBytes));
         try
         {
-            AllocatorSlice = _arena.AllocateStorage(ByteSize.Of<uint>(2));
+            AllocatorSlice = _arena.AllocateStorage(ByteSize.Of<uint>(6));
         }
         catch
         {
@@ -1736,10 +1753,15 @@ internal sealed class TerrainGpuOutputPage
         }
     }
 
-    public void Add(TerrainGpuRegularMesh mesh)
+    public int Add(TerrainGpuRegularMesh mesh)
     {
         ObjectDisposedException.ThrowIf(IsReleased, this);
+        if (IsFull)
+            throw new InvalidOperationException("GPU output page exhausted its stable mesh slots.");
+
+        int meshIndex = _nextMeshIndex++;
         _meshes.Add(mesh);
+        mesh.SetPageMeshIndex(meshIndex);
         _liveMeshCount++;
         if (mesh.EvaluateProceduralSdfOnGpu)
             _proceduralSdfJobCount++;
@@ -1747,6 +1769,7 @@ internal sealed class TerrainGpuOutputPage
             _expectedVertexCount += (long)mesh.ExpectedTriangleCount * 3L;
         else
             _allMeshesHaveCpuReference = false;
+        return meshIndex;
     }
 
     public bool MarkMeshRetired()
@@ -1821,6 +1844,7 @@ internal sealed class TerrainGpuRegularMesh
     public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !GpuCountCompleted;
     public int ExpectedTriangleCount { get; }
     public bool HasCpuCountReference { get; }
+    public int PageMeshIndex { get; private set; }
     public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
@@ -1877,6 +1901,7 @@ internal sealed class TerrainGpuRegularMesh
     {
         _arena = arena;
         _outputPage = outputPage;
+        PageMeshIndex = -1;
         SamplesSlice = samplesSlice;
         EditOverridesSlice = editOverridesSlice;
         _ownsEditOverridesSlice = ownsEditOverridesSlice;
@@ -1903,6 +1928,13 @@ internal sealed class TerrainGpuRegularMesh
         GeometryHash = geometryHash;
         BoundsMin = boundsMin;
         BoundsMax = boundsMax;
+    }
+
+    public void SetPageMeshIndex(int index)
+    {
+        if ((uint)index >= 8u)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        PageMeshIndex = index;
     }
 
     public void Rehome(TerrainGpuOutputPage newOutputPage)
