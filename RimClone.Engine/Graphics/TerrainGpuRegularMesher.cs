@@ -282,8 +282,35 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         bool initializedStatusBuffer = false;
 
         while (slot.Jobs.Count < MaximumJobsPerFrame &&
-               _pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+               _pending.TryPeek(out TerrainGpuRegularMesh? nextMesh))
         {
+            if (nextMesh.IsReleased)
+            {
+                _pending.TryDequeue(out _);
+                continue;
+            }
+
+            if (nextMesh.IsRetired)
+            {
+                _pending.TryDequeue(out TerrainGpuRegularMesh? retiredMesh);
+                retiredMesh?.ReleaseAll();
+                continue;
+            }
+
+            TerrainGpuOutputPage outputPage = nextMesh.OutputPage;
+            if (!outputPage.IsSealed &&
+                (slot.Jobs.Count + outputPage.MeshCount > MaximumJobsPerFrame ||
+                 proceduralSdfDispatched + outputPage.ProceduralSdfJobCount >
+                    MaximumProceduralSdfJobsPerFrame))
+            {
+                // Leave the entire page at the queue head. Re-enqueuing only its
+                // first job would interleave page members and split one transaction.
+                break;
+            }
+
+            if (!_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+                break;
+
             if (mesh.IsReleased)
                 continue;
             if (mesh.IsRetired)
@@ -292,27 +319,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 continue;
             }
 
-            TerrainGpuOutputPage outputPage = mesh.OutputPage;
+            outputPage = mesh.OutputPage;
             if (!outputPage.IsSealed)
             {
-                // Keep a page transaction in one frame. Never split one page
-                // across frame slots: the page is published only with all jobs done.
-                if (slot.Jobs.Count + outputPage.MeshCount > MaximumJobsPerFrame ||
-                    proceduralSdfDispatched + outputPage.ProceduralSdfJobCount >
-                    MaximumProceduralSdfJobsPerFrame)
-                {
-                    _pending.Enqueue(mesh);
-                    break;
-                }
-
                 outputPage.Seal();
                 if (ReferenceEquals(_enqueuePage, outputPage))
                     _enqueuePage = null;
                 outputPage.ReadbackIndex = slot.OutputPages.Count;
                 slot.OutputPages.Add(outputPage);
             }
-
-            int jobIndex = slot.Jobs.Count;
             VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
             UpdateDescriptorSet(descriptorSet, mesh);
 
