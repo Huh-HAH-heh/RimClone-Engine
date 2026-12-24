@@ -26,7 +26,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int BindingCount = 7;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
-    private const int MaximumMeshesPerOutputPage = 64;
+    private const int MaximumMeshesPerOutputPage = 8;
+    private const int MaximumProceduralSdfJobsPerFrame = 8;
     private const ulong InitialOutputPageBytes = 256UL * 1024UL;
     private const ulong MaximumOutputPageBytes = 64UL * 1024UL * 1024UL;
     private const int DescriptorPageSets = 256;
@@ -277,6 +278,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         FrameSlot slot = _frameSlots[frameIndex];
         int dispatched = 0;
+        int proceduralSdfDispatched = 0;
         bool initializedStatusBuffer = false;
 
         while (slot.Jobs.Count < MaximumJobsPerFrame &&
@@ -293,6 +295,16 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             TerrainGpuOutputPage outputPage = mesh.OutputPage;
             if (!outputPage.IsSealed)
             {
+                // Keep a page transaction in one frame. If its complete SDF
+                // workload exceeds the frame budget, defer the whole page before
+                // recording any of its jobs; a half-built page is never published.
+                if (proceduralSdfDispatched + outputPage.ProceduralSdfJobCount >
+                    MaximumProceduralSdfJobsPerFrame)
+                {
+                    _pending.Enqueue(mesh);
+                    break;
+                }
+
                 outputPage.Seal();
                 if (ReferenceEquals(_enqueuePage, outputPage))
                     _enqueuePage = null;
@@ -423,6 +435,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
                     1,
                     1);
+                proceduralSdfDispatched++;
 
                 VkMemoryBarrier sourceReady = new()
                 {
@@ -556,7 +569,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             TerrainDiagnostics.Gpu(
                 $"GPU_REGULAR_MESH_DISPATCH jobs={dispatched} " +
                 $"pages={slot.OutputPages.Count} " +
-                $"proceduralSdf={slot.Jobs.Count(static job => job.EvaluateProceduralSdfOnGpu)} " +
+                $"proceduralSdf={proceduralSdfDispatched} " +
                 "count=GPU allocation=GPU emission=GPU");
         }
 
@@ -1624,8 +1637,9 @@ internal readonly record struct TerrainGpuMeshCompletion(
 internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
-    private readonly List<TerrainGpuRegularMesh> _meshes = new(64);
+    private readonly List<TerrainGpuRegularMesh> _meshes = new(MaximumMeshesPerOutputPage);
     private int _liveMeshCount;
+    private int _proceduralSdfJobCount;
     private int _released;
 
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
@@ -1634,6 +1648,7 @@ internal sealed class TerrainGpuOutputPage
     public uint CapacityVertices => checked((uint)(CapacityBytes / 28UL));
     public int MeshCount => _meshes.Count;
     public int LiveMeshCount => _liveMeshCount;
+    public int ProceduralSdfJobCount => _proceduralSdfJobCount;
     public int RecordedJobs { get; set; }
     public int ReadbackIndex { get; set; } = -1;
     public bool IsSealed { get; private set; }
@@ -1665,6 +1680,8 @@ internal sealed class TerrainGpuOutputPage
         ObjectDisposedException.ThrowIf(IsReleased, this);
         _meshes.Add(mesh);
         _liveMeshCount++;
+        if (mesh.EvaluateProceduralSdfOnGpu)
+            _proceduralSdfJobCount++;
     }
 
     public bool MarkMeshRetired()
@@ -1680,6 +1697,8 @@ internal sealed class TerrainGpuOutputPage
     {
         if (!_meshes.Remove(mesh))
             return;
+        if (mesh.EvaluateProceduralSdfOnGpu && _proceduralSdfJobCount > 0)
+            _proceduralSdfJobCount--;
         if (!mesh.IsRetired && _liveMeshCount > 0)
             _liveMeshCount--;
         if (_meshes.Count == 0)
