@@ -1491,8 +1491,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 return;
 
             uint outputOffset = atomicAdd(allocator.nextVertex, requiredVertices);
-            if (outputOffset > params.outputCapacity ||
-                requiredVertices > params.outputCapacity - outputOffset)
+            if (outputOffset > params.outputCapacity)
+            {
+                atomicOr(allocator.overflow, 1u);
+                job.status = 1u;
+                drawArgs.overflow = 1u;
+                return;
+            }
+
+            if (requiredVertices > params.outputCapacity - outputOffset)
             {
                 atomicOr(allocator.overflow, 1u);
                 job.status = 1u;
