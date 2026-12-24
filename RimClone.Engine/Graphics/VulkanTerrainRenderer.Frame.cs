@@ -285,8 +285,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (_terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0)
             {
                 terrainDrawCalls += DrawTerrainGroups(scenePushConstants, baseColor);
-                foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
-                    terrainMaterialRanges += active.Chunk.DrawRanges.Length;
+                terrainMaterialRanges = ActiveTerrainMaterialRangeCount;
                 visibleTerrainChunks = _activeGpuChunks.Count;
             }
             else
@@ -294,6 +293,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
                 {
                     GpuChunk chunk = active.Chunk;
+                    // GPU regular meshes are submitted by their shared output page
+                    // below; this loop is only for the remaining CPU transition mesh.
+                    if (chunk.IndexCount == 0)
+                        continue;
                     if (_terrainFrustumCulling &&
                         !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
                         continue;
