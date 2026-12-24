@@ -34,6 +34,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             frame.CompletedSerial = long.MaxValue;
         DestroyGpuTimestampQueries();
 
+        foreach (GpuChunk pending in _pendingTerrainChunkReplacements.Values)
+            RetireTerrainChunk(pending);
+        _pendingTerrainChunkReplacements.Clear();
         _terrainChunks.Clear();
         DrainRetiredTerrainChunks(int.MaxValue);
         _terrainGpuBufferArena.Dispose();
