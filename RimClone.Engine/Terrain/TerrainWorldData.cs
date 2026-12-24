@@ -236,13 +236,31 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             originX >= WidthCells || originY >= HeightCells || originZ >= DepthCells)
             throw new ArgumentOutOfRangeException(nameof(node));
 
-        return CaptureRegion(
-            originX - halo,
-            originY - halo,
-            originZ - halo,
-            originX + size + halo,
-            originY + size + halo,
-            originZ + size + halo);
+        int minX = Math.Clamp(originX - halo, 0, WidthSamples - 1);
+        int minY = Math.Clamp(originY - halo, 0, HeightSamples - 1);
+        int minZ = Math.Clamp(originZ - halo, 0, DepthSamples - 1);
+        int maxX = Math.Clamp(originX + size + halo, 0, WidthSamples - 1);
+        int maxY = Math.Clamp(originY + size + halo, 0, HeightSamples - 1);
+        int maxZ = Math.Clamp(originZ + size + halo, 0, DepthSamples - 1);
+
+        int minBlockX = minX / TerrainGrid.StorageBlockSize;
+        int minBlockY = minY / TerrainGrid.StorageBlockSize;
+        int minBlockZ = minZ / TerrainGrid.StorageBlockSize;
+        int blocksX = maxX / TerrainGrid.StorageBlockSize - minBlockX + 1;
+        int blocksY = maxY / TerrainGrid.StorageBlockSize - minBlockY + 1;
+        int blocksZ = maxZ / TerrainGrid.StorageBlockSize - minBlockZ + 1;
+
+        // Every LOD node shares one immutable copy-on-write source revision.
+        // Do not allocate a new local array of TerrainStorageBlock references
+        // for every node; resolve edited pages through the shared page table.
+        return new TerrainTileSnapshot(
+            CaptureLodSelectionSnapshot(),
+            minBlockX,
+            minBlockY,
+            minBlockZ,
+            blocksX,
+            blocksY,
+            blocksZ);
     }
 
     private TerrainTileSnapshot CaptureRegion(
