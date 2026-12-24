@@ -285,10 +285,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (_terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0)
             {
                 terrainDrawCalls += DrawTerrainGroups(scenePushConstants, baseColor);
-                terrainDrawCalls += DrawGpuRegularChunks(
-                    frustum,
-                    _terrainFrustumCulling,
-                    curvatureCullingExpansion);
                 foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
                     terrainMaterialRanges += active.Chunk.DrawRanges.Length;
                 visibleTerrainChunks = _activeGpuChunks.Count;
@@ -308,6 +304,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     visibleTerrainChunks++;
                 }
             }
+
+            // Each GPU output page emits one indirect draw. The vertex shader
+            // filters inactive page members by their stable mesh id.
+            terrainDrawCalls += DrawGpuRegularPages(
+                scenePushConstants,
+                baseColor,
+                frustum,
+                _terrainFrustumCulling,
+                curvatureCullingExpansion);
         }
 
         double terrainCommandMs =
@@ -371,9 +376,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion,
                 wireframeCameraXZ, wireframeChunkRadius);
             DrawGpuRegularWireframeDetails(
-                _terrainGpuWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
-                wireframeCameraXZ, wireframeChunkRadius);
+                _terrainGpuWireHiddenPipeline,
+                useDetailedSurface,
+                scenePushConstants,
+                frustum,
+                _terrainFrustumCulling,
+                curvatureCullingExpansion,
+                wireframeCameraXZ,
+                wireframeChunkRadius);
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
@@ -386,9 +396,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion,
                 wireframeCameraXZ, wireframeChunkRadius);
             DrawGpuRegularWireframeDetails(
-                _terrainGpuWireVisiblePipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion,
-                wireframeCameraXZ, wireframeChunkRadius);
+                _terrainGpuWireVisiblePipeline,
+                useDetailedSurface,
+                scenePushConstants,
+                frustum,
+                _terrainFrustumCulling,
+                curvatureCullingExpansion,
+                wireframeCameraXZ,
+                wireframeChunkRadius);
         }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
