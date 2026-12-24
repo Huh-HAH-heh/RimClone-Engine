@@ -397,6 +397,7 @@ internal sealed class TerrainGpuBufferArena : IDisposable
             Name = $"TerrainGpuArena[{_segments.Count}]",
             BufferSize = ByteSize.Of((nuint)capacityBytes),
             BufferUsage =
+                VkBufferUsageFlags.TransferSrcBit |
                 VkBufferUsageFlags.TransferDstBit |
                 VkBufferUsageFlags.VertexBufferBit |
                 VkBufferUsageFlags.IndexBufferBit |
