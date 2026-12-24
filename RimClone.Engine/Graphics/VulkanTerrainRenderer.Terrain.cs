@@ -167,6 +167,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 continue;
 
             TerrainGpuOutputPage page = mesh.OutputPage;
+            if (page.UsedVertices == 0)
+                continue;
+
             uint meshBit = 1u << mesh.PageMeshIndex;
             if (_activeGpuOutputPageIndices.TryGetValue(page, out int pageIndex))
             {
