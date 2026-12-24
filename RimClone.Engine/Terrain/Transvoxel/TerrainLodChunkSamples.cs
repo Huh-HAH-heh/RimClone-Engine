@@ -128,7 +128,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         uint[]? editOverrides = editOverrideWordCount > 0
             ? ArrayPool<uint>.Shared.Rent(editOverrideWordCount)
             : null;
-        int facePoints = 2 * ChunkCells + 1;
+        // GPU transition gradients need one fine sample beyond every face edge.
+        int facePoints = 2 * ChunkCells + 3;
         int faceSampleCount = checked(facePoints * facePoints);
         int faceSampleWordCount = !evaluateProceduralSdfOnGpu && TransitionMask != 0
             ? checked(6 * 3 * faceSampleCount * 2)
@@ -166,9 +167,6 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                     if ((TransitionMask & (1 << face)) == 0)
                         continue;
 
-                    float[] sheet = FaceSheets[face]
-                        ?? throw new InvalidOperationException(
-                            $"Transition face {face} has no source samples.");
                     int axisN = face >> 1;
                     int axisU = axisN == 0 ? 1 : 0;
                     int axisV = axisN == 2 ? 1 : 2;
@@ -187,13 +185,11 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                             SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisN,
                                 Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisN) + plane + normalOffset);
                             SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisU,
-                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisU) + u * fineStep);
+                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisU) + (u - 1) * fineStep);
                             SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisV,
-                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + v * fineStep);
+                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + (v - 1) * fineStep);
 
-                            float density = layer == 0
-                                ? sheet[sampleIndex]
-                                : -_source.GetDensity(voxelX, voxelY, voxelZ);
+                            float density = -_source.GetDensity(voxelX, voxelY, voxelZ);
                             uint materialFlags = 0;
                             if (layer == 0 && density < 0f)
                             {
@@ -357,7 +353,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 }
             }
 
-            if (!gpuProceduralSdf && node.Lod > 0 && transitionMask != 0)
+            if (!TerrainGpuSourceSampleBlock.MeshEnabled &&
+                node.Lod > 0 && transitionMask != 0)
             {
                 for (int face = 0; face < 6; face++)
                 {
