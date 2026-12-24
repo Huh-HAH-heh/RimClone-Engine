@@ -131,7 +131,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int facePoints = 2 * ChunkCells + 1;
         int faceSampleCount = checked(facePoints * facePoints);
         int faceSampleWordCount = !evaluateProceduralSdfOnGpu && TransitionMask != 0
-            ? checked(6 * faceSampleCount * 2)
+            ? checked(6 * 3 * faceSampleCount * 2)
             : 0;
         uint[]? faceSamples = faceSampleWordCount > 0
             ? ArrayPool<uint>.Shared.Rent(faceSampleWordCount)
@@ -154,10 +154,11 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
             if (faceSamples is not null)
             {
-                // Non-procedural GPU fallback: copy the already captured face
-                // density sheets into the same packed format written by the GPU
-                // procedural-SDF stage. The production procedural path never
-                // samples these faces on CPU.
+                // Pack the exact fine-resolution SDF stencil around each
+                // transition face: layer 0 is the face, layers 1/2 are one
+                // fine sample behind/in front. The GPU uses all three layers
+                // to reproduce the CPU transition gradient without CPU sampling
+                // or a coarse-gradient approximation.
                 Array.Clear(faceSamples, 0, faceSampleWordCount);
                 int fineStep = LodStep >> 1;
                 for (int face = 0; face < 6; face++)
@@ -172,34 +173,42 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                     int axisU = axisN == 0 ? 1 : 0;
                     int axisV = axisN == 2 ? 1 : 2;
                     int plane = (face & 1) != 0 ? ChunkCells * LodStep : 0;
-                    for (int v = 0; v < facePoints; v++)
-                    for (int u = 0; u < facePoints; u++)
+
+                    for (int layer = 0; layer < 3; layer++)
                     {
-                        int sampleIndex = u + v * facePoints;
-                        int voxelX = MinVoxelX;
-                        int voxelY = MinVoxelY;
-                        int voxelZ = MinVoxelZ;
-                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisN,
-                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisN) + plane);
-                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisU,
-                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisU) + u * fineStep);
-                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisV,
-                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + v * fineStep);
-
-                        float density = sheet[sampleIndex];
-                        uint materialFlags = 0;
-                        if (density < 0f)
+                        int normalOffset = layer == 1 ? -fineStep : layer == 2 ? fineStep : 0;
+                        for (int v = 0; v < facePoints; v++)
+                        for (int u = 0; u < facePoints; u++)
                         {
-                            ushort material = _source.GetMaterialId(
-                                voxelX, voxelY, voxelZ, knownSolid: true);
-                            ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
-                            materialFlags =
-                                (material == 0 ? 1u : material) | ((uint)flags << 16);
-                        }
+                            int sampleIndex = u + v * facePoints;
+                            int voxelX = MinVoxelX;
+                            int voxelY = MinVoxelY;
+                            int voxelZ = MinVoxelZ;
+                            SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisN,
+                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisN) + plane + normalOffset);
+                            SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisU,
+                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisU) + u * fineStep);
+                            SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisV,
+                                Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + v * fineStep);
 
-                        int destination = checked((face * faceSampleCount + sampleIndex) * 2);
-                        faceSamples[destination] = BitConverter.SingleToUInt32Bits(density);
-                        faceSamples[destination + 1] = materialFlags;
+                            float density = layer == 0
+                                ? sheet[sampleIndex]
+                                : -_source.GetDensity(voxelX, voxelY, voxelZ);
+                            uint materialFlags = 0;
+                            if (layer == 0 && density < 0f)
+                            {
+                                ushort material = _source.GetMaterialId(
+                                    voxelX, voxelY, voxelZ, knownSolid: true);
+                                ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
+                                materialFlags =
+                                    (material == 0 ? 1u : material) | ((uint)flags << 16);
+                            }
+
+                            int destination = checked(
+                                ((face * 3 + layer) * faceSampleCount + sampleIndex) * 2);
+                            faceSamples[destination] = BitConverter.SingleToUInt32Bits(density);
+                            faceSamples[destination + 1] = materialFlags;
+                        }
                     }
                 }
             }
