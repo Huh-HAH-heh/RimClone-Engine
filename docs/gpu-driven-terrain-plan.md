@@ -634,3 +634,44 @@ The GitHub source changes were committed, but no local .NET build, ShaderC compi
 - Edited density/material/flag pages remain applied through the existing GPU override payload, while face-sheet samples and sparse page overrides both come from the same snapshot revision.
 
 This is an intermediate split: regular-cell geometry and main 3D SDF are GPU-generated; the transition-face sheets and transition topology are still CPU-generated. Seam parity and edit-boundary tests remain required on the target device.
+
+
+## GPU regular output pages and page-level indirect rendering — 2026-12-24
+
+Committed source changes on `feature/gpu-driven-terrain`:
+
+- The regular-mesh compute writer now emits a 32-byte vertex record: position, normal, material/flags and a stable mesh slot within its output page.
+- A page owns a persistent vertex range and a six-word allocator/indirect record. GPU count and allocation reserve each member's contiguous range; a final compute pass writes one standard `VkDrawIndirectCommand` for the whole page.
+- The renderer binds the shared page vertex range and records one indirect draw per active GPU output page, not one indirect draw per regular chunk. This is compatible with the tested device's `maxDrawIndirectCount=1`; it does not depend on multi-draw.
+- The graphics vertex shaders consume the per-vertex page-mesh ID and an active-member bit mask. Inactive LOD members in a shared page are clipped without CPU rebuilding or copying the page.
+- The regular GPU wireframe pass uses the same page draw and active-member mask.
+- Page last-use serials are tracked for both frames in flight, and retired page storage is reclaimed only after all referencing frame slots have completed.
+- CPU indexed transition geometry remains a separate compatibility path. GPU-only regular chunks no longer enter the CPU per-chunk draw loop.
+- Transition nodes now evaluate their full main 3D SDF on the GPU. CPU still captures the compact 2D transition face sheets, constructs the transition topology and prepares those transition meshes.
+
+### Current ownership boundary after this pass
+
+**Moved off CPU:**
+- procedural main SDF evaluation for eligible nodes, including nodes with transition faces;
+- regular-cell active-case counting and triangle count;
+- exact output-range allocation and vertex emission;
+- indirect command generation for a regular output page;
+- per-member activity filtering inside the page during vertex shading;
+- regular output-page draw submission at page granularity.
+
+**Still CPU-owned:**
+- LOD hierarchy selection, balancing and active draw-list decisions;
+- capture of immutable world snapshots and changed edit-page payloads;
+- CPU preparation of the 2D transition face sheets and all Transvoxel transition-cell geometry;
+- CPU mesh optimization and indexed rendering of transition geometry;
+- construction of the page list and its active-member mask;
+- page-level AABB broad-phase culling and Vulkan command-buffer recording;
+- world authority, brush transactions, streaming, save/load and resource lifecycle.
+
+Therefore this pass removes the **per-node GPU count → CPU allocation → GPU emission loop** and the **per-chunk regular GPU draw loop**, but it does not yet make LOD selection, source residency, transition extraction or visibility fully GPU-owned. CPU still submits one indirect draw per active output page; this is deliberately a smaller and bounded unit than one draw per chunk and does not rely on `maxDrawIndirectCount > 1`.
+
+### Validation
+
+A source-level consistency audit checked the 32-byte vertex layout, compute output stride, descriptor bindings, allocator/indirect word layout, page draw offset, active-member shader mask, two-frame page retirement and removal of the previous per-node count-readback/per-chunk GPU-draw methods.
+
+No .NET SDK, ShaderC CLI or Vulkan runtime is available in this execution environment. No C# build, shader compilation, validation-layer run or visual seam test was performed. Treat this as **source-integrated, not runtime-verified**. The target device must validate the renderer before this path is considered accepted or the CPU transition fallback is removed.
