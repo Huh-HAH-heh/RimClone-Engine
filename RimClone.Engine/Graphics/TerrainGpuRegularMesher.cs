@@ -1727,6 +1727,11 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         void main()
         {
+            // Allocation failure is a page-capacity event, not a geometry
+            // count/emission mismatch. Skip this mesh without setting bit 1.
+            if (job.status != 0u)
+                return;
+
             uint index = gl_GlobalInvocationID.x;
             uint cellCount = params.cells * params.cells * params.cells;
             if (index >= cellCount)
