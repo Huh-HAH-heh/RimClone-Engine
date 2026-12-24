@@ -47,6 +47,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private TerrainGpuSdfClassifier? _terrainGpuSdfClassifier;
     private TerrainGpuRegularMesher? _terrainGpuRegularMesher;
     private TerrainGpuDrawCuller? _terrainGpuDrawCuller;
+    private readonly bool _pageMaskViaFirstInstance;
 
     private const int FramesInFlight = 2;
     private CommandBuffer _commandBuffer;
@@ -250,6 +251,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
         bool selectedMultiDrawIndirect = false;
+        bool selectedDrawIndirectFirstInstance = false;
         int selectedMaxDrawIndirectCount = 1;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
@@ -304,6 +306,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 supportsMeshShaderFeature = meshFeatures.MeshShader;
 
             bool supportsMultiDrawIndirect = featureQuery.Features.MultiDrawIndirect;
+            bool supportsDrawIndirectFirstInstance =
+                featureQuery.Features.DrawIndirectFirstInstance;
             int maxDrawIndirectCount = Math.Max(
                 1, checked((int)properties.Limits.MaxDrawIndirectCount));
             bool supportsIndirectCount =
@@ -331,6 +335,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 score += 100;
             if (supportsMultiDrawIndirect && maxDrawIndirectCount > 1)
                 score += 250;
+            if (supportsDrawIndirectFirstInstance)
+                score += 125;
 
             if (score <= selectedDeviceScore)
                 continue;
@@ -344,12 +350,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedMeshShaderFeature = supportsMeshShaderFeature;
             selectedIndirectCountExtension = supportsIndirectCount;
             selectedMultiDrawIndirect = supportsMultiDrawIndirect;
+            selectedDrawIndirectFirstInstance = supportsDrawIndirectFirstInstance;
             selectedMaxDrawIndirectCount = maxDrawIndirectCount;
         }
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
+        _pageMaskViaFirstInstance = selectedDrawIndirectFirstInstance;
 
         if (TerrainGpuSourceSampleBlock.CaptureEnabled &&
             !selectedQueueSupportsCompute)
@@ -374,7 +382,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
             $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
             $"drawIndirectCountExtension={selectedIndirectCountExtension} " +
-            $"multiDrawIndirect={selectedMultiDrawIndirect} maxDrawIndirectCount={selectedMaxDrawIndirectCount} " +
+            $"multiDrawIndirect={selectedMultiDrawIndirect} drawIndirectFirstInstance={selectedDrawIndirectFirstInstance} " +
+            $"maxDrawIndirectCount={selectedMaxDrawIndirectCount} " +
             $"computeQueue={selectedQueueSupportsCompute} " +
             $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
             $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
@@ -388,6 +397,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         float queuePriority = 1.0f;
         VkPhysicalDeviceFeatures enabledFeatures = default;
         enabledFeatures.MultiDrawIndirect = selectedMultiDrawIndirect;
+        enabledFeatures.DrawIndirectFirstInstance = selectedDrawIndirectFirstInstance;
         _device = _physicalDevice.CreateDevice(
             new DeviceEx.CreateInfo
             {
