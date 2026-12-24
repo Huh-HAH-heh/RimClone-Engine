@@ -1091,12 +1091,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_activeGpuOutputPages.Count == 0)
             return;
 
-        scenePushConstants[19] = 0f;
-        _commandBuffer.PushConstants(
-            _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            0,
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+        if (_pageMaskViaFirstInstance)
+        {
+            scenePushConstants[19] = 0f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+        }
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
         foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
@@ -1115,6 +1118,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 continue;
 
             page.MarkUsed(_frameIndex, _recordingFrameSerial);
+            if (!_pageMaskViaFirstInstance)
+            {
+                scenePushConstants[19] = BitConverter.UInt32BitsToSingle(active.MeshMask);
+                _commandBuffer.PushConstants(
+                    _terrainPipelineLayout,
+                    VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                    0,
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+            }
             _commandBuffer.BindVertexBuffers(
                 0,
                 [page.VertexSlice.Buffer],
@@ -1132,7 +1144,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         if (_gpuOutputPagesDirty)
             RebuildActiveGpuOutputPages();
-        if (_activeGpuOutputPages.Count == 0)
+        if (!_pageMaskViaFirstInstance || _activeGpuOutputPages.Count == 0)
             return;
 
         bool wroteMasks = false;
@@ -1228,12 +1240,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         scenePushConstants[8] = baseColor.X;
         scenePushConstants[9] = baseColor.Y;
         scenePushConstants[10] = baseColor.Z;
-        scenePushConstants[19] = 0f;
-        _commandBuffer.PushConstants(
-            _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            0,
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+        if (_pageMaskViaFirstInstance)
+        {
+            scenePushConstants[19] = 0f;
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+        }
 
         int drawCalls = 0;
         foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
@@ -1246,6 +1261,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             // transforms every emitted vertex to clip-space; Vulkan clips geometry.
 
             page.MarkUsed(_frameIndex, _recordingFrameSerial);
+            if (!_pageMaskViaFirstInstance)
+            {
+                scenePushConstants[19] = BitConverter.UInt32BitsToSingle(active.MeshMask);
+                _commandBuffer.PushConstants(
+                    _terrainPipelineLayout,
+                    VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                    0,
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+            }
             _commandBuffer.BindVertexBuffers(
                 0,
                 [page.VertexSlice.Buffer],
