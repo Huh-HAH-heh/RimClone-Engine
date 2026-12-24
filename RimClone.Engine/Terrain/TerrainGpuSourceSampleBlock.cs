@@ -65,6 +65,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     private uint[]? _materialFlags;
     private uint[]? _editOverrides;
     private readonly int _editOverrideWordCount;
+    private uint[]? _faceSamples;
+    private readonly int _faceSampleWordCount;
 
     public int SampleCount { get; }
     public int ChunkCells { get; }
@@ -120,6 +122,13 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             ? ReadOnlySpan<uint>.Empty
             : _editOverrides.AsSpan(0, _editOverrideWordCount);
 
+    // Six face sheets, each sample stored as [densityBits, materialFlags].
+    // The GPU transition pass reads them after the main 3D sample lattice.
+    public ReadOnlySpan<uint> FaceSamples =>
+        _faceSamples is null
+            ? ReadOnlySpan<uint>.Empty
+            : _faceSamples.AsSpan(0, _faceSampleWordCount);
+
     public TerrainGpuSourceSampleBlock(
         float[] samples,
         int sampleCount,
@@ -156,7 +165,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int depthSamples = 0,
         uint[]? editOverrides = null,
         ulong editContentHash = 0,
-        int editOverrideWordCount = 0)
+        int editOverrideWordCount = 0,
+        uint[]? faceSamples = null,
+        int faceSampleWordCount = 0)
     {
         if (sampleCount <= 0 ||
             (samples is null && !evaluateProceduralSdfOnGpu) ||
@@ -172,11 +183,17 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 ? editOverrideWordCount != 0
                 : editOverrideWordCount <= 0 || editOverrideWordCount > editOverrides.Length)
             throw new ArgumentOutOfRangeException(nameof(editOverrideWordCount));
+        if (faceSamples is null
+                ? faceSampleWordCount != 0
+                : faceSampleWordCount <= 0 || faceSampleWordCount > faceSamples.Length)
+            throw new ArgumentOutOfRangeException(nameof(faceSampleWordCount));
 
         _samples = samples;
         _materialFlags = materialFlags;
         _editOverrides = editOverrides;
         _editOverrideWordCount = editOverrideWordCount;
+        _faceSamples = faceSamples;
+        _faceSampleWordCount = faceSampleWordCount;
         SampleCount = sampleCount;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
@@ -334,5 +351,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         uint[]? editOverrides = Interlocked.Exchange(ref _editOverrides, null);
         if (editOverrides is not null)
             ArrayPool<uint>.Shared.Return(editOverrides, clearArray: false);
+
+        uint[]? faceSamples = Interlocked.Exchange(ref _faceSamples, null);
+        if (faceSamples is not null)
+            ArrayPool<uint>.Shared.Return(faceSamples, clearArray: false);
     }
 }
