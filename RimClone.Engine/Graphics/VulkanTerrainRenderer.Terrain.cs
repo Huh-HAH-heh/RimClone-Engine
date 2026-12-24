@@ -581,9 +581,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (previous is not null)
             RetireTerrainChunk(previous);
 
-        long newVertexBytes =
-            (long)vertexSlice.DataSize.Bytes +
-            (gpuRegularMesh is null ? 0L : (long)gpuRegularMesh.VertexSlice.DataSize.Bytes);
+        // Regular GPU geometry is page-owned and becomes resident only after the
+        // GPU allocation/emission transaction completes. Count it from the
+        // page-level completion, never once per mesh wrapper.
+        long newVertexBytes = (long)vertexSlice.DataSize.Bytes;
         long newIndexBytes = (long)indexSlice.DataSize.Bytes;
         var uploadedChunk = new GpuChunk(
             vertexSlice,
@@ -669,7 +670,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RetireTerrainChunk(GpuChunk chunk)
     {
-        chunk.GpuRegularMesh?.Retire();
+        bool outputPageBecameUnused = chunk.GpuRegularMesh?.Retire() ?? false;
         _retiredTerrainChunks.Enqueue(
             new RetiredTerrainChunk(
                 chunk,
@@ -684,6 +685,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuVertexCount -= chunk.VertexCount;
         _gpuTriangleCount -= chunk.TriangleCount;
         _gpuVertexBytes -= chunk.VertexBytes;
+        if (outputPageBecameUnused && chunk.GpuRegularMesh is TerrainGpuRegularMesh regularMesh)
+        {
+            TerrainGpuOutputPage outputPage = regularMesh.OutputPage;
+            _gpuVertexCount -= outputPage.UsedVertices;
+            _gpuTriangleCount -= checked((int)(outputPage.UsedVertices / 3u));
+            _gpuVertexBytes -= outputPage.UsedBytes;
+        }
         _gpuIndexBytes -= chunk.IndexBytes;
         _gpuCpuIndexBytes -= chunk.CpuIndexBytes;
     }
@@ -1047,8 +1055,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         private readonly int _cpuTriangleCount;
         public int VertexCount =>
             _cpuVertexCount + (GpuRegularMesh?.VertexCapacity ?? 0);
-        public long VertexBytes =>
-            _cpuVertexBytes + (long)(GpuRegularMesh?.VertexSlice.DataSize.Bytes ?? 0);
+        public long VertexBytes => _cpuVertexBytes;
         public long IndexBytes { get; }
         public int TriangleCount =>
             _cpuTriangleCount + (GpuRegularMesh?.TriangleCount ?? 0);
