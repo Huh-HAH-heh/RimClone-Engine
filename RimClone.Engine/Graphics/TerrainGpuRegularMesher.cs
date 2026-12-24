@@ -1832,32 +1832,32 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         uint facePoints()
         {
-            return params.cells * 2u + 1u;
+            return params.cells * 2u + 3u;
         }
 
-        uint faceSampleIndex(uint face, uint layer, uint u, uint v)
+        uint faceSampleIndex(uint face, uint layer, int u, int v)
         {
             uint points = facePoints();
             uint mainSampleCount = params.points * params.points * params.points;
+            int maximum = int(points) - 1;
+            uint cu = uint(clamp(u + 1, 0, maximum));
+            uint cv = uint(clamp(v + 1, 0, maximum));
             return mainSampleCount +
-                (face * 3u + layer) * points * points + u + v * points;
+                (face * 3u + layer) * points * points + cu + cv * points;
         }
 
-        float faceSampleAtLayer(uint face, uint layer, uint u, uint v)
+        float faceSampleAtLayer(uint face, uint layer, int u, int v)
         {
-            uint points = facePoints();
-            uint cu = min(u, points - 1u);
-            uint cv = min(v, points - 1u);
             return uintBitsToFloat(
-                sourceWords[faceSampleIndex(face, layer, cu, cv) * 2u]);
+                sourceWords[faceSampleIndex(face, layer, u, v) * 2u]);
         }
 
-        float faceSampleAt(uint face, uint u, uint v)
+        float faceSampleAt(uint face, int u, int v)
         {
             return faceSampleAtLayer(face, 0u, u, v);
         }
 
-        uint faceMaterialAt(uint face, uint u, uint v, int voxelX, int voxelY, int voxelZ)
+        uint faceMaterialAt(uint face, int u, int v, int voxelX, int voxelY, int voxelZ)
         {
             uint sample = faceSampleIndex(face, 0u, u, v);
             uint packed = sourceWords[sample * 2u + 1u];
@@ -1925,15 +1925,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             if (location >= 9u)
                 return gradient;
 
-            uint points = facePoints();
-            uint u = min(fu, points - 1u);
-            uint v = min(fv, points - 1u);
+            int u = int(fu);
+            int v = int(fv);
             float uGradient =
-                faceSampleAt(face, min(u + 1u, points - 1u), v) -
-                faceSampleAt(face, u == 0u ? 0u : u - 1u, v);
+                faceSampleAt(face, u + 1, v) -
+                faceSampleAt(face, u - 1, v);
             float vGradient =
-                faceSampleAt(face, u, min(v + 1u, points - 1u)) -
-                faceSampleAt(face, u, v == 0u ? 0u : v - 1u);
+                faceSampleAt(face, u, v + 1) -
+                faceSampleAt(face, u, v - 1);
             float normalGradient =
                 faceSampleAtLayer(face, 2u, u, v) -
                 faceSampleAtLayer(face, 1u, u, v);
@@ -2072,7 +2071,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 else voxelZ += vOffset;
 
                 uint packed = sourceWords[
-                    faceSampleIndex(face, u, v) * 2u + 1u];
+                    faceSampleIndex(face, 0u, int(u), int(v)) * 2u + 1u];
                 material = resolveMaterialFlags(packed, voxelX, voxelY, voxelZ);
                 hasMaterial = true;
                 break;
