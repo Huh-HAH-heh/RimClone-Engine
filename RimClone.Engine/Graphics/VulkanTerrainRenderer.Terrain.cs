@@ -501,6 +501,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_terrainChunks.TryGetValue(packet.Chunk, out GpuChunk? previous) &&
             previous.GeometryHash == packet.GeometryHash)
         {
+            if (_pendingTerrainChunkReplacements.Remove(
+                    packet.Chunk, out GpuChunk? stalePending))
+                RetireTerrainChunk(stalePending);
+
             basePacket.PreparedGpuMesh = null;
             packet.PreparedGpuMesh = null;
             basePacket.GpuSourceSamples?.Dispose();
