@@ -193,7 +193,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
             outputPage = GetWritableOutputPage();
             metadataSlice = _arena.AllocateStorage(ByteSize.Of<uint>(4));
-            indirectSlice = _arena.AllocateStorage(ByteSize.Of<uint>(4));
+            // Keep the two internal allocator words after the standard four-word
+            // VkDrawIndirectCommand. The shader writes all six words.
+            indirectSlice = _arena.AllocateStorage(ByteSize.Of<uint>(6));
 
             var mesh = new TerrainGpuRegularMesh(
                 _arena,
@@ -1328,6 +1330,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             uint status;
         } job;
 
+        layout(set = 0, binding = 6, std430) buffer OutputAllocator
+        {
+            uint nextVertex;
+            uint overflow;
+        } allocator;
+
         layout(push_constant) uniform MeshPush
         {
             uint cells;
@@ -1581,6 +1589,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 if (firstVertex + 3u > drawArgs.vertexCapacity)
                 {
                     atomicOr(drawArgs.overflow, 1u);
+                    atomicOr(allocator.overflow, 1u);
                     atomicMin(drawArgs.vertexCount, drawArgs.vertexCapacity);
                     continue;
                 }
@@ -1812,7 +1821,7 @@ internal sealed class TerrainGpuRegularMesh
         MetadataSlice = _arena.AllocateStorage(ByteSize.Of<uint>(4));
         try
         {
-            IndirectSlice = _arena.AllocateStorage(ByteSize.Of<uint>(4));
+            IndirectSlice = _arena.AllocateStorage(ByteSize.Of<uint>(6));
         }
         catch
         {
