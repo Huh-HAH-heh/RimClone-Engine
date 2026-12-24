@@ -1794,10 +1794,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 createVertex(x, y, z, lookupWords[vertexOffset + vIndex1], cornerDensity, p1, n1);
                 createVertex(x, y, z, lookupWords[vertexOffset + vIndex2], cornerDensity, p2, n2);
 
-                vec3 area = cross(p1 - p0, p2 - p0);
-                if (dot(area, area) < 1e-12)
-                    continue;
-
+                // Keep the reserved output topology dense. Degenerate triangles
+                // are harmless to rasterization, but skipping them here would leave
+                // holes inside the page-level contiguous indirect draw.
                 uint firstVertex = atomicAdd(drawArgs.vertexCount, 3u);
                 if (firstVertex + 3u > drawArgs.vertexCapacity)
                 {
