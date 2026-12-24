@@ -143,7 +143,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         bool deferOutput = samples.EvaluateProceduralSdfOnGpu && _proceduralSdfAvailable;
         if (samples.SampleCount <= 0 ||
-            (!deferOutput && samples.MaterialFlags.IsEmpty))
+            (!samples.EvaluateProceduralSdfOnGpu && samples.MaterialFlags.IsEmpty))
         {
             samples.Dispose();
             return null;
@@ -597,7 +597,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 SrcOffset = outputPage.AllocatorSlice.Offset64,
                 DstOffset = new ByteSize64(destinationOffset),
-                Size = new ByteSize64(CountReadbackBytes)
+                Size = new ByteSize64((ulong)CountReadbackBytes)
             });
 
         VkBufferMemoryBarrier statusReady = new()
@@ -762,9 +762,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     mesh.CompleteGpuEmission();
                 }
 
-                addedVertexBytes += checked((long)usedVertices * VertexStrideBytes);
-                addedVertexCount += checked((int)usedVertices);
-                addedTriangleCount += checked((int)(usedVertices / 3u));
+                if (page.LiveMeshCount > 0)
+                {
+                    addedVertexBytes += checked((long)usedVertices * VertexStrideBytes);
+                    addedVertexCount += checked((int)usedVertices);
+                    addedTriangleCount += checked((int)(usedVertices / 3u));
+                }
                 TerrainDiagnostics.Gpu(
                     $"GPU_TERRAIN_OUTPUT_PAGE_READY vertices={usedVertices} " +
                     $"bytes={(long)usedVertices * VertexStrideBytes} " +
@@ -1600,6 +1603,7 @@ internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
     private readonly List<TerrainGpuRegularMesh> _meshes = new(64);
+    private int _liveMeshCount;
     private int _released;
 
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
@@ -1607,6 +1611,7 @@ internal sealed class TerrainGpuOutputPage
     public ulong CapacityBytes { get; }
     public uint CapacityVertices => checked((uint)(CapacityBytes / 28UL));
     public int MeshCount => _meshes.Count;
+    public int LiveMeshCount => _liveMeshCount;
     public int RecordedJobs { get; set; }
     public int ReadbackIndex { get; set; } = -1;
     public bool IsSealed { get; private set; }
@@ -1614,6 +1619,7 @@ internal sealed class TerrainGpuOutputPage
     public bool ReadbackRecorded { get; set; }
     public bool IsReady { get; private set; }
     public uint UsedVertices { get; private set; }
+    public long UsedBytes => checked((long)UsedVertices * 28L);
     public bool IsReleased => Volatile.Read(ref _released) != 0;
 
     public TerrainGpuOutputPage(TerrainGpuBufferArena arena, ulong capacityBytes)
@@ -1636,12 +1642,22 @@ internal sealed class TerrainGpuOutputPage
     {
         ObjectDisposedException.ThrowIf(IsReleased, this);
         _meshes.Add(mesh);
+        _liveMeshCount++;
+    }
+
+    public bool MarkMeshRetired()
+    {
+        if (_liveMeshCount > 0)
+            _liveMeshCount--;
+        return _liveMeshCount == 0 && IsReady;
     }
 
     public void Remove(TerrainGpuRegularMesh mesh)
     {
         if (!_meshes.Remove(mesh))
             return;
+        if (!mesh.IsRetired && _liveMeshCount > 0)
+            _liveMeshCount--;
         if (_meshes.Count == 0)
             Release();
     }
@@ -1687,7 +1703,7 @@ internal sealed class TerrainGpuRegularMesh
     public int VertexCapacity => 0;
     public int ActiveCellCount { get; private set; }
     public int CpuTriangleCount { get; }
-    public int TriangleCount => HasCpuCountReference ? CpuTriangleCount : 0;
+    public int TriangleCount => 0;
     public bool HasCpuCountReference { get; }
     public bool GpuCountCompleted => Volatile.Read(ref _gpuEmissionCompleted) != 0;
     public bool IsEmpty => false;
@@ -1822,7 +1838,13 @@ internal sealed class TerrainGpuRegularMesh
         ReleaseInputs();
     }
 
-    public void Retire() => IsRetired = true;
+    public bool Retire()
+    {
+        if (IsRetired)
+            return false;
+        IsRetired = true;
+        return _outputPage.MarkMeshRetired();
+    }
 
     public void MarkComputeUsed(int frameIndex, long serial)
     {
