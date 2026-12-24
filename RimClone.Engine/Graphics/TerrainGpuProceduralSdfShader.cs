@@ -2,7 +2,7 @@ namespace RimClone.Engine.Graphics;
 
 internal static class TerrainGpuProceduralSdfShader
 {
-    internal const uint Revision = 4;
+    internal const uint Revision = 5;
 
     internal static ReadOnlySpan<byte> Source =>
         """
