@@ -10,10 +10,22 @@ The current branch has a working volumetric-terrain path rather than a finished 
 - Adaptive 1/2/4/8 m surface extraction from that same source field.
 - Camera-driven octree selection, local edit reselection, 2:1 balancing and Transvoxel transition geometry.
 - Persistent Vulkan VMA mesh buffers, geometry-hash suppression and root-wise incremental publication.
-- BRUTAL MeshOptimizer (Vertex Cache → Overdraw → Vertex Fetch → Meshlet build/bounds) runs in the LOD meshing workers; meshlets are partitioned per material/flag range and retained as compact per-chunk bounds metadata. The indexed Vulkan renderer remains the active fallback; GPU mesh shading and cluster culling are not enabled yet.
+- CPU BRUTAL MeshOptimizer (Vertex Cache → Overdraw → Vertex Fetch → Meshlet build/bounds) remains in the CPU fallback only. The GPU terrain packet path now evaluates procedural SDF, counts regular and Transvoxel transition cells, allocates shared output-page ranges and emits regular plus transition triangles in compute. GPU-only packets skip CPU regular/transition extraction and skip the CPU mesh adapter/meshoptimizer. Output pages use indirect draw commands; the indexed Vulkan path remains a fallback for devices/configurations without the GPU backend.
 - Runtime brush editing on copy-on-write SDF forks, local edit reselection without the camera LOD throttle, horizontal shader clipping and terrain diagnostics.
 - Background active-mesh preview is currently limited to topology-neutral Paint and is tagged by brush revision, source packet/hash, draw-list generation and resident-mesh generation. Geometry-changing previews are disabled because packet-local vertex displacement tears at shared boundaries; the committed SDF remesh publishes coherent geometry.
 - A BRUTAL/Vulkan renderer with directional and ambient lighting, procedural sky and distance haze.
+
+## GPU renderer migration status — 2026-12-24
+
+The GPU backend has moved beyond the earlier regular-cell-only prototype:
+- Procedural SDF and active transition-face sample stencils are generated on GPU.
+- Transvoxel transition lookup tables are uploaded once; transition counting and emission run on GPU with regular-cell extraction.
+- GPU output allocation and indirect command finalization are page-level GPU operations. The old per-node count readback and CPU exact vertex allocation are removed.
+- GPU page active masks use per-frame-slot indirect `firstInstance` state when the Vulkan feature is available, with a push-constant fallback.
+
+This is **source-integrated but not yet validated**. A .NET build, ShaderC compilation, Vulkan validation-layer run, seam regression suite and target-device profile are still required.
+
+The GPU path is still not fully GPU-owned: CPU camera LOD selection/balancing, world snapshot and sparse edit-page staging, active-page list construction, page-level completion status readback, and one indirect draw call per active output page remain. Persistent GPU source-page residency, GPU LOD selection/refinement and GPU-managed page activation/retirement are future work.
 
 ## Still required before calling it production-ready
 
