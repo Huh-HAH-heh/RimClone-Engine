@@ -5,8 +5,9 @@ using RimClone.Engine.Diagnostics;
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// CPU Transvoxel backend used by the active camera-driven LOD pipeline.
-/// One instance belongs to one persistent worker and reuses its mesher buffers.
+/// CPU Transvoxel fallback and GPU packet-capture adapter for the camera-driven LOD pipeline.
+/// GPU mode returns only source/page metadata; regular and transition topology are
+/// emitted by compute. CPU geometry buffers are used only when the GPU backend is disabled.
 /// </summary>
 internal sealed class TerrainLodTransvoxelMesher
 {
