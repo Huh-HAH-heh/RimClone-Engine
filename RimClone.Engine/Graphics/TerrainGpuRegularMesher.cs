@@ -1845,8 +1845,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             int maximum = int(points) - 1;
             uint cu = uint(clamp(u + 1, 0, maximum));
             uint cv = uint(clamp(v + 1, 0, maximum));
+            uint faceSlot = uint(bitCount(
+                params.transitionMask & ((1u << face) - 1u)));
             return mainSampleCount +
-                (face * 3u + layer) * points * points + cu + cv * points;
+                (faceSlot * 3u + layer) * points * points + cu + cv * points;
         }
 
         float faceSampleAtLayer(uint face, uint layer, int u, int v)
@@ -1893,7 +1895,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             uint sourceLocation = TRANSITION_LOC_SOURCE[location];
             uint u = 2u * cx + TRANSITION_LOC_U[sourceLocation];
             uint v = 2u * cy + TRANSITION_LOC_V[sourceLocation];
-            return faceSampleAt(face, u, v);
+            return faceSampleAt(face, int(u), int(v));
         }
 
         vec3 transitionLocationGradient(
@@ -2015,7 +2017,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 uint u = 2u * cx + TRANSITION_LOC_U[location];
                 uint v = 2u * cy + TRANSITION_LOC_V[location];
-                float density = faceSampleAt(face, u, v);
+                float density = faceSampleAt(face, int(u), int(v));
                 locationDensity[location] = density;
                 const uint caseWeights[9] = uint[9](
                     0x01u, 0x02u, 0x04u,
@@ -2209,17 +2211,28 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 return;
             }
 
-            uint transitionCellCount = params.transitionMask == 0u
-                ? 0u
-                : 6u * params.cells * params.cells;
+            uint transitionCellCount =
+                uint(bitCount(params.transitionMask)) *
+                params.cells * params.cells;
             uint transitionIndex = index - cellCount;
             if (transitionIndex >= transitionCellCount)
                 return;
             uint cellsPerFace = params.cells * params.cells;
-            uint face = transitionIndex / cellsPerFace;
-            if ((params.transitionMask & (1u << face)) == 0u)
-                return;
-            uint faceCell = transitionIndex - face * cellsPerFace;
+            uint faceSlot = transitionIndex / cellsPerFace;
+            uint faceCell = transitionIndex - faceSlot * cellsPerFace;
+            uint face = 0u;
+            uint seenFaces = 0u;
+            for (uint candidateFace = 0u; candidateFace < 6u; candidateFace++)
+            {
+                if ((params.transitionMask & (1u << candidateFace)) == 0u)
+                    continue;
+                if (seenFaces == faceSlot)
+                {
+                    face = candidateFace;
+                    break;
+                }
+                seenFaces++;
+            }
             uint cx = faceCell % params.cells;
             uint cy = faceCell / params.cells;
             emitTransitionCell(face, cx, cy);
