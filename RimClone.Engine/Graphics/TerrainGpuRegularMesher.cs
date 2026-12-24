@@ -295,10 +295,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             TerrainGpuOutputPage outputPage = mesh.OutputPage;
             if (!outputPage.IsSealed)
             {
-                // Keep a page transaction in one frame. If its complete SDF
-                // workload exceeds the frame budget, defer the whole page before
-                // recording any of its jobs; a half-built page is never published.
-                if (proceduralSdfDispatched + outputPage.ProceduralSdfJobCount >
+                // Keep a page transaction in one frame. Never split one page
+                // across frame slots: the page is published only with all jobs done.
+                if (slot.Jobs.Count + outputPage.MeshCount > MaximumJobsPerFrame ||
+                    proceduralSdfDispatched + outputPage.ProceduralSdfJobCount >
                     MaximumProceduralSdfJobsPerFrame)
                 {
                     _pending.Enqueue(mesh);
