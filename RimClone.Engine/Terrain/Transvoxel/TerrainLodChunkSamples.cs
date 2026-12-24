@@ -132,7 +132,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int facePoints = 2 * ChunkCells + 3;
         int faceSampleCount = checked(facePoints * facePoints);
         int faceSampleWordCount = !evaluateProceduralSdfOnGpu && TransitionMask != 0
-            ? checked(6 * 3 * faceSampleCount * 2)
+            ? checked(BitOperations.PopCount((uint)TransitionMask) * 3 * faceSampleCount * 2)
             : 0;
         uint[]? faceSamples = faceSampleWordCount > 0
             ? ArrayPool<uint>.Shared.Rent(faceSampleWordCount)
@@ -162,6 +162,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 // or a coarse-gradient approximation.
                 Array.Clear(faceSamples, 0, faceSampleWordCount);
                 int fineStep = LodStep >> 1;
+                int faceSlot = 0;
                 for (int face = 0; face < 6; face++)
                 {
                     if ((TransitionMask & (1 << face)) == 0)
@@ -201,11 +202,12 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                             }
 
                             int destination = checked(
-                                ((face * 3 + layer) * faceSampleCount + sampleIndex) * 2);
+                                ((faceSlot * 3 + layer) * faceSampleCount + sampleIndex) * 2);
                             faceSamples[destination] = BitConverter.SingleToUInt32Bits(density);
                             faceSamples[destination + 1] = materialFlags;
                         }
                     }
+                    faceSlot++;
                 }
             }
 
