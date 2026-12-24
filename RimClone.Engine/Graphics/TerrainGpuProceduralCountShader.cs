@@ -59,7 +59,7 @@ internal static class TerrainGpuProceduralCountShader
         {
             uint facePoints = params.cells * 2u + 1u;
             uint mainSamples = params.points * params.points * params.points;
-            uint faceSample = face * facePoints * facePoints + u + v * facePoints;
+            uint faceSample = face * 3u * facePoints * facePoints + u + v * facePoints;
             return uintBitsToFloat(sourceWords[(mainSamples + faceSample) * 2u]);
         }
 
