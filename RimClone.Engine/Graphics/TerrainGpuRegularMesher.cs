@@ -285,14 +285,18 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             if (nextMesh.IsReleased)
             {
+                TerrainGpuOutputPage releasedPage = nextMesh.OutputPage;
                 _pending.TryDequeue(out _);
+                TryFinalizePageAfterDiscard(commandBuffer, slot, releasedPage);
                 continue;
             }
 
             if (nextMesh.IsRetired)
             {
+                TerrainGpuOutputPage retiredPage = nextMesh.OutputPage;
                 _pending.TryDequeue(out TerrainGpuRegularMesh? retiredMesh);
                 retiredMesh?.ReleaseAll();
+                TryFinalizePageAfterDiscard(commandBuffer, slot, retiredPage);
                 continue;
             }
 
@@ -311,10 +315,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 break;
 
             if (mesh.IsReleased)
+            {
+                TryFinalizePageAfterDiscard(commandBuffer, slot, outputPage);
                 continue;
+            }
             if (mesh.IsRetired)
             {
                 mesh.ReleaseAll();
+                TryFinalizePageAfterDiscard(commandBuffer, slot, outputPage);
                 continue;
             }
 
@@ -329,6 +337,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             }
             VkDescriptorSet descriptorSet = AllocateDescriptorSet(slot);
             UpdateDescriptorSet(descriptorSet, mesh);
+            outputPage.LastDescriptorSet = descriptorSet;
 
             Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1] { descriptorSet };
 
@@ -591,6 +600,26 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         return dispatched;
     }
 
+    private void TryFinalizePageAfterDiscard(
+        CommandBuffer commandBuffer,
+        FrameSlot slot,
+        TerrainGpuOutputPage outputPage)
+    {
+        if (outputPage.IsReleased ||
+            outputPage.ReadbackRecorded ||
+            !outputPage.IsSealed ||
+            outputPage.MeshCount == 0 ||
+            outputPage.RecordedJobs != outputPage.MeshCount ||
+            outputPage.LastDescriptorSet.IsNull())
+            return;
+
+        RecordPageStatusReadback(
+            commandBuffer,
+            slot,
+            outputPage,
+            outputPage.LastDescriptorSet);
+    }
+
     private void RecordPageStatusReadback(
         CommandBuffer commandBuffer,
         FrameSlot slot,
@@ -789,7 +818,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         int readbackWords = 0;
         foreach (TerrainGpuOutputPage page in slot.OutputPages)
         {
-            if (page.ReadbackIndex >= 0)
+            if (!page.IsReleased &&
+                page.MeshCount > 0 &&
+                page.ReadbackRecorded &&
+                page.ReadbackIndex >= 0)
             {
                 readbackWords = Math.Max(
                     readbackWords,
@@ -825,6 +857,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         foreach (TerrainGpuOutputPage page in slot.OutputPages)
         {
+            if (page.IsReleased || page.MeshCount == 0 || !page.ReadbackRecorded)
+                continue;
+
             int statusOffset = page.ReadbackIndex * _countStrideWords;
             uint usedVertices = readbackValid ? statusWords[statusOffset] : 0u;
             uint overflow = readbackValid ? statusWords[statusOffset + 1] : 1u;
@@ -1804,6 +1839,7 @@ internal sealed class TerrainGpuOutputPage
         (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
     public int MeshCount => _meshes.Count;
     public bool IsFull => _nextMeshIndex >= MaximumMeshesPerOutputPage;
+    public VkDescriptorSet LastDescriptorSet { get; set; }
     public int LiveMeshCount => _liveMeshCount;
     public int ProceduralSdfJobCount => _proceduralSdfJobCount;
     public bool HasCpuCountReference => _allMeshesHaveCpuReference && _meshes.Count > 0;
