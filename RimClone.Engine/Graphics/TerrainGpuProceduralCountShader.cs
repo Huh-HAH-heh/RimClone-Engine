@@ -59,7 +59,8 @@ internal static class TerrainGpuProceduralCountShader
         {
             uint facePoints = params.cells * 2u + 3u;
             uint mainSamples = params.points * params.points * params.points;
-            uint faceSample = face * 3u * facePoints * facePoints +
+            uint faceSlot = uint(bitCount(params.transitionMask & ((1u << face) - 1u)));
+            uint faceSample = faceSlot * 3u * facePoints * facePoints +
                 (u + 1u) + (v + 1u) * facePoints;
             return uintBitsToFloat(sourceWords[(mainSamples + faceSample) * 2u]);
         }
@@ -68,9 +69,9 @@ internal static class TerrainGpuProceduralCountShader
         {
             uint index = gl_GlobalInvocationID.x;
             uint cellCount = params.cells * params.cells * params.cells;
-            uint transitionCellCount = params.transitionMask == 0u
-                ? 0u
-                : 6u * params.cells * params.cells;
+            uint transitionCellCount =
+                uint(bitCount(params.transitionMask)) *
+                params.cells * params.cells;
             if (index >= cellCount + transitionCellCount)
                 return;
 
@@ -107,11 +108,21 @@ internal static class TerrainGpuProceduralCountShader
 
             uint transitionIndex = index - cellCount;
             uint cellsPerFace = params.cells * params.cells;
-            uint face = transitionIndex / cellsPerFace;
-            if ((params.transitionMask & (1u << face)) == 0u)
-                return;
-
-            uint faceCell = transitionIndex - face * cellsPerFace;
+            uint faceSlot = transitionIndex / cellsPerFace;
+            uint faceCell = transitionIndex - faceSlot * cellsPerFace;
+            uint face = 0u;
+            uint seenFaces = 0u;
+            for (uint candidateFace = 0u; candidateFace < 6u; candidateFace++)
+            {
+                if ((params.transitionMask & (1u << candidateFace)) == 0u)
+                    continue;
+                if (seenFaces == faceSlot)
+                {
+                    face = candidateFace;
+                    break;
+                }
+                seenFaces++;
+            }
             uint cx = faceCell % params.cells;
             uint cy = faceCell / params.cells;
             uint caseCode = 0u;
