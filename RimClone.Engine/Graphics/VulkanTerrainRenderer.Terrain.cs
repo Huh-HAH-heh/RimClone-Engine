@@ -31,6 +31,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private readonly List<ActiveGpuOutputPage> _activeGpuOutputPages = new(512);
     private readonly Dictionary<TerrainGpuOutputPage, int> _activeGpuOutputPageIndices = new(512);
     private bool _gpuOutputPagesDirty = true;
+    private int _activeTerrainMaterialRangeCount;
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _pendingTerrainChunkReplacements = new();
     private readonly List<TerrainChunkCoord> _terrainReplacementKeys = new(256);
     private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
@@ -85,6 +86,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _activeTerrainKeys.Clear();
         _activeGpuChunks.Clear();
         _activeGpuChunkIndices.Clear();
+        _activeTerrainMaterialRangeCount = 0;
 
         if (_activeTerrainChunks is TerrainChunkCoord[] activeKeys)
         {
@@ -122,12 +124,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         var entry = new ActiveGpuTerrainChunk(coordinate, chunk);
         if (_activeGpuChunkIndices.TryGetValue(coordinate, out int index))
         {
+            _activeTerrainMaterialRangeCount -= _activeGpuChunks[index].Chunk.DrawRanges.Length;
+            _activeTerrainMaterialRangeCount += chunk.DrawRanges.Length;
             _activeGpuChunks[index] = entry;
             return;
         }
 
         _activeGpuChunkIndices.Add(coordinate, _activeGpuChunks.Count);
         _activeGpuChunks.Add(entry);
+        _activeTerrainMaterialRangeCount += chunk.DrawRanges.Length;
     }
 
     private void RemoveActiveGpuChunk(TerrainChunkCoord coordinate)
@@ -136,6 +141,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!_activeGpuChunkIndices.Remove(coordinate, out int index))
             return;
 
+        _activeTerrainMaterialRangeCount -= _activeGpuChunks[index].Chunk.DrawRanges.Length;
         int lastIndex = _activeGpuChunks.Count - 1;
         if (index != lastIndex)
         {
