@@ -527,7 +527,7 @@ internal static class TerrainGpuProceduralSdfShader
             uint faceSampleCount = facePoints * facePoints;
             uint faceInvocations = params.transitionMask == 0u
                 ? 0u
-                : 6u * faceSampleCount;
+                : 18u * faceSampleCount;
             if (index >= mainSampleCount + faceInvocations ||
                 params.evaluateSdf == 0u)
                 return;
@@ -549,11 +549,14 @@ internal static class TerrainGpuProceduralSdfShader
             else
             {
                 uint faceSample = index - mainSampleCount;
-                uint face = faceSample / faceSampleCount;
+                uint samplesPerFace = 3u * faceSampleCount;
+                uint face = faceSample / samplesPerFace;
                 if ((params.transitionMask & (1u << face)) == 0u)
                     return;
 
-                uint localIndex = faceSample - face * faceSampleCount;
+                uint faceLayerIndex = faceSample - face * samplesPerFace;
+                uint layer = faceLayerIndex / faceSampleCount;
+                uint localIndex = faceLayerIndex - layer * faceSampleCount;
                 uint u = localIndex % facePoints;
                 uint v = localIndex / facePoints;
                 uint axisN = face >> 1u;
@@ -564,12 +567,15 @@ internal static class TerrainGpuProceduralSdfShader
                 voxelX = int(params.minX);
                 voxelY = int(params.minY);
                 voxelZ = int(params.minZ);
+                int normalOffset = layer == 1u
+                    ? -int(fineStep)
+                    : layer == 2u ? int(fineStep) : 0;
                 if (axisN == 0u)
-                    voxelX += int((face & 1u) * params.cells * params.step);
+                    voxelX += int((face & 1u) * params.cells * params.step) + normalOffset;
                 else if (axisN == 1u)
-                    voxelY += int((face & 1u) * params.cells * params.step);
+                    voxelY += int((face & 1u) * params.cells * params.step) + normalOffset;
                 else
-                    voxelZ += int((face & 1u) * params.cells * params.step);
+                    voxelZ += int((face & 1u) * params.cells * params.step) + normalOffset;
 
                 int uOffset = int(u * fineStep);
                 int vOffset = int(v * fineStep);
@@ -580,7 +586,9 @@ internal static class TerrainGpuProceduralSdfShader
                 else if (axisV == 1u) voxelY += vOffset;
                 else voxelZ += vOffset;
 
-                destinationSample = mainSampleCount + faceSample;
+                destinationSample =
+                    mainSampleCount + face * samplesPerFace +
+                    layer * faceSampleCount + localIndex;
             }
 
             uint resolvedMaterialFlags;
