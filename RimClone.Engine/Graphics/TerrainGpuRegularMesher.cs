@@ -1506,20 +1506,29 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         {
             uint nextVertex;
             uint overflow;
-            uint drawVertexCount;
-            uint drawInstanceCount;
-            uint drawFirstVertex;
-            uint drawFirstInstance;
+            uint drawVertexCount0;
+            uint drawInstanceCount0;
+            uint drawFirstVertex0;
+            uint drawFirstInstance0;
+            uint drawVertexCount1;
+            uint drawInstanceCount1;
+            uint drawFirstVertex1;
+            uint drawFirstInstance1;
         } allocator;
 
         void main()
         {
-            allocator.drawVertexCount = allocator.overflow == 0u
+            uint vertexCount = allocator.overflow == 0u
                 ? allocator.nextVertex
                 : 0u;
-            allocator.drawInstanceCount = 1u;
-            allocator.drawFirstVertex = 0u;
-            allocator.drawFirstInstance = 0u;
+            allocator.drawVertexCount0 = vertexCount;
+            allocator.drawInstanceCount0 = 1u;
+            allocator.drawFirstVertex0 = 0u;
+            allocator.drawFirstInstance0 = 0u;
+            allocator.drawVertexCount1 = vertexCount;
+            allocator.drawInstanceCount1 = 1u;
+            allocator.drawFirstVertex1 = 0u;
+            allocator.drawFirstInstance1 = 0u;
         }
         """u8;
 
@@ -2261,11 +2270,13 @@ internal sealed class TerrainGpuOutputPage
     public TerrainGpuBufferArena.BufferSlice AllocatorSlice { get; }
     public long LastUsedSerial0 { get; private set; }
     public long LastUsedSerial1 { get; private set; }
-    public ByteSize64 DrawIndirectOffset => new(
-        checked((ulong)AllocatorSlice.Offset.Bytes + sizeof(uint) * 2UL));
-    // The page mask is supplied through VkDrawIndirectCommand.firstInstance.
-    // Retain the last command value so unchanged active sets do not rewrite GPU memory.
-    public uint ActiveMeshMask { get; set; }
+    public ByteSize64 DrawIndirectOffset(int frameIndex) => new(
+        checked((ulong)AllocatorSlice.Offset.Bytes +
+            sizeof(uint) * (2UL + (ulong)frameIndex * 4UL)));
+    // Each frame slot owns an independent indirect command and page mask. A slot
+    // is rewritten only after its fence has completed.
+    public uint ActiveMeshMask0 { get; set; }
+    public uint ActiveMeshMask1 { get; set; }
     public ulong CapacityBytes { get; }
     public uint CapacityVertices => checked(
         (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
@@ -2294,7 +2305,7 @@ internal sealed class TerrainGpuOutputPage
         VertexSlice = _arena.AllocateStorage(ByteSize.Of((nuint)capacityBytes));
         try
         {
-            AllocatorSlice = _arena.AllocateStorage(ByteSize.Of<uint>(6));
+            AllocatorSlice = _arena.AllocateStorage(ByteSize.Of<uint>(10));
         }
         catch
         {
