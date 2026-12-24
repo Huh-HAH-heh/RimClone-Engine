@@ -18,11 +18,13 @@ internal static class TerrainGpuProceduralCountShader
             uint lookupWords[];
         };
 
-        layout(set = 0, binding = 4, std430) buffer TriangleCounts
+        layout(set = 0, binding = 4, std430) buffer JobMetadata
         {
             uint activeCellCount;
             uint triangleCount;
-        } counts;
+            uint outputVertexOffset;
+            uint status;
+        } job;
 
         layout(push_constant) uniform CountPush
         {
@@ -71,8 +73,8 @@ internal static class TerrainGpuProceduralCountShader
             uint cellClass = lookupWords[caseCode];
             uint geometryCounts = lookupWords[256u + cellClass * 16u];
             uint triangles = geometryCounts & 15u;
-            atomicAdd(counts.activeCellCount, 1u);
-            atomicAdd(counts.triangleCount, triangles);
+            atomicAdd(job.activeCellCount, 1u);
+            atomicAdd(job.triangleCount, triangles);
         }
         """u8;
 }
