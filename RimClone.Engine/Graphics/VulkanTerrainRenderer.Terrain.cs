@@ -689,6 +689,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 continue;
 
             TerrainGpuRegularMesh? mesh = replacement.GpuRegularMesh;
+            if (_pendingTerrainRemovals.Contains(coordinate))
+            {
+                // Do not publish a generation whose removal is already staged.
+                RetireTerrainChunk(replacement);
+                continue;
+            }
+
             if (mesh is { IsReleased: true } or { IsRetired: true })
             {
                 // Failed output pages never replace the last complete generation.
