@@ -128,6 +128,14 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         uint[]? editOverrides = editOverrideWordCount > 0
             ? ArrayPool<uint>.Shared.Rent(editOverrideWordCount)
             : null;
+        int facePoints = 2 * ChunkCells + 1;
+        int faceSampleCount = checked(facePoints * facePoints);
+        int faceSampleWordCount = !evaluateProceduralSdfOnGpu && TransitionMask != 0
+            ? checked(6 * faceSampleCount * 2)
+            : 0;
+        uint[]? faceSamples = faceSampleWordCount > 0
+            ? ArrayPool<uint>.Shared.Rent(faceSampleWordCount)
+            : null;
         try
         {
             if (editOverrides is not null)
@@ -142,6 +150,58 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 if (copiedWords != editOverrideWordCount)
                     throw new InvalidOperationException(
                         "GPU edited-page payload changed during immutable snapshot capture.");
+            }
+
+            if (faceSamples is not null)
+            {
+                // Non-procedural GPU fallback: copy the already captured face
+                // density sheets into the same packed format written by the GPU
+                // procedural-SDF stage. The production procedural path never
+                // samples these faces on CPU.
+                Array.Clear(faceSamples, 0, faceSampleWordCount);
+                int fineStep = LodStep >> 1;
+                for (int face = 0; face < 6; face++)
+                {
+                    if ((TransitionMask & (1 << face)) == 0)
+                        continue;
+
+                    float[] sheet = FaceSheets[face]
+                        ?? throw new InvalidOperationException(
+                            $"Transition face {face} has no source samples.");
+                    int axisN = face >> 1;
+                    int axisU = axisN == 0 ? 1 : 0;
+                    int axisV = axisN == 2 ? 1 : 2;
+                    int plane = (face & 1) != 0 ? ChunkCells * LodStep : 0;
+                    for (int v = 0; v < facePoints; v++)
+                    for (int u = 0; u < facePoints; u++)
+                    {
+                        int sampleIndex = u + v * facePoints;
+                        int voxelX = MinVoxelX;
+                        int voxelY = MinVoxelY;
+                        int voxelZ = MinVoxelZ;
+                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisN,
+                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisN) + plane);
+                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisU,
+                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisU) + u * fineStep);
+                        SetAxis(ref voxelX, ref voxelY, ref voxelZ, axisV,
+                            Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + v * fineStep);
+
+                        float density = sheet[sampleIndex];
+                        uint materialFlags = 0;
+                        if (density < 0f)
+                        {
+                            ushort material = _source.GetMaterialId(
+                                voxelX, voxelY, voxelZ, knownSolid: true);
+                            ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
+                            materialFlags =
+                                (material == 0 ? 1u : material) | ((uint)flags << 16);
+                        }
+
+                        int destination = checked((face * faceSampleCount + sampleIndex) * 2);
+                        faceSamples[destination] = BitConverter.SingleToUInt32Bits(density);
+                        faceSamples[destination + 1] = materialFlags;
+                    }
+                }
             }
 
             if (materialFlags is not null)
@@ -206,11 +266,14 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 _source.DepthSamples,
                 editOverrides,
                 editContentHash,
-                editOverrideWordCount);
+                editOverrideWordCount,
+                faceSamples,
+                faceSampleWordCount);
 
             _mainDetached = true;
             materialFlags = null;
             editOverrides = null;
+            faceSamples = null;
             return samples;
         }
         finally
@@ -219,6 +282,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
             if (editOverrides is not null)
                 ArrayPool<uint>.Shared.Return(editOverrides, clearArray: false);
+            if (faceSamples is not null)
+                ArrayPool<uint>.Shared.Return(faceSamples, clearArray: false);
         }
     }
 
@@ -283,7 +348,7 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 }
             }
 
-            if (node.Lod > 0 && transitionMask != 0)
+            if (!gpuProceduralSdf && node.Lod > 0 && transitionMask != 0)
             {
                 for (int face = 0; face < 6; face++)
                 {
@@ -366,6 +431,13 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
     private static int Axis(int x, int y, int z, int axis) =>
         axis == 0 ? x : axis == 1 ? y : z;
+
+    private static void SetAxis(ref int x, ref int y, ref int z, int axis, int value)
+    {
+        if (axis == 0) x = value;
+        else if (axis == 1) y = value;
+        else z = value;
+    }
 }
 
 internal sealed class TerrainLodMeshBuffers
