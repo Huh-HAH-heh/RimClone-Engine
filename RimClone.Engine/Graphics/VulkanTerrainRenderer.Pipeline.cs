@@ -220,6 +220,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         layout(location = 0) in vec3 inPosition;
                         layout(location = 1) in vec3 inNormal;
                         layout(location = 2) in uint inMaterialFlags;
+                        layout(location = 3) in uint inPageMeshIndex;
                         layout(location = 0) out vec3 baseColor;
                         layout(location = 1) out vec3 worldPosition;
                         layout(location = 2) out vec3 surfaceNormal;
@@ -288,6 +289,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         void main()
                         {
+                            uint pageMask = floatBitsToUint(scene.detailYBounds.w);
+                            if (inPageMeshIndex != 0xffffffffu &&
+                                (pageMask & (1u << inPageMeshIndex)) == 0u)
+                            {
+                                gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                                return;
+                            }
+
                             worldPosition = inPosition;
                             float planetRadius = scene.detailYBounds.z;
                             renderPosition = curveToPlanetLocal(inPosition, planetRadius);
@@ -564,7 +573,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 3)
+        var vertexInput = new VertexInput(1, 4)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
@@ -803,7 +812,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 2)
+        var vertexInput = new VertexInput(1, 4)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
@@ -893,6 +902,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                         #version 450
 
                         layout(location = 0) in vec3 inPosition;
+                        layout(location = 3) in uint inPageMeshIndex;
                         layout(location = 0) out vec3 worldPosition;
                         layout(location = 1) out vec3 barycentric;
                         layout(location = 2) out vec2 wirePositionXZ;
@@ -932,6 +942,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         void main()
                         {
+                            uint pageMask = floatBitsToUint(scene.detailYBounds.w);
+                            if (inPageMeshIndex != 0xffffffffu &&
+                                (pageMask & (1u << inPageMeshIndex)) == 0u)
+                            {
+                                gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+                                return;
+                            }
+
                             worldPosition = inPosition;
                             int triangleVertex = gl_VertexIndex % 3;
                             barycentric = triangleVertex == 0
@@ -1042,7 +1060,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ],
             null);
 
-        var vertexInput = new VertexInput(1, 2)
+        var vertexInput = new VertexInput(1, 4)
             .AddBindingWithAttributes<TerrainGpuVertex>(0, 0, VkVertexInputRate.Vertex);
 
         var viewport = new VkViewport
