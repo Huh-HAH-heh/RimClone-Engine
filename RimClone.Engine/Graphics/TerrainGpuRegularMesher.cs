@@ -23,7 +23,7 @@ namespace RimClone.Engine.Graphics;
 /// </summary>
 internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 {
-    private const int BindingCount = 7;
+    private const int BindingCount = 8;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     private const int MaximumMeshesPerOutputPage = 8;
@@ -75,6 +75,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipeline _regularAllocationPipeline;
     private VkPipeline _regularFinalizePipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
+    private TerrainGpuBufferArena.BufferSlice _transitionLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
     private bool _proceduralSdfAvailable;
     private bool _disposed;
@@ -121,6 +122,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             cells.CopyTo(lookup, classes.Length);
             vertices.CopyTo(lookup, classes.Length + cells.Length);
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
+            BuildTransitionTables(out uint[] transitionLookup);
+            _transitionLookupTable = _arena.UploadStorage<uint>(transitionLookup);
             _dummyEditOverridesSlice = _arena.UploadStorage<uint>([0u, 0u, 0u]);
 
             if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
@@ -159,7 +162,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         try
         {
-            int packedWordCount = checked(samples.SampleCount * 2);
+            int mainWordCount = checked(samples.SampleCount * 2);
+            int facePoints = checked(samples.ChunkCells * 2 + 1);
+            int faceSampleCount = checked(facePoints * facePoints);
+            int faceWordCount = samples.TransitionMask == 0
+                ? 0
+                : checked(6 * faceSampleCount * 2);
+            int packedWordCount = checked(mainWordCount + faceWordCount);
             if (deferOutput)
             {
                 sampleSlice = _arena.AllocateStorage(ByteSize.Of<uint>(packedWordCount));
@@ -182,6 +191,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     {
                         packedSource[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
                         packedSource[i * 2 + 1] = sourceMaterials[i];
+                    }
+
+                    if (faceWordCount > 0)
+                    {
+                        ReadOnlySpan<uint> faceSamples = samples.FaceSamples;
+                        if (faceSamples.Length != faceWordCount)
+                            throw new InvalidOperationException(
+                                $"GPU transition face payload has {faceSamples.Length} words; expected {faceWordCount}.");
+                        faceSamples.CopyTo(packedSource.AsSpan(mainWordCount, faceWordCount));
                     }
 
                     sampleSlice = _arena.UploadStorage<uint>(packedSource.AsSpan(0, packedWordCount));
@@ -456,8 +474,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                     MemoryMarshal.AsBytes(constants));
 
                 int sampleCount = mesh.PointsPerAxis * mesh.PointsPerAxis * mesh.PointsPerAxis;
+                int facePoints = mesh.ChunkCells * 2 + 1;
+                int faceInvocations = mesh.TransitionMask == 0
+                    ? 0
+                    : checked(6 * facePoints * facePoints);
+                int sourceInvocations = checked(sampleCount + faceInvocations);
                 commandBuffer.Dispatch(
-                    (sampleCount + WorkgroupSize - 1) / WorkgroupSize,
+                    (sourceInvocations + WorkgroupSize - 1) / WorkgroupSize,
                     1,
                     1);
                 proceduralSdfDispatched++;
@@ -485,10 +508,11 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 0,
                 sets,
                 Span<ByteSize32>.Empty);
-            Span<uint> countConstants = stackalloc uint[2]
+            Span<uint> countConstants = stackalloc uint[3]
             {
                 (uint)mesh.ChunkCells,
-                (uint)mesh.PointsPerAxis
+                (uint)mesh.PointsPerAxis,
+                mesh.TransitionMask
             };
             commandBuffer.PushConstants(
                 _pipelineLayout,
@@ -496,8 +520,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 0,
                 MemoryMarshal.AsBytes(countConstants));
             int cellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
+            int transitionCellCount = mesh.TransitionMask == 0
+                ? 0
+                : checked(6 * mesh.ChunkCells * mesh.ChunkCells);
+            int totalCellCount = checked(cellCount + transitionCellCount);
             commandBuffer.Dispatch(
-                (cellCount + WorkgroupSize - 1) / WorkgroupSize,
+                (totalCellCount + WorkgroupSize - 1) / WorkgroupSize,
                 1,
                 1);
 
@@ -562,7 +590,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 0,
                 MemoryMarshal.AsBytes(constants));
             commandBuffer.Dispatch(
-                (cellCount + WorkgroupSize - 1) / WorkgroupSize,
+                (totalCellCount + WorkgroupSize - 1) / WorkgroupSize,
                 1,
                 1);
 
@@ -987,6 +1015,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         if (_regularLookupTable.Segment is not null)
             _arena.Free(_regularLookupTable);
+        if (_transitionLookupTable.Segment is not null)
+            _arena.Free(_transitionLookupTable);
         if (_dummyEditOverridesSlice.Segment is not null)
             _arena.Free(_dummyEditOverridesSlice);
 
@@ -1335,7 +1365,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ToDescriptor(mesh.IndirectSlice),
                 ToDescriptor(mesh.MetadataSlice),
                 ToDescriptor(mesh.EditOverridesSlice),
-                ToDescriptor(mesh.OutputPage.AllocatorSlice)
+                ToDescriptor(mesh.OutputPage.AllocatorSlice),
+                ToDescriptor(_transitionLookupTable)
             };
 
         Span<VkWriteDescriptorSet> writes =
@@ -1355,6 +1386,57 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             }
 
             _device.UpdateDescriptorSets(writes, []);
+        }
+    }
+
+    private static void BuildTransitionTables(out uint[] lookup)
+    {
+        const int headerWords = 4;
+        const int faceCaseCount = 512;
+        const int cellDataStride = 37;
+
+        int vertexStride = 0;
+        foreach (int[] caseVertices in TerrainLodDataTables.TransitionVertexData)
+            vertexStride = Math.Max(vertexStride, caseVertices.Length);
+        if (vertexStride == 0)
+            throw new InvalidOperationException("Transvoxel transition vertex table is empty.");
+
+        int classOffset = headerWords;
+        int cellDataOffset = checked(classOffset + faceCaseCount);
+        int vertexDataOffset = checked(
+            cellDataOffset + TerrainLodDataTables.TransitionCellDataTable.Length * cellDataStride);
+        lookup = new uint[checked(
+            vertexDataOffset + faceCaseCount * vertexStride)];
+
+        lookup[0] = faceCaseCount;
+        lookup[1] = checked((uint)TerrainLodDataTables.TransitionCellDataTable.Length);
+        lookup[2] = checked((uint)vertexStride);
+        lookup[3] = checked((uint)classOffset);
+        for (int i = 0; i < faceCaseCount; i++)
+            lookup[classOffset + i] =
+                unchecked((uint)TerrainLodDataTables.TransitionCellClass[i]);
+
+        TerrainLodDataTables.TransitionCellData[] cellData =
+            TerrainLodDataTables.TransitionCellDataTable;
+        for (int i = 0; i < cellData.Length; i++)
+        {
+            TerrainLodDataTables.TransitionCellData source = cellData[i];
+            int offset = cellDataOffset + i * cellDataStride;
+            lookup[offset] = checked((uint)(
+                (source.GetVertexCount() << 4) | source.GetTriangleCount()));
+            for (int v = 0; v < source.VertexIndex.Length; v++)
+                lookup[offset + 1 + v] = checked((uint)source.VertexIndex[v]);
+        }
+
+        for (int caseCode = 0; caseCode < faceCaseCount; caseCode++)
+        {
+            int[] source = TerrainLodDataTables.TransitionVertexData[caseCode];
+            if (source.Length > vertexStride)
+                throw new InvalidOperationException(
+                    $"Transition case {caseCode} exceeds its packed vertex-data stride.");
+            int offset = vertexDataOffset + caseCode * vertexStride;
+            for (int v = 0; v < source.Length; v++)
+                lookup[offset + v] = checked((uint)source[v]);
         }
     }
 
