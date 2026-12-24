@@ -214,19 +214,28 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                         meshBuildMs = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
 
                         if (packet is TerrainLodMeshPacket built &&
-                            (built.TriangleCount > 0 || built.GpuSourceSamples is not null))
+                            built.GpuSourceSamples is not null &&
+                            built.TriangleCount == 0)
+                        {
+                            // GPU-owned regular and transition extraction produces no
+                            // CPU vertex/index payload. Pass the source page directly
+                            // to the renderer; do not run meshoptimizer for empty data.
+                            packet = built;
+                        }
+                        else if (packet is TerrainLodMeshPacket cpuBuilt &&
+                                 cpuBuilt.TriangleCount > 0)
                         {
                             long prepareStarted = Stopwatch.GetTimestamp();
                             TerrainChunkCoord rendererKey =
-                                TerrainLodPacketAdapter.GetRendererKey(built);
+                                TerrainLodPacketAdapter.GetRendererKey(cpuBuilt);
                             TerrainSurfacePacket surface =
-                                TerrainLodPacketAdapter.ToSurfacePacket(built, rendererKey);
+                                TerrainLodPacketAdapter.ToSurfacePacket(cpuBuilt, rendererKey);
                             long optimizationStarted = TerrainDiagnostics.BeginStage();
                             TerrainGpuMeshData prepared = TerrainGpuMeshAdapter.Build(surface);
                             TerrainDiagnostics.RecordStage(
                                 TerrainProfileStage.MeshOptimization,
                                 optimizationStarted);
-                            packet = built with { PreparedGpuMesh = prepared };
+                            packet = cpuBuilt with { PreparedGpuMesh = prepared };
                             gpuPrepareMs = Stopwatch.GetElapsedTime(prepareStarted).TotalMilliseconds;
                         }
                         else
