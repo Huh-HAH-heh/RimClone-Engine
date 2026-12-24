@@ -1133,7 +1133,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 [page.VertexSlice.Offset64]);
             _commandBuffer.DrawIndirect(
                 page.AllocatorSlice.Buffer,
-                page.DrawIndirectOffset,
+                page.DrawIndirectOffset(_frameIndex),
                 drawCount: 1,
                 stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
         }
@@ -1166,15 +1166,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
             TerrainGpuOutputPage page = active.Page;
-            if (page.IsReleased || !page.IsReady ||
-                page.ActiveMeshMask == active.MeshMask)
+            if (page.IsReleased || !page.IsReady)
                 continue;
 
-            // firstInstance is the fourth word of VkDrawIndirectCommand.
-            // The vertex shader reads it as gl_InstanceIndex and uses the value
-            // as a bit mask for stable mesh IDs within this output page.
+            uint previousMask = _frameIndex == 0
+                ? page.ActiveMeshMask0
+                : page.ActiveMeshMask1;
+            if (previousMask == active.MeshMask)
+                continue;
+
+            // This frame slot's fence was waited at frame start, so its indirect
+            // command can be updated without racing the other in-flight slot.
+            // firstInstance is word 5 for slot 0 and word 9 for slot 1.
             ulong offset = checked(
-                (ulong)page.AllocatorSlice.Offset.Bytes + sizeof(uint) * 5UL);
+                (ulong)page.AllocatorSlice.Offset.Bytes +
+                sizeof(uint) * (5UL + (ulong)_frameIndex * 4UL));
             ByteSize64 destinationOffset = new(offset);
             uint meshMask = active.MeshMask;
             _commandBuffer.PInvoke.vkCmdUpdateBuffer.Invoke(
@@ -1184,7 +1190,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 new ByteSize64(sizeof(uint)),
                 &meshMask);
 
-            page.ActiveMeshMask = meshMask;
+            if (_frameIndex == 0)
+                page.ActiveMeshMask0 = meshMask;
+            else
+                page.ActiveMeshMask1 = meshMask;
             wroteMasks = true;
         }
 
@@ -1291,7 +1300,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 [page.VertexSlice.Offset64]);
             _commandBuffer.DrawIndirect(
                 page.AllocatorSlice.Buffer,
-                page.DrawIndirectOffset,
+                page.DrawIndirectOffset(_frameIndex),
                 drawCount: 1,
                 stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
             drawCalls++;
