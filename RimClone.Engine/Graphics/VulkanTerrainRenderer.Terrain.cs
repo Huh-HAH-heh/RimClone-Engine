@@ -836,10 +836,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             new RetiredTerrainChunk(
                 chunk,
                 Math.Max(
-                    Math.Max(chunk.LastUsedSerial0, chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0),
+                    Math.Max(
+                        Math.Max(chunk.LastUsedSerial0, chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0),
+                        chunk.GpuRegularMesh?.OutputPage.LastUsedSerial0 ?? 0),
                     chunk.DrawGroup?.LastUsedSerial0 ?? 0),
                 Math.Max(
-                    Math.Max(chunk.LastUsedSerial1, chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0),
+                    Math.Max(
+                        Math.Max(chunk.LastUsedSerial1, chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0),
+                        chunk.GpuRegularMesh?.OutputPage.LastUsedSerial1 ?? 0),
                     chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
@@ -877,14 +881,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Math.Max(
                     chunk.LastUsedSerial0,
                     Math.Max(
-                        chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0,
+                        Math.Max(
+                            chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0,
+                            chunk.GpuRegularMesh?.OutputPage.LastUsedSerial0 ?? 0),
                         chunk.DrawGroup?.LastUsedSerial0 ?? 0)));
             long afterSerial1 = Math.Max(
                 item.AfterSerial1,
                 Math.Max(
                     chunk.LastUsedSerial1,
                     Math.Max(
-                        chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0,
+                        Math.Max(
+                            chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0,
+                            chunk.GpuRegularMesh?.OutputPage.LastUsedSerial1 ?? 0),
                         chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
 
             if (_frames[0].CompletedSerial < afterSerial0 ||
