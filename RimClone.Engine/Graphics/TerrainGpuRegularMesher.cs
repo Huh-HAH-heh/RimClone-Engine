@@ -1755,6 +1755,8 @@ internal sealed class TerrainGpuOutputPage
             return;
         if (mesh.EvaluateProceduralSdfOnGpu && _proceduralSdfJobCount > 0)
             _proceduralSdfJobCount--;
+        if (mesh.HasCpuCountReference)
+            _expectedVertexCount -= (long)mesh.ExpectedTriangleCount * 3L;
         if (!mesh.IsRetired && _liveMeshCount > 0)
             _liveMeshCount--;
         if (_meshes.Count == 0)
