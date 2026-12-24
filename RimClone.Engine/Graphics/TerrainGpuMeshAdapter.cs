@@ -67,12 +67,18 @@ internal struct TerrainGpuVertex
     public float3 Position;
     public float3 Normal;
     public uint MaterialFlags;
+    public uint PageMeshIndex;
 
-    public TerrainGpuVertex(float3 position, float3 normal, uint materialFlags = 0)
+    public TerrainGpuVertex(
+        float3 position,
+        float3 normal,
+        uint materialFlags = 0,
+        uint pageMeshIndex = uint.MaxValue)
     {
         Position = position;
         Normal = normal;
         MaterialFlags = materialFlags;
+        PageMeshIndex = pageMeshIndex;
     }
 }
 
