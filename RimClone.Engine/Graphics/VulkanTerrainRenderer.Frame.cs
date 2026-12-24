@@ -312,10 +312,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             // filters inactive page members by their stable mesh id.
             terrainDrawCalls += DrawGpuRegularPages(
                 scenePushConstants,
-                baseColor,
-                frustum,
-                _terrainFrustumCulling,
-                curvatureCullingExpansion);
+                baseColor);
         }
 
         double terrainCommandMs =
