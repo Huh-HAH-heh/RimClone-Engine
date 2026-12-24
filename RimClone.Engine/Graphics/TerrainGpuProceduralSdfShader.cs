@@ -452,23 +452,13 @@ internal static class TerrainGpuProceduralSdfShader
             return min(max(density, cliffSolid), -caveInterior);
         }
 
-        void main()
+        float evaluateSourceVoxel(
+            int voxelX,
+            int voxelY,
+            int voxelZ,
+            out uint resolvedMaterialFlags)
         {
-            uint index = gl_GlobalInvocationID.x;
-            uint sampleCount = params.points * params.points * params.points;
-            if (index >= sampleCount || params.evaluateSdf == 0u)
-                return;
-
-            uint x = index % params.points;
-            uint y = (index / params.points) % params.points;
-            uint z = index / (params.points * params.points);
-
-            int voxelX = int(params.minX) + (int(x) - 1) * int(params.step);
-            int voxelY = int(params.minY) + (int(y) - 1) * int(params.step);
-            int voxelZ = int(params.minZ) + (int(z) - 1) * int(params.step);
-
-            float signedDensity;
-            uint resolvedMaterialFlags = 0u;
+            resolvedMaterialFlags = 0u;
             bool inWorld =
                 voxelX >= 0 && voxelX < int(params.widthSamples) &&
                 voxelY >= 0 && voxelY < int(params.heightSamples) &&
@@ -477,62 +467,127 @@ internal static class TerrainGpuProceduralSdfShader
             if (voxelX < 0 || voxelX >= int(params.widthSamples) ||
                 voxelZ < 0 || voxelZ >= int(params.depthSamples) ||
                 voxelY >= int(params.heightSamples))
+                return 1.0;
+
+            if (voxelY < 0)
+                return -8.0;
+
+            uint pageDataOffset = inWorld && params.hasEditOverrides != 0u
+                ? findEditedPageDataOffset(voxelX, voxelY, voxelZ)
+                : 0xffffffffu;
+            uint localIndex =
+                (uint(voxelX) & 15u) +
+                ((uint(voxelY) & 15u) * 16u) +
+                ((uint(voxelZ) & 15u) * 256u);
+            uint overrideOffset = pageDataOffset == 0xffffffffu
+                ? 0u
+                : pageDataOffset + localIndex * 3u;
+            uint presence = pageDataOffset == 0xffffffffu
+                ? 0u
+                : overrideWords[overrideOffset + 2u];
+
+            float signedDensity;
+            if ((presence & 1u) != 0u)
             {
-                signedDensity = 1.0;
-            }
-            else if (voxelY < 0)
-            {
-                signedDensity = -8.0;
+                uint densityBits = overrideWords[overrideOffset] & 65535u;
+                int quantizedDensity = int(densityBits);
+                if ((densityBits & 32768u) != 0u)
+                    quantizedDensity -= 65536;
+                signedDensity = -float(quantizedDensity) * (1.0 / 256.0);
             }
             else
             {
-                uint pageDataOffset = inWorld && params.hasEditOverrides != 0u
-                    ? findEditedPageDataOffset(voxelX, voxelY, voxelZ)
-                    : 0xffffffffu;
-                uint localIndex =
-                    (uint(voxelX) & 15u) +
-                    ((uint(voxelY) & 15u) * 16u) +
-                    ((uint(voxelZ) & 15u) * 256u);
-                uint overrideOffset = pageDataOffset == 0xffffffffu
-                    ? 0u
-                    : pageDataOffset + localIndex * 3u;
-                uint presence = pageDataOffset == 0xffffffffu
-                    ? 0u
-                    : overrideWords[overrideOffset + 2u];
-
-                if ((presence & 1u) != 0u)
-                {
-                    uint densityBits = overrideWords[overrideOffset] & 65535u;
-                    int quantizedDensity = int(densityBits);
-                    if ((densityBits & 32768u) != 0u)
-                        quantizedDensity -= 65536;
-                    signedDensity = -float(quantizedDensity) * (1.0 / 256.0);
-                }
-                else
-                {
-                    float spacing = uintBitsToFloat(params.spacingBits);
-                    float width = uintBitsToFloat(params.widthMetersBits);
-                    float depth = uintBitsToFloat(params.depthMetersBits);
-                    vec3 local = vec3(float(voxelX), float(voxelY), float(voxelZ)) * spacing;
-                    vec3 world = vec3(
-                        uintBitsToFloat(params.originXBits) + local.x,
-                        uintBitsToFloat(params.originYBits) + local.y,
-                        uintBitsToFloat(params.originZBits) + local.z);
-                    signedDensity = -evaluateDensity(local, world, width, depth);
-                }
-
-                if (presence != 0u)
-                {
-                    uint packed = overrideWords[overrideOffset + 1u];
-                    if ((presence & 2u) != 0u)
-                        resolvedMaterialFlags |= packed & 65535u;
-                    if ((presence & 4u) != 0u)
-                        resolvedMaterialFlags |= packed & 0xffff0000u;
-                }
+                float spacing = uintBitsToFloat(params.spacingBits);
+                float width = uintBitsToFloat(params.widthMetersBits);
+                float depth = uintBitsToFloat(params.depthMetersBits);
+                vec3 local = vec3(float(voxelX), float(voxelY), float(voxelZ)) * spacing;
+                vec3 world = vec3(
+                    uintBitsToFloat(params.originXBits) + local.x,
+                    uintBitsToFloat(params.originYBits) + local.y,
+                    uintBitsToFloat(params.originZBits) + local.z);
+                signedDensity = -evaluateDensity(local, world, width, depth);
             }
 
-            sourceWords[index * 2u] = floatBitsToUint(signedDensity);
-            sourceWords[index * 2u + 1u] = resolvedMaterialFlags;
+            if (presence != 0u)
+            {
+                uint packed = overrideWords[overrideOffset + 1u];
+                if ((presence & 2u) != 0u)
+                    resolvedMaterialFlags |= packed & 65535u;
+                if ((presence & 4u) != 0u)
+                    resolvedMaterialFlags |= packed & 0xffff0000u;
+            }
+            return signedDensity;
+        }
+
+        void main()
+        {
+            uint index = gl_GlobalInvocationID.x;
+            uint mainSampleCount = params.points * params.points * params.points;
+            uint facePoints = params.cells * 2u + 1u;
+            uint faceSampleCount = facePoints * facePoints;
+            uint faceInvocations = params.transitionMask == 0u
+                ? 0u
+                : 6u * faceSampleCount;
+            if (index >= mainSampleCount + faceInvocations ||
+                params.evaluateSdf == 0u)
+                return;
+
+            int voxelX;
+            int voxelY;
+            int voxelZ;
+            uint destinationSample;
+            if (index < mainSampleCount)
+            {
+                uint x = index % params.points;
+                uint y = (index / params.points) % params.points;
+                uint z = index / (params.points * params.points);
+                voxelX = int(params.minX) + (int(x) - 1) * int(params.step);
+                voxelY = int(params.minY) + (int(y) - 1) * int(params.step);
+                voxelZ = int(params.minZ) + (int(z) - 1) * int(params.step);
+                destinationSample = index;
+            }
+            else
+            {
+                uint faceSample = index - mainSampleCount;
+                uint face = faceSample / faceSampleCount;
+                if ((params.transitionMask & (1u << face)) == 0u)
+                    return;
+
+                uint localIndex = faceSample - face * faceSampleCount;
+                uint u = localIndex % facePoints;
+                uint v = localIndex / facePoints;
+                uint axisN = face >> 1u;
+                uint axisU = axisN == 0u ? 1u : 0u;
+                uint axisV = axisN == 2u ? 1u : 2u;
+                uint fineStep = max(params.step >> 1u, 1u);
+
+                voxelX = int(params.minX);
+                voxelY = int(params.minY);
+                voxelZ = int(params.minZ);
+                if (axisN == 0u)
+                    voxelX += int((face & 1u) * params.cells * params.step);
+                else if (axisN == 1u)
+                    voxelY += int((face & 1u) * params.cells * params.step);
+                else
+                    voxelZ += int((face & 1u) * params.cells * params.step);
+
+                int uOffset = int(u * fineStep);
+                int vOffset = int(v * fineStep);
+                if (axisU == 0u) voxelX += uOffset;
+                else if (axisU == 1u) voxelY += uOffset;
+                else voxelZ += uOffset;
+                if (axisV == 0u) voxelX += vOffset;
+                else if (axisV == 1u) voxelY += vOffset;
+                else voxelZ += vOffset;
+
+                destinationSample = mainSampleCount + faceSample;
+            }
+
+            uint resolvedMaterialFlags;
+            float signedDensity = evaluateSourceVoxel(
+                voxelX, voxelY, voxelZ, resolvedMaterialFlags);
+            sourceWords[destinationSample * 2u] = floatBitsToUint(signedDensity);
+            sourceWords[destinationSample * 2u + 1u] = resolvedMaterialFlags;
         }
         """u8;
 }
