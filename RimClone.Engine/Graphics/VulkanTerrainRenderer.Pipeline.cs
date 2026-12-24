@@ -289,8 +289,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         void main()
                         {
-                            // GPU page membership travels in VkDrawIndirectCommand.firstInstance.
+                            // Prefer the GPU indirect firstInstance mask. Devices
+                            // without drawIndirectFirstInstance use the push-constant fallback.
                             uint pageMask = uint(gl_InstanceIndex);
+                            if (pageMask == 0u)
+                                pageMask = floatBitsToUint(scene.detailYBounds.w);
                             if (inPageMeshIndex != 0xffffffffu &&
                                 (pageMask & (1u << inPageMeshIndex)) == 0u)
                             {
@@ -943,8 +946,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
                         void main()
                         {
-                            // GPU page membership travels in VkDrawIndirectCommand.firstInstance.
+                            // Prefer the GPU indirect firstInstance mask. Devices
+                            // without drawIndirectFirstInstance use the push-constant fallback.
                             uint pageMask = uint(gl_InstanceIndex);
+                            if (pageMask == 0u)
+                                pageMask = floatBitsToUint(scene.detailYBounds.w);
                             if (inPageMeshIndex != 0xffffffffu &&
                                 (pageMask & (1u << inPageMeshIndex)) == 0u)
                             {
