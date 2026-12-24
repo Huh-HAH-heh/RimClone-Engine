@@ -36,12 +36,13 @@ internal sealed class TerrainLodTransvoxelMesher
         }
 
         if (!gpuRegularMeshing)
-            _regular.Generate(samples, _buffers);
-
-        for (int face = 0; face < 6; face++)
         {
-            if ((command.TransitionMask & (1 << face)) != 0)
-                _transition.Generate(samples, (TerrainCubeFace)face, _buffers);
+            _regular.Generate(samples, _buffers);
+            for (int face = 0; face < 6; face++)
+            {
+                if ((command.TransitionMask & (1 << face)) != 0)
+                    _transition.Generate(samples, (TerrainCubeFace)face, _buffers);
+            }
         }
 
         TerrainDiagnostics.RecordStage(
@@ -57,6 +58,28 @@ internal sealed class TerrainLodTransvoxelMesher
 
         if (_buffers.IsEmpty && gpuSourceSamples is null)
             return null;
+
+        // The GPU backend owns both regular and transition topology. Do not
+        // materialize empty CPU vertex/index arrays or run meshoptimizer for it.
+        if (gpuRegularMeshing && gpuSourceSamples is not null)
+        {
+            ulong gpuHash = unchecked(
+                (gpuSourceSamples.GeometryHash ^ 14695981039346656037UL) *
+                1099511628211UL);
+            return new TerrainLodMeshPacket(
+                command.Node,
+                command.TransitionMask,
+                [],
+                [],
+                [],
+                [],
+                [],
+                snapshot.Version,
+                gpuHash)
+            {
+                GpuSourceSamples = gpuSourceSamples
+            };
+        }
 
         Vector3[] positions = _buffers.Positions.ToArray();
         Vector3[] normals = _buffers.Normals.ToArray();
