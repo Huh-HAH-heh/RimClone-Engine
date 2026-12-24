@@ -256,7 +256,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         if (_enqueuePage is null ||
             _enqueuePage.IsReleased ||
             _enqueuePage.IsSealed ||
-            _enqueuePage.MeshCount >= MaximumMeshesPerOutputPage)
+            _enqueuePage.IsFull)
         {
             _enqueuePage = new TerrainGpuOutputPage(_arena, InitialOutputPageBytes);
         }
@@ -1795,6 +1795,8 @@ internal sealed class TerrainGpuOutputPage
 
     public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
     public TerrainGpuBufferArena.BufferSlice AllocatorSlice { get; }
+    public long LastUsedSerial0 { get; private set; }
+    public long LastUsedSerial1 { get; private set; }
     public ByteSize64 DrawIndirectOffset => new(
         checked((ulong)AllocatorSlice.Offset.Bytes + sizeof(uint) * 2UL));
     public ulong CapacityBytes { get; }
@@ -1878,6 +1880,14 @@ internal sealed class TerrainGpuOutputPage
     public TerrainGpuRegularMesh[] GetMeshes() => _meshes.ToArray();
 
     public void Seal() => IsSealed = true;
+
+    public void MarkUsed(int frameIndex, long serial)
+    {
+        if (frameIndex == 0)
+            LastUsedSerial0 = serial;
+        else
+            LastUsedSerial1 = serial;
+    }
 
     public void MarkReady(uint usedVertices)
     {
@@ -2068,6 +2078,7 @@ internal sealed class TerrainGpuRegularMesh
             LastUsedSerial0 = serial;
         else
             LastUsedSerial1 = serial;
+        _outputPage.MarkUsed(frameIndex, serial);
     }
 
     public void ReleaseInputs()
