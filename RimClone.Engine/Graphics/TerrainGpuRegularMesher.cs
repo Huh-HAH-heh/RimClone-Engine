@@ -632,6 +632,19 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         outputPage.ReadbackRecorded = true;
         ulong destinationOffset = checked((ulong)outputPage.ReadbackIndex * _countStrideBytes);
 
+        VkMemoryBarrier emissionReady = new()
+        {
+            SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit
+        };
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [emissionReady],
+            [],
+            []);
+
         Span<VkDescriptorSet> sets = stackalloc VkDescriptorSet[1] { descriptorSet };
         commandBuffer.BindPipeline(
             VkPipelineBindPoint.Compute,
