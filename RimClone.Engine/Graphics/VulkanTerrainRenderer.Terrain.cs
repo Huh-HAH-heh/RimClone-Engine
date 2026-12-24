@@ -20,8 +20,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainChunkCoord Coordinate,
         GpuChunk Chunk);
 
+    private readonly record struct ActiveGpuOutputPage(
+        TerrainGpuOutputPage Page,
+        uint MeshMask,
+        Vector3 BoundsMin,
+        Vector3 BoundsMax);
+
     private readonly List<ActiveGpuTerrainChunk> _activeGpuChunks = new(4096);
     private readonly Dictionary<TerrainChunkCoord, int> _activeGpuChunkIndices = new(4096);
+    private readonly List<ActiveGpuOutputPage> _activeGpuOutputPages = new(512);
+    private readonly Dictionary<TerrainGpuOutputPage, int> _activeGpuOutputPageIndices = new(512);
+    private bool _gpuOutputPagesDirty = true;
     private readonly Dictionary<TerrainChunkCoord, GpuChunk> _pendingTerrainChunkReplacements = new();
     private readonly List<TerrainChunkCoord> _terrainReplacementKeys = new(256);
     private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
@@ -72,6 +81,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private void RebuildActiveGpuChunks()
     {
         _gpuDrawGroupsDirty = true;
+        _gpuOutputPagesDirty = true;
         _activeTerrainKeys.Clear();
         _activeGpuChunks.Clear();
         _activeGpuChunkIndices.Clear();
@@ -108,6 +118,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!isActive)
             return;
 
+        _gpuOutputPagesDirty = true;
         var entry = new ActiveGpuTerrainChunk(coordinate, chunk);
         if (_activeGpuChunkIndices.TryGetValue(coordinate, out int index))
         {
@@ -121,6 +132,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RemoveActiveGpuChunk(TerrainChunkCoord coordinate)
     {
+        _gpuOutputPagesDirty = true;
         if (!_activeGpuChunkIndices.Remove(coordinate, out int index))
             return;
 
@@ -133,6 +145,48 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         _activeGpuChunks.RemoveAt(lastIndex);
+    }
+
+    private void RebuildActiveGpuOutputPages()
+    {
+        _activeGpuOutputPages.Clear();
+        _activeGpuOutputPageIndices.Clear();
+
+        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        {
+            GpuChunk chunk = active.Chunk;
+            TerrainGpuRegularMesh? mesh = chunk.GpuRegularMesh;
+            if (mesh is null || !mesh.IsReady || mesh.IsReleased || mesh.IsRetired ||
+                (uint)mesh.PageMeshIndex >= 8u)
+                continue;
+
+            TerrainGpuOutputPage page = mesh.OutputPage;
+            uint meshBit = 1u << mesh.PageMeshIndex;
+            if (_activeGpuOutputPageIndices.TryGetValue(page, out int pageIndex))
+            {
+                ActiveGpuOutputPage current = _activeGpuOutputPages[pageIndex];
+                _activeGpuOutputPages[pageIndex] = current with
+                {
+                    MeshMask = current.MeshMask | meshBit,
+                    BoundsMin = Vector3.Min(current.BoundsMin, chunk.BoundsMin),
+                    BoundsMax = Vector3.Max(current.BoundsMax, chunk.BoundsMax)
+                };
+            }
+            else
+            {
+                _activeGpuOutputPageIndices.Add(page, _activeGpuOutputPages.Count);
+                _activeGpuOutputPages.Add(new ActiveGpuOutputPage(
+                    page,
+                    meshBit,
+                    chunk.BoundsMin,
+                    chunk.BoundsMax));
+            }
+        }
+
+        _gpuOutputPagesDirty = false;
+        TerrainDiagnostics.Gpu(
+            $"GPU_OUTPUT_DRAW_PAGES pages={_activeGpuOutputPages.Count} " +
+            $"activeChunks={_activeGpuChunks.Count}");
     }
 
     private void RebuildGpuDrawGroups()
@@ -1051,37 +1105,55 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return drawCalls;
     }
 
-    private int DrawGpuRegularChunks(
+    private int DrawGpuRegularPages(
+        Span<float> scenePushConstants,
+        Vector3 baseColor,
         in TerrainCameraFrustum frustum,
         bool useFrustumCulling,
         float curvatureCullingExpansionMeters)
     {
+        if (_gpuOutputPagesDirty)
+            RebuildActiveGpuOutputPages();
+        if (_activeGpuOutputPages.Count == 0)
+            return 0;
+
+        scenePushConstants[8] = baseColor.X;
+        scenePushConstants[9] = baseColor.Y;
+        scenePushConstants[10] = baseColor.Z;
+
         int drawCalls = 0;
-        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
-            GpuChunk chunk = active.Chunk;
-            if (chunk.GpuRegularMesh is not TerrainGpuRegularMesh gpuMesh ||
-                !gpuMesh.IsReady ||
-                gpuMesh.IsReleased ||
+            TerrainGpuOutputPage page = active.Page;
+            if (page.IsReleased || !page.IsReady || active.MeshMask == 0 ||
                 (useFrustumCulling &&
                  !frustum.Intersects(
-                     chunk.BoundsMin, chunk.BoundsMax,
+                     active.BoundsMin,
+                     active.BoundsMax,
                      curvatureCullingExpansionMeters)))
                 continue;
 
-            chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
+            page.MarkUsed(_frameIndex, _recordingFrameSerial);
+            scenePushConstants[19] = BitConverter.UInt32BitsToSingle(active.MeshMask);
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+
             _commandBuffer.BindVertexBuffers(
                 0,
-                [gpuMesh.VertexSlice.Buffer],
-                [gpuMesh.VertexSlice.Offset64]);
+                [page.VertexSlice.Buffer],
+                [page.VertexSlice.Offset64]);
             _commandBuffer.DrawIndirect(
-                gpuMesh.IndirectSlice.Buffer,
-                gpuMesh.IndirectSlice.Offset64,
+                page.AllocatorSlice.Buffer,
+                page.DrawIndirectOffset,
                 drawCount: 1,
                 stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
             drawCalls++;
         }
 
+        scenePushConstants[19] = 0f;
         return drawCalls;
     }
 
@@ -1118,22 +1190,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 firstIndex: 0,
                 vertexOffset: 0,
                 firstInstance: 0);
-            drawCalls++;
-        }
-
-        if (chunk.GpuRegularMesh is TerrainGpuRegularMesh gpuMesh &&
-            gpuMesh.IsReady &&
-            !gpuMesh.IsReleased)
-        {
-            _commandBuffer.BindVertexBuffers(
-                0,
-                [gpuMesh.VertexSlice.Buffer],
-                [gpuMesh.VertexSlice.Offset64]);
-            _commandBuffer.DrawIndirect(
-                gpuMesh.IndirectSlice.Buffer,
-                gpuMesh.IndirectSlice.Offset64,
-                drawCount: 1,
-                stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
             drawCalls++;
         }
 
