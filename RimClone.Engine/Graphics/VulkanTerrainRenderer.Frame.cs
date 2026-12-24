@@ -183,6 +183,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 enableCulling: _terrainFrustumCulling && frustum.IsValid);
         }
 
+        // Rebuild the small CPU control-plane page list once, then transfer
+        // only changed active masks into each page's indirect firstInstance field.
+        // This must happen outside the render pass because vkCmdUpdateBuffer is
+        // a transfer command.
+        RecordGpuOutputPageMasks();
+
         WriteGpuTimestamp(frame, GpuTimestampComputeEnd, VkPipelineStageFlags.ComputeShaderBit);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
