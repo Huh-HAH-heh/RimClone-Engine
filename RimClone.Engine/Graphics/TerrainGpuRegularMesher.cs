@@ -71,7 +71,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private VkPipeline _regularCountPipeline;
     private VkPipeline _regularAllocationPipeline;
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
-    private TerrainGpuBufferArena.BufferSlice _dummyCountSlice;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
     private bool _proceduralSdfAvailable;
     private int _maxTrianglesPerCell;
@@ -119,7 +118,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             cells.CopyTo(lookup, classes.Length);
             vertices.CopyTo(lookup, classes.Length + cells.Length);
             _regularLookupTable = _arena.UploadStorage<uint>(lookup);
-            _dummyCountSlice = _arena.UploadStorage<uint>([0u, 0u]);
             _dummyEditOverridesSlice = _arena.UploadStorage<uint>([0u, 0u, 0u]);
 
             if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
@@ -836,8 +834,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         if (_regularLookupTable.Segment is not null)
             _arena.Free(_regularLookupTable);
-        if (_dummyCountSlice.Segment is not null)
-            _arena.Free(_dummyCountSlice);
         if (_dummyEditOverridesSlice.Segment is not null)
             _arena.Free(_dummyEditOverridesSlice);
 
