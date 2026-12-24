@@ -525,9 +525,8 @@ internal static class TerrainGpuProceduralSdfShader
             uint mainSampleCount = params.points * params.points * params.points;
             uint facePoints = params.cells * 2u + 3u;
             uint faceSampleCount = facePoints * facePoints;
-            uint faceInvocations = params.transitionMask == 0u
-                ? 0u
-                : 18u * faceSampleCount;
+            uint activeFaces = uint(bitCount(params.transitionMask));
+            uint faceInvocations = activeFaces * 3u * faceSampleCount;
             if (index >= mainSampleCount + faceInvocations ||
                 params.evaluateSdf == 0u)
                 return;
@@ -550,13 +549,24 @@ internal static class TerrainGpuProceduralSdfShader
             {
                 uint faceSample = index - mainSampleCount;
                 uint samplesPerFace = 3u * faceSampleCount;
-                uint face = faceSample / samplesPerFace;
-                if ((params.transitionMask & (1u << face)) == 0u)
-                    return;
-
-                uint faceLayerIndex = faceSample - face * samplesPerFace;
+                uint faceSlot = faceSample / samplesPerFace;
+                uint faceLayerIndex = faceSample - faceSlot * samplesPerFace;
                 uint layer = faceLayerIndex / faceSampleCount;
                 uint localIndex = faceLayerIndex - layer * faceSampleCount;
+
+                uint face = 0u;
+                uint seenFaces = 0u;
+                for (uint candidateFace = 0u; candidateFace < 6u; candidateFace++)
+                {
+                    if ((params.transitionMask & (1u << candidateFace)) == 0u)
+                        continue;
+                    if (seenFaces == faceSlot)
+                    {
+                        face = candidateFace;
+                        break;
+                    }
+                    seenFaces++;
+                }
                 uint u = localIndex % facePoints;
                 uint v = localIndex / facePoints;
                 uint axisN = face >> 1u;
@@ -587,7 +597,7 @@ internal static class TerrainGpuProceduralSdfShader
                 else voxelZ += vOffset;
 
                 destinationSample =
-                    mainSampleCount + face * samplesPerFace +
+                    mainSampleCount + faceSlot * samplesPerFace +
                     layer * faceSampleCount + localIndex;
             }
 
