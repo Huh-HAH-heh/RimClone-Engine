@@ -118,23 +118,30 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         // The cache key uses only intersecting edited 16³ pages, never the full sample array.
         ulong editContentHash = _source.GetEditedContentHash(
             MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep);
+        int editOverrideWordCount = evaluateProceduralSdfOnGpu
+            ? _source.GetGpuEditOverrideWordCount(
+                PointsPerAxis, MinVoxelX, MinVoxelY, MinVoxelZ, LodStep)
+            : 0;
         uint[]? materialFlags = evaluateProceduralSdfOnGpu
             ? null
             : ArrayPool<uint>.Shared.Rent(MainSampleCount);
-        uint[]? editOverrides = evaluateProceduralSdfOnGpu && editContentHash != 0
-            ? ArrayPool<uint>.Shared.Rent(checked(MainSampleCount * 3))
+        uint[]? editOverrides = editOverrideWordCount > 0
+            ? ArrayPool<uint>.Shared.Rent(editOverrideWordCount)
             : null;
         try
         {
             if (editOverrides is not null)
             {
-                _source.CopyGpuEditOverrides(
-                    editOverrides.AsSpan(0, MainSampleCount * 3),
+                int copiedWords = _source.CopyGpuEditOverrides(
+                    editOverrides.AsSpan(0, editOverrideWordCount),
                     PointsPerAxis,
                     MinVoxelX,
                     MinVoxelY,
                     MinVoxelZ,
                     LodStep);
+                if (copiedWords != editOverrideWordCount)
+                    throw new InvalidOperationException(
+                        "GPU edited-page payload changed during immutable snapshot capture.");
             }
 
             if (materialFlags is not null)
@@ -198,7 +205,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 _source.HeightSamples,
                 _source.DepthSamples,
                 editOverrides,
-                editContentHash);
+                editContentHash,
+                editOverrideWordCount);
 
             _mainDetached = true;
             materialFlags = null;
