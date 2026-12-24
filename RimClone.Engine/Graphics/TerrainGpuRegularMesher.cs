@@ -1835,24 +1835,31 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             return params.cells * 2u + 1u;
         }
 
-        uint faceSampleIndex(uint face, uint u, uint v)
+        uint faceSampleIndex(uint face, uint layer, uint u, uint v)
         {
             uint points = facePoints();
             uint mainSampleCount = params.points * params.points * params.points;
-            return mainSampleCount + face * points * points + u + v * points;
+            return mainSampleCount +
+                (face * 3u + layer) * points * points + u + v * points;
         }
 
-        float faceSampleAt(uint face, uint u, uint v)
+        float faceSampleAtLayer(uint face, uint layer, uint u, uint v)
         {
             uint points = facePoints();
             uint cu = min(u, points - 1u);
             uint cv = min(v, points - 1u);
-            return uintBitsToFloat(sourceWords[faceSampleIndex(face, cu, cv) * 2u]);
+            return uintBitsToFloat(
+                sourceWords[faceSampleIndex(face, layer, cu, cv) * 2u]);
+        }
+
+        float faceSampleAt(uint face, uint u, uint v)
+        {
+            return faceSampleAtLayer(face, 0u, u, v);
         }
 
         uint faceMaterialAt(uint face, uint u, uint v, int voxelX, int voxelY, int voxelZ)
         {
-            uint sample = faceSampleIndex(face, u, v);
+            uint sample = faceSampleIndex(face, 0u, u, v);
             uint packed = sourceWords[sample * 2u + 1u];
             return resolveMaterialFlags(packed, voxelX, voxelY, voxelZ);
         }
@@ -1927,9 +1934,12 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             float vGradient =
                 faceSampleAt(face, u, min(v + 1u, points - 1u)) -
                 faceSampleAt(face, u, v == 0u ? 0u : v - 1u);
+            float normalGradient =
+                faceSampleAtLayer(face, 2u, u, v) -
+                faceSampleAtLayer(face, 1u, u, v);
             gradient[axisU] = uGradient;
             gradient[axisV] = vGradient;
-            gradient[axisN] *= 0.5;
+            gradient[axisN] = normalGradient;
             return gradient;
         }
 
