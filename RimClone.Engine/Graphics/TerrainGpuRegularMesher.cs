@@ -167,7 +167,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             int faceSampleCount = checked(facePoints * facePoints);
             int faceWordCount = samples.TransitionMask == 0
                 ? 0
-                : checked(6 * 3 * faceSampleCount * 2);
+                : checked(BitOperations.PopCount((uint)samples.TransitionMask) *
+                    3 * faceSampleCount * 2);
             int packedWordCount = checked(mainWordCount + faceWordCount);
             if (deferOutput)
             {
@@ -477,7 +478,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 int facePoints = mesh.ChunkCells * 2 + 3;
                 int faceInvocations = mesh.TransitionMask == 0
                     ? 0
-                    : checked(6 * 3 * facePoints * facePoints);
+                    : checked(BitOperations.PopCount((uint)mesh.TransitionMask) *
+                        3 * facePoints * facePoints);
                 int sourceInvocations = checked(sampleCount + faceInvocations);
                 commandBuffer.Dispatch(
                     (sourceInvocations + WorkgroupSize - 1) / WorkgroupSize,
@@ -522,7 +524,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             int cellCount = mesh.ChunkCells * mesh.ChunkCells * mesh.ChunkCells;
             int transitionCellCount = mesh.TransitionMask == 0
                 ? 0
-                : checked(6 * mesh.ChunkCells * mesh.ChunkCells);
+                : checked(BitOperations.PopCount((uint)mesh.TransitionMask) *
+                    mesh.ChunkCells * mesh.ChunkCells);
             int totalCellCount = checked(cellCount + transitionCellCount);
             commandBuffer.Dispatch(
                 (totalCellCount + WorkgroupSize - 1) / WorkgroupSize,
