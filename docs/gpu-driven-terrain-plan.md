@@ -675,3 +675,15 @@ Therefore this pass removes the **per-node GPU count → CPU allocation → GPU 
 A source-level consistency audit checked the 32-byte vertex layout, compute output stride, descriptor bindings, allocator/indirect word layout, page draw offset, active-member shader mask, two-frame page retirement and removal of the previous per-node count-readback/per-chunk GPU-draw methods.
 
 No .NET SDK, ShaderC CLI or Vulkan runtime is available in this execution environment. No C# build, shader compilation, validation-layer run or visual seam test was performed. Treat this as **source-integrated, not runtime-verified**. The target device must validate the renderer before this path is considered accepted or the CPU transition fallback is removed.
+
+
+## Sparse edited-page capture and GPU submission budget — 2026-12-24
+
+- `TerrainTileSnapshot.CopyGpuEditOverrides` no longer scans every point in a node and performs a storage-page lookup for each point.
+- It first computes the edited 16³ block range, resolves each intersecting block once, then copies only lattice points inside those edited blocks. Unedited regions remain zero in the sparse override payload.
+- This preserves the current three-word-per-sample density/material/flags presence contract and the exact source sample coordinates for all supported LOD steps.
+- The procedural GPU SDF submission budget is now 32 jobs per frame. Output-page transactions remain bounded at eight mesh jobs each, so the renderer can process up to four complete page groups per frame under the current budget.
+
+This reduces redundant CPU work while preparing edited source payloads; it does **not** yet eliminate per-node override uploads. The next source-ownership step remains a persistent GPU page table that uploads each changed 16³ edit page once and resolves voxel-to-page lookup on GPU.
+
+No build, shader compilation or Vulkan runtime validation was performed for these changes in this environment.
