@@ -90,26 +90,31 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         return !any ? 0UL : hash == 0UL ? 1UL : hash;
     }
 
-    public void CopyGpuEditOverrides(
-        Span<uint> destination,
+    private const int GpuEditPageVoxelCount =
+        TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
+    private const int GpuEditPageWords = GpuEditPageVoxelCount * 3;
+    private const int GpuEditPageHeaderWords = 2;
+
+    private void GetGpuEditPageBounds(
         int pointsPerAxis,
         int minVoxelX,
         int minVoxelY,
         int minVoxelZ,
-        int step)
+        int step,
+        out int sampleOriginX,
+        out int sampleOriginY,
+        out int sampleOriginZ,
+        out int blockMinX,
+        out int blockMinY,
+        out int blockMinZ,
+        out int blockMaxX,
+        out int blockMaxY,
+        out int blockMaxZ)
     {
-        int requiredWords = checked(pointsPerAxis * pointsPerAxis * pointsPerAxis * 3);
-        if (destination.Length < requiredWords)
-            throw new ArgumentException("GPU terrain edit override buffer is too small.", nameof(destination));
+        sampleOriginX = minVoxelX - step;
+        sampleOriginY = minVoxelY - step;
+        sampleOriginZ = minVoxelZ - step;
 
-        destination[..requiredWords].Clear();
-
-        // Iterate only edited storage pages intersecting this node. The old
-        // implementation visited every node sample and performed a block-table
-        // lookup for each one, even when only one 16³ page was edited.
-        int sampleOriginX = minVoxelX - step;
-        int sampleOriginY = minVoxelY - step;
-        int sampleOriginZ = minVoxelZ - step;
         int sampleMaxX = Math.Min(
             WidthSamples - 1,
             sampleOriginX + (pointsPerAxis - 1) * step);
@@ -122,58 +127,129 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         int sampleMinX = Math.Max(0, sampleOriginX);
         int sampleMinY = Math.Max(0, sampleOriginY);
         int sampleMinZ = Math.Max(0, sampleOriginZ);
+
         if (sampleMinX > sampleMaxX ||
             sampleMinY > sampleMaxY ||
             sampleMinZ > sampleMaxZ)
+        {
+            blockMinX = blockMinY = blockMinZ = 0;
+            blockMaxX = blockMaxY = blockMaxZ = -1;
             return;
+        }
 
-        int blockMinX = sampleMinX / TerrainGrid.StorageBlockSize;
-        int blockMinY = sampleMinY / TerrainGrid.StorageBlockSize;
-        int blockMinZ = sampleMinZ / TerrainGrid.StorageBlockSize;
-        int blockMaxX = sampleMaxX / TerrainGrid.StorageBlockSize;
-        int blockMaxY = sampleMaxY / TerrainGrid.StorageBlockSize;
-        int blockMaxZ = sampleMaxZ / TerrainGrid.StorageBlockSize;
+        blockMinX = sampleMinX / TerrainGrid.StorageBlockSize;
+        blockMinY = sampleMinY / TerrainGrid.StorageBlockSize;
+        blockMinZ = sampleMinZ / TerrainGrid.StorageBlockSize;
+        blockMaxX = sampleMaxX / TerrainGrid.StorageBlockSize;
+        blockMaxY = sampleMaxY / TerrainGrid.StorageBlockSize;
+        blockMaxZ = sampleMaxZ / TerrainGrid.StorageBlockSize;
+    }
 
+    public int GetGpuEditOverrideWordCount(
+        int pointsPerAxis,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int step)
+    {
+        GetGpuEditPageBounds(
+            pointsPerAxis,
+            minVoxelX,
+            minVoxelY,
+            minVoxelZ,
+            step,
+            out _,
+            out _,
+            out _,
+            out int blockMinX,
+            out int blockMinY,
+            out int blockMinZ,
+            out int blockMaxX,
+            out int blockMaxY,
+            out int blockMaxZ);
+
+        int pageCount = 0;
+        for (int z = blockMinZ; z <= blockMaxZ; z++)
+        for (int y = blockMinY; y <= blockMaxY; y++)
+        for (int x = blockMinX; x <= blockMaxX; x++)
+            if (TryGetStorageBlock(x, y, z, out _))
+                pageCount++;
+
+        return pageCount == 0
+            ? 0
+            : checked(1 + pageCount *
+                (GpuEditPageHeaderWords + GpuEditPageWords));
+    }
+
+    public int CopyGpuEditOverrides(
+        Span<uint> destination,
+        int pointsPerAxis,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int step)
+    {
+        GetGpuEditPageBounds(
+            pointsPerAxis,
+            minVoxelX,
+            minVoxelY,
+            minVoxelZ,
+            step,
+            out _,
+            out _,
+            out _,
+            out int blockMinX,
+            out int blockMinY,
+            out int blockMinZ,
+            out int blockMaxX,
+            out int blockMaxY,
+            out int blockMaxZ);
+
+        int pageCount = 0;
+        for (int z = blockMinZ; z <= blockMaxZ; z++)
+        for (int y = blockMinY; y <= blockMaxY; y++)
+        for (int x = blockMinX; x <= blockMaxX; x++)
+            if (TryGetStorageBlock(x, y, z, out _))
+                pageCount++;
+
+        if (pageCount == 0)
+            return 0;
+
+        int requiredWords = checked(1 + pageCount *
+            (GpuEditPageHeaderWords + GpuEditPageWords));
+        if (destination.Length < requiredWords)
+            throw new ArgumentException(
+                "GPU terrain edited-page payload is too small.",
+                nameof(destination));
+
+        destination[..requiredWords].Clear();
+        destination[0] = checked((uint)pageCount);
+
+        int blocksX = (WidthSamples + TerrainGrid.StorageBlockSize - 1) /
+            TerrainGrid.StorageBlockSize;
+        int blocksY = (HeightSamples + TerrainGrid.StorageBlockSize - 1) /
+            TerrainGrid.StorageBlockSize;
+        int pageIndex = 0;
+
+        // Header records are emitted in z/y/x order, which is ascending order
+        // for the packed block key consumed by the shader's binary search.
         for (int blockZ = blockMinZ; blockZ <= blockMaxZ; blockZ++)
         for (int blockY = blockMinY; blockY <= blockMaxY; blockY++)
         for (int blockX = blockMinX; blockX <= blockMaxX; blockX++)
         {
-            int blockOriginX = blockX * TerrainGrid.StorageBlockSize;
-            int blockOriginY = blockY * TerrainGrid.StorageBlockSize;
-            int blockOriginZ = blockZ * TerrainGrid.StorageBlockSize;
             if (!TryGetStorageBlock(
                     blockX, blockY, blockZ, out TerrainStorageBlock? block))
                 continue;
 
-            int xStart = Math.Max(
-                0,
-                CeilingDiv(blockOriginX - sampleOriginX, step));
-            int yStart = Math.Max(
-                0,
-                CeilingDiv(blockOriginY - sampleOriginY, step));
-            int zStart = Math.Max(
-                0,
-                CeilingDiv(blockOriginZ - sampleOriginZ, step));
-            int xEnd = Math.Min(
-                pointsPerAxis - 1,
-                FloorDiv(
-                    Math.Min(WidthSamples - 1, blockOriginX + TerrainGrid.StorageBlockSize - 1) -
-                    sampleOriginX,
-                    step));
-            int yEnd = Math.Min(
-                pointsPerAxis - 1,
-                FloorDiv(
-                    Math.Min(HeightSamples - 1, blockOriginY + TerrainGrid.StorageBlockSize - 1) -
-                    sampleOriginY,
-                    step));
-            int zEnd = Math.Min(
-                pointsPerAxis - 1,
-                FloorDiv(
-                    Math.Min(DepthSamples - 1, blockOriginZ + TerrainGrid.StorageBlockSize - 1) -
-                    sampleOriginZ,
-                    step));
-            if (xStart > xEnd || yStart > yEnd || zStart > zEnd)
-                continue;
+            int headerOffset = 1 + pageIndex * GpuEditPageHeaderWords;
+            int dataOffset = checked(
+                1 + pageCount * GpuEditPageHeaderWords +
+                pageIndex * GpuEditPageWords);
+            uint blockKey = checked((uint)(
+                blockX + blocksX * (blockY + blocksY * blockZ)));
+
+            destination[headerOffset] = blockKey;
+            destination[headerOffset + 1] = checked((uint)dataOffset);
 
             ReadOnlySpan<short> density = block.Density is null
                 ? ReadOnlySpan<short>.Empty
@@ -185,48 +261,45 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
                 ? ReadOnlySpan<ushort>.Empty
                 : block.Flags.AsSpan();
 
-            for (int z = zStart; z <= zEnd; z++)
+            Span<uint> pageWords = destination.Slice(
+                dataOffset, GpuEditPageWords);
+            for (int voxel = 0; voxel < GpuEditPageVoxelCount; voxel++)
             {
-                int voxelZ = sampleOriginZ + z * step;
-                for (int y = yStart; y <= yEnd; y++)
+                int output = voxel * 3;
+                uint presence = 0;
+                uint materialFlags = 0;
+
+                if (!density.IsEmpty)
                 {
-                    int voxelY = sampleOriginY + y * step;
-                    int row = pointsPerAxis * (y + pointsPerAxis * z);
-                    for (int x = xStart; x <= xEnd; x++)
-                    {
-                        int voxelX = sampleOriginX + x * step;
-                        int localIndex = TerrainStorageBlock.GetLocalIndex(
-                            voxelX, voxelY, voxelZ);
-                        int outputIndex = (row + x) * 3;
-                        uint presence = 0;
-                        uint materialFlags = 0;
-
-                        if (!density.IsEmpty)
-                        {
-                            destination[outputIndex] =
-                                unchecked((uint)(int)density[localIndex]);
-                            presence |= 1u;
-                        }
-
-                        if (!materials.IsEmpty)
-                        {
-                            ushort material = materials[localIndex];
-                            materialFlags |= material == 0 ? 1u : material;
-                            presence |= 2u;
-                        }
-
-                        if (!flags.IsEmpty)
-                        {
-                            materialFlags |= (uint)flags[localIndex] << 16;
-                            presence |= 4u;
-                        }
-
-                        destination[outputIndex + 1] = materialFlags;
-                        destination[outputIndex + 2] = presence;
-                    }
+                    pageWords[output] = unchecked((uint)(int)density[voxel]);
+                    presence |= 1u;
                 }
+
+                if (!materials.IsEmpty)
+                {
+                    ushort material = materials[voxel];
+                    materialFlags |= material == 0 ? 1u : material;
+                    presence |= 2u;
+                }
+
+                if (!flags.IsEmpty)
+                {
+                    materialFlags |= (uint)flags[voxel] << 16;
+                    presence |= 4u;
+                }
+
+                pageWords[output + 1] = materialFlags;
+                pageWords[output + 2] = presence;
             }
+
+            pageIndex++;
         }
+
+        if (pageIndex != pageCount)
+            throw new InvalidOperationException(
+                "GPU terrain edited-page count changed during immutable snapshot capture.");
+
+        return requiredWords;
     }
 
     private static ulong Mix(ulong hash, uint value) =>
