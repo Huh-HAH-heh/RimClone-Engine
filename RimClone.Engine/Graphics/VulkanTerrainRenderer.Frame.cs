@@ -46,6 +46,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         ReadGpuTimestampResults(frame);
         TerrainGpuMeshCompletion gpuMeshCompletion =
             _terrainGpuRegularMesher?.CompleteFrame(_frameIndex) ?? default;
+        ActivateReadyTerrainChunkReplacements();
         _gpuVertexBytes += gpuMeshCompletion.VertexBytes;
         _gpuVertexCount += gpuMeshCompletion.VertexCount;
         _gpuTriangleCount += gpuMeshCompletion.TriangleCount;
