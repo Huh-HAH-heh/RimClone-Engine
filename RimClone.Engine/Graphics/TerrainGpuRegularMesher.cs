@@ -2263,6 +2263,9 @@ internal sealed class TerrainGpuOutputPage
     public long LastUsedSerial1 { get; private set; }
     public ByteSize64 DrawIndirectOffset => new(
         checked((ulong)AllocatorSlice.Offset.Bytes + sizeof(uint) * 2UL));
+    // The page mask is supplied through VkDrawIndirectCommand.firstInstance.
+    // Retain the last command value so unchanged active sets do not rewrite GPU memory.
+    public uint ActiveMeshMask { get; set; }
     public ulong CapacityBytes { get; }
     public uint CapacityVertices => checked(
         (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
