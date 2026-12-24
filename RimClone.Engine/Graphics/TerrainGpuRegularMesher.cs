@@ -811,6 +811,14 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             uint usedVertices = readbackValid ? statusWords[statusOffset] : 0u;
             uint overflow = readbackValid ? statusWords[statusOffset + 1] : 1u;
 
+            if (readbackValid && (overflow & 2u) != 0u)
+            {
+                FailOutputPageToCpu(
+                    page,
+                    $"gpu-count-emission-mismatch reserved={usedVertices} capacity={page.CapacityVertices}");
+                continue;
+            }
+
             if (readbackValid &&
                 overflow == 0 &&
                 usedVertices <= page.CapacityVertices)
@@ -1663,7 +1671,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 if (firstVertex + 3u > drawArgs.vertexCapacity)
                 {
                     atomicOr(drawArgs.overflow, 1u);
-                    atomicOr(allocator.overflow, 1u);
+                    // Bit 1 distinguishes a count/emission mismatch from page capacity overflow (bit 0).
+                    atomicOr(allocator.overflow, 2u);
                     atomicMin(drawArgs.vertexCount, drawArgs.vertexCapacity);
                     continue;
                 }
