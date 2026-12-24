@@ -1,5 +1,32 @@
 # GPU-driven terrain implementation plan
 
+## Implementation update — 2026-12-24
+
+Status: **source-integrated, not built or runtime-validated** on this revision.
+
+### Moved into the GPU render path
+- GPU procedural SDF now generates both the regular 3D sample lattice and compact, padded fine-resolution transition-face stencils. Face density, material/flags and the three-layer normal stencil are stored in one device-local source range.
+- The regular-cell count pass now counts regular cells and active Transvoxel transition faces from GPU lookup tables.
+- The geometry pass emits both regular and transition triangles into a persistent shared output page. Output allocation and indirect vertex-count finalization stay on the GPU; the old per-node count readback and CPU exact vertex-buffer allocation are not used.
+- GPU mode skips CPU regular meshing, CPU transition meshing, CPU vertex/index packet construction and CPU meshoptimizer preparation. CPU-source packing remains only for configurations where procedural GPU SDF is disabled.
+- GPU page visibility masks are read from indirect `firstInstance` when the Vulkan device exposes and enables `drawIndirectFirstInstance`. Each of the two frame slots owns a separate indirect command/mask; the current slot is updated only after its fence. Devices without that feature retain the push-constant fallback.
+- GPU output pages are no longer CPU-frustum-rejected in the main terrain pass; clip-space transformation and Vulkan clipping decide which geometry reaches rasterization.
+
+### Still CPU-owned — do not describe the renderer as fully GPU-driven
+- The camera LOD selector, 2:1 balancing, root publication, packet/cache bookkeeping and missing/retry queues remain CPU-side.
+- The world snapshot/source-page model remains CPU-authoritative. Changed sparse edit-page payloads are still collected and uploaded from CPU into per-node GPU work buffers; there is not yet a persistent GPU source-page table shared by all nodes.
+- CPU retains output-page activation/retirement policy and builds the small active-page list. It records one indirect draw per active output page; the device reports `maxDrawIndirectCount=1`, so there is no multi-draw batching across pages.
+- A page-level two-word status readback (`usedVertices`, `overflow`) still gates replacement activation so an invalid/overflowed page cannot hide the last complete LOD. Per-node geometry counts are no longer read back.
+- Brush intent/edit transactions, save/load, streaming, camera/environment constants and Vulkan command-buffer submission remain CPU control-plane responsibilities.
+
+### Validation boundary
+- Transvoxel table offsets, transition case weights, face compaction, fine face padding, output word counts and frame-slot indirect offsets have been statically cross-checked against the current source.
+- The changes have **not** been compiled with .NET/ShaderC and have **not** been exercised on the target Vulkan device in this environment. Treat seam correctness, shader compilation, Vulkan synchronization and visual output as unverified until the local build plus validation-layer/runtime checks pass.
+- Preserve the prior complete/coarse generation on output-page failure. Do not remove the CPU indexed fallback globally until the GPU path passes parity and seam tests.
+
+---
+
+
 Status: phased implementation in progress  
 Target branch: `feature/gpu-driven-terrain`  
 Base: `main` at merge commit `fb31d1368cf211d3f214471cbf504906eb2a6e43`  
