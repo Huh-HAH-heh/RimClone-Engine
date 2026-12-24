@@ -2,7 +2,7 @@ namespace RimClone.Engine.Graphics;
 
 internal static class TerrainGpuProceduralSdfShader
 {
-    internal const uint Revision = 2;
+    internal const uint Revision = 3;
 
     internal static ReadOnlySpan<byte> Source =>
         """
@@ -41,6 +41,42 @@ internal static class TerrainGpuProceduralSdfShader
             uint depthSamples;
             uint evaluateSdf;
         } params;
+
+        uint findEditedPageDataOffset(int voxelX, int voxelY, int voxelZ)
+        {
+            uint pageCount = overrideWords[0];
+            if (pageCount == 0u)
+                return 0xffffffffu;
+
+            uint blocksX = (params.widthSamples + 15u) / 16u;
+            uint blocksY = (params.heightSamples + 15u) / 16u;
+            uint blockX = uint(voxelX) / 16u;
+            uint blockY = uint(voxelY) / 16u;
+            uint blockZ = uint(voxelZ) / 16u;
+            uint key = blockX + blocksX * (blockY + blocksY * blockZ);
+
+            // CPU emits the sparse 16^3 page headers in ascending linear key order.
+            uint low = 0u;
+            uint high = pageCount;
+            while (low < high)
+            {
+                uint middle = low + ((high - low) >> 1u);
+                uint headerOffset = 1u + middle * 2u;
+                uint candidate = overrideWords[headerOffset];
+                if (candidate < key)
+                    low = middle + 1u;
+                else
+                    high = middle;
+            }
+
+            if (low >= pageCount)
+                return 0xffffffffu;
+
+            uint headerOffset = 1u + low * 2u;
+            return overrideWords[headerOffset] == key
+                ? overrideWords[headerOffset + 1u]
+                : 0xffffffffu;
+        }
 
         float lerpTerrain(float a, float b, float t)
         {
@@ -450,10 +486,20 @@ internal static class TerrainGpuProceduralSdfShader
             }
             else
             {
-                uint overrideOffset = index * 3u;
-                uint presence = inWorld && params.hasEditOverrides != 0u
-                    ? overrideWords[overrideOffset + 2u]
-                    : 0u;
+                uint pageDataOffset = inWorld && params.hasEditOverrides != 0u
+                    ? findEditedPageDataOffset(voxelX, voxelY, voxelZ)
+                    : 0xffffffffu;
+                uint localIndex =
+                    (uint(voxelX) & 15u) +
+                    ((uint(voxelY) & 15u) * 16u) +
+                    ((uint(voxelZ) & 15u) * 256u);
+                uint overrideOffset = pageDataOffset == 0xffffffffu
+                    ? 0u
+                    : pageDataOffset + localIndex * 3u;
+                uint presence = pageDataOffset == 0xffffffffu
+                    ? 0u
+                    : overrideWords[overrideOffset + 2u];
+
                 if ((presence & 1u) != 0u)
                 {
                     uint densityBits = overrideWords[overrideOffset] & 65535u;
