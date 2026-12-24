@@ -213,8 +213,13 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         DepthSamples = depthSamples;
         TransitionMask = transitionMask;
 
+        // CPU reference counting covers only the regular-cell lookup. Transition
+        // counts are GPU-owned now, so never compare a mixed topology against a
+        // regular-only CPU count.
         bool validateCpuCounts =
-            ProceduralSdfValidationEnabled && samples is not null;
+            ProceduralSdfValidationEnabled &&
+            samples is not null &&
+            transitionMask == 0;
         if (validateCpuCounts)
         {
             var cpuCounts = CountActiveCells(samples!, chunkCells, pointsPerAxis);
