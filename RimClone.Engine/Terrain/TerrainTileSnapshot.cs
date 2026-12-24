@@ -90,55 +90,128 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             throw new ArgumentException("GPU terrain edit override buffer is too small.", nameof(destination));
 
         destination[..requiredWords].Clear();
-        for (int z = 0; z < pointsPerAxis; z++)
+
+        // Iterate only edited storage pages intersecting this node. The old
+        // implementation visited every node sample and performed a block-table
+        // lookup for each one, even when only one 16³ page was edited.
+        int sampleOriginX = minVoxelX - step;
+        int sampleOriginY = minVoxelY - step;
+        int sampleOriginZ = minVoxelZ - step;
+        int sampleMaxX = Math.Min(
+            WidthSamples - 1,
+            sampleOriginX + (pointsPerAxis - 1) * step);
+        int sampleMaxY = Math.Min(
+            HeightSamples - 1,
+            sampleOriginY + (pointsPerAxis - 1) * step);
+        int sampleMaxZ = Math.Min(
+            DepthSamples - 1,
+            sampleOriginZ + (pointsPerAxis - 1) * step);
+        int sampleMinX = Math.Max(0, sampleOriginX);
+        int sampleMinY = Math.Max(0, sampleOriginY);
+        int sampleMinZ = Math.Max(0, sampleOriginZ);
+        if (sampleMinX > sampleMaxX ||
+            sampleMinY > sampleMaxY ||
+            sampleMinZ > sampleMaxZ)
+            return;
+
+        int blockMinX = sampleMinX / TerrainGrid.StorageBlockSize;
+        int blockMinY = sampleMinY / TerrainGrid.StorageBlockSize;
+        int blockMinZ = sampleMinZ / TerrainGrid.StorageBlockSize;
+        int blockMaxX = sampleMaxX / TerrainGrid.StorageBlockSize;
+        int blockMaxY = sampleMaxY / TerrainGrid.StorageBlockSize;
+        int blockMaxZ = sampleMaxZ / TerrainGrid.StorageBlockSize;
+
+        for (int blockZ = blockMinZ; blockZ <= blockMaxZ; blockZ++)
+        for (int blockY = blockMinY; blockY <= blockMaxY; blockY++)
+        for (int blockX = blockMinX; blockX <= blockMaxX; blockX++)
         {
-            int voxelZ = minVoxelZ + (z - 1) * step;
-            if ((uint)voxelZ >= (uint)DepthSamples)
+            int blockOriginX = blockX * TerrainGrid.StorageBlockSize;
+            int blockOriginY = blockY * TerrainGrid.StorageBlockSize;
+            int blockOriginZ = blockZ * TerrainGrid.StorageBlockSize;
+            int blockIndex = GetBlockIndex(blockOriginX, blockOriginY, blockOriginZ);
+            if (blockIndex < 0 ||
+                _blocks[blockIndex] is not TerrainStorageBlock block)
                 continue;
 
-            for (int y = 0; y < pointsPerAxis; y++)
+            int xStart = Math.Max(
+                0,
+                CeilingDiv(blockOriginX - sampleOriginX, step));
+            int yStart = Math.Max(
+                0,
+                CeilingDiv(blockOriginY - sampleOriginY, step));
+            int zStart = Math.Max(
+                0,
+                CeilingDiv(blockOriginZ - sampleOriginZ, step));
+            int xEnd = Math.Min(
+                pointsPerAxis - 1,
+                FloorDiv(
+                    Math.Min(WidthSamples - 1, blockOriginX + TerrainGrid.StorageBlockSize - 1) -
+                    sampleOriginX,
+                    step));
+            int yEnd = Math.Min(
+                pointsPerAxis - 1,
+                FloorDiv(
+                    Math.Min(HeightSamples - 1, blockOriginY + TerrainGrid.StorageBlockSize - 1) -
+                    sampleOriginY,
+                    step));
+            int zEnd = Math.Min(
+                pointsPerAxis - 1,
+                FloorDiv(
+                    Math.Min(DepthSamples - 1, blockOriginZ + TerrainGrid.StorageBlockSize - 1) -
+                    sampleOriginZ,
+                    step));
+            if (xStart > xEnd || yStart > yEnd || zStart > zEnd)
+                continue;
+
+            ReadOnlySpan<short> density = block.Density is null
+                ? ReadOnlySpan<short>.Empty
+                : block.Density.AsSpan();
+            ReadOnlySpan<ushort> materials = block.Materials is null
+                ? ReadOnlySpan<ushort>.Empty
+                : block.Materials.AsSpan();
+            ReadOnlySpan<ushort> flags = block.Flags is null
+                ? ReadOnlySpan<ushort>.Empty
+                : block.Flags.AsSpan();
+
+            for (int z = zStart; z <= zEnd; z++)
             {
-                int voxelY = minVoxelY + (y - 1) * step;
-                if ((uint)voxelY >= (uint)HeightSamples)
-                    continue;
-
-                int row = pointsPerAxis * (y + pointsPerAxis * z);
-                for (int x = 0; x < pointsPerAxis; x++)
+                int voxelZ = sampleOriginZ + z * step;
+                for (int y = yStart; y <= yEnd; y++)
                 {
-                    int voxelX = minVoxelX + (x - 1) * step;
-                    if ((uint)voxelX >= (uint)WidthSamples)
-                        continue;
-
-                    int blockIndex = GetBlockIndex(voxelX, voxelY, voxelZ);
-                    if (blockIndex < 0 || _blocks[blockIndex] is not TerrainStorageBlock block)
-                        continue;
-
-                    int localIndex = TerrainStorageBlock.GetLocalIndex(voxelX, voxelY, voxelZ);
-                    int outputIndex = (row + x) * 3;
-                    uint presence = 0;
-                    uint materialFlags = 0;
-
-                    if (block.Density is not null)
+                    int voxelY = sampleOriginY + y * step;
+                    int row = pointsPerAxis * (y + pointsPerAxis * z);
+                    for (int x = xStart; x <= xEnd; x++)
                     {
-                        destination[outputIndex] = unchecked((uint)(int)block.Density.AsSpan()[localIndex]);
-                        presence |= 1u;
-                    }
+                        int voxelX = sampleOriginX + x * step;
+                        int localIndex = TerrainStorageBlock.GetLocalIndex(
+                            voxelX, voxelY, voxelZ);
+                        int outputIndex = (row + x) * 3;
+                        uint presence = 0;
+                        uint materialFlags = 0;
 
-                    if (block.Materials is not null)
-                    {
-                        ushort material = block.Materials.AsSpan()[localIndex];
-                        materialFlags |= material == 0 ? 1u : material;
-                        presence |= 2u;
-                    }
+                        if (!density.IsEmpty)
+                        {
+                            destination[outputIndex] =
+                                unchecked((uint)(int)density[localIndex]);
+                            presence |= 1u;
+                        }
 
-                    if (block.Flags is not null)
-                    {
-                        materialFlags |= (uint)block.Flags.AsSpan()[localIndex] << 16;
-                        presence |= 4u;
-                    }
+                        if (!materials.IsEmpty)
+                        {
+                            ushort material = materials[localIndex];
+                            materialFlags |= material == 0 ? 1u : material;
+                            presence |= 2u;
+                        }
 
-                    destination[outputIndex + 1] = materialFlags;
-                    destination[outputIndex + 2] = presence;
+                        if (!flags.IsEmpty)
+                        {
+                            materialFlags |= (uint)flags[localIndex] << 16;
+                            presence |= 4u;
+                        }
+
+                        destination[outputIndex + 1] = materialFlags;
+                        destination[outputIndex + 2] = presence;
+                    }
                 }
             }
         }
@@ -146,6 +219,16 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
 
     private static ulong Mix(ulong hash, uint value) =>
         unchecked((hash ^ value) * 1099511628211UL);
+
+    private static int FloorDiv(int value, int positiveDivisor) =>
+        value >= 0
+            ? value / positiveDivisor
+            : -((-value + positiveDivisor - 1) / positiveDivisor);
+
+    private static int CeilingDiv(int value, int positiveDivisor) =>
+        value >= 0
+            ? (value + positiveDivisor - 1) / positiveDivisor
+            : -((-value) / positiveDivisor);
 
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
