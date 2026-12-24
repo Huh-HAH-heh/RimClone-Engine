@@ -15,6 +15,13 @@ namespace RimClone.Engine.Graphics;
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int MaxFastLodPreviewUploadsPerFrame = 8;
+    private static readonly TerrainGpuMeshData EmptyGpuMeshData = new(
+        Array.Empty<TerrainGpuVertex>(),
+        Array.Empty<ushort>(),
+        null,
+        Array.Empty<TerrainDrawRange>(),
+        Array.Empty<TerrainMeshletBounds>(),
+        0UL);
 
     private readonly record struct ActiveGpuTerrainChunk(
         TerrainChunkCoord Coordinate,
@@ -634,6 +641,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (packet.PreparedGpuMesh is TerrainGpuMeshData prepared)
         {
             mesh = prepared;
+        }
+        else if (gpuRegularMesh is not null && packet.TriangleCount == 0)
+        {
+            // GPU owns all topology for this node. Its packet is intentionally
+            // empty; do not launch the CPU mesh adapter or meshoptimizer.
+            mesh = EmptyGpuMeshData;
         }
         else
         {
