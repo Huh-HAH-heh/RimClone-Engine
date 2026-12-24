@@ -687,3 +687,14 @@ No .NET SDK, ShaderC CLI or Vulkan runtime is available in this execution enviro
 This reduces redundant CPU work while preparing edited source payloads; it does **not** yet eliminate per-node override uploads. The next source-ownership step remains a persistent GPU page table that uploads each changed 16³ edit page once and resolves voxel-to-page lookup on GPU.
 
 No build, shader compilation or Vulkan runtime validation was performed for these changes in this environment.
+
+
+## Shared immutable world source for LOD captures — 2026-12-24
+
+- `TerrainWorldData.CaptureLodChunk` no longer creates a new per-node `TerrainStorageBlock?[]` containing references copied from the world page table.
+- All LOD node captures for the same world revision now reference the cached `TerrainLodSelectionSnapshot` dictionary, whose copy-on-write storage blocks are immutable for that revision.
+- Each node view retains only its local block-coordinate bounds and a compact base-density-page cache. Density/material/flag reads resolve edited blocks from the shared source revision.
+- The previous local-region snapshot path remains unchanged for non-LOD render tiles.
+- Combined with sparse block-based edit override packing, this removes repeated per-node source-page reference arrays and avoids scanning every voxel to discover which edited page owns it.
+
+The shared source snapshot is still CPU-authoritative. It is a preparation for GPU-resident edit-page uploads; it does not yet make the GPU own the source-page table. The first capture of a new world revision still creates one immutable dictionary copy, which is shared by all nodes at that revision.
