@@ -8,6 +8,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     private readonly TerrainBaseDensityPage?[] _baseDensityPages;
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private readonly HashSet<TerrainSourceNodeKey> _storedNodeIndex;
+    private readonly TerrainLodSelectionSnapshot? _sharedSource;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
     private readonly int _blocksX, _blocksY, _blocksZ;
     private readonly float _widthMeters, _depthMeters;
@@ -24,9 +25,26 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     {
         get
         {
-            foreach (TerrainStorageBlock? block in _blocks)
-                if (block is not null)
+            if (_sharedSource is null)
+            {
+                foreach (TerrainStorageBlock? block in _blocks)
+                    if (block is not null)
+                        return true;
+                return false;
+            }
+
+            for (int z = 0; z < _blocksZ; z++)
+            for (int y = 0; y < _blocksY; y++)
+            for (int x = 0; x < _blocksX; x++)
+            {
+                var coordinate = new TerrainStorageCoord(
+                    _minBlockX + x,
+                    _minBlockY + y,
+                    _minBlockZ + z);
+                if (_sharedSource.TryGetBlock(coordinate, out _))
                     return true;
+            }
+
             return false;
         }
     }
@@ -58,12 +76,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         for (int y = blockMinY; y <= blockMaxY; y++)
         for (int x = blockMinX; x <= blockMaxX; x++)
         {
-            int blockIndex = GetBlockIndex(
-                x * TerrainGrid.StorageBlockSize,
-                y * TerrainGrid.StorageBlockSize,
-                z * TerrainGrid.StorageBlockSize);
-            TerrainStorageBlock? block = blockIndex >= 0 ? _blocks[blockIndex] : null;
-            if (block is null)
+            if (!TryGetStorageBlock(x, y, z, out TerrainStorageBlock? block))
                 continue;
 
             any = true;
@@ -128,9 +141,8 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             int blockOriginX = blockX * TerrainGrid.StorageBlockSize;
             int blockOriginY = blockY * TerrainGrid.StorageBlockSize;
             int blockOriginZ = blockZ * TerrainGrid.StorageBlockSize;
-            int blockIndex = GetBlockIndex(blockOriginX, blockOriginY, blockOriginZ);
-            if (blockIndex < 0 ||
-                _blocks[blockIndex] is not TerrainStorageBlock block)
+            if (!TryGetStorageBlock(
+                    blockX, blockY, blockZ, out TerrainStorageBlock? block))
                 continue;
 
             int xStart = Math.Max(
@@ -230,6 +242,37 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             ? (value + positiveDivisor - 1) / positiveDivisor
             : -((-value) / positiveDivisor);
 
+    internal TerrainTileSnapshot(
+        TerrainLodSelectionSnapshot sharedSource,
+        int minBlockX,
+        int minBlockY,
+        int minBlockZ,
+        int blocksX,
+        int blocksY,
+        int blocksZ)
+    {
+        ArgumentNullException.ThrowIfNull(sharedSource);
+        WidthSamples = sharedSource.WidthSamples;
+        HeightSamples = sharedSource.HeightSamples;
+        DepthSamples = sharedSource.DepthSamples;
+        OriginMeters = sharedSource.OriginMeters;
+        Version = sharedSource.Version;
+        _minBlockX = minBlockX;
+        _minBlockY = minBlockY;
+        _minBlockZ = minBlockZ;
+        _blocksX = blocksX;
+        _blocksY = blocksY;
+        _blocksZ = blocksZ;
+        _blocks = Array.Empty<TerrainStorageBlock?>();
+        _baseDensityPages = new TerrainBaseDensityPage?[checked(blocksX * blocksY * blocksZ)];
+        _baseDensityCache = sharedSource.BaseDensityCache;
+        _storedNodeIndex = sharedSource.GetStoredNodeIndex();
+        _sharedSource = sharedSource;
+        _widthMeters = sharedSource.WidthMeters;
+        _depthMeters = sharedSource.DepthMeters;
+        _clip = null;
+    }
+
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
         Vector3 originMeters, long version,
@@ -256,6 +299,7 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         _blocks = blocks;
         _baseDensityPages = new TerrainBaseDensityPage?[blocks.Length];
         _baseDensityCache = baseDensityCache;
+        _sharedSource = null;
         _storedNodeIndex = storedNodeIndex;
         _widthMeters = widthMeters;
         _depthMeters = depthMeters;
@@ -274,7 +318,19 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             return -1f;
 
         int blockIndex = GetBlockIndex(x, y, z);
-        TerrainStorageBlock? block = blockIndex >= 0 ? _blocks[blockIndex] : null;
+        TerrainStorageBlock? block;
+        if (_sharedSource is not null)
+        {
+            _sharedSource.TryGetBlock(new TerrainStorageCoord(
+                x / TerrainGrid.StorageBlockSize,
+                y / TerrainGrid.StorageBlockSize,
+                z / TerrainGrid.StorageBlockSize), out block);
+        }
+        else
+        {
+            block = blockIndex >= 0 ? _blocks[blockIndex] : null;
+        }
+
         int localIndex = TerrainStorageBlock.GetLocalIndex(x, y, z);
 
         if (block?.Density is not null)
@@ -353,8 +409,37 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
 
     private TerrainStorageBlock? GetBlock(int x, int y, int z)
     {
-        int index = GetBlockIndex(x, y, z);
-        return index >= 0 ? _blocks[index] : null;
+        TryGetStorageBlock(
+            x / TerrainGrid.StorageBlockSize,
+            y / TerrainGrid.StorageBlockSize,
+            z / TerrainGrid.StorageBlockSize,
+            out TerrainStorageBlock? block);
+        return block;
+    }
+
+    private bool TryGetStorageBlock(
+        int blockX,
+        int blockY,
+        int blockZ,
+        out TerrainStorageBlock? block)
+    {
+        if (_sharedSource is not null)
+            return _sharedSource.TryGetBlock(
+                new TerrainStorageCoord(blockX, blockY, blockZ),
+                out block);
+
+        int index = GetBlockIndex(
+            blockX * TerrainGrid.StorageBlockSize,
+            blockY * TerrainGrid.StorageBlockSize,
+            blockZ * TerrainGrid.StorageBlockSize);
+        if (index < 0)
+        {
+            block = null;
+            return false;
+        }
+
+        block = _blocks[index];
+        return block is not null;
     }
 
     private int GetBlockIndex(int x, int y, int z)
