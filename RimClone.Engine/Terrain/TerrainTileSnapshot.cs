@@ -264,7 +264,9 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         _blocksY = blocksY;
         _blocksZ = blocksZ;
         _blocks = Array.Empty<TerrainStorageBlock?>();
-        _baseDensityPages = new TerrainBaseDensityPage?[checked(blocksX * blocksY * blocksZ)];
+        // The shared source snapshot owns the base-density page cache. Avoid a
+        // per-node reference array for captures that share the same revision.
+        _baseDensityPages = Array.Empty<TerrainBaseDensityPage?>();
         _baseDensityCache = sharedSource.BaseDensityCache;
         _storedNodeIndex = sharedSource.GetStoredNodeIndex();
         _sharedSource = sharedSource;
@@ -308,6 +310,9 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
 
     public float GetDensity(int x, int y, int z)
     {
+        if (_sharedSource is not null)
+            return _sharedSource.GetDensity(x, y, z);
+
         if ((uint)x >= (uint)WidthSamples || (uint)z >= (uint)DepthSamples)
             return -1f;
         if (y < 0)
@@ -366,6 +371,9 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     // the expensive procedural density function a second time just to confirm it.
     public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
+        if (_sharedSource is not null)
+            return _sharedSource.GetMaterialId(x, y, z, knownSolid);
+
         if (!knownSolid ||
             (uint)x >= (uint)WidthSamples ||
             (uint)z >= (uint)DepthSamples ||
@@ -381,6 +389,9 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
 
     public ushort GetFlags(int x, int y, int z)
     {
+        if (_sharedSource is not null)
+            return _sharedSource.GetFlags(x, y, z);
+
         if ((uint)x >= (uint)WidthSamples ||
             (uint)y >= (uint)HeightSamples ||
             (uint)z >= (uint)DepthSamples)
