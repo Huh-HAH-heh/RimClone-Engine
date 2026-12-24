@@ -119,3 +119,24 @@ No per-node geometry count, SDF sample, visible list or meshlet payload may be r
 ## Current implementation status
 
 This audit does not claim any renderer fix. The branch currently has the coupling points listed above. The source has been inspected, but this environment cannot run the repository's .NET build or Vulkan runtime validation. A large unbuilt rewrite would risk worsening the renderer's existing visual corruption; the implementation must be made in small transactions with local build and device validation between them.
+
+
+## Follow-up implementation delta — 2026-12-24
+
+The source has progressed past the initial audit's per-node readback and per-chunk regular draw findings:
+
+- Regular output allocation and vertex emission now occur within one GPU page transaction. CPU receives only page-level used-vertex/overflow status after a frame fence.
+- Regular GPU meshes share a page vertex buffer and one GPU-generated indirect command. A stable per-vertex page-member ID lets the vertex shader suppress inactive members.
+- The main regular GPU draw path and regular GPU wireframe path submit per output page, not per regular mesh. The previous `DrawGpuRegularChunks` CPU loop has been removed.
+- Shared output-page storage is fenced using last-use serials from both frames in flight.
+- Main 3D SDF generation is GPU-eligible for transition nodes too. CPU still builds transition face sheets and transition-cell topology.
+
+The remaining limitations in the original audit still apply to CPU LOD selection, source snapshot/edit-page preparation, transition geometry, CPU mesh optimization, construction of the active page/member mask, CPU page-level broad-phase culling and Vulkan command-buffer recording. This is a narrower hybrid renderer, not a fully GPU-owned renderer.
+
+A fresh source audit at HEAD `c2b42a51dc3d31dc0416fa664346121d6f997bdb` confirmed:
+- no `CountReadbackIndex` / `CompleteGpuCount` per-node count-return path;
+- no `DrawGpuRegularChunks` method or per-regular-mesh `DrawIndirect` path;
+- 32-byte CPU/GPU vertex layout and 8-word compute writer;
+- GPU page finalizer, page indirect offset, active-member shader mask and page last-use fencing.
+
+No .NET SDK, ShaderC CLI or Vulkan runtime is available in this session. Static source checks do not prove successful C# compilation, shader compilation, Vulkan synchronization or visual seam correctness.
