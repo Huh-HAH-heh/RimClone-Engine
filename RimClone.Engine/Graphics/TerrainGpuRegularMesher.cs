@@ -74,7 +74,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
     private bool _proceduralSdfAvailable;
-    private int _maxTrianglesPerCell;
     private bool _disposed;
 
     public TerrainGpuRegularMesher(
@@ -113,7 +112,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 out uint[] classes,
                 out uint[] cells,
                 out uint[] vertices,
-                out _maxTrianglesPerCell);
+                out _);
             uint[] lookup = new uint[classes.Length + cells.Length + vertices.Length];
             classes.CopyTo(lookup, 0);
             cells.CopyTo(lookup, classes.Length);
@@ -204,9 +203,6 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ownsEditOverridesSlice,
                 metadataSlice,
                 indirectSlice,
-                samples.ActiveCellCount,
-                samples.RequiredTriangleCount,
-                samples.HasCpuCountReference,
                 samples.Node,
                 samples.ChunkCells,
                 samples.PointsPerAxis,
@@ -1747,7 +1743,6 @@ internal sealed class TerrainGpuRegularMesh
     private TerrainGpuOutputPage _outputPage;
     private int _inputsReleased;
     private int _released;
-    private int _gpuSdfRetryCount;
     private int _gpuEmissionCompleted;
     private readonly bool _ownsEditOverridesSlice;
 
@@ -1759,10 +1754,7 @@ internal sealed class TerrainGpuRegularMesh
     public TerrainGpuOutputPage OutputPage => _outputPage;
     public bool HasEditOverrides => _ownsEditOverridesSlice;
     public int VertexCapacity => 0;
-    public int ActiveCellCount { get; private set; }
-    public int CpuTriangleCount { get; }
     public int TriangleCount => 0;
-    public bool HasCpuCountReference { get; }
     public bool GpuCountCompleted => Volatile.Read(ref _gpuEmissionCompleted) != 0;
     public bool IsEmpty => false;
     public bool IsReady =>
@@ -1771,8 +1763,6 @@ internal sealed class TerrainGpuRegularMesh
         _outputPage.IsReady &&
         !_outputPage.IsReleased;
     public bool NeedsGpuSdf => EvaluateProceduralSdfOnGpu && !GpuCountCompleted;
-    public bool NeedsGpuCount => !GpuCountCompleted;
-    public int GpuCountRetryCount => _gpuSdfRetryCount;
     public TerrainLodNodeKey Node { get; }
     public int ChunkCells { get; }
     public int PointsPerAxis { get; }
@@ -1805,9 +1795,6 @@ internal sealed class TerrainGpuRegularMesh
         bool ownsEditOverridesSlice,
         TerrainGpuBufferArena.BufferSlice metadataSlice,
         TerrainGpuBufferArena.BufferSlice indirectSlice,
-        int activeCellCount,
-        int cpuTriangleCount,
-        bool hasCpuCountReference,
         TerrainLodNodeKey node,
         int chunkCells,
         int pointsPerAxis,
@@ -1835,9 +1822,6 @@ internal sealed class TerrainGpuRegularMesh
         _ownsEditOverridesSlice = ownsEditOverridesSlice;
         MetadataSlice = metadataSlice;
         IndirectSlice = indirectSlice;
-        ActiveCellCount = activeCellCount;
-        CpuTriangleCount = cpuTriangleCount;
-        HasCpuCountReference = hasCpuCountReference;
         Node = node;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
@@ -1885,7 +1869,6 @@ internal sealed class TerrainGpuRegularMesh
         _arena.Free(oldIndirect);
         oldPage.Remove(this);
         _gpuEmissionCompleted = 0;
-        _gpuSdfRetryCount++;
     }
 
     public void CompleteGpuEmission()
