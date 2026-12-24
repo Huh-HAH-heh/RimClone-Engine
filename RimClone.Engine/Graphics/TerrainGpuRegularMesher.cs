@@ -1656,8 +1656,10 @@ internal sealed class TerrainGpuOutputPage
 
     public bool MarkMeshRetired()
     {
-        if (_liveMeshCount > 0)
-            _liveMeshCount--;
+        if (_liveMeshCount <= 0)
+            return false;
+
+        _liveMeshCount--;
         return _liveMeshCount == 0 && IsReady;
     }
 
