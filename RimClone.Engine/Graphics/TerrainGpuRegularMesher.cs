@@ -27,7 +27,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     private const int MaximumMeshesPerOutputPage = 8;
-    private const int MaximumProceduralSdfJobsPerFrame = 8;
+    // GPU count/allocation no longer waits on CPU. Allow four page transactions
+    // per frame while preserving the bounded per-page and per-frame job queues.
+    private const int MaximumProceduralSdfJobsPerFrame = 32;
     private const ulong InitialOutputPageBytes = 256UL * 1024UL;
     private const ulong MaximumOutputPageBytes = 64UL * 1024UL * 1024UL;
     private const int DescriptorPageSets = 256;
