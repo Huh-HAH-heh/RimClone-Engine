@@ -64,6 +64,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     private float[]? _samples;
     private uint[]? _materialFlags;
     private uint[]? _editOverrides;
+    private readonly int _editOverrideWordCount;
 
     public int SampleCount { get; }
     public int ChunkCells { get; }
@@ -117,7 +118,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public ReadOnlySpan<uint> EditOverrides =>
         _editOverrides is null
             ? ReadOnlySpan<uint>.Empty
-            : _editOverrides.AsSpan(0, checked(SampleCount * 3));
+            : _editOverrides.AsSpan(0, _editOverrideWordCount);
 
     public TerrainGpuSourceSampleBlock(
         float[] samples,
@@ -154,7 +155,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int heightSamples = 0,
         int depthSamples = 0,
         uint[]? editOverrides = null,
-        ulong editContentHash = 0)
+        ulong editContentHash = 0,
+        int editOverrideWordCount = 0)
     {
         if (sampleCount <= 0 ||
             (samples is null && !evaluateProceduralSdfOnGpu) ||
@@ -166,12 +168,15 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
             throw new ArgumentOutOfRangeException(nameof(chunkCells));
         if (materialFlags is not null && sampleCount > materialFlags.Length)
             throw new ArgumentOutOfRangeException(nameof(materialFlags));
-        if (editOverrides is not null && checked(sampleCount * 3) > editOverrides.Length)
-            throw new ArgumentOutOfRangeException(nameof(editOverrides));
+        if (editOverrides is null
+                ? editOverrideWordCount != 0
+                : editOverrideWordCount <= 0 || editOverrideWordCount > editOverrides.Length)
+            throw new ArgumentOutOfRangeException(nameof(editOverrideWordCount));
 
         _samples = samples;
         _materialFlags = materialFlags;
         _editOverrides = editOverrides;
+        _editOverrideWordCount = editOverrideWordCount;
         SampleCount = sampleCount;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
