@@ -22,6 +22,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private readonly List<ActiveGpuTerrainChunk> _activeGpuChunks = new(4096);
     private readonly Dictionary<TerrainChunkCoord, int> _activeGpuChunkIndices = new(4096);
+    private readonly Dictionary<TerrainChunkCoord, GpuChunk> _pendingTerrainChunkReplacements = new();
+    private readonly List<TerrainChunkCoord> _terrainReplacementKeys = new(256);
     private readonly HashSet<TerrainChunkCoord> _activeTerrainKeys = new();
     private readonly HashSet<TerrainChunkCoord> _pendingTerrainRemovals = new();
     private readonly HashSet<TerrainChunkCoord> _requestedTerrainKeys = new();
@@ -515,6 +517,30 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
         }
 
+        if (_pendingTerrainChunkReplacements.TryGetValue(
+                packet.Chunk, out GpuChunk? pendingPrevious) &&
+            pendingPrevious.GeometryHash == packet.GeometryHash)
+        {
+            basePacket.PreparedGpuMesh = null;
+            packet.PreparedGpuMesh = null;
+            basePacket.GpuSourceSamples?.Dispose();
+            if (!ReferenceEquals(basePacket, packet))
+                packet.GpuSourceSamples?.Dispose();
+            basePacket.GpuSourceSamples = null;
+            packet.GpuSourceSamples = null;
+            pendingPrevious.BasePacket = basePacket;
+            pendingPrevious.VisualPacket = packet;
+            pendingPrevious.FastLodPreviewRevision = effectivePreviewRevision;
+            TerrainDiagnostics.Gpu(
+                $"UPLOAD_SKIP tile={packet.Chunk} hash={packet.GeometryHash:X16} " +
+                "triangles=pending-gpu reason=unchanged");
+            return;
+        }
+
+        if (_pendingTerrainChunkReplacements.Remove(
+                packet.Chunk, out GpuChunk? supersededPending))
+            RetireTerrainChunk(supersededPending);
+
         TerrainGpuSourceSampleBlock? gpuSamples =
             packet.GpuSourceSamples ?? basePacket.GpuSourceSamples;
         TerrainGpuRegularMesh? gpuRegularMesh = null;
@@ -576,14 +602,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             indexSlice = gpuAllocation.Index;
         }
 
-        // Replacements are installed immediately. Old buffers are retired after
-        // the next frame-fence wait; never insert an extra GPU wait into the render loop.
-        if (previous is not null)
-            RetireTerrainChunk(previous);
-
-        // Regular GPU geometry is page-owned and becomes resident only after the
-        // GPU allocation/emission transaction completes. Count it from the
-        // page-level completion, never once per mesh wrapper.
+        // A GPU replacement is staged while the previous complete mesh remains
+        // active. The page-level GPU transaction activates the new generation
+        // only after all output ranges and indirect arguments are valid.
         long newVertexBytes = (long)vertexSlice.DataSize.Bytes;
         long newIndexBytes = (long)indexSlice.DataSize.Bytes;
         var uploadedChunk = new GpuChunk(
@@ -604,9 +625,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             basePacket,
             effectivePreviewRevision,
             gpuRegularMesh);
-        _terrainChunks[packet.Chunk] = uploadedChunk;
-        AddActiveGpuChunk(packet.Chunk, uploadedChunk);
-        _gpuDrawGroupsDirty = true;
+
+        bool waitForGpu = gpuRegularMesh is { IsReady: false, IsReleased: false };
+        if (waitForGpu)
+        {
+            _pendingTerrainChunkReplacements[packet.Chunk] = uploadedChunk;
+        }
+        else
+        {
+            if (previous is not null)
+                RetireTerrainChunk(previous);
+            _terrainChunks[packet.Chunk] = uploadedChunk;
+            AddActiveGpuChunk(packet.Chunk, uploadedChunk);
+            _gpuDrawGroupsDirty = true;
+        }
 
         _gpuVertexCount += mesh.Vertices.Length + (gpuRegularMesh?.VertexCapacity ?? 0);
         _gpuTriangleCount += packet.TriangleCount + (gpuRegularMesh?.TriangleCount ?? 0);
@@ -635,6 +667,58 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"retiredPending={_retiredTerrainChunks.Count} total={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
     }
 
+    private void ActivateReadyTerrainChunkReplacements()
+    {
+        _terrainReplacementKeys.Clear();
+        foreach ((TerrainChunkCoord coordinate, GpuChunk pending) in _pendingTerrainChunkReplacements)
+        {
+            TerrainGpuRegularMesh? mesh = pending.GpuRegularMesh;
+            if (mesh is null || mesh.IsReady || mesh.IsReleased)
+                _terrainReplacementKeys.Add(coordinate);
+        }
+
+        bool changed = false;
+        foreach (TerrainChunkCoord coordinate in _terrainReplacementKeys)
+        {
+            if (!_pendingTerrainChunkReplacements.Remove(
+                    coordinate, out GpuChunk? replacement))
+                continue;
+
+            TerrainGpuRegularMesh? mesh = replacement.GpuRegularMesh;
+            if (mesh is { IsReleased: true } or { IsRetired: true })
+            {
+                // Failed output pages never replace the last complete generation.
+                RetireTerrainChunk(replacement);
+                continue;
+            }
+
+            if (mesh is not null && !mesh.IsReady)
+            {
+                _pendingTerrainChunkReplacements[coordinate] = replacement;
+                continue;
+            }
+
+            if (_terrainChunks.TryGetValue(coordinate, out GpuChunk? previous))
+                RetireTerrainChunk(previous);
+
+            _terrainChunks[coordinate] = replacement;
+            AddActiveGpuChunk(coordinate, replacement);
+            changed = true;
+            TerrainDiagnostics.Gpu(
+                $"GPU_TERRAIN_GENERATION_ACTIVATED tile={coordinate} " +
+                $"hash={replacement.GeometryHash:X16} " +
+                $"pageReady={(mesh?.IsReady ?? true)}");
+        }
+
+        if (!changed)
+            return;
+
+        _gpuDrawGroupsDirty = true;
+        _fastLodMeshGeneration++;
+        _fastLodPreparedRevision = -1;
+        RebuildGpuDrawGroups();
+    }
+
     public void RemoveTerrainChunk(TerrainChunkCoord coordinate)
     {
         Span<TerrainChunkCoord> single = stackalloc TerrainChunkCoord[1];
@@ -647,7 +731,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_activeTerrainChunks is not null)
         {
             foreach (TerrainChunkCoord coordinate in coordinates)
-                if (_terrainChunks.ContainsKey(coordinate))
+                if (_terrainChunks.ContainsKey(coordinate) ||
+                    _pendingTerrainChunkReplacements.ContainsKey(coordinate))
                     _pendingTerrainRemovals.Add(coordinate);
             return;
         }
@@ -658,14 +743,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RemoveTerrainChunkImmediate(TerrainChunkCoord coordinate)
     {
-        if (!_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
-            return;
+        bool removed = false;
+        if (_pendingTerrainChunkReplacements.Remove(
+                coordinate, out GpuChunk? pending))
+        {
+            RetireTerrainChunk(pending);
+            removed = true;
+        }
 
-        RemoveActiveGpuChunk(coordinate);
-        RetireTerrainChunk(chunk);
-        _gpuDrawGroupsDirty = true;
-        TerrainDiagnostics.Gpu(
-            $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
+        if (_terrainChunks.Remove(coordinate, out GpuChunk? chunk))
+        {
+            RemoveActiveGpuChunk(coordinate);
+            RetireTerrainChunk(chunk);
+            removed = true;
+            TerrainDiagnostics.Gpu(
+                $"REMOVE_QUEUED tile={coordinate} vertices={chunk.VertexCount} triangles={chunk.TriangleCount}");
+        }
+
+        if (removed)
+            _gpuDrawGroupsDirty = true;
     }
 
     private void RetireTerrainChunk(GpuChunk chunk)
