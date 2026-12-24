@@ -623,3 +623,14 @@ This is only the first decoupling pass. It does **not** make the whole renderer 
 ### Validation state
 
 The GitHub source changes were committed, but no local .NET build, ShaderC compilation or Vulkan runtime/validation-layer session was run here. Treat this pass as **source-integrated, not runtime-verified**. The next stage must migrate transition extraction and render visibility/submission, and must preserve the old LOD cover until the GPU-produced replacement is validated on the target device.
+
+
+## Transition-node main SDF capture moved to GPU — 2026-12-24
+
+- Removed the transition-mask restriction from procedural GPU SDF eligibility. Transition nodes now upload sparse edit overrides and evaluate their full 3D main SDF grid on the GPU, just like regular nodes.
+- The CPU no longer captures a complete `(chunkCells + 3)^3` density array solely because a node has Transvoxel transition faces.
+- CPU transition extraction still owns the small 2D face-sheet samples and transition-cell topology for now.
+- Coarse transition vertices occasionally need a gradient from the main volume. When the main CPU array is absent, `GradientAt` evaluates only those requested coarse-point neighbor samples directly from the immutable source. This avoids recreating the entire 3D SDF volume on CPU and preserves the same negative-is-solid sign convention.
+- Edited density/material/flag pages remain applied through the existing GPU override payload, while face-sheet samples and sparse page overrides both come from the same snapshot revision.
+
+This is an intermediate split: regular-cell geometry and main 3D SDF are GPU-generated; the transition-face sheets and transition topology are still CPU-generated. Seam parity and edit-boundary tests remain required on the target device.
