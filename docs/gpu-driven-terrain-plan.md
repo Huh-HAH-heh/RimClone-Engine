@@ -698,3 +698,15 @@ No build, shader compilation or Vulkan runtime validation was performed for thes
 - Combined with sparse block-based edit override packing, this removes repeated per-node source-page reference arrays and avoids scanning every voxel to discover which edited page owns it.
 
 The shared source snapshot is still CPU-authoritative. It is a preparation for GPU-resident edit-page uploads; it does not yet make the GPU own the source-page table. The first capture of a new world revision still creates one immutable dictionary copy, which is shared by all nodes at that revision.
+
+
+### LOD snapshot allocation follow-up
+
+The shared-source LOD view was tightened further:
+
+- GPU-eligible LOD captures now allocate neither a per-node storage-block reference array nor a per-node base-density-page reference array.
+- Density/material/flag reads go directly through the shared immutable `TerrainLodSelectionSnapshot`; the common base-density cache remains shared by source revision.
+- Each node wrapper retains only its block-coordinate bounds and the shared source reference. CPU fallback snapshots still use the original local block/base-page caches.
+- The first capture of a new source revision still creates one shared immutable dictionary snapshot; subsequent node captures reuse it.
+
+This removes two large per-node arrays from the hot LOD capture path. CPU remains responsible for creating the one shared snapshot per revision.
