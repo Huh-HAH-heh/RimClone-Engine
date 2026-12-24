@@ -595,3 +595,31 @@ Validation: source path inspected across mesher → renderer → Program → sce
 - Geometry cache identity uses node/LOD/transition parameters, the procedural-field revision and the hash of only intersecting edited source pages. It no longer hashes every SDF/material sample on CPU.
 - This removes two avoidable O(cells³) CPU loops from the regular GPU path. It does **not** yet remove CPU SDF capture for clipped/transition nodes, CPU face-sheet/transition meshing, CPU material packing in those cases, or CPU LOD traversal; these remain migration targets.
 - Runtime acceptance is pending: Release build, shader compilation, Vulkan validation, seam checks and fixed-camera profile on target hardware are still required.
+
+
+## GPU page allocator and per-node readback removal — 2026-12-24
+
+Source implementation committed on `feature/gpu-driven-terrain`:
+
+- Removed the previous regular-mesher loop in which the GPU wrote active-cell/triangle counters to a host-visible buffer, CPU read every node's counters, CPU allocated exact output vertex/indirect ranges, then GPU ran a later frame to emit vertices.
+- Regular GPU jobs now use one command-buffer transaction: optional procedural SDF → GPU topology count into device-local per-job metadata → GPU atomic range allocation from a shared output page → GPU vertex emission into that page.
+- Per-node metadata and indirect arguments are device-local. The indirect record is sized for the four Vulkan draw words plus the two internal status words written by the compute shader.
+- A page-level allocator status (reserved vertex count and overflow flag) is copied asynchronously after the frame fence. CPU no longer receives per-node geometry counts or decides per-node output-buffer capacity.
+- Output pages grow from aggregate page demand, split into smaller groups when the 64 MiB cap is insufficient, and fail a single unfit job into the existing CPU compatibility fallback. Shader-side per-job emission overflow is propagated into the page overflow word.
+- GPU-generated replacement meshes are staged. Existing complete geometry remains active until the new output page has completed successfully; failed/released output does not replace it.
+- Shared output-page lifetime is tracked across all member mesh generations, and the arena now includes `TRANSFER_SRC` usage for the asynchronous page-status copy.
+
+### Explicitly not complete
+
+This is only the first decoupling pass. It does **not** make the whole renderer GPU-owned:
+
+- CPU still selects LOD nodes and records one compute-job sequence/descriptor set per node.
+- CPU still captures source snapshots and uploads source/edit data; persistent GPU source-page residency and GPU page-table lookup are not implemented.
+- Transvoxel transition-face extraction and the transition mesh payload remain CPU-generated.
+- CPU meshoptimizer/preparation and the CPU indexed transition path remain active.
+- `DrawGpuRegularChunks` and the wireframe path still iterate active chunks on CPU and issue per-mesh indirect draws. The current device's `maxDrawIndirectCount=1` prevents relying on multi-draw to hide this loop.
+- GPU page allocation status is a page-level resource/overflow signal; it is not a replacement for GPU-owned LOD, visibility or active-generation tables.
+
+### Validation state
+
+The GitHub source changes were committed, but no local .NET build, ShaderC compilation or Vulkan runtime/validation-layer session was run here. Treat this pass as **source-integrated, not runtime-verified**. The next stage must migrate transition extraction and render visibility/submission, and must preserve the old LOD cover until the GPU-produced replacement is validated on the target device.
