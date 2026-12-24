@@ -191,20 +191,20 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                                 Axis(MinVoxelX, MinVoxelY, MinVoxelZ, axisV) + (v - 1) * fineStep);
 
                             float density = -_source.GetDensity(voxelX, voxelY, voxelZ);
-                            uint materialFlags = 0;
+                            uint faceMaterialFlags = 0;
                             if (layer == 0 && density < 0f)
                             {
                                 ushort material = _source.GetMaterialId(
                                     voxelX, voxelY, voxelZ, knownSolid: true);
                                 ushort flags = _source.GetFlags(voxelX, voxelY, voxelZ);
-                                materialFlags =
+                                faceMaterialFlags =
                                     (material == 0 ? 1u : material) | ((uint)flags << 16);
                             }
 
                             int destination = checked(
                                 ((faceSlot * 3 + layer) * faceSampleCount + sampleIndex) * 2);
                             faceSamples[destination] = BitConverter.SingleToUInt32Bits(density);
-                            faceSamples[destination + 1] = materialFlags;
+                            faceSamples[destination + 1] = faceMaterialFlags;
                         }
                     }
                     faceSlot++;

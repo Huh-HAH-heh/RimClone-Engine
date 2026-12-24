@@ -26,7 +26,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int BindingCount = 8;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
-    private const int MaximumMeshesPerOutputPage = 8;
+    internal const int MaximumMeshesPerOutputPage = 8;
     // GPU count/allocation no longer waits on CPU. Allow four page transactions
     // per frame while preserving the bounded per-page and per-frame job queues.
     private const int MaximumProceduralSdfJobsPerFrame = 32;
@@ -2258,7 +2258,7 @@ internal readonly record struct TerrainGpuMeshCompletion(
 internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
-    private readonly List<TerrainGpuRegularMesh> _meshes = new(MaximumMeshesPerOutputPage);
+    private readonly List<TerrainGpuRegularMesh> _meshes = new(TerrainGpuRegularMesher.MaximumMeshesPerOutputPage);
     private int _nextMeshIndex;
     private int _liveMeshCount;
     private int _proceduralSdfJobCount;
@@ -2281,7 +2281,7 @@ internal sealed class TerrainGpuOutputPage
     public uint CapacityVertices => checked(
         (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
     public int MeshCount => _meshes.Count;
-    public bool IsFull => _nextMeshIndex >= MaximumMeshesPerOutputPage;
+    public bool IsFull => _nextMeshIndex >= TerrainGpuRegularMesher.MaximumMeshesPerOutputPage;
     public VkDescriptorSet LastDescriptorSet { get; set; }
     public int LiveMeshCount => _liveMeshCount;
     public int ProceduralSdfJobCount => _proceduralSdfJobCount;

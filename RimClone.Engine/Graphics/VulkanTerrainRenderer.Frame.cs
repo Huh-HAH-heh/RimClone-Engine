@@ -291,7 +291,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (_terrainGpuDrawCuller is not null && _gpuDrawGroups.Count > 0)
             {
                 terrainDrawCalls += DrawTerrainGroups(scenePushConstants, baseColor);
-                terrainMaterialRanges = ActiveTerrainMaterialRangeCount;
+                terrainMaterialRanges = _activeTerrainMaterialRangeCount;
                 visibleTerrainChunks = _activeGpuChunks.Count;
             }
             else
