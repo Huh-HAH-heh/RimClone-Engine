@@ -1174,10 +1174,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private int DrawGpuRegularPages(
         Span<float> scenePushConstants,
-        Vector3 baseColor,
-        in TerrainCameraFrustum frustum,
-        bool useFrustumCulling,
-        float curvatureCullingExpansionMeters)
+        Vector3 baseColor)
     {
         if (_gpuOutputPagesDirty)
             RebuildActiveGpuOutputPages();
@@ -1192,13 +1189,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
             TerrainGpuOutputPage page = active.Page;
-            if (page.IsReleased || !page.IsReady || active.MeshMask == 0 ||
-                (useFrustumCulling &&
-                 !frustum.Intersects(
-                     active.BoundsMin,
-                     active.BoundsMax,
-                     curvatureCullingExpansionMeters)))
+            if (page.IsReleased || !page.IsReady || active.MeshMask == 0)
                 continue;
+
+            // GPU pages are not rejected by CPU frustum tests. The vertex shader
+            // transforms every emitted vertex to clip-space; Vulkan clips geometry.
 
             page.MarkUsed(_frameIndex, _recordingFrameSerial);
             scenePushConstants[19] = BitConverter.UInt32BitsToSingle(active.MeshMask);
