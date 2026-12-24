@@ -23,6 +23,12 @@ internal sealed class TerrainLodSelectionSnapshot : ITerrainDensityView
     public float DepthMeters { get; }
     public Vector3 OriginMeters { get; }
     public long Version { get; }
+    internal TerrainBaseDensityPageCache BaseDensityCache => _baseDensityCache;
+
+    internal bool TryGetBlock(
+        TerrainStorageCoord coordinate,
+        out TerrainStorageBlock? block) =>
+        _blocks.TryGetValue(coordinate, out block);
 
     public TerrainLodSelectionSnapshot(
         int widthSamples,
