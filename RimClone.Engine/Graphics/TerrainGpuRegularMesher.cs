@@ -636,7 +636,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         return false;
     }
 
-    private void RetryOutputPage(TerrainGpuOutputPage outputPage, string reason)
+    private void RetryOutputPage(
+        TerrainGpuOutputPage outputPage,
+        uint requiredVertices,
+        string reason)
     {
         TerrainGpuRegularMesh[] meshes = outputPage.GetMeshes();
         if (meshes.Length == 0)
@@ -645,11 +648,23 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             return;
         }
 
+        ulong requiredBytes = checked((ulong)requiredVertices * (ulong)VertexStrideBytes);
+        ulong roundedRequiredBytes = requiredBytes <= 1UL
+            ? 1UL
+            : BitOperations.RoundUpToPowerOf2(requiredBytes);
+        if (roundedRequiredBytes == 0)
+            roundedRequiredBytes = MaximumOutputPageBytes;
+
         bool canGrow = outputPage.CapacityBytes < MaximumOutputPageBytes;
+        bool splitNow = requiredBytes > MaximumOutputPageBytes;
         ulong nextCapacity = canGrow
-            ? Math.Min(outputPage.CapacityBytes * 2UL, MaximumOutputPageBytes)
+            ? Math.Min(
+                Math.Max(
+                    outputPage.CapacityBytes * 2UL,
+                    roundedRequiredBytes),
+                MaximumOutputPageBytes)
             : MaximumOutputPageBytes;
-        int groupSize = canGrow
+        int groupSize = canGrow && !splitNow
             ? meshes.Length
             : Math.Max(1, meshes.Length / 2);
 
@@ -778,6 +793,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 RetryOutputPage(
                     page,
+                    usedVertices,
                     !readbackValid
                         ? "page-status-readback-invalid"
                         : $"allocator-overflow-used={usedVertices}-capacity={page.CapacityVertices}");
