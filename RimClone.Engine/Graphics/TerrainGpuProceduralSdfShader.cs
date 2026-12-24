@@ -523,7 +523,7 @@ internal static class TerrainGpuProceduralSdfShader
         {
             uint index = gl_GlobalInvocationID.x;
             uint mainSampleCount = params.points * params.points * params.points;
-            uint facePoints = params.cells * 2u + 1u;
+            uint facePoints = params.cells * 2u + 3u;
             uint faceSampleCount = facePoints * facePoints;
             uint faceInvocations = params.transitionMask == 0u
                 ? 0u
@@ -577,8 +577,8 @@ internal static class TerrainGpuProceduralSdfShader
                 else
                     voxelZ += int((face & 1u) * params.cells * params.step) + normalOffset;
 
-                int uOffset = int(u * fineStep);
-                int vOffset = int(v * fineStep);
+                int uOffset = (int(u) - 1) * int(fineStep);
+                int vOffset = (int(v) - 1) * int(fineStep);
                 if (axisU == 0u) voxelX += uOffset;
                 else if (axisU == 1u) voxelY += uOffset;
                 else voxelZ += uOffset;
