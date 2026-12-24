@@ -1147,6 +1147,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!_pageMaskViaFirstInstance || _activeGpuOutputPages.Count == 0)
             return;
 
+        // The compute finalize pass writes the indirect command first. Order
+        // those shader writes before the transfer update of firstInstance.
+        VkMemoryBarrier shaderWritesReady = new()
+        {
+            SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit
+        };
+        _commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.TransferBit,
+            VkDependencyFlags.None,
+            [shaderWritesReady],
+            [],
+            []);
+
         bool wroteMasks = false;
         foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
