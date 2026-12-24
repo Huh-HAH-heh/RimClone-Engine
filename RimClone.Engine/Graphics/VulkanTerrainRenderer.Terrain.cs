@@ -903,6 +903,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     }
 
     private static bool IntersectsHorizontalRadius(
+        Vector3 boundsMin,
+        Vector3 boundsMax,
+        in Vector2 center,
+        float radius)
+    {
+        float dx = center.X < boundsMin.X
+            ? boundsMin.X - center.X
+            : center.X > boundsMax.X
+                ? center.X - boundsMax.X
+                : 0f;
+        float dz = center.Y < boundsMin.Z
+            ? boundsMin.Z - center.Y
+            : center.Y > boundsMax.Z
+                ? center.Y - boundsMax.Z
+                : 0f;
+        return dx * dx + dz * dz <= radius * radius;
+    }
+
+    private static bool IntersectsHorizontalRadius(
         GpuChunk chunk,
         in Vector2 center,
         float radius)
@@ -1029,6 +1048,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private void DrawGpuRegularWireframeDetails(
         VkPipeline pipeline,
         bool useDetailedSurface,
+        Span<float> scenePushConstants,
         in TerrainCameraFrustum frustum,
         bool useFrustumCulling,
         float curvatureCullingExpansionMeters,
@@ -1038,31 +1058,48 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!useDetailedSurface)
             return;
 
+        if (_gpuOutputPagesDirty)
+            RebuildActiveGpuOutputPages();
+        if (_activeGpuOutputPages.Count == 0)
+            return;
+
         _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
-        foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
+        foreach (ActiveGpuOutputPage active in _activeGpuOutputPages)
         {
-            GpuChunk chunk = active.Chunk;
-            TerrainGpuRegularMesh? mesh = chunk.GpuRegularMesh;
-            if (mesh is null || !mesh.IsReady || mesh.IsReleased ||
-                !IntersectsHorizontalRadius(chunk, cameraPositionXZ, wireframeRadiusMeters) ||
+            TerrainGpuOutputPage page = active.Page;
+            if (page.IsReleased || !page.IsReady || active.MeshMask == 0 ||
+                !IntersectsHorizontalRadius(
+                    active.BoundsMin,
+                    active.BoundsMax,
+                    cameraPositionXZ,
+                    wireframeRadiusMeters) ||
                 (useFrustumCulling &&
                  !frustum.Intersects(
-                     chunk.BoundsMin, chunk.BoundsMax,
+                     active.BoundsMin,
+                     active.BoundsMax,
                      curvatureCullingExpansionMeters)))
                 continue;
 
-            chunk.MarkUsed(_frameIndex, _recordingFrameSerial);
-            mesh.MarkComputeUsed(_frameIndex, _recordingFrameSerial);
+            page.MarkUsed(_frameIndex, _recordingFrameSerial);
+            scenePushConstants[19] = BitConverter.UInt32BitsToSingle(active.MeshMask);
+            _commandBuffer.PushConstants(
+                _terrainPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                0,
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(scenePushConstants));
+
             _commandBuffer.BindVertexBuffers(
                 0,
-                [mesh.VertexSlice.Buffer],
-                [mesh.VertexSlice.Offset64]);
+                [page.VertexSlice.Buffer],
+                [page.VertexSlice.Offset64]);
             _commandBuffer.DrawIndirect(
-                mesh.IndirectSlice.Buffer,
-                mesh.IndirectSlice.Offset64,
+                page.AllocatorSlice.Buffer,
+                page.DrawIndirectOffset,
                 drawCount: 1,
                 stride: (ByteSize32)sizeof(VkDrawIndirectCommand));
         }
+
+        scenePushConstants[19] = 0f;
     }
 
     private int DrawTerrainGroups(
