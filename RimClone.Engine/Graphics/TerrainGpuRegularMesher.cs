@@ -1852,8 +1852,9 @@ internal sealed class TerrainGpuRegularMesh
 
     public bool Retire()
     {
-        if (IsRetired)
+        if (IsRetired || IsReleased)
             return false;
+
         IsRetired = true;
         return _outputPage.MarkMeshRetired();
     }
