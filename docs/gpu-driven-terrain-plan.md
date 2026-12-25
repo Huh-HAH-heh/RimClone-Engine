@@ -632,7 +632,7 @@ Source implementation committed on `feature/gpu-driven-terrain`:
 - Regular GPU jobs now use one command-buffer transaction: optional procedural SDF → GPU topology count into device-local per-job metadata → GPU atomic range allocation from a shared output page → GPU vertex emission into that page.
 - Per-node metadata and indirect arguments are device-local. The indirect record is sized for the four Vulkan draw words plus the two internal status words written by the compute shader.
 - A page-level allocator status (reserved vertex count and overflow flag) is copied asynchronously after the frame fence. CPU no longer receives per-node geometry counts or decides per-node output-buffer capacity.
-- Output pages grow from aggregate page demand, split into smaller groups when the 64 MiB cap is insufficient, and fail a single unfit job into the existing CPU compatibility fallback. Shader-side per-job emission overflow is propagated into the page overflow word.
+- Output pages grow from aggregate page demand, split into smaller groups when the 16 MiB cap is insufficient, and fail a single unfit job into the existing CPU compatibility fallback. Shader-side per-job emission overflow is propagated into the page overflow word.
 - GPU-generated replacement meshes are staged. Existing complete geometry remains active until the new output page has completed successfully; failed/released output does not replace it.
 - Shared output-page lifetime is tracked across all member mesh generations, and the arena now includes `TRANSFER_SRC` usage for the asynchronous page-status copy.
 
@@ -746,13 +746,13 @@ Implemented on `feature/gpu-driven-terrain`:
 - Edited immutable 16³ source pages are packed and copied to a persistent device-local page store once per resident `(block coordinate, content hash)` version, shared by every concurrently queued mesh job that references it. Per-node buffers contain only sorted `(block key, page slot)` pairs; they no longer carry a duplicate copy of each full edited voxel page.
 - Page slots are reference-counted by the GPU mesh jobs that can read them. A lease is transferred from source capture to the mesh object and is released only after the matching frame fence has completed the SDF/meshing dispatch.
 - Jobs discarded before submission release their lease immediately. Jobs retried after output overflow retain the lease across rehoming and retry. A replaced or deleted source-page version is removed from the lookup map only after its last referencing job has completed.
-- Freed slots are reused; the cache no longer grows monotonically with every brush revision. Its 48 MiB page-store allocation remains stable after first use and is not repeatedly reallocated or uploaded wholesale.
+- Freed slots are reused; the cache no longer grows monotonically with every brush revision. Its 24 MiB page-store allocation remains stable after first use and is not repeatedly reallocated or uploaded wholesale.
 - Disposal checks that no source-page leases or resident version-map entries remain, making leaked references visible instead of silently invalidating storage.
 
 Scope boundary:
 
 - The per-node compact page-reference table is still assembled on CPU from the immutable authoritative snapshot and uploaded as a small job payload. The global GPU coordinate-to-page table, GPU node/generation buffers, and GPU-side page residency decisions are not part of this source-page-lifetime step.
-- The page store has 1024 reusable slots (48 MiB). This is a bound on simultaneously referenced immutable page versions, not a lifetime limit across edits; pages become reusable as soon as all compute readers have completed.
+- The page store has 512 reusable slots (24 MiB). This is a bound on simultaneously referenced immutable page versions, not a lifetime limit across edits; pages become reusable as soon as all compute readers have completed.
 - No local .NET build, ShaderC validation or Vulkan runtime test was available in this environment. This change is source-integrated and its synchronization still requires target-device validation with Vulkan validation layers.
 
 
@@ -793,7 +793,7 @@ Source implementation added on `feature/gpu-driven-terrain`:
 - Pending nodes are grouped into shared output-page batches. One page is limited to 32 node slots because the active-member mask is one 32-bit word. A frame may prepare up to 256 nodes (at most eight page batches).
 - Before the frame's upload queue is submitted, the mesher packs each batch's node records, job metadata and all sample/transition payloads into three contiguous SSBO ranges. The shader indexes a node with `gl_WorkGroupID.y`; the X dimension processes that node's cells/samples.
 - Every batch uses one descriptor set and one stage sequence: optional procedural SDF sampling, GPU cell/transition classification and triangle counting, one 32-lane exclusive prefix scan, GPU geometry emission and page finalization. The prefix scan assigns non-overlapping vertex ranges to all nodes in the batch.
-- Output capacity is not reserved per node. The batch scan computes the exact aggregate vertex demand. The output page begins at 256 KiB, grows up to 64 MiB and reports aggregate overflow. The CPU then retries the retained inputs in a larger page or splits the group; a single node that cannot fit at the page cap falls back to the CPU compatibility mesher.
+- Output capacity is not reserved per node. The batch scan computes the exact aggregate vertex demand. The output page begins at 256 KiB, grows up to 16 MiB and reports aggregate overflow. The CPU then retries the retained inputs in a larger page or splits the group; a single node that cannot fit at the page cap falls back to the CPU compatibility mesher.
 - No per-node geometry counts or per-node allocation decisions are read back. After the frame fence, only the two-word status for each output page is consumed. The finalizer validates each node's emitted vertex count on the GPU before it enables the page's indirect draw.
 - Batches retain their immutable sample payloads and edited-source page leases until the matching page succeeds or falls back. A failed capacity attempt can therefore be retried without re-capturing the world or re-running CPU source sampling.
 
