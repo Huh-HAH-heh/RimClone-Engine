@@ -784,3 +784,26 @@ Validation boundary:
 
 - Source-level descriptor and buffer layouts were cross-checked: 10 descriptor bindings (0–9), 26 node words, 12,288 words per edited page and a 1,024-entry generation tail.
 - The local environment did not provide the .NET SDK or a standalone GLSL compiler, so this commit has not been built or run against a Vulkan device here. Keep runtime/validation-layer and seam checks as the final acceptance gate.
+
+## Unified GPU batch mesher — 2026-12-25
+
+Source implementation added on `feature/gpu-driven-terrain`:
+
+- The renderer now uses a dedicated `TerrainGpuBatchMesher`; the previous `TerrainGpuRegularMesher` entry point and its single-node emit/allocation shader path were removed.
+- Pending nodes are grouped into shared output-page batches. One page is limited to 32 node slots because the active-member mask is one 32-bit word. A frame may prepare up to 256 nodes (at most eight page batches).
+- Before the frame's upload queue is submitted, the mesher packs each batch's node records, job metadata and all sample/transition payloads into three contiguous SSBO ranges. The shader indexes a node with `gl_WorkGroupID.y`; the X dimension processes that node's cells/samples.
+- Every batch uses one descriptor set and one stage sequence: optional procedural SDF sampling, GPU cell/transition classification and triangle counting, one 32-lane exclusive prefix scan, GPU geometry emission and page finalization. The prefix scan assigns non-overlapping vertex ranges to all nodes in the batch.
+- Output capacity is not reserved per node. The batch scan computes the exact aggregate vertex demand. The output page begins at 256 KiB, grows up to 64 MiB and reports aggregate overflow. The CPU then retries the retained inputs in a larger page or splits the group; a single node that cannot fit at the page cap falls back to the CPU compatibility mesher.
+- No per-node geometry counts or per-node allocation decisions are read back. After the frame fence, only the two-word status for each output page is consumed. The finalizer validates each node's emitted vertex count on the GPU before it enables the page's indirect draw.
+- Batches retain their immutable sample payloads and edited-source page leases until the matching page succeeds or falls back. A failed capacity attempt can therefore be retried without re-capturing the world or re-running CPU source sampling.
+
+Ownership boundary after this pass:
+
+- GPU owns the batch SDF dispatch for eligible procedural nodes, regular and transition cell classification/counting, batch prefix scan, output-range allocation, geometry emission, emitted-count validation and page indirect finalization.
+- CPU still owns authoritative world snapshots, camera LOD selection/publication, edited-page residency discovery and payload uploads, node-record construction, batch grouping, descriptor allocation, bounded retry/split policy, page-level status readback and Vulkan command submission.
+- CPU records a fixed small stage sequence per page batch, not a descriptor set, dispatch chain or geometry-count readback per node. The upper bound is eight batches per frame with the current 256-job budget; lowering CPU overhead further requires combining different source-table/output-page groups into a larger global dispatch, not raising per-node allocations.
+
+Validation boundary:
+
+- Static source checks confirm 29-word node records and 5-word job records match the GLSL layouts, sample offsets are expressed in sample records, and count/emit use the same per-node indexing.
+- The active batch path is source-integrated only. No .NET build, ShaderC compile, Vulkan validation-layer run, visual Transvoxel seam parity test or overflow/retry runtime test has been completed here. Do not treat Stage 2 as accepted until those checks pass on the target device.

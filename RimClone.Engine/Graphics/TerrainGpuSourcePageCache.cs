@@ -21,7 +21,6 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
     private const uint GenerationMask = (1u << (32 - SlotBits)) - 1u;
     private const int PageTableHeaderWords = 4;
     private const int GenerationWordOffset = CapacityPages * WordsPerPage;
-    private const int NodeRecordWords = 26;
     private const int MaximumIdleTables = 2;
 
     internal sealed class SourceTable
@@ -65,7 +64,6 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
     private TerrainGpuBufferArena.BufferSlice _pageStorage;
     private uint _nextTableGeneration;
-    private uint _nextNodeGeneration;
     private int _nextSlot;
     private int _activePageReferences;
     private bool _disposed;
@@ -274,67 +272,6 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
             if (acquired is not null)
                 ArrayPool<uint>.Shared.Return(acquired, clearArray: false);
         }
-    }
-
-    /// <summary>
-    /// Uploads the small node record, including table identity and node generation.
-    /// </summary>
-    public TerrainGpuBufferArena.BufferSlice UploadNodeRecord(
-        TerrainGpuSourceSampleBlock samples,
-        SourceTable? table,
-        int pageCount)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentNullException.ThrowIfNull(samples);
-
-        uint blocksX = checked((uint)(
-            (samples.WidthSamples + TerrainGrid.StorageBlockSize - 1) /
-            TerrainGrid.StorageBlockSize));
-        uint blocksY = checked((uint)(
-            (samples.HeightSamples + TerrainGrid.StorageBlockSize - 1) /
-            TerrainGrid.StorageBlockSize));
-        uint blocksZ = checked((uint)(
-            (samples.DepthSamples + TerrainGrid.StorageBlockSize - 1) /
-            TerrainGrid.StorageBlockSize));
-
-        if (table is not null &&
-            (table.BlocksX != blocksX || table.BlocksY != blocksY || table.BlocksZ != blocksZ))
-            throw new InvalidOperationException(
-                "GPU source table dimensions do not match the node's world snapshot.");
-
-        uint nodeGeneration = unchecked(++_nextNodeGeneration);
-        if (nodeGeneration == 0)
-            nodeGeneration = unchecked(++_nextNodeGeneration);
-
-        Span<uint> node = stackalloc uint[NodeRecordWords];
-        node[0] = checked((uint)samples.ChunkCells);
-        node[1] = checked((uint)samples.PointsPerAxis);
-        node[2] = unchecked((uint)samples.MinVoxelX);
-        node[3] = unchecked((uint)samples.MinVoxelY);
-        node[4] = unchecked((uint)samples.MinVoxelZ);
-        node[5] = checked((uint)samples.LodStep);
-        node[6] = BitConverter.SingleToUInt32Bits(samples.OriginMeters.X);
-        node[7] = BitConverter.SingleToUInt32Bits(samples.OriginMeters.Y);
-        node[8] = BitConverter.SingleToUInt32Bits(samples.OriginMeters.Z);
-        node[9] = BitConverter.SingleToUInt32Bits(samples.SampleSpacingMeters);
-        node[10] = samples.TransitionMask;
-        node[11] = pageCount > 0 ? 1u : 0u;
-        node[12] = BitConverter.SingleToUInt32Bits(samples.WidthMeters);
-        node[13] = BitConverter.SingleToUInt32Bits(samples.DepthMeters);
-        node[14] = checked((uint)samples.WidthSamples);
-        node[15] = checked((uint)samples.HeightSamples);
-        node[16] = checked((uint)samples.DepthSamples);
-        node[17] = samples.EvaluateProceduralSdfOnGpu ? 1u : 0u;
-        node[18] = blocksX;
-        node[19] = blocksY;
-        node[20] = blocksZ;
-        node[21] = table?.Generation ?? 0u;
-        node[22] = unchecked((uint)samples.SourceVersion);
-        node[23] = unchecked((uint)((ulong)samples.SourceVersion >> 32));
-        node[24] = nodeGeneration;
-        node[25] = checked((uint)pageCount);
-
-        return _arena.UploadStorage<uint>(node);
     }
 
     public void ReleasePageReferences(uint[]? pageSlots, int pageSlotCount)
