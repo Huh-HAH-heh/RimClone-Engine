@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using RimClone.Engine.Diagnostics;
@@ -181,19 +182,19 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
                 throw new InvalidDataException("Invalid LOD bake array dimensions.");
 
             long expectedLength = 76L +
-                (long)cpuVertexCount * 24 +
+                (long)cpuVertexCount * Unsafe.SizeOf<Vector3>() * 2L +
                 (long)cpuIndexCount * sizeof(uint) +
                 (long)triangleCount * sizeof(ushort) * 2 +
-                (long)gpuVertexCount * Marshal.SizeOf<TerrainGpuVertex>() +
+                (long)gpuVertexCount * Unsafe.SizeOf<TerrainGpuVertex>() +
                 (long)gpuIndexCount * (gpuIndexFormat == 0 ? sizeof(ushort) : sizeof(uint)) +
-                (long)drawRangeCount * Marshal.SizeOf<TerrainDrawRange>() +
-                (long)meshletCount * Marshal.SizeOf<TerrainMeshletBounds>();
+                (long)drawRangeCount * Unsafe.SizeOf<TerrainDrawRange>() +
+                (long)meshletCount * Unsafe.SizeOf<TerrainMeshletBounds>();
             if (expectedLength != stream.Length)
                 throw new InvalidDataException(
                     $"LOD bake payload length mismatch: file={stream.Length}, expected={expectedLength}, " +
-                    $"gpuVertexStride={Marshal.SizeOf<TerrainGpuVertex>()}, " +
-                    $"drawRangeStride={Marshal.SizeOf<TerrainDrawRange>()}, " +
-                    $"meshletStride={Marshal.SizeOf<TerrainMeshletBounds>()}.");
+                    $"gpuVertexStride={Unsafe.SizeOf<TerrainGpuVertex>()}, " +
+                    $"drawRangeStride={Unsafe.SizeOf<TerrainDrawRange>()}, " +
+                    $"meshletStride={Unsafe.SizeOf<TerrainMeshletBounds>()}.");
 
             var positions = new Vector3[cpuVertexCount];
             var normals = new Vector3[cpuVertexCount];
@@ -341,15 +342,15 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
             return long.MaxValue;
 
         return 76L +
-            (long)value.Positions.Length * Marshal.SizeOf<Vector3>() +
-            (long)value.Normals.Length * Marshal.SizeOf<Vector3>() +
+            (long)value.Positions.Length * Unsafe.SizeOf<Vector3>() +
+            (long)value.Normals.Length * Unsafe.SizeOf<Vector3>() +
             (long)value.Indices.Length * sizeof(uint) +
             (long)value.MaterialIds.Length * sizeof(ushort) +
             (long)value.Flags.Length * sizeof(ushort) +
-            (long)gpu.Vertices.Length * Marshal.SizeOf<TerrainGpuVertex>() +
+            (long)gpu.Vertices.Length * Unsafe.SizeOf<TerrainGpuVertex>() +
             (long)gpu.IndexCount * (gpu.Uses16BitIndices ? sizeof(ushort) : sizeof(uint)) +
-            (long)gpu.DrawRanges.Length * Marshal.SizeOf<TerrainDrawRange>() +
-            (long)gpu.Meshlets.Length * Marshal.SizeOf<TerrainMeshletBounds>();
+            (long)gpu.DrawRanges.Length * Unsafe.SizeOf<TerrainDrawRange>() +
+            (long)gpu.Meshlets.Length * Unsafe.SizeOf<TerrainMeshletBounds>();
     }
 
     private async Task WriteLoopAsync()
