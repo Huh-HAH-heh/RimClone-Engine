@@ -30,6 +30,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private bool _gpuLodHierarchyDirty;
     private long _requestedGpuLodSourceVersion = -1;
     private int _requestedGpuLodMaximum = -1;
+    private int _gpuLodHierarchyFailures;
+    private long _gpuLodHierarchyRetryTimestamp;
     private long _gpuLodSelectionRuns;
     private bool _gpuLodSelectionEnabled;
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
@@ -255,14 +257,35 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         if (!enabled)
             return;
 
-        while (_gpuLodHierarchyWorker.TryDequeue(out TerrainGpuLodHierarchyData data))
+        while (_gpuLodHierarchyWorker.TryDequeue(
+                   out TerrainGpuLodHierarchyBuildResult result))
         {
-            if (data.SourceVersion != _world.Version ||
-                data.MaximumLod != maximumLod)
+            if (result.SourceVersion != _world.Version ||
+                result.MaximumLod != maximumLod)
                 continue;
 
+            if (result.Error is not null || result.Data is null)
+            {
+                _requestedGpuLodSourceVersion = -1;
+                _requestedGpuLodMaximum = -1;
+                _gpuLodHierarchyFailures = Math.Min(_gpuLodHierarchyFailures + 1, 6);
+                int retryMilliseconds = Math.Min(
+                    5_000,
+                    100 << (_gpuLodHierarchyFailures - 1));
+                _gpuLodHierarchyRetryTimestamp = Stopwatch.GetTimestamp() +
+                    Stopwatch.Frequency * retryMilliseconds / 1_000;
+                TerrainDiagnostics.Meshing(
+                    $"GPU_LOD_HIERARCHY_ERROR version={result.SourceVersion} " +
+                    $"maximumLod={result.MaximumLod} retryMs={retryMilliseconds} " +
+                    $"error={result.Error?.GetType().Name}:{result.Error?.Message}");
+                continue;
+            }
+
+            TerrainGpuLodHierarchyData data = result.Data;
             _latestGpuLodHierarchy = data;
             _gpuLodHierarchyDirty = true;
+            _gpuLodHierarchyFailures = 0;
+            _gpuLodHierarchyRetryTimestamp = 0;
             TerrainDiagnostics.Meshing(
                 $"GPU_LOD_HIERARCHY_READY version={data.SourceVersion} " +
                 $"nodes={data.Nodes.Length} roots={data.RootCount} maximumLod={data.MaximumLod}");
@@ -275,6 +298,10 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         if (hierarchyMatches ||
             (_requestedGpuLodSourceVersion == _world.Version &&
              _requestedGpuLodMaximum == maximumLod))
+            return;
+
+        if (_gpuLodHierarchyRetryTimestamp != 0 &&
+            Stopwatch.GetTimestamp() < _gpuLodHierarchyRetryTimestamp)
             return;
 
         TerrainLodSelectionSnapshot snapshot = _world.CaptureLodSelectionSnapshot();

@@ -259,6 +259,12 @@ internal static class TerrainGpuLodHierarchyBuilder
         checked((value + divisor - 1) / divisor);
 }
 
+internal readonly record struct TerrainGpuLodHierarchyBuildResult(
+    long SourceVersion,
+    int MaximumLod,
+    TerrainGpuLodHierarchyData? Data,
+    Exception? Error);
+
 /// <summary>
 /// Coalesces source-revision hierarchy rebuilds. The worker only prepares static
 /// source metadata; it never receives camera motion or chooses visible leaves.
@@ -274,8 +280,8 @@ internal sealed class TerrainGpuLodHierarchyWorker : IAsyncDisposable
                 SingleWriter = true,
                 AllowSynchronousContinuations = false
             });
-    private readonly System.Threading.Channels.Channel<TerrainGpuLodHierarchyData> _completed =
-        System.Threading.Channels.Channel.CreateBounded<TerrainGpuLodHierarchyData>(
+    private readonly System.Threading.Channels.Channel<TerrainGpuLodHierarchyBuildResult> _completed =
+        System.Threading.Channels.Channel.CreateBounded<TerrainGpuLodHierarchyBuildResult>(
             new System.Threading.Channels.BoundedChannelOptions(1)
             {
                 FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest,
@@ -302,8 +308,8 @@ internal sealed class TerrainGpuLodHierarchyWorker : IAsyncDisposable
         int maximumLod) =>
         _requests.Writer.TryWrite(new Request(snapshot, cache, chunkCells, maximumLod));
 
-    public bool TryDequeue(out TerrainGpuLodHierarchyData data) =>
-        _completed.Reader.TryRead(out data!);
+    public bool TryDequeue(out TerrainGpuLodHierarchyBuildResult result) =>
+        _completed.Reader.TryRead(out result);
 
     private async Task WorkerLoopAsync()
     {
@@ -319,12 +325,19 @@ internal sealed class TerrainGpuLodHierarchyWorker : IAsyncDisposable
                         request.Cache,
                         request.ChunkCells,
                         request.MaximumLod);
-                    _completed.Writer.TryWrite(data);
+                    _completed.Writer.TryWrite(new TerrainGpuLodHierarchyBuildResult(
+                        request.Snapshot.Version,
+                        request.MaximumLod,
+                        data,
+                        null));
                 }
-                catch
+                catch (Exception exception)
                 {
-                    // Keep the last successful immutable hierarchy active. A later
-                    // source revision request replaces this failed build.
+                    _completed.Writer.TryWrite(new TerrainGpuLodHierarchyBuildResult(
+                        request.Snapshot.Version,
+                        request.MaximumLod,
+                        null,
+                        exception));
                 }
             }
         }
