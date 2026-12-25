@@ -44,6 +44,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         public long SourceVersion;
         public int MaximumLod;
         public int NodeCount;
+        public int RootCount;
         public int PriorityOffsetWords;
         public int ReadbackWords;
         public bool CoarseBootstrap;
@@ -310,6 +311,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         slot.SourceVersion = state.Data.SourceVersion;
         slot.MaximumLod = state.Data.MaximumLod;
         slot.NodeCount = nodeCount;
+        slot.RootCount = state.Data.RootCount;
         slot.PriorityOffsetWords = ControlWords + nodeCount * RecordWords;
         slot.ReadbackWords = slot.PriorityOffsetWords + PriorityQueueWords;
         slot.CoarseBootstrap = _preparedBootstrap;
@@ -411,7 +413,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         for (int bucket = PriorityBinCount - 1; bucket >= 0; bucket--)
         {
             int count = checked((int)Math.Min(
-                words[ControlWords - PriorityBinCount + bucket],
+                words[4 + bucket],
                 PriorityBinCapacity));
             int bucketOffset = slot.PriorityOffsetWords +
                 bucket * PriorityBinCapacity * RecordWords;
@@ -469,7 +471,6 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
     private HierarchyState CreateHierarchyState(TerrainGpuLodHierarchyData data)
     {
         int nodes = data.Nodes.Length;
-        ByteSize nodeBytes = ByteSize.Of(data.Nodes);
         TerrainGpuBufferArena.BufferSlice nodeSlice = _arena.UploadStorage<TerrainGpuLodNode>(data.Nodes);
         TerrainGpuBufferArena.BufferSlice baseSplit = default;
         TerrainGpuBufferArena.BufferSlice balanceA = default;
@@ -594,7 +595,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
             new VkBufferCopy
             {
                 SrcOffset = state.Control.Offset64,
-                DstOffset = ByteSize64.Zero,
+                DstOffset = new ByteSize64(0UL),
                 Size = new ByteSize64(controlBytes)
             });
         commandBuffer.CopyBuffer(

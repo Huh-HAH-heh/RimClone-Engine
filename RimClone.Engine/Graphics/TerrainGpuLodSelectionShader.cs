@@ -95,21 +95,6 @@ internal static class TerrainGpuLodSelectionShader
                 : balanceB[index];
         }
 
-        uint readBalanceForPhaseOne(uint index)
-        {
-            return p.values[23] == 0u
-                ? balanceA[index]
-                : balanceB[index];
-        }
-
-        void writeNextBalance(uint index)
-        {
-            if (p.values[23] == 0u)
-                atomicOr(balanceB[index], 1u);
-            else
-                atomicOr(balanceA[index], 1u);
-        }
-
         bool isSplit(uint index)
         {
             return baseSplit[index] != 0u || currentBalance(index) != 0u;
@@ -167,7 +152,7 @@ internal static class TerrainGpuLodSelectionShader
 
             for (uint depth = 1u; depth <= p.values[12]; depth++)
             {
-                uint bit = 1u << (p.values[12] - depth);
+                uint bit = p.values[7] << (p.values[12] - depth);
                 uint child =
                     ((localX & bit) != 0u ? 1u : 0u) |
                     ((localY & bit) != 0u ? 2u : 0u) |
