@@ -29,7 +29,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
     // Each page holds up to 32 nodes. At most eight batches are recorded per frame,
     // bounding CPU command recording, status copies, staging and descriptor pressure.
     private const ulong InitialOutputPageBytes = 256UL * 1024UL;
-    private const ulong MaximumOutputPageBytes = 64UL * 1024UL * 1024UL;
+    private const ulong MaximumOutputPageBytes = 16UL * 1024UL * 1024UL;
     private const int DescriptorPageSets = 256;
     private const int CountReadbackBytes = sizeof(uint) * 2;
     private const int MaxRegularTrianglesPerCell = 5;
