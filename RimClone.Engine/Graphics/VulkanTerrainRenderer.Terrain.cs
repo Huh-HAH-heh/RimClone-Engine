@@ -168,7 +168,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (ActiveGpuTerrainChunk active in _activeGpuChunks)
         {
             GpuChunk chunk = active.Chunk;
-            TerrainGpuBatchNode? mesh = chunk.GpuRegularMesh;
+            TerrainGpuBatchNode? mesh = chunk.GpuBatchNode;
             if (mesh is null || !mesh.IsReady || mesh.IsReleased || mesh.IsRetired ||
                 (uint)mesh.PageMeshIndex >= TerrainGpuBatchMesher.MaximumMeshesPerOutputPage)
                 continue;
@@ -617,7 +617,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         TerrainGpuSourceSampleBlock? gpuSamples =
             packet.GpuSourceSamples ?? basePacket.GpuSourceSamples;
-        TerrainGpuBatchNode? gpuRegularMesh = null;
+        TerrainGpuBatchNode? gpuBatchNode = null;
         if (!ReferenceEquals(basePacket, packet))
         {
             if (!ReferenceEquals(basePacket.GpuSourceSamples, gpuSamples))
@@ -630,7 +630,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (gpuSamples is not null)
         {
             if (_terrainGpuBatchMesher is not null)
-                gpuRegularMesh = _terrainGpuBatchMesher.Enqueue(gpuSamples);
+                gpuBatchNode = _terrainGpuBatchMesher.Enqueue(gpuSamples);
             else if (_terrainGpuSdfClassifier is not null)
                 _terrainGpuSdfClassifier.Enqueue(gpuSamples);
             else
@@ -642,7 +642,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             mesh = prepared;
         }
-        else if (gpuRegularMesh is not null && packet.TriangleCount == 0)
+        else if (gpuBatchNode is not null && packet.TriangleCount == 0)
         {
             // GPU owns all topology for this node. Its packet is intentionally
             // empty; do not launch the CPU mesh adapter or meshoptimizer.
@@ -665,7 +665,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         packet.PreparedGpuMesh = null;
         double convertMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         bool hasCpuMesh = mesh.Vertices.Length > 0 && mesh.IndexCount > 0;
-        if (!hasCpuMesh && gpuRegularMesh is null)
+        if (!hasCpuMesh && gpuBatchNode is null)
         {
             RemoveTerrainChunk(packet.Chunk);
             return;
@@ -704,9 +704,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packet,
             basePacket,
             effectivePreviewRevision,
-            gpuRegularMesh);
+            gpuBatchNode);
 
-        bool waitForGpu = gpuRegularMesh is { IsReady: false, IsReleased: false };
+        bool waitForGpu = gpuBatchNode is { IsReady: false, IsReleased: false };
         if (waitForGpu)
         {
             _pendingTerrainChunkReplacements[packet.Chunk] = uploadedChunk;
@@ -720,8 +720,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _gpuDrawGroupsDirty = true;
         }
 
-        _gpuVertexCount += mesh.Vertices.Length + (gpuRegularMesh?.VertexCapacity ?? 0);
-        _gpuTriangleCount += packet.TriangleCount + (gpuRegularMesh?.TriangleCount ?? 0);
+        _gpuVertexCount += mesh.Vertices.Length + (gpuBatchNode?.VertexCapacity ?? 0);
+        _gpuTriangleCount += packet.TriangleCount + (gpuBatchNode?.TriangleCount ?? 0);
         _gpuVertexBytes += newVertexBytes;
         _gpuIndexBytes += newIndexBytes;
         _gpuCpuIndexBytes += mesh.Indices16 is not null
@@ -738,7 +738,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"vertices={mesh.Vertices.Length} indices={mesh.IndexCount} indexType={(mesh.Uses16BitIndices ? "u16" : "u32")} " +
             $"triangles={packet.TriangleCount} materialRanges={mesh.DrawRanges.Length} " +
             $"meshlets={mesh.MeshletCount} " +
-            $"gpuRegularCapacity={(gpuRegularMesh?.VertexCapacity ?? 0)} " +
+            $"gpuBatchCapacity={(gpuBatchNode?.VertexCapacity ?? 0)} " +
             $"vertexBytes={newVertexBytes} indexBytes={newIndexBytes} " +
             $"replaced={previous is not null} meshConversion={convertMs:0.###}ms " +
             $"arenaSegments={_terrainGpuBufferArena.SegmentCount} " +
@@ -752,7 +752,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _terrainReplacementKeys.Clear();
         foreach ((TerrainChunkCoord coordinate, GpuChunk pending) in _pendingTerrainChunkReplacements)
         {
-            TerrainGpuBatchNode? mesh = pending.GpuRegularMesh;
+            TerrainGpuBatchNode? mesh = pending.GpuBatchNode;
             if (mesh is null || mesh.IsReady || mesh.IsReleased)
                 _terrainReplacementKeys.Add(coordinate);
         }
@@ -764,7 +764,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     coordinate, out GpuChunk? replacement))
                 continue;
 
-            TerrainGpuBatchNode? mesh = replacement.GpuRegularMesh;
+            TerrainGpuBatchNode? mesh = replacement.GpuBatchNode;
             if (_pendingTerrainRemovals.Contains(coordinate))
             {
                 // Do not publish a generation whose removal is already staged.
@@ -853,28 +853,28 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RetireTerrainChunk(GpuChunk chunk)
     {
-        bool outputPageBecameUnused = chunk.GpuRegularMesh?.Retire() ?? false;
+        bool outputPageBecameUnused = chunk.GpuBatchNode?.Retire() ?? false;
         _retiredTerrainChunks.Enqueue(
             new RetiredTerrainChunk(
                 chunk,
                 Math.Max(
                     Math.Max(
-                        Math.Max(chunk.LastUsedSerial0, chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0),
-                        chunk.GpuRegularMesh?.OutputPage.LastUsedSerial0 ?? 0),
+                        Math.Max(chunk.LastUsedSerial0, chunk.GpuBatchNode?.LastUsedSerial0 ?? 0),
+                        chunk.GpuBatchNode?.OutputPage.LastUsedSerial0 ?? 0),
                     chunk.DrawGroup?.LastUsedSerial0 ?? 0),
                 Math.Max(
                     Math.Max(
-                        Math.Max(chunk.LastUsedSerial1, chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0),
-                        chunk.GpuRegularMesh?.OutputPage.LastUsedSerial1 ?? 0),
+                        Math.Max(chunk.LastUsedSerial1, chunk.GpuBatchNode?.LastUsedSerial1 ?? 0),
+                        chunk.GpuBatchNode?.OutputPage.LastUsedSerial1 ?? 0),
                     chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
         if (chunk.HasWireBuffer)
             _gpuIndexBytes -= chunk.WireIndexBytes;
         _gpuVertexCount -= chunk.VertexCount;
         _gpuTriangleCount -= chunk.TriangleCount;
         _gpuVertexBytes -= chunk.VertexBytes;
-        if (outputPageBecameUnused && chunk.GpuRegularMesh is TerrainGpuBatchNode regularMesh)
+        if (outputPageBecameUnused && chunk.GpuBatchNode is TerrainGpuBatchNode batchNode)
         {
-            TerrainGpuOutputPage outputPage = regularMesh.OutputPage;
+            TerrainGpuOutputPage outputPage = batchNode.OutputPage;
             _gpuVertexCount -= outputPage.UsedVertices;
             _gpuTriangleCount -= checked((int)(outputPage.UsedVertices / 3u));
             _gpuVertexBytes -= outputPage.UsedBytes;
@@ -904,8 +904,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     chunk.LastUsedSerial0,
                     Math.Max(
                         Math.Max(
-                            chunk.GpuRegularMesh?.LastUsedSerial0 ?? 0,
-                            chunk.GpuRegularMesh?.OutputPage.LastUsedSerial0 ?? 0),
+                            chunk.GpuBatchNode?.LastUsedSerial0 ?? 0,
+                            chunk.GpuBatchNode?.OutputPage.LastUsedSerial0 ?? 0),
                         chunk.DrawGroup?.LastUsedSerial0 ?? 0)));
             long afterSerial1 = Math.Max(
                 item.AfterSerial1,
@@ -913,8 +913,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     chunk.LastUsedSerial1,
                     Math.Max(
                         Math.Max(
-                            chunk.GpuRegularMesh?.LastUsedSerial1 ?? 0,
-                            chunk.GpuRegularMesh?.OutputPage.LastUsedSerial1 ?? 0),
+                            chunk.GpuBatchNode?.LastUsedSerial1 ?? 0,
+                            chunk.GpuBatchNode?.OutputPage.LastUsedSerial1 ?? 0),
                         chunk.DrawGroup?.LastUsedSerial1 ?? 0)));
 
             if (_frames[0].CompletedSerial < afterSerial0 ||
@@ -927,7 +927,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _terrainGpuBufferArena.Free(chunk.IndexSlice);
             if (chunk.WireSlice is TerrainGpuBufferArena.BufferSlice wireSlice)
                 _terrainGpuBufferArena.Free(wireSlice);
-            chunk.GpuRegularMesh?.ReleaseAll();
+            chunk.GpuBatchNode?.ReleaseAll();
             retired++;
         }
     }
@@ -1360,7 +1360,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         public long FastLodPreviewRevision { get; set; }
         public TerrainGpuBufferArena.BufferSlice VertexSlice { get; }
         public TerrainGpuBufferArena.BufferSlice IndexSlice { get; }
-        public TerrainGpuBatchNode? GpuRegularMesh { get; }
+        public TerrainGpuBatchNode? GpuBatchNode { get; }
         public TerrainGpuDrawCuller.DrawGroup? DrawGroup { get; set; }
         public TerrainDrawRange[] DrawRanges { get; }
         public TerrainMeshletBounds[] Meshlets { get; }
@@ -1369,11 +1369,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         private readonly long _cpuVertexBytes;
         private readonly int _cpuTriangleCount;
         public int VertexCount =>
-            _cpuVertexCount + (GpuRegularMesh?.VertexCapacity ?? 0);
+            _cpuVertexCount + (GpuBatchNode?.VertexCapacity ?? 0);
         public long VertexBytes => _cpuVertexBytes;
         public long IndexBytes { get; }
         public int TriangleCount =>
-            _cpuTriangleCount + (GpuRegularMesh?.TriangleCount ?? 0);
+            _cpuTriangleCount + (GpuBatchNode?.TriangleCount ?? 0);
         public Vector3 BoundsMin { get; }
         public Vector3 BoundsMax { get; }
 
@@ -1415,14 +1415,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainSurfacePacket packet,
             TerrainSurfacePacket basePacket,
             long previewRevision,
-            TerrainGpuBatchNode? gpuRegularMesh)
+            TerrainGpuBatchNode? gpuBatchNode)
         {
             BasePacket = basePacket;
             VisualPacket = packet;
             FastLodPreviewRevision = previewRevision;
             VertexSlice = vertexSlice;
             IndexSlice = indexSlice;
-            GpuRegularMesh = gpuRegularMesh;
+            GpuBatchNode = gpuBatchNode;
             DrawRanges = drawRanges;
             Meshlets = meshlets;
             GeometryHash = geometryHash;
@@ -1442,8 +1442,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Vector3 maximum;
             if (packet.Positions.Length == 0)
             {
-                minimum = gpuRegularMesh?.BoundsMin ?? Vector3.Zero;
-                maximum = gpuRegularMesh?.BoundsMax ?? Vector3.Zero;
+                minimum = gpuBatchNode?.BoundsMin ?? Vector3.Zero;
+                maximum = gpuBatchNode?.BoundsMax ?? Vector3.Zero;
             }
             else
             {
@@ -1458,10 +1458,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             // CPU packet bounds contain only transition faces in GPU-mesh mode.
             // Union them with the complete regular-node bounds before frustum culling.
-            if (gpuRegularMesh is not null)
+            if (gpuBatchNode is not null)
             {
-                minimum = Vector3.Min(minimum, gpuRegularMesh.BoundsMin);
-                maximum = Vector3.Max(maximum, gpuRegularMesh.BoundsMax);
+                minimum = Vector3.Min(minimum, gpuBatchNode.BoundsMin);
+                maximum = Vector3.Max(maximum, gpuBatchNode.BoundsMax);
             }
 
             BoundsMin = minimum;

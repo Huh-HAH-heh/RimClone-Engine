@@ -132,8 +132,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool drawListChanged = !ReferenceEquals(_activeTerrainChunks, activeChunks);
         _terrainFrustumCulling = enableFrustumCulling;
 
-        // GPU-procedural nodes are published by the LOD worker before their
-        // deferred count/readback and exact output allocation have completed.
+        // GPU-procedural nodes enter a shared batch before the GPU has
+        // completed SDF, topology scan, output allocation and geometry emission.
         // Keep the previous active cover until every requested replacement is
         // actually drawable; otherwise coarse parents disappear and expose holes.
         TerrainChunkCoord waitingFor = default;
@@ -149,7 +149,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                     break;
                 }
 
-                if (chunk.GpuRegularMesh is TerrainGpuBatchNode gpuMesh &&
+                if (chunk.GpuBatchNode is TerrainGpuBatchNode gpuMesh &&
                     !gpuMesh.IsReady &&
                     !gpuMesh.IsEmpty)
                 {
