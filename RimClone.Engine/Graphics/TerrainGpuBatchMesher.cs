@@ -26,9 +26,10 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
     private const int BindingCount = 10;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
+    private const int MaximumBatchesPerFrame = 8;
     internal const int MaximumMeshesPerOutputPage = 32;
-    // Each page holds up to 32 nodes and is processed as one bounded GPU batch.
-    // The per-frame limit bounds aggregate input/output staging and descriptor use.
+    // Each page holds up to 32 nodes. At most eight batches are recorded per frame,
+    // bounding CPU command recording, status copies, staging and descriptor pressure.
     private const ulong InitialOutputPageBytes = 256UL * 1024UL;
     private const ulong MaximumOutputPageBytes = 64UL * 1024UL * 1024UL;
     private const int DescriptorPageSets = 256;
@@ -296,7 +297,8 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         if (_disposed) return;
         FrameSlot slot = _frameSlots[frameIndex];
 
-        while (slot.Jobs.Count < MaximumJobsPerFrame &&
+        while (slot.Batches.Count < MaximumBatchesPerFrame &&
+               slot.Jobs.Count < MaximumJobsPerFrame &&
                _pending.TryPeek(out TerrainGpuRegularMesh? first))
         {
             TerrainGpuOutputPage page = first.OutputPage;
@@ -494,7 +496,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
         Span<uint> statusWords = new(
             (void*)slot.CountInfo.PMappedData,
-            MaximumJobsPerFrame * _countStrideWords);
+            MaximumBatchesPerFrame * _countStrideWords);
         statusWords.Clear();
         VkResult flush = _allocator.FlushAllocation(
             slot.CountAllocation, ByteSize.Zero, ByteSize.Of<uint>(statusWords.Length));
@@ -1188,7 +1190,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
     private void CreateCountReadbackBuffer(FrameSlot slot)
     {
-        ByteSize size = ByteSize.Of<uint>(MaximumJobsPerFrame * _countStrideWords);
+        ByteSize size = ByteSize.Of<uint>(MaximumBatchesPerFrame * _countStrideWords);
         VkResult result = _allocator.CreateBuffer(
             new VkBufferCreateInfo
             {
