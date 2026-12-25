@@ -409,16 +409,17 @@ internal static class TerrainGpuLodSelectionShader
                 // Coarse bootstrap keeps ordinary surface nodes coarse, but still
                 // opens approximate-empty branches near the camera so no possible
                 // narrow surface is hidden behind an empty parent.
+                bool forced = (node.flags & NODE_FORCE_SPLIT) != 0u;
                 if (p.values[22] != 0u)
                 {
-                    baseSplit[index] = validateApproximate ? 1u : 0u;
+                    baseSplit[index] =
+                        forced || validateApproximate ? 1u : 0u;
                     return;
                 }
 
                 float errorPixels = projectedError(node);
                 float threshold = targetError *
                     (previousSplit[index] != 0u ? 0.70 : 1.20);
-                bool forced = (node.flags & NODE_FORCE_SPLIT) != 0u;
                 baseSplit[index] =
                     forced || errorPixels > threshold || validateApproximate ? 1u : 0u;
                 return;

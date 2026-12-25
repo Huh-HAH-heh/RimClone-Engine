@@ -882,8 +882,6 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 ? world.GetLodBakeSourceFingerprint(command.Node, _chunkCells)
                 : 0UL;
             TerrainTileSnapshot? snapshot = null;
-            if (useBake && _workers.HasBake(command, sourceFingerprint))
-                snapshot = null;
 
             if (!_workers.TryEnqueue(
                     _selectionRevision,

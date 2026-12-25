@@ -219,10 +219,14 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             request.SharedSource is TerrainLodSelectionSnapshot shared &&
                             shared.Version == request.SourceVersion)
                         {
-                            snapshot = TerrainTileSnapshot.CaptureLodChunk(
-                                shared,
-                                request.Command.Node,
-                                request.ChunkCells);
+                            long captureStarted = TerrainDiagnostics.BeginStage();
+                                snapshot = TerrainTileSnapshot.CaptureLodChunk(
+                                    shared,
+                                    request.Command.Node,
+                                    request.ChunkCells);
+                            TerrainDiagnostics.RecordStage(
+                                TerrainProfileStage.SnapshotCapture,
+                                captureStarted);
                         }
 
                         if (snapshot is null)
@@ -276,7 +280,6 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                                 request.Command,
                                 request.SourceFingerprint,
                                 packet);
-                        }
                         }
                     }
 
