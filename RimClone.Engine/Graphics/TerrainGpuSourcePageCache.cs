@@ -7,9 +7,9 @@ using RimClone.Engine.Terrain;
 namespace RimClone.Engine.Graphics;
 
 /// <summary>
-/// Persistent, append-only GPU cache for immutable edited 16^3 terrain storage pages.
-/// CPU packs a storage block only when its (coordinate, ContentHash) version first appears.
-/// Per-node payloads contain only sorted block-key/page-slot references.
+/// Persistent GPU store for immutable edited 16^3 source pages.
+/// A slot is reusable only after every mesh that can read it has completed its
+/// compute submission (or was discarded before submission).
 /// </summary>
 internal sealed class TerrainGpuSourcePageCache : IDisposable
 {
@@ -21,14 +21,21 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
     private readonly TerrainGpuBufferArena _arena;
     private readonly Dictionary<PageVersionKey, uint> _slots = new(256);
+    private readonly Stack<uint> _freeSlots = new(CapacityPages);
+    private readonly PageVersionKey[] _slotKeys = new PageVersionKey[CapacityPages];
+    private readonly int[] _referenceCounts = new int[CapacityPages];
+
     private TerrainGpuBufferArena.BufferSlice _pageStorage;
     private int _nextSlot;
+    private int _activeReferences;
     private bool _disposed;
 
     private readonly record struct PageVersionKey(uint BlockKey, ulong ContentHash);
 
     public TerrainGpuBufferArena.BufferSlice PageStorage => _pageStorage;
-    public int ResidentPageVersions => _nextSlot;
+    public int ResidentPageVersions => _slots.Count;
+    public int ActiveReferences => _activeReferences;
+    public int FreePageSlots => CapacityPages - _slots.Count;
 
     public TerrainGpuSourcePageCache(TerrainGpuBufferArena arena)
     {
@@ -37,8 +44,9 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
     }
 
     /// <summary>
-    /// Builds the small per-node page-reference table. Returns default when the node
-    /// intersects no edited storage blocks; page voxel data remains in PageStorage.
+    /// Builds the compact per-node lookup table and acquires references to every
+    /// immutable page it names. The caller transfers the returned slot lease to
+    /// the mesh and releases it only after the mesh's compute use is fence-complete.
     /// </summary>
     public TerrainGpuBufferArena.BufferSlice BuildNodeReferences(
         TerrainTileSnapshot source,
@@ -46,10 +54,14 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         int minVoxelX,
         int minVoxelY,
         int minVoxelZ,
-        int step)
+        int step,
+        out uint[]? pageSlots,
+        out int pageSlotCount)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(source);
+        pageSlots = null;
+        pageSlotCount = 0;
 
         source.GetGpuEditPageBounds(
             pointsPerAxis,
@@ -84,8 +96,12 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
         int wordCount = checked(1 + pageCount * 2);
         uint[] references = ArrayPool<uint>.Shared.Rent(wordCount);
+        uint[]? acquiredSlots = null;
+        int acquiredCount = 0;
+
         try
         {
+            acquiredSlots = ArrayPool<uint>.Shared.Rent(pageCount);
             references[0] = checked((uint)pageCount);
             int pageIndex = 0;
             int blocksX = (source.WidthSamples + TerrainGrid.StorageBlockSize - 1) /
@@ -94,7 +110,7 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
                 TerrainGrid.StorageBlockSize;
 
             // z/y/x order is the ascending order of the packed linear block key,
-            // which lets the compute shader binary-search the compact table.
+            // which lets the compute shader binary-search this compact table.
             for (int z = blockMinZ; z <= blockMaxZ; z++)
             for (int y = blockMinY; y <= blockMaxY; y++)
             for (int x = blockMinX; x <= blockMaxX; x++)
@@ -105,7 +121,9 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
                 uint blockKey = checked((uint)(
                     x + blocksX * (y + blocksY * z)));
-                uint pageSlot = GetOrUploadPage(blockKey, block);
+                uint pageSlot = AcquirePage(blockKey, block);
+
+                acquiredSlots[acquiredCount++] = pageSlot;
                 int headerOffset = 1 + pageIndex * 2;
                 references[headerOffset] = blockKey;
                 references[headerOffset + 1] = pageSlot;
@@ -116,11 +134,76 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
                 throw new InvalidOperationException(
                     "Terrain source pages changed while an immutable snapshot was being referenced.");
 
-            return _arena.UploadStorage<uint>(references.AsSpan(0, wordCount));
+            TerrainGpuBufferArena.BufferSlice tableSlice =
+                _arena.UploadStorage<uint>(references.AsSpan(0, wordCount));
+
+            pageSlots = acquiredSlots;
+            pageSlotCount = acquiredCount;
+            acquiredSlots = null;
+            return tableSlice;
+        }
+        catch
+        {
+            if (acquiredSlots is not null)
+            {
+                ReleasePageReferences(acquiredSlots, acquiredCount);
+                acquiredSlots = null;
+            }
+            throw;
         }
         finally
         {
             ArrayPool<uint>.Shared.Return(references, clearArray: false);
+            if (acquiredSlots is not null)
+                ArrayPool<uint>.Shared.Return(acquiredSlots, clearArray: false);
+        }
+    }
+
+    /// <summary>
+    /// Releases a node's lease. A page slot is removed from the version map and
+    /// returned to the free stack only when its final mesh reference is gone.
+    /// </summary>
+    public void ReleasePageReferences(uint[]? pageSlots, int pageSlotCount)
+    {
+        if (pageSlots is null)
+            return;
+
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (pageSlotCount < 0 || pageSlotCount > pageSlots.Length)
+                throw new ArgumentOutOfRangeException(nameof(pageSlotCount));
+
+            for (int i = 0; i < pageSlotCount; i++)
+            {
+                uint slot = pageSlots[i];
+                if (slot >= (uint)_nextSlot)
+                    throw new InvalidOperationException(
+                        $"Terrain source-page lease references invalid slot {slot}.");
+
+                int index = checked((int)slot);
+                int remaining = --_referenceCounts[index];
+                _activeReferences--;
+                if (remaining < 0 || _activeReferences < 0)
+                    throw new InvalidOperationException(
+                        $"Terrain source-page slot {slot} was released more than it was acquired.");
+
+                if (remaining != 0)
+                    continue;
+
+                PageVersionKey key = _slotKeys[index];
+                if (!_slots.TryGetValue(key, out uint mappedSlot) || mappedSlot != slot)
+                    throw new InvalidOperationException(
+                        $"Terrain source-page slot {slot} lost its version-map entry.");
+
+                _slots.Remove(key);
+                _slotKeys[index] = default;
+                _freeSlots.Push(slot);
+            }
+        }
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(pageSlots, clearArray: false);
         }
     }
 
@@ -129,26 +212,55 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         if (_disposed)
             return;
 
-        _slots.Clear();
+        if (_activeReferences != 0 || _slots.Count != 0)
+            throw new InvalidOperationException(
+                $"Terrain source-page cache disposed with {_activeReferences} active references " +
+                $"across {_slots.Count} resident versions.");
+
+        _freeSlots.Clear();
         _disposed = true;
     }
 
-    private uint GetOrUploadPage(uint blockKey, TerrainStorageBlock block)
+    private uint AcquirePage(uint blockKey, TerrainStorageBlock block)
     {
         var key = new PageVersionKey(blockKey, block.ContentHash);
         if (_slots.TryGetValue(key, out uint existing))
+        {
+            int index = checked((int)existing);
+            int nextReferenceCount = checked(_referenceCounts[index] + 1);
+            int nextActiveReferences = checked(_activeReferences + 1);
+            _referenceCounts[index] = nextReferenceCount;
+            _activeReferences = nextActiveReferences;
             return existing;
+        }
 
-        if (_nextSlot >= CapacityPages)
-            throw new InvalidOperationException(
-                "GPU terrain source-page cache is full (" + CapacityPages +
-                " immutable page versions). Increase its capacity only after measuring GPU memory.");
+        uint slot;
+        if (!_freeSlots.TryPop(out slot))
+        {
+            if (_nextSlot >= CapacityPages)
+                throw new InvalidOperationException(
+                    "GPU terrain source-page cache has no free slots (" + CapacityPages +
+                    " simultaneously referenced immutable page versions).");
 
-        uint slot = checked((uint)_nextSlot);
-        UploadPage(slot, block);
-        _slots.Add(key, slot);
-        _nextSlot++;
-        return slot;
+            slot = checked((uint)_nextSlot++);
+        }
+
+        try
+        {
+            int nextActiveReferences = checked(_activeReferences + 1);
+            UploadPage(slot, block);
+            _slots.Add(key, slot);
+            int index = checked((int)slot);
+            _slotKeys[index] = key;
+            _referenceCounts[index] = 1;
+            _activeReferences = nextActiveReferences;
+            return slot;
+        }
+        catch
+        {
+            _freeSlots.Push(slot);
+            throw;
+        }
     }
 
     private void UploadPage(uint slot, TerrainStorageBlock block)

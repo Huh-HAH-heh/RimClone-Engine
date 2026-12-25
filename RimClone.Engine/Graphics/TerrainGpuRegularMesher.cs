@@ -162,7 +162,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
         TerrainGpuBufferArena.BufferSlice metadataSlice = default;
         TerrainGpuBufferArena.BufferSlice editOverridesSlice = _dummyEditOverridesSlice;
         bool ownsEditOverridesSlice = false;
+        uint[]? sourcePageSlots = null;
+        int sourcePageSlotCount = 0;
         TerrainGpuOutputPage? outputPage = null;
+        TerrainGpuRegularMesh? createdMesh = null;
 
         try
         {
@@ -188,7 +191,9 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                             samples.MinVoxelX,
                             samples.MinVoxelY,
                             samples.MinVoxelZ,
-                            samples.LodStep);
+                            samples.LodStep,
+                            out sourcePageSlots,
+                            out sourcePageSlotCount);
                     if (nodeReferences.Segment is not null)
                     {
                         editOverridesSlice = nodeReferences;
@@ -232,12 +237,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             // VkDrawIndirectCommand. The shader writes all six words.
             indirectSlice = _arena.AllocateStorage(ByteSize.Of<uint>(6));
 
-            var mesh = new TerrainGpuRegularMesh(
+            createdMesh = new TerrainGpuRegularMesh(
                 _arena,
                 outputPage,
                 sampleSlice,
                 editOverridesSlice,
                 ownsEditOverridesSlice,
+                _sourcePageCache,
+                sourcePageSlots,
+                sourcePageSlotCount,
                 metadataSlice,
                 indirectSlice,
                 samples.RequiredTriangleCount,
@@ -262,24 +270,39 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 samples.BoundsMin,
                 samples.BoundsMax);
 
-            outputPage.Add(mesh);
+            // Ownership of the source-page lease moved into the mesh.
+            sourcePageSlots = null;
+            sourcePageSlotCount = 0;
+
+            outputPage.Add(createdMesh);
             if (outputPage.IsFull)
                 _enqueuePage = null;
 
-            _pending.Enqueue(mesh);
+            _pending.Enqueue(createdMesh);
             samples.Dispose();
-            return mesh;
+            return createdMesh;
         }
         catch
         {
-            if (indirectSlice.Segment is not null)
-                _arena.Free(indirectSlice);
-            if (metadataSlice.Segment is not null)
-                _arena.Free(metadataSlice);
-            if (ownsEditOverridesSlice && editOverridesSlice.Segment is not null)
-                _arena.Free(editOverridesSlice);
-            if (sampleSlice.Segment is not null)
-                _arena.Free(sampleSlice);
+            if (createdMesh is not null)
+            {
+                createdMesh.ReleaseAll();
+            }
+            else
+            {
+                if (indirectSlice.Segment is not null)
+                    _arena.Free(indirectSlice);
+                if (metadataSlice.Segment is not null)
+                    _arena.Free(metadataSlice);
+                if (ownsEditOverridesSlice && editOverridesSlice.Segment is not null)
+                    _arena.Free(editOverridesSlice);
+                if (sourcePageSlots is not null)
+                    _sourcePageCache?.ReleasePageReferences(
+                        sourcePageSlots, sourcePageSlotCount);
+                if (sampleSlice.Segment is not null)
+                    _arena.Free(sampleSlice);
+            }
+
             if (outputPage is not null && outputPage.MeshCount == 0)
                 outputPage.Release();
             samples.Dispose();
@@ -2420,6 +2443,9 @@ internal sealed class TerrainGpuRegularMesh
     private int _released;
     private int _gpuEmissionCompleted;
     private readonly bool _ownsEditOverridesSlice;
+    private readonly TerrainGpuSourcePageCache? _sourcePageCache;
+    private readonly uint[]? _sourcePageSlots;
+    private readonly int _sourcePageSlotCount;
 
     public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
     public TerrainGpuBufferArena.BufferSlice EditOverridesSlice { get; }
@@ -2471,6 +2497,9 @@ internal sealed class TerrainGpuRegularMesh
         TerrainGpuBufferArena.BufferSlice samplesSlice,
         TerrainGpuBufferArena.BufferSlice editOverridesSlice,
         bool ownsEditOverridesSlice,
+        TerrainGpuSourcePageCache? sourcePageCache,
+        uint[]? sourcePageSlots,
+        int sourcePageSlotCount,
         TerrainGpuBufferArena.BufferSlice metadataSlice,
         TerrainGpuBufferArena.BufferSlice indirectSlice,
         int expectedTriangleCount,
@@ -2501,6 +2530,9 @@ internal sealed class TerrainGpuRegularMesh
         SamplesSlice = samplesSlice;
         EditOverridesSlice = editOverridesSlice;
         _ownsEditOverridesSlice = ownsEditOverridesSlice;
+        _sourcePageCache = sourcePageCache;
+        _sourcePageSlots = sourcePageSlots;
+        _sourcePageSlotCount = sourcePageSlotCount;
         MetadataSlice = metadataSlice;
         IndirectSlice = indirectSlice;
         ExpectedTriangleCount = expectedTriangleCount;
@@ -2595,6 +2627,8 @@ internal sealed class TerrainGpuRegularMesh
         _arena.Free(SamplesSlice);
         if (_ownsEditOverridesSlice)
             _arena.Free(EditOverridesSlice);
+        _sourcePageCache?.ReleasePageReferences(
+            _sourcePageSlots, _sourcePageSlotCount);
     }
 
     public void ReleaseAll()

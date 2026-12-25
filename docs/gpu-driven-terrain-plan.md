@@ -737,3 +737,20 @@ The shared-source LOD view was tightened further:
 - The first capture of a new source revision still creates one shared immutable dictionary snapshot; subsequent node captures reuse it.
 
 This removes two large per-node arrays from the hot LOD capture path. CPU remains responsible for creating the one shared snapshot per revision.
+
+
+## Persistent GPU source-page storage and lifetime — 2026-12-25
+
+Implemented on `feature/gpu-driven-terrain`:
+
+- Edited immutable 16³ source pages are packed and copied to a persistent device-local page store once per resident `(block coordinate, content hash)` version, shared by every concurrently queued mesh job that references it. Per-node buffers contain only sorted `(block key, page slot)` pairs; they no longer carry a duplicate copy of each full edited voxel page.
+- Page slots are reference-counted by the GPU mesh jobs that can read them. A lease is transferred from source capture to the mesh object and is released only after the matching frame fence has completed the SDF/meshing dispatch.
+- Jobs discarded before submission release their lease immediately. Jobs retried after output overflow retain the lease across rehoming and retry. A replaced or deleted source-page version is removed from the lookup map only after its last referencing job has completed.
+- Freed slots are reused; the cache no longer grows monotonically with every brush revision. Its 48 MiB page-store allocation remains stable after first use and is not repeatedly reallocated or uploaded wholesale.
+- Disposal checks that no source-page leases or resident version-map entries remain, making leaked references visible instead of silently invalidating storage.
+
+Scope boundary:
+
+- The per-node compact page-reference table is still assembled on CPU from the immutable authoritative snapshot and uploaded as a small job payload. The global GPU coordinate-to-page table, GPU node/generation buffers, and GPU-side page residency decisions are not part of this source-page-lifetime step.
+- The page store has 1024 reusable slots (48 MiB). This is a bound on simultaneously referenced immutable page versions, not a lifetime limit across edits; pages become reusable as soon as all compute readers have completed.
+- No local .NET build, ShaderC validation or Vulkan runtime test was available in this environment. This change is source-integrated and its synchronization still requires target-device validation with Vulkan validation layers.
