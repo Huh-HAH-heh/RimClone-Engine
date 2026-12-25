@@ -21,7 +21,7 @@ namespace RimClone.Engine.Graphics;
 /// ranges and emit vertices/indirect commands without per-node CPU readback.
 /// CPU remains the world/edit authority and owns high-level LOD publication.
 /// </summary>
-internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
+internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 {
     private const int BindingCount = 10;
     private const int WorkgroupSize = 64;
@@ -95,7 +95,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private uint _nextNodeGeneration;
     private bool _disposed;
 
-    public TerrainGpuRegularMesher(
+    public TerrainGpuBatchMesher(
         DeviceEx device,
         VmaAllocator allocator,
         TerrainGpuBufferArena arena,
@@ -2274,7 +2274,7 @@ internal readonly record struct TerrainGpuMeshCompletion(
 internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
-    private readonly List<TerrainGpuRegularMesh> _meshes = new(TerrainGpuRegularMesher.MaximumMeshesPerOutputPage);
+    private readonly List<TerrainGpuRegularMesh> _meshes = new(TerrainGpuBatchMesher.MaximumMeshesPerOutputPage);
     private int _nextMeshIndex;
     private int _liveMeshCount;
     private int _proceduralSdfJobCount;
@@ -2296,9 +2296,9 @@ internal sealed class TerrainGpuOutputPage
     public uint ActiveMeshMask1 { get; set; }
     public ulong CapacityBytes { get; }
     public uint CapacityVertices => checked(
-        (uint)(CapacityBytes / (ulong)TerrainGpuRegularMesher.VertexStrideBytes));
+        (uint)(CapacityBytes / (ulong)TerrainGpuBatchMesher.VertexStrideBytes));
     public int MeshCount => _meshes.Count;
-    public bool IsFull => _nextMeshIndex >= TerrainGpuRegularMesher.MaximumMeshesPerOutputPage;
+    public bool IsFull => _nextMeshIndex >= TerrainGpuBatchMesher.MaximumMeshesPerOutputPage;
     public VkDescriptorSet LastDescriptorSet { get; set; }
     public int LiveMeshCount => _liveMeshCount;
     public int ProceduralSdfJobCount => _proceduralSdfJobCount;
@@ -2312,7 +2312,7 @@ internal sealed class TerrainGpuOutputPage
     public bool IsReady { get; private set; }
     public uint UsedVertices { get; private set; }
     public long UsedBytes => checked(
-        (long)UsedVertices * TerrainGpuRegularMesher.VertexStrideBytes);
+        (long)UsedVertices * TerrainGpuBatchMesher.VertexStrideBytes);
     public bool IsReleased => Volatile.Read(ref _released) != 0;
 
     public TerrainGpuOutputPage(

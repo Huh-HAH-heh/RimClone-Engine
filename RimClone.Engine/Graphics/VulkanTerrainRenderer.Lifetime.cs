@@ -26,8 +26,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _device.WaitIdle();
         _terrainGpuDrawCuller?.Dispose();
         _terrainGpuDrawCuller = null;
-        _terrainGpuRegularMesher?.Dispose();
-        _terrainGpuRegularMesher = null;
+        _terrainGpuBatchMesher?.Dispose();
+        _terrainGpuBatchMesher = null;
         _terrainGpuSdfClassifier?.Dispose();
         _terrainGpuSdfClassifier = null;
         foreach (FrameContext frame in _frames)

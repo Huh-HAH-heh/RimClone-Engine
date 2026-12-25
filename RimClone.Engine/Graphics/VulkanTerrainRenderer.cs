@@ -45,7 +45,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
     private TerrainGpuSdfClassifier? _terrainGpuSdfClassifier;
-    private TerrainGpuRegularMesher? _terrainGpuRegularMesher;
+    private TerrainGpuBatchMesher? _terrainGpuBatchMesher;
     private TerrainGpuDrawCuller? _terrainGpuDrawCuller;
     private readonly bool _pageMaskViaFirstInstance;
 
@@ -459,7 +459,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         {
             try
             {
-                _terrainGpuRegularMesher = new TerrainGpuRegularMesher(
+                _terrainGpuBatchMesher = new TerrainGpuBatchMesher(
                     _device,
                     _allocator,
                     _terrainGpuBufferArena,
@@ -474,7 +474,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 // GPU compute is an optional fast path. If its pipeline or lookup
                 // resources cannot initialize, rebuild all future packets through
                 // the CPU Transvoxel path instead of aborting renderer startup.
-                _terrainGpuRegularMesher = null;
+                _terrainGpuBatchMesher = null;
                 TerrainGpuSourceSampleBlock.DisableProceduralSdf();
                 TerrainGpuSourceSampleBlock.DisableMesh();
                 TerrainDiagnostics.Gpu(
@@ -619,7 +619,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 "GPU_SDF_CLASSIFIER enabled; CPU Transvoxel remains authoritative");
         }
 
-        if (_terrainGpuRegularMesher is not null)
+        if (_terrainGpuBatchMesher is not null)
             TerrainDiagnostics.Gpu(
                 "GPU_REGULAR_TRANSVOXEL enabled; CPU SDF sampling and transition faces remain active");
 

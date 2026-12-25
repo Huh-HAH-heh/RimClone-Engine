@@ -45,7 +45,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         frame.CompletedSerial = frame.SubmittedSerial;
         ReadGpuTimestampResults(frame);
         TerrainGpuMeshCompletion gpuMeshCompletion =
-            _terrainGpuRegularMesher?.CompleteFrame(_frameIndex) ?? default;
+            _terrainGpuBatchMesher?.CompleteFrame(_frameIndex) ?? default;
         ActivateReadyTerrainChunkReplacements();
         _gpuVertexBytes += gpuMeshCompletion.VertexBytes;
         _gpuVertexCount += gpuMeshCompletion.VertexCount;
@@ -53,7 +53,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _terrainGpuSdfClassifier?.CompleteFrame(_frameIndex);
         bool terrainUploadsCanRecycle = _terrainGpuBufferArena.Poll();
         if (terrainUploadsCanRecycle)
-            _terrainGpuRegularMesher?.TrimSourceTablesAfterUploads();
+            _terrainGpuBatchMesher?.TrimSourceTablesAfterUploads();
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
@@ -133,7 +133,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         // Assemble contiguous node/sample SSBOs before submitting the staging
         // queue; the following compute command buffer consumes the whole batch.
-        _terrainGpuRegularMesher?.PrepareNext(_frameIndex);
+        _terrainGpuBatchMesher?.PrepareNext(_frameIndex);
         bool submittedTerrainUploads = _terrainGpuBufferArena.SubmitPendingUploads();
         if (submittedTerrainUploads)
         {
@@ -172,7 +172,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 retiredDrainStarted);
         }
         WriteGpuTimestamp(frame, GpuTimestampComputeStart, VkPipelineStageFlags.ComputeShaderBit);
-        _terrainGpuRegularMesher?.RecordNext(
+        _terrainGpuBatchMesher?.RecordNext(
             _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);
 

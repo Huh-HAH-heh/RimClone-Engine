@@ -313,7 +313,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         out TerrainLodNodeKey node,
         out byte transitionMask)
     {
-        TerrainGpuRegularMesher? mesher = _terrainGpuRegularMesher;
+        TerrainGpuBatchMesher? mesher = _terrainGpuBatchMesher;
         if (mesher is not null &&
             mesher.TryDequeueFailure(out node, out transitionMask))
             return true;
@@ -629,8 +629,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         packet.GpuSourceSamples = null;
         if (gpuSamples is not null)
         {
-            if (_terrainGpuRegularMesher is not null)
-                gpuRegularMesh = _terrainGpuRegularMesher.Enqueue(gpuSamples);
+            if (_terrainGpuBatchMesher is not null)
+                gpuRegularMesh = _terrainGpuBatchMesher.Enqueue(gpuSamples);
             else if (_terrainGpuSdfClassifier is not null)
                 _terrainGpuSdfClassifier.Enqueue(gpuSamples);
             else
