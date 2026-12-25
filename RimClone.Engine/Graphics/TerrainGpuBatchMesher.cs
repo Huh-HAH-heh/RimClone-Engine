@@ -50,7 +50,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
     private sealed class FrameSlot
     {
         public readonly List<DescriptorPage> Pages = new(2);
-        public readonly List<TerrainGpuRegularMesh> Jobs = new(MaximumJobsPerFrame);
+        public readonly List<TerrainGpuBatchNode> Jobs = new(MaximumJobsPerFrame);
         public readonly List<TerrainGpuOutputPage> OutputPages = new(8);
         public readonly List<PendingBatch> Batches = new(8);
         public readonly List<TerrainGpuBufferArena.BufferSlice> BatchSlices = new(24);
@@ -61,7 +61,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
     private sealed class PendingBatch
     {
-        public required TerrainGpuRegularMesh[] Meshes { get; init; }
+        public required TerrainGpuBatchNode[] Meshes { get; init; }
         public required int JobCount { get; init; }
         public required int MaxCellWork { get; init; }
         public required int MaxSdfInvocations { get; init; }
@@ -74,7 +74,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
     private readonly TerrainGpuBufferArena _arena;
     private readonly ulong _countStrideBytes;
     private readonly int _countStrideWords;
-    private readonly ConcurrentQueue<TerrainGpuRegularMesh> _pending = new();
+    private readonly ConcurrentQueue<TerrainGpuBatchNode> _pending = new();
     private readonly ConcurrentQueue<(TerrainLodNodeKey Node, byte TransitionMask)> _failedNodes = new();
     private readonly FrameSlot[] _frameSlots = [new(), new()];
     private TerrainGpuOutputPage? _enqueuePage;
@@ -157,7 +157,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         }
     }
 
-    public TerrainGpuRegularMesh? Enqueue(TerrainGpuSourceSampleBlock samples)
+    public TerrainGpuBatchNode? Enqueue(TerrainGpuSourceSampleBlock samples)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(samples);
@@ -175,7 +175,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         int sourcePageSlotCount = 0;
         uint[]? packedSamples = null;
         TerrainGpuOutputPage? outputPage = null;
-        TerrainGpuRegularMesh? createdMesh = null;
+        TerrainGpuBatchNode? createdMesh = null;
 
         try
         {
@@ -225,10 +225,10 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             }
 
             outputPage = GetWritableOutputPage(sourceTable);
-            createdMesh = new TerrainGpuRegularMesh(
-                _arena, outputPage, default, default, ownsNodeSlice: false,
+            createdMesh = new TerrainGpuBatchNode(
+                outputPage,
                 _sourcePageCache, sourceTable, sourcePageSlots, sourcePageSlotCount,
-                default, default, samples.RequiredTriangleCount, samples.HasCpuCountReference,
+                samples.RequiredTriangleCount, samples.HasCpuCountReference,
                 samples.Node, samples.ChunkCells, samples.PointsPerAxis,
                 samples.MinVoxelX, samples.MinVoxelY, samples.MinVoxelZ, samples.LodStep,
                 samples.OriginMeters, samples.SampleSpacingMeters,
@@ -299,13 +299,13 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
         while (slot.Batches.Count < MaximumBatchesPerFrame &&
                slot.Jobs.Count < MaximumJobsPerFrame &&
-               _pending.TryPeek(out TerrainGpuRegularMesh? first))
+               _pending.TryPeek(out TerrainGpuBatchNode? first))
         {
             TerrainGpuOutputPage page = first.OutputPage;
             if (slot.Jobs.Count + page.MeshCount > MaximumJobsPerFrame)
                 break;
 
-            while (_pending.TryPeek(out TerrainGpuRegularMesh? queued) &&
+            while (_pending.TryPeek(out TerrainGpuBatchNode? queued) &&
                    ReferenceEquals(queued.OutputPage, page))
                 _pending.TryDequeue(out _);
             if (page.IsReleased) continue;
@@ -314,13 +314,13 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             if (ReferenceEquals(_enqueuePage, page))
                 _enqueuePage = null;
             int pageMeshCount = page.MeshCount;
-            TerrainGpuRegularMesh[] activeMeshes =
-                ArrayPool<TerrainGpuRegularMesh>.Shared.Rent(Math.Max(1, pageMeshCount));
+            TerrainGpuBatchNode[] activeMeshes =
+                ArrayPool<TerrainGpuBatchNode>.Shared.Rent(Math.Max(1, pageMeshCount));
             page.CopyMeshesTo(activeMeshes.AsSpan(0, pageMeshCount));
             int activeCount = 0;
             for (int i = 0; i < pageMeshCount; i++)
             {
-                TerrainGpuRegularMesh mesh = activeMeshes[i];
+                TerrainGpuBatchNode mesh = activeMeshes[i];
                 if (mesh.IsReleased) continue;
                 if (mesh.IsRetired) { mesh.ReleaseAll(); continue; }
                 activeMeshes[activeCount++] = mesh;
@@ -328,7 +328,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
             if (activeCount == 0)
             {
-                ArrayPool<TerrainGpuRegularMesh>.Shared.Return(activeMeshes, clearArray: true);
+                ArrayPool<TerrainGpuBatchNode>.Shared.Return(activeMeshes, clearArray: true);
                 page.Release();
                 continue;
             }
@@ -345,7 +345,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             }
             catch
             {
-                ArrayPool<TerrainGpuRegularMesh>.Shared.Return(activeMeshes, clearArray: true);
+                ArrayPool<TerrainGpuBatchNode>.Shared.Return(activeMeshes, clearArray: true);
                 throw;
             }
         }
@@ -353,13 +353,13 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
     private PendingBatch BuildBatch(
         FrameSlot slot, TerrainGpuOutputPage page,
-        TerrainGpuRegularMesh[] meshes, int jobCount)
+        TerrainGpuBatchNode[] meshes, int jobCount)
     {
         int totalSampleWords = 0, maxCellWork = 0, maxSdfInvocations = 0;
         bool hasProceduralSdf = false;
         for (int i = 0; i < jobCount; i++)
         {
-            TerrainGpuRegularMesh mesh = meshes[i];
+            TerrainGpuBatchNode mesh = meshes[i];
             if (mesh.PackedSampleWordCount <= 0 ||
                 (!mesh.EvaluateProceduralSdfOnGpu && mesh.PackedSamples is null))
                 throw new InvalidOperationException(
@@ -392,7 +392,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             uint sampleRecordOffset = 0;
             for (int i = 0; i < jobCount; i++)
             {
-                TerrainGpuRegularMesh mesh = meshes[i];
+                TerrainGpuBatchNode mesh = meshes[i];
                 if (mesh.PackedSamples is uint[] nodeSamples)
                     nodeSamples.AsSpan(0, mesh.PackedSampleWordCount)
                         .CopyTo(packed.AsSpan(wordOffset, mesh.PackedSampleWordCount));
@@ -449,7 +449,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
     }
 
     private void WriteNodeRecord(
-        Span<uint> node, TerrainGpuRegularMesh mesh,
+        Span<uint> node, TerrainGpuBatchNode mesh,
         uint sampleRecordOffset, uint outputCapacity)
     {
         if (node.Length < BatchNodeWords)
@@ -745,9 +745,9 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         TerrainGpuOutputPage outputPage,
         string reason)
     {
-        TerrainGpuRegularMesh[] meshes = outputPage.GetMeshes();
+        TerrainGpuBatchNode[] meshes = outputPage.GetMeshes();
         int failed = 0;
-        foreach (TerrainGpuRegularMesh mesh in meshes)
+        foreach (TerrainGpuBatchNode mesh in meshes)
         {
             if (mesh.IsReleased)
                 continue;
@@ -772,7 +772,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         uint requiredVertices,
         string reason)
     {
-        TerrainGpuRegularMesh[] meshes = outputPage.GetMeshes();
+        TerrainGpuBatchNode[] meshes = outputPage.GetMeshes();
         if (meshes.Length == 0)
         {
             outputPage.Release();
@@ -801,7 +801,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
         if (!canGrow && meshes.Length == 1)
         {
-            TerrainGpuRegularMesh failed = meshes[0];
+            TerrainGpuBatchNode failed = meshes[0];
             _failedNodes.Enqueue((failed.Node, failed.TransitionMask));
             failed.ReleaseAll();
             TerrainDiagnostics.Gpu(
@@ -822,7 +822,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             int end = Math.Min(meshes.Length, start + groupSize);
             for (int i = start; i < end; i++)
             {
-                TerrainGpuRegularMesh mesh = meshes[i];
+                TerrainGpuBatchNode mesh = meshes[i];
                 if (mesh.IsReleased)
                     continue;
                 if (mesh.IsRetired)
@@ -919,8 +919,8 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
                 }
 
                 page.MarkReady(usedVertices);
-                TerrainGpuRegularMesh[] meshes = page.GetMeshes();
-                foreach (TerrainGpuRegularMesh mesh in meshes)
+                TerrainGpuBatchNode[] meshes = page.GetMeshes();
+                foreach (TerrainGpuBatchNode mesh in meshes)
                 {
                     if (mesh.IsReleased)
                         continue;
@@ -959,7 +959,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         slot.OutputPages.Clear();
 
         foreach (PendingBatch batch in slot.Batches)
-            ArrayPool<TerrainGpuRegularMesh>.Shared.Return(batch.Meshes, clearArray: true);
+            ArrayPool<TerrainGpuBatchNode>.Shared.Return(batch.Meshes, clearArray: true);
         slot.Batches.Clear();
         foreach (TerrainGpuBufferArena.BufferSlice slice in slot.BatchSlices)
             _arena.Free(slice);
@@ -988,16 +988,16 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 
         _disposed = true;
 
-        while (_pending.TryDequeue(out TerrainGpuRegularMesh? mesh))
+        while (_pending.TryDequeue(out TerrainGpuBatchNode? mesh))
             mesh.ReleaseAll();
 
         foreach (FrameSlot slot in _frameSlots)
         {
-            foreach (TerrainGpuRegularMesh mesh in slot.Jobs)
+            foreach (TerrainGpuBatchNode mesh in slot.Jobs)
                 mesh.ReleaseAll();
             slot.Jobs.Clear();
             foreach (PendingBatch batch in slot.Batches)
-                ArrayPool<TerrainGpuRegularMesh>.Shared.Return(batch.Meshes, clearArray: true);
+                ArrayPool<TerrainGpuBatchNode>.Shared.Return(batch.Meshes, clearArray: true);
             slot.Batches.Clear();
             foreach (TerrainGpuBufferArena.BufferSlice slice in slot.BatchSlices)
                 _arena.Free(slice);
@@ -1567,7 +1567,7 @@ internal readonly record struct TerrainGpuMeshCompletion(
 internal sealed class TerrainGpuOutputPage
 {
     private readonly TerrainGpuBufferArena _arena;
-    private readonly List<TerrainGpuRegularMesh> _meshes = new(TerrainGpuBatchMesher.MaximumMeshesPerOutputPage);
+    private readonly List<TerrainGpuBatchNode> _meshes = new(TerrainGpuBatchMesher.MaximumMeshesPerOutputPage);
     private int _nextMeshIndex;
     private int _liveMeshCount;
     private int _proceduralSdfJobCount;
@@ -1628,7 +1628,7 @@ internal sealed class TerrainGpuOutputPage
         }
     }
 
-    public int Add(TerrainGpuRegularMesh mesh)
+    public int Add(TerrainGpuBatchNode mesh)
     {
         ObjectDisposedException.ThrowIf(IsReleased, this);
         if (IsFull)
@@ -1659,7 +1659,7 @@ internal sealed class TerrainGpuOutputPage
         return _liveMeshCount == 0 && IsReady;
     }
 
-    public void Remove(TerrainGpuRegularMesh mesh)
+    public void Remove(TerrainGpuBatchNode mesh)
     {
         if (!_meshes.Remove(mesh))
             return;
@@ -1673,9 +1673,9 @@ internal sealed class TerrainGpuOutputPage
             Release();
     }
 
-    public TerrainGpuRegularMesh[] GetMeshes() => _meshes.ToArray();
+    public TerrainGpuBatchNode[] GetMeshes() => _meshes.ToArray();
 
-    public void CopyMeshesTo(Span<TerrainGpuRegularMesh> destination)
+    public void CopyMeshesTo(Span<TerrainGpuBatchNode> destination)
     {
         if (destination.Length < _meshes.Count)
             throw new ArgumentException("Destination is smaller than the output page mesh list.", nameof(destination));
@@ -1709,14 +1709,12 @@ internal sealed class TerrainGpuOutputPage
     }
 }
 
-internal sealed class TerrainGpuRegularMesh
+internal sealed class TerrainGpuBatchNode
 {
-    private readonly TerrainGpuBufferArena _arena;
     private TerrainGpuOutputPage _outputPage;
     private int _inputsReleased;
     private int _released;
     private int _gpuEmissionCompleted;
-    private readonly bool _ownsNodeSlice;
     private readonly TerrainGpuSourcePageCache? _sourcePageCache;
     private readonly uint[]? _sourcePageSlots;
     private readonly int _sourcePageSlotCount;
@@ -1726,11 +1724,7 @@ internal sealed class TerrainGpuRegularMesh
     public int PackedSampleWordCount { get; }
     public int SourcePageSlotCount => _sourcePageSlotCount;
     public long SourceVersion { get; }
-    public TerrainGpuBufferArena.BufferSlice SamplesSlice { get; }
-    public TerrainGpuBufferArena.BufferSlice NodeSlice { get; }
     public TerrainGpuSourcePageCache.SourceTable? SourceTable { get; }
-    public TerrainGpuBufferArena.BufferSlice MetadataSlice { get; private set; }
-    public TerrainGpuBufferArena.BufferSlice IndirectSlice { get; private set; }
     public TerrainGpuBufferArena.BufferSlice VertexSlice => _outputPage.VertexSlice;
     public TerrainGpuOutputPage OutputPage => _outputPage;
     public bool HasEditOverrides => _sourcePageSlotCount > 0;
@@ -1771,18 +1765,12 @@ internal sealed class TerrainGpuRegularMesh
     public long LastUsedSerial0 { get; private set; }
     public long LastUsedSerial1 { get; private set; }
 
-    public TerrainGpuRegularMesh(
-        TerrainGpuBufferArena arena,
+    public TerrainGpuBatchNode(
         TerrainGpuOutputPage outputPage,
-        TerrainGpuBufferArena.BufferSlice samplesSlice,
-        TerrainGpuBufferArena.BufferSlice nodeSlice,
-        bool ownsNodeSlice,
         TerrainGpuSourcePageCache? sourcePageCache,
         TerrainGpuSourcePageCache.SourceTable? sourceTable,
         uint[]? sourcePageSlots,
         int sourcePageSlotCount,
-        TerrainGpuBufferArena.BufferSlice metadataSlice,
-        TerrainGpuBufferArena.BufferSlice indirectSlice,
         int expectedTriangleCount,
         bool hasCpuCountReference,
         TerrainLodNodeKey node,
@@ -1808,12 +1796,8 @@ internal sealed class TerrainGpuRegularMesh
         int packedSampleWordCount,
         long sourceVersion)
     {
-        _arena = arena;
         _outputPage = outputPage;
         PageMeshIndex = -1;
-        SamplesSlice = samplesSlice;
-        NodeSlice = nodeSlice;
-        _ownsNodeSlice = ownsNodeSlice;
         _sourcePageCache = sourcePageCache;
         SourceTable = sourceTable;
         _sourcePageSlots = sourcePageSlots;
@@ -1821,8 +1805,6 @@ internal sealed class TerrainGpuRegularMesh
         _packedSamples = packedSamples;
         PackedSampleWordCount = packedSampleWordCount;
         SourceVersion = sourceVersion;
-        MetadataSlice = metadataSlice;
-        IndirectSlice = indirectSlice;
         ExpectedTriangleCount = expectedTriangleCount;
         HasCpuCountReference = hasCpuCountReference;
         Node = node;
@@ -1895,10 +1877,6 @@ internal sealed class TerrainGpuRegularMesh
         if (Interlocked.Exchange(ref _inputsReleased, 1) != 0)
             return;
 
-        if (SamplesSlice.Segment is not null)
-            _arena.FreeAfterUploads(SamplesSlice);
-        if (_ownsNodeSlice && NodeSlice.Segment is not null)
-            _arena.FreeAfterUploads(NodeSlice);
         uint[]? packedSamples = Interlocked.Exchange(ref _packedSamples, null);
         if (packedSamples is not null)
             ArrayPool<uint>.Shared.Return(packedSamples, clearArray: false);
@@ -1913,8 +1891,6 @@ internal sealed class TerrainGpuRegularMesh
             return;
 
         ReleaseInputs();
-        _arena.Free(MetadataSlice);
-        _arena.Free(IndirectSlice);
         _outputPage.Remove(this);
     }
 }

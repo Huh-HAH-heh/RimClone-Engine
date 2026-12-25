@@ -149,7 +149,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                     break;
                 }
 
-                if (chunk.GpuRegularMesh is TerrainGpuRegularMesh gpuMesh &&
+                if (chunk.GpuRegularMesh is TerrainGpuBatchNode gpuMesh &&
                     !gpuMesh.IsReady &&
                     !gpuMesh.IsEmpty)
                 {
