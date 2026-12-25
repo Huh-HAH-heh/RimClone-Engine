@@ -126,6 +126,8 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         }
     }
 
+    public long SourceVersion => _hierarchy?.Data.SourceVersion ?? -1;
+
     public void SetHierarchy(TerrainGpuLodHierarchyData data)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -437,7 +439,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
             maximumProjectedError = 0f;
 
         var statistics = new TerrainLodSelectionStatistics(
-            RootCount: _hierarchy?.Data.RootCount ?? 0,
+            RootCount: slot.RootCount,
             LeafCount: leafCount,
             BalancedSplits: checked((int)balanceSplits),
             Lod0: lod0,

@@ -20,6 +20,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float cameraDistance,
         float aspectRatio,
         float3 cameraTarget,
+        int maximumLod,
+        float targetErrorPixels,
+        bool coarseLodBootstrap,
         float sectionHeightMeters,
         bool showHorizontalSlice,
         bool useDetailedSurface,
@@ -43,6 +46,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             fenceStarted);
 
         frame.CompletedSerial = frame.SubmittedSerial;
+        _terrainGpuLodSelector?.CompleteFrame(_frameIndex, frame.CompletedSerial);
         ReadGpuTimestampResults(frame);
         TerrainGpuMeshCompletion gpuMeshCompletion =
             _terrainGpuBatchMesher?.CompleteFrame(_frameIndex) ?? default;
@@ -83,6 +87,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainCameraFrustum frustum = TerrainCameraFrustum.Create(
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
             yaw, pitch, cameraDistance, aspectRatio);
+
+        Vector3 lodCameraPosition = new(
+            cameraTarget.X - MathF.Sin(yaw) * cameraDistance * MathF.Cos(pitch),
+            cameraTarget.Y + MathF.Sin(pitch) * cameraDistance,
+            cameraTarget.Z + MathF.Cos(yaw) * cameraDistance * MathF.Cos(pitch));
+        _terrainGpuLodSelector?.PrepareFrame(
+            _frameIndex,
+            lodCameraPosition,
+            Math.Max(1, _extent.Height),
+            2f * MathF.Atan(1f / 2.25f),
+            targetErrorPixels,
+            maximumLod,
+            coarseLodBootstrap,
+            sourceVersion: _terrainGpuLodSelector.SourceVersion);
 
         float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
         float maximumRegionDistance =
@@ -172,6 +190,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 retiredDrainStarted);
         }
         WriteGpuTimestamp(frame, GpuTimestampComputeStart, VkPipelineStageFlags.ComputeShaderBit);
+        _terrainGpuLodSelector?.Record(
+            _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuBatchMesher?.RecordNext(
             _commandBuffer, _frameIndex, _recordingFrameSerial);
         _terrainGpuSdfClassifier?.RecordNext(_commandBuffer, _frameIndex);

@@ -46,6 +46,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly bool _gpuTimestampSupported;
     private TerrainGpuSdfClassifier? _terrainGpuSdfClassifier;
     private TerrainGpuBatchMesher? _terrainGpuBatchMesher;
+    private TerrainGpuLodSelector? _terrainGpuLodSelector;
     private TerrainGpuDrawCuller? _terrainGpuDrawCuller;
     private readonly bool _pageMaskViaFirstInstance;
 
@@ -122,6 +123,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _gpuVertexBytes,
         _gpuIndexBytes,
         _gpuCpuIndexBytes);
+
+    public bool GpuLodSelectionAvailable => _terrainGpuLodSelector is not null;
+
+    public void SetTerrainGpuLodHierarchy(TerrainGpuLodHierarchyData hierarchy) =>
+        _terrainGpuLodSelector?.SetHierarchy(hierarchy);
+
+    public bool TryDequeueGpuLodSelection(out TerrainGpuLodSelectionResult result)
+    {
+        if (_terrainGpuLodSelector is not null)
+            return _terrainGpuLodSelector.TryDequeue(out result);
+        result = default;
+        return false;
+    }
 
     private TerrainChunkCoord[]? _heldTerrainDrawList;
 
@@ -454,6 +468,32 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Device = _device,
                 VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3
             });
+
+        if (selectedQueueSupportsCompute)
+        {
+            try
+            {
+                _terrainGpuLodSelector = new TerrainGpuLodSelector(
+                    _device,
+                    _allocator,
+                    _terrainGpuBufferArena);
+                TerrainDiagnostics.Gpu(
+                    "GPU_LOD_SELECTOR ready; camera refinement and 2:1 balance are compute-driven");
+            }
+            catch (Exception exception)
+            {
+                _terrainGpuLodSelector?.Dispose();
+                _terrainGpuLodSelector = null;
+                TerrainDiagnostics.Gpu(
+                    $"GPU_LOD_SELECTOR_DISABLED reason=initialization-failed " +
+                    $"type={exception.GetType().Name} message={exception.Message} " +
+                    "fallback=cpu-lod-selector");
+            }
+        }
+        else
+        {
+            TerrainDiagnostics.Gpu("GPU_LOD_SELECTOR_DISABLED reason=no-compute-queue fallback=cpu-lod-selector");
+        }
 
         if (TerrainGpuSourceSampleBlock.MeshEnabled)
         {
