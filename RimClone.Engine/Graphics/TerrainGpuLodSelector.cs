@@ -333,7 +333,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         _prepared = false;
         TerrainDiagnostics.Gpu(
             $"GPU_LOD_DISPATCH version={state.Data.SourceVersion} nodes={nodeCount} " +
-            $"passes={2 + state.Data.MaximumLod} " +
+            $"passes={2 * state.Data.MaximumLod + 2} " +
             $"balanceIterations={state.Data.MaximumLod} bootstrap={_preparedBootstrap}");
         return true;
     }

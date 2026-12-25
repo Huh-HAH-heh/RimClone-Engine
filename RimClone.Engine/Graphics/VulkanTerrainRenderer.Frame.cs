@@ -23,6 +23,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int maximumLod,
         float targetErrorPixels,
         bool coarseLodBootstrap,
+        long lodSourceVersion,
         float sectionHeightMeters,
         bool showHorizontalSlice,
         bool useDetailedSurface,
@@ -100,7 +101,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             targetErrorPixels,
             maximumLod,
             coarseLodBootstrap,
-            sourceVersion: _terrainGpuLodSelector.SourceVersion);
+            sourceVersion: lodSourceVersion);
 
         float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
         float maximumRegionDistance =

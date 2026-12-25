@@ -676,6 +676,7 @@ internal static class Program
                 settings.TerrainLodMaximumLevel,
                 settings.TerrainLodTargetErrorPixels,
                 worldScene.GpuLodBootstrap,
+                worldScene.WorldSourceVersion,
                 settings.HorizontalSliceHeightMeters,
                 showHorizontalSlice,
                 worldScene.UseDetailedSurface,

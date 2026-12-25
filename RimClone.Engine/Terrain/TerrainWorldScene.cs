@@ -114,6 +114,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public int LodInFlightCount => _lodCoordinator.InFlightCount;
     public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
     public int LodWorkerCount => _lodCoordinator.WorkerCount;
+    public long WorldSourceVersion => _world.Version;
+
     public long LodSelectionWorkerRuns => _gpuLodSelectionEnabled
         ? _gpuLodSelectionRuns
         : _lodCoordinator.SelectionWorkerRuns;
