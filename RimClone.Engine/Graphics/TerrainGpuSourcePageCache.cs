@@ -21,7 +21,7 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
     private readonly TerrainGpuBufferArena _arena;
     private readonly Dictionary<PageVersionKey, uint> _slots = new(256);
-    private readonly TerrainGpuBufferArena.BufferSlice _pageStorage;
+    private TerrainGpuBufferArena.BufferSlice _pageStorage;
     private int _nextSlot;
     private bool _disposed;
 
@@ -34,8 +34,6 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
     {
         ArgumentNullException.ThrowIfNull(arena);
         _arena = arena;
-        _pageStorage = _arena.AllocateStorage(ByteSize.Of<uint>(
-            checked(CapacityPages * WordsPerPage)));
     }
 
     /// <summary>
@@ -155,6 +153,12 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
 
     private void UploadPage(uint slot, TerrainStorageBlock block)
     {
+        if (_pageStorage.Segment is null)
+        {
+            _pageStorage = _arena.AllocateStorage(ByteSize.Of<uint>(
+                checked(CapacityPages * WordsPerPage)));
+        }
+
         uint[] packed = ArrayPool<uint>.Shared.Rent(WordsPerPage);
         try
         {

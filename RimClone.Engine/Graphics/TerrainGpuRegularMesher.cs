@@ -181,14 +181,19 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 if (_sourcePageCache is not null &&
                     samples.Source is TerrainTileSnapshot source)
                 {
-                    editOverridesSlice = _sourcePageCache.BuildNodeReferences(
-                        source,
-                        samples.PointsPerAxis,
-                        samples.MinVoxelX,
-                        samples.MinVoxelY,
-                        samples.MinVoxelZ,
-                        samples.LodStep);
-                    ownsEditOverridesSlice = editOverridesSlice.Segment is not null;
+                    TerrainGpuBufferArena.BufferSlice nodeReferences =
+                        _sourcePageCache.BuildNodeReferences(
+                            source,
+                            samples.PointsPerAxis,
+                            samples.MinVoxelX,
+                            samples.MinVoxelY,
+                            samples.MinVoxelZ,
+                            samples.LodStep);
+                    if (nodeReferences.Segment is not null)
+                    {
+                        editOverridesSlice = nodeReferences;
+                        ownsEditOverridesSlice = true;
+                    }
                 }
             }
             else
