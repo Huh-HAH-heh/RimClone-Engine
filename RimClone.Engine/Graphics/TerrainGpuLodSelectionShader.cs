@@ -391,7 +391,8 @@ internal static class TerrainGpuLodSelectionShader
                 if ((node.flags & NODE_VALID) == 0u ||
                     (node.parentIndex != MISSING_NODE &&
                      !isSplit(node.parentIndex)) ||
-                    (!hasSurface && !approximateFree) ||
+                    (!hasSurface && !approximateFree &&
+                     (node.flags & NODE_FORCE_SPLIT) == 0u) ||
                     node.lod == 0u)
                 {
                     baseSplit[index] = 0u;
