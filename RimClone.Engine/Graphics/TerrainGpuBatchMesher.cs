@@ -188,10 +188,10 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
                     3 * faceSampleCount * 2);
             int packedWordCount = checked(mainWordCount + faceWordCount);
 
-            packedSamples = ArrayPool<uint>.Shared.Rent(packedWordCount);
+            if (!deferOutput)
+                packedSamples = ArrayPool<uint>.Shared.Rent(packedWordCount);
             if (deferOutput)
             {
-                packedSamples.AsSpan(0, packedWordCount).Clear();
                 if (_sourcePageCache is not null &&
                     samples.Source is TerrainTileSnapshot source)
                 {
@@ -204,12 +204,14 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             }
             else
             {
+                uint[] destination = packedSamples ??
+                    throw new InvalidOperationException("CPU-sampled batch input buffer was not allocated.");
                 ReadOnlySpan<float> sourceSamples = samples.Samples;
                 ReadOnlySpan<uint> sourceMaterials = samples.MaterialFlags;
                 for (int i = 0; i < samples.SampleCount; i++)
                 {
-                    packedSamples[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
-                    packedSamples[i * 2 + 1] = sourceMaterials[i];
+                    destination[i * 2] = BitConverter.SingleToUInt32Bits(sourceSamples[i]);
+                    destination[i * 2 + 1] = sourceMaterials[i];
                 }
 
                 if (faceWordCount > 0)
@@ -218,7 +220,7 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
                     if (faceSamples.Length != faceWordCount)
                         throw new InvalidOperationException(
                             $"GPU transition face payload has {faceSamples.Length} words; expected {faceWordCount}.");
-                    faceSamples.CopyTo(packedSamples.AsSpan(mainWordCount, faceWordCount));
+                    faceSamples.CopyTo(destination.AsSpan(mainWordCount, faceWordCount));
                 }
             }
 
@@ -311,12 +313,14 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             page.Seal();
             if (ReferenceEquals(_enqueuePage, page))
                 _enqueuePage = null;
-            TerrainGpuRegularMesh[] pageMeshes = page.GetMeshes();
+            int pageMeshCount = page.MeshCount;
             TerrainGpuRegularMesh[] activeMeshes =
-                ArrayPool<TerrainGpuRegularMesh>.Shared.Rent(Math.Max(1, pageMeshes.Length));
+                ArrayPool<TerrainGpuRegularMesh>.Shared.Rent(Math.Max(1, pageMeshCount));
+            page.CopyMeshesTo(activeMeshes.AsSpan(0, pageMeshCount));
             int activeCount = 0;
-            foreach (TerrainGpuRegularMesh mesh in pageMeshes)
+            for (int i = 0; i < pageMeshCount; i++)
             {
+                TerrainGpuRegularMesh mesh = activeMeshes[i];
                 if (mesh.IsReleased) continue;
                 if (mesh.IsRetired) { mesh.ReleaseAll(); continue; }
                 activeMeshes[activeCount++] = mesh;
@@ -356,7 +360,8 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
         for (int i = 0; i < jobCount; i++)
         {
             TerrainGpuRegularMesh mesh = meshes[i];
-            if (mesh.PackedSamples is null || mesh.PackedSampleWordCount <= 0)
+            if (mesh.PackedSampleWordCount <= 0 ||
+                (!mesh.EvaluateProceduralSdfOnGpu && mesh.PackedSamples is null))
                 throw new InvalidOperationException(
                     $"GPU terrain node {mesh.Node} has no retained batch source payload.");
             totalSampleWords = checked(totalSampleWords + mesh.PackedSampleWordCount);
@@ -388,8 +393,11 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
             for (int i = 0; i < jobCount; i++)
             {
                 TerrainGpuRegularMesh mesh = meshes[i];
-                mesh.PackedSamples!.AsSpan(0, mesh.PackedSampleWordCount)
-                    .CopyTo(packed.AsSpan(wordOffset, mesh.PackedSampleWordCount));
+                if (mesh.PackedSamples is uint[] nodeSamples)
+                    nodeSamples.AsSpan(0, mesh.PackedSampleWordCount)
+                        .CopyTo(packed.AsSpan(wordOffset, mesh.PackedSampleWordCount));
+                else
+                    packed.AsSpan(wordOffset, mesh.PackedSampleWordCount).Clear();
                 WriteNodeRecord(
                     nodeWords.AsSpan(i * BatchNodeWords, BatchNodeWords),
                     mesh, sampleRecordOffset, page.CapacityVertices);
@@ -1667,6 +1675,13 @@ internal sealed class TerrainGpuOutputPage
 
     public TerrainGpuRegularMesh[] GetMeshes() => _meshes.ToArray();
 
+    public void CopyMeshesTo(Span<TerrainGpuRegularMesh> destination)
+    {
+        if (destination.Length < _meshes.Count)
+            throw new ArgumentException("Destination is smaller than the output page mesh list.", nameof(destination));
+        CollectionsMarshal.AsSpan(_meshes).CopyTo(destination);
+    }
+
     public void Seal() => IsSealed = true;
 
     public void MarkUsed(int frameIndex, long serial)
@@ -1789,7 +1804,7 @@ internal sealed class TerrainGpuRegularMesh
         ulong geometryHash,
         Vector3 boundsMin,
         Vector3 boundsMax,
-        uint[] packedSamples,
+        uint[]? packedSamples,
         int packedSampleWordCount,
         long sourceVersion)
     {
