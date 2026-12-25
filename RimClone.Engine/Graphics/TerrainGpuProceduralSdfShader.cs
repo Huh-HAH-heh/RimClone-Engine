@@ -65,10 +65,10 @@ internal static class TerrainGpuProceduralSdfShader
         #define params (nodes[gl_WorkGroupID.y])
 
         const uint SOURCE_PAGE_WORDS = 12288u;
-        const uint SOURCE_PAGE_SLOT_BITS = 10u;
-        const uint SOURCE_PAGE_SLOT_MASK = 1023u;
+        const uint SOURCE_PAGE_SLOT_BITS = 8u;
+        const uint SOURCE_PAGE_SLOT_MASK = 255u;
         const uint SOURCE_PAGE_TABLE_HEADER_WORDS = 4u;
-        const uint SOURCE_PAGE_GENERATION_WORD_OFFSET = 1024u * SOURCE_PAGE_WORDS;
+        const uint SOURCE_PAGE_GENERATION_WORD_OFFSET = 256u * SOURCE_PAGE_WORDS;
 
         uint findEditedPageDataOffset(int voxelX, int voxelY, int voxelZ)
         {
