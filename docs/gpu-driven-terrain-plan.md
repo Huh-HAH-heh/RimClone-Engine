@@ -14,7 +14,7 @@ Status: **source-integrated, not built or runtime-validated** on this revision.
 
 ### Still CPU-owned — do not describe the renderer as fully GPU-driven
 - The camera LOD selector, 2:1 balancing, root publication, packet/cache bookkeeping and missing/retry queues remain CPU-side.
-- The world snapshot/source-page model remains CPU-authoritative. Changed sparse edit-page payloads are still collected and uploaded from CPU into per-node GPU work buffers; there is not yet a persistent GPU source-page table shared by all nodes.
+- The world snapshot/source-page model remains CPU-authoritative. CPU requests only edited pages intersecting each node and uploads changed rows into a persistent shared GPU page table; the shader performs O(1) voxel-to-page lookup and reads the resident page payload on GPU.
 - CPU retains output-page activation/retirement policy and builds the small active-page list. It records one indirect draw per active output page; the device reports `maxDrawIndirectCount=1`, so there is no multi-draw batching across pages.
 - A page-level two-word status readback (`usedVertices`, `overflow`) still gates replacement activation so an invalid/overflowed page cannot hide the last complete LOD. Per-node geometry counts are no longer read back.
 - Brush intent/edit transactions, save/load, streaming, camera/environment constants and Vulkan command-buffer submission remain CPU control-plane responsibilities.
@@ -754,3 +754,33 @@ Scope boundary:
 - The per-node compact page-reference table is still assembled on CPU from the immutable authoritative snapshot and uploaded as a small job payload. The global GPU coordinate-to-page table, GPU node/generation buffers, and GPU-side page residency decisions are not part of this source-page-lifetime step.
 - The page store has 1024 reusable slots (48 MiB). This is a bound on simultaneously referenced immutable page versions, not a lifetime limit across edits; pages become reusable as soon as all compute readers have completed.
 - No local .NET build, ShaderC validation or Vulkan runtime test was available in this environment. This change is source-integrated and its synchronization still requires target-device validation with Vulkan validation layers.
+
+
+## Shared GPU source table and node records — 2026-12-25
+
+Implemented on `feature/gpu-driven-terrain`:
+
+- Every immutable `TerrainLodSelectionSnapshot` owns one dense GPU page table. Its linear address is `blockX + blocksX * (blockY + blocksY * blockZ)`; the shader no longer binary-searches a CPU-built per-node list.
+- The table is allocated and cleared with a GPU fill. CPU uploads only its generation/dimension header and contiguous X rows whose page-slot mapping changed. Before an in-place row write, the upload command buffer inserts a compute-read → transfer-write dependency for the table, preventing a later frame from modifying it while an earlier SDF dispatch is still reading it. A node therefore does not upload a separate copy of its page-reference list.
+- Page payloads are still lazy: each node acquires only edited 16³ pages intersecting its SDF volume and halo. The same source page is uploaded once while resident and shared by overlapping jobs.
+- Dense table entries pack a 10-bit page slot and 22-bit slot generation. The generation array is stored in the tail of the same persistent page-data buffer; the shader rejects a stale slot entry before reading the payload.
+- A 26-word per-node SSBO record carries the SDF sampling origin/stride, world dimensions, source-table generation, source revision and node generation. The procedural SDF shader reads it directly rather than receiving the full per-node parameter block in push constants.
+- Page slots retain per-mesh leases until the corresponding frame fence. Slot reuse increments its generation. Source tables remain cached while referenced and a small idle set is trimmed only after staging uploads have completed.
+- Temporary source/node allocations are placed on a deferred-free queue when an upload may still target them; the arena returns their ranges only after its staging fence completes.
+
+Resource bounds:
+
+- The default world page table has 584,647 entries, approximately 2.23 MiB plus its small header.
+- The page-data arena has 1,024 reusable 16³ slots (48 MiB + 4 KiB for the generation words). This bounds *simultaneously referenced page versions*, not the number of edits over the lifetime of the world.
+- Up to two idle source tables are retained for reuse. Active tables are never evicted while a mesh lease is alive.
+
+Still CPU-owned:
+
+- `TerrainWorldData` and copy-on-write source snapshots remain authoritative.
+- CPU still discovers edited blocks within a node's bounded page range, uploads changed page payloads and writes changed dense-table rows. GPU now resolves the page address and applies density/material/flag overrides; full GPU streaming and residency selection are not implemented.
+- The per-node dispatch record is currently uploaded per mesh job. Persistent GPU node hierarchy, GPU LOD traversal/selection and a GPU-owned active-generation table remain later work.
+
+Validation boundary:
+
+- Source-level descriptor and buffer layouts were cross-checked: 10 descriptor bindings (0–9), 26 node words, 12,288 words per edited page and a 1,024-entry generation tail.
+- The local environment did not provide the .NET SDK or a standalone GLSL compiler, so this commit has not been built or run against a Vulkan device here. Keep runtime/validation-layer and seam checks as the final acceptance gate.

@@ -21,6 +21,7 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     private readonly DeviceEx _device;
     private readonly StagingPool _stagingPool;
     private readonly List<Segment> _segments = new(4);
+    private readonly Queue<BufferSlice> _deferredFree = new(128);
 
     private CommandBuffer _uploadCommandBuffer;
     private bool _recordingUploads;
@@ -142,10 +143,51 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         }
     }
 
+    public void FillStorage(BufferSlice destination, uint value = 0u)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (destination.Segment is null)
+            throw new ArgumentException("The destination storage slice is not allocated.", nameof(destination));
+
+        ulong offset = (ulong)destination.Offset.Bytes;
+        ulong size = (ulong)destination.DataSize.Bytes;
+        if ((offset & 3UL) != 0 || size == 0 || (size & 3UL) != 0)
+            throw new ArgumentOutOfRangeException(nameof(destination));
+
+        CommandBuffer commandBuffer = GetUploadCommandBuffer();
+        commandBuffer.PInvoke.vkCmdFillBuffer.Invoke(
+            commandBuffer.Handle,
+            destination.Buffer,
+            destination.Offset64,
+            new ByteSize64(size),
+            value);
+        _pendingCopies++;
+
+        VkBufferMemoryBarrier fillToUpload = new()
+        {
+            SrcAccessMask = VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = destination.Buffer,
+            Offset = destination.Offset,
+            Size = destination.DataSize
+        };
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.TransferBit,
+            VkDependencyFlags.None,
+            [],
+            [fillToUpload],
+            []);
+    }
+
     public void UploadStorageAt<T>(
         BufferSlice destination,
         ulong destinationOffsetBytes,
-        ReadOnlySpan<T> source)
+        ReadOnlySpan<T> source,
+        bool orderAfterPreviousTransferWrite = false,
+        bool synchronizePreviousShaderReads = false)
         where T : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -165,6 +207,48 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
         BufferEx staging = CreateStagingBuffer(source);
         CommandBuffer commandBuffer = GetUploadCommandBuffer();
+        if (synchronizePreviousShaderReads)
+        {
+            var shaderReadToTransferWrite = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.ShaderReadBit,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = destination.Buffer,
+                Offset = destination.Offset,
+                Size = destination.DataSize
+            };
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                [shaderReadToTransferWrite],
+                []);
+        }
+        if (orderAfterPreviousTransferWrite)
+        {
+            ulong destinationOffset = checked(
+                (ulong)destination.Offset.Bytes + destinationOffsetBytes);
+            var transferWrite = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = destination.Buffer,
+                Offset = ByteSize.Of((nuint)destinationOffset),
+                Size = AlignCopySize(size)
+            };
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.TransferBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                [transferWrite],
+                []);
+        }
         RecordCopy(commandBuffer, staging, destination, destinationOffsetBytes, size);
     }
 
@@ -279,6 +363,19 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     }
 
     /// <summary>
+    /// Defers recycling a slice that may still be the target of a staging upload.
+    /// The slice returns to the partitioner only after all submitted transfers have
+    /// completed and no unsubmitted upload command still references it.
+    /// </summary>
+    public void FreeAfterUploads(BufferSlice slice)
+    {
+        if (slice.Segment is null)
+            return;
+
+        _deferredFree.Enqueue(slice);
+    }
+
+    /// <summary>
     /// Submits all copies recorded since the previous frame. The caller places a
     /// transfer-to-consumer barrier in the graphics command buffer before drawing.
     /// </summary>
@@ -297,7 +394,16 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     }
 
     /// <summary>Non-blocking staging/fence reclamation.</summary>
-    public bool Poll() => !_disposed && _stagingPool.WaitFor(0);
+    public bool Poll()
+    {
+        if (_disposed)
+            return false;
+
+        bool completed = _stagingPool.WaitFor(0);
+        if (completed && _pendingCopies == 0)
+            DrainDeferredFrees();
+        return completed;
+    }
 
     public void Dispose()
     {
@@ -306,10 +412,17 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
         SubmitPendingUploads();
         _stagingPool.Dispose();
+        DrainDeferredFrees();
         foreach (Segment segment in _segments)
             segment.Buffer.Dispose();
         _segments.Clear();
         _disposed = true;
+    }
+
+    private void DrainDeferredFrees()
+    {
+        while (_deferredFree.TryDequeue(out BufferSlice slice))
+            slice.Partition.Free();
     }
 
     private CommandBuffer GetUploadCommandBuffer()

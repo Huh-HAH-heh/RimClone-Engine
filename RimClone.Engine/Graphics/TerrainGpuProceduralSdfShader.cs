@@ -2,7 +2,7 @@ namespace RimClone.Engine.Graphics;
 
 internal static class TerrainGpuProceduralSdfShader
 {
-    internal const uint Revision = 6;
+    internal const uint Revision = 7;
 
     internal static ReadOnlySpan<byte> Source =>
         """
@@ -15,9 +15,9 @@ internal static class TerrainGpuProceduralSdfShader
             uint sourceWords[];
         };
 
-        layout(set = 0, binding = 5, std430) readonly buffer SourceOverrides
+        layout(set = 0, binding = 5, std430) readonly buffer SourcePageTable
         {
-            uint overrideWords[];
+            uint sourcePageTableWords[];
         };
 
         layout(set = 0, binding = 8, std430) readonly buffer SourcePages
@@ -25,9 +25,7 @@ internal static class TerrainGpuProceduralSdfShader
             uint sourcePageWords[];
         };
 
-        const uint SOURCE_PAGE_WORDS = 12288u;
-
-        layout(push_constant) uniform SourcePush
+        struct TerrainSourceNode
         {
             uint cells;
             uint points;
@@ -47,42 +45,56 @@ internal static class TerrainGpuProceduralSdfShader
             uint heightSamples;
             uint depthSamples;
             uint evaluateSdf;
-        } params;
+            uint blocksX;
+            uint blocksY;
+            uint blocksZ;
+            uint sourceTableGeneration;
+            uint sourceVersionLow;
+            uint sourceVersionHigh;
+            uint nodeGeneration;
+            uint pageCount;
+        };
+
+        layout(set = 0, binding = 9, std430) readonly buffer SourceNodeBuffer
+        {
+            TerrainSourceNode params;
+        };
+
+        const uint SOURCE_PAGE_WORDS = 12288u;
+        const uint SOURCE_PAGE_SLOT_BITS = 10u;
+        const uint SOURCE_PAGE_SLOT_MASK = 1023u;
+        const uint SOURCE_PAGE_TABLE_HEADER_WORDS = 4u;
+        const uint SOURCE_PAGE_GENERATION_WORD_OFFSET = 1024u * SOURCE_PAGE_WORDS;
 
         uint findEditedPageDataOffset(int voxelX, int voxelY, int voxelZ)
         {
-            uint pageCount = overrideWords[0];
-            if (pageCount == 0u)
+            if (params.pageCount == 0u ||
+                params.sourceTableGeneration == 0u ||
+                params.nodeGeneration == 0u ||
+                sourcePageTableWords[0] != params.sourceTableGeneration)
                 return 0xffffffffu;
 
-            uint blocksX = (params.widthSamples + 15u) / 16u;
-            uint blocksY = (params.heightSamples + 15u) / 16u;
             uint blockX = uint(voxelX) / 16u;
             uint blockY = uint(voxelY) / 16u;
             uint blockZ = uint(voxelZ) / 16u;
-            uint key = blockX + blocksX * (blockY + blocksY * blockZ);
-
-            // CPU emits the sparse 16^3 page headers in ascending linear key order.
-            uint low = 0u;
-            uint high = pageCount;
-            while (low < high)
-            {
-                uint middle = low + ((high - low) >> 1u);
-                uint headerOffset = 1u + middle * 2u;
-                uint candidate = overrideWords[headerOffset];
-                if (candidate < key)
-                    low = middle + 1u;
-                else
-                    high = middle;
-            }
-
-            if (low >= pageCount)
+            if (blockX >= params.blocksX ||
+                blockY >= params.blocksY ||
+                blockZ >= params.blocksZ)
                 return 0xffffffffu;
 
-            uint headerOffset = 1u + low * 2u;
-            return overrideWords[headerOffset] == key
-                ? overrideWords[headerOffset + 1u] * SOURCE_PAGE_WORDS
-                : 0xffffffffu;
+            uint key = blockX + params.blocksX * (blockY + params.blocksY * blockZ);
+            uint packedPage = sourcePageTableWords[
+                SOURCE_PAGE_TABLE_HEADER_WORDS + key];
+            if (packedPage == 0u)
+                return 0xffffffffu;
+
+            uint pageSlot = packedPage & SOURCE_PAGE_SLOT_MASK;
+            uint expectedGeneration = packedPage >> SOURCE_PAGE_SLOT_BITS;
+            if (sourcePageWords[SOURCE_PAGE_GENERATION_WORD_OFFSET + pageSlot] !=
+                expectedGeneration)
+                return 0xffffffffu;
+
+            return pageSlot * SOURCE_PAGE_WORDS;
         }
 
         float lerpTerrain(float a, float b, float t)

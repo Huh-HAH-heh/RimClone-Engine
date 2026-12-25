@@ -14,6 +14,8 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
     private readonly float _widthMeters, _depthMeters;
     private readonly TerrainVolumeClip? _clip;
 
+    internal TerrainLodSelectionSnapshot? SharedSource => _sharedSource;
+
     public int WidthSamples { get; }
     public int HeightSamples { get; }
     public int DepthSamples { get; }

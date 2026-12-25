@@ -113,7 +113,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
 
         bool evaluateProceduralSdfOnGpu =
             TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
-            _source.CanEvaluateProceduralSdfOnGpu;
+            _source.CanEvaluateProceduralSdfOnGpu &&
+            _source.SharedSource is not null;
 
         // The cache key uses only intersecting edited 16³ pages, never the full sample array.
         ulong editContentHash = _source.GetEditedContentHash(
@@ -299,7 +300,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         int p = chunkCells + 3;
         bool gpuProceduralSdf =
             TerrainGpuSourceSampleBlock.ProceduralSdfEnabled &&
-            source.CanEvaluateProceduralSdfOnGpu;
+            source.CanEvaluateProceduralSdfOnGpu &&
+            source.SharedSource is not null;
         bool captureCpuReference =
             !gpuProceduralSdf ||
             TerrainGpuSourceSampleBlock.ProceduralSdfValidationEnabled;

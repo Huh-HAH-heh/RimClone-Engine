@@ -52,6 +52,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _gpuTriangleCount += gpuMeshCompletion.TriangleCount;
         _terrainGpuSdfClassifier?.CompleteFrame(_frameIndex);
         bool terrainUploadsCanRecycle = _terrainGpuBufferArena.Poll();
+        if (terrainUploadsCanRecycle)
+            _terrainGpuRegularMesher?.TrimSourceTablesAfterUploads();
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
