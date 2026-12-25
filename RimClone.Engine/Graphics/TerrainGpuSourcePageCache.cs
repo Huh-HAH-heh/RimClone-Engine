@@ -16,8 +16,8 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize * TerrainGrid.StorageBlockSize;
     private const int WordsPerVoxel = 3;
     private const int WordsPerPage = PageVoxelCount * WordsPerVoxel;
-    private const int CapacityPages = 256;
-    private const int SlotBits = 8;
+    private const int CapacityPages = 512;
+    private const int SlotBits = 9;
     private const uint GenerationMask = (1u << (32 - SlotBits)) - 1u;
     private const int PageTableHeaderWords = 4;
     private const int GenerationWordOffset = CapacityPages * WordsPerPage;
