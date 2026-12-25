@@ -15,11 +15,9 @@ using RimClone.Engine.Terrain;
 namespace RimClone.Engine.Graphics;
 
 /// <summary>
-/// GPU Transvoxel extraction for regular cells and transition faces.
-/// Eligible nodes evaluate procedural SDF and padded face stencils on the GPU,
-/// apply sparse immutable edit-page overrides, count topology, allocate output-page
-/// ranges and emit vertices/indirect commands without per-node CPU readback.
-/// CPU remains the world/edit authority and owns high-level LOD publication.
+/// Unified batch GPU Transvoxel mesher. Up to 32 nodes share contiguous
+/// sample, node and job SSBOs, one descriptor set, a common prefix scan and a
+/// shared bounded output page. CPU owns world authority and high-level LOD policy.
 /// </summary>
 internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
 {

@@ -170,7 +170,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             GpuChunk chunk = active.Chunk;
             TerrainGpuRegularMesh? mesh = chunk.GpuRegularMesh;
             if (mesh is null || !mesh.IsReady || mesh.IsReleased || mesh.IsRetired ||
-                (uint)mesh.PageMeshIndex >= 8u)
+                (uint)mesh.PageMeshIndex >= TerrainGpuBatchMesher.MaximumMeshesPerOutputPage)
                 continue;
 
             TerrainGpuOutputPage page = mesh.OutputPage;
