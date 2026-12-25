@@ -24,7 +24,14 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
     private readonly TerrainWorldData _world;
     private readonly TerrainLodBuildCoordinator _lodCoordinator;
-    private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new();
+    private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new(262_144);
+    private readonly TerrainGpuLodHierarchyWorker _gpuLodHierarchyWorker = new();
+    private TerrainGpuLodHierarchyData? _latestGpuLodHierarchy;
+    private bool _gpuLodHierarchyDirty;
+    private long _requestedGpuLodSourceVersion = -1;
+    private int _requestedGpuLodMaximum = -1;
+    private long _gpuLodSelectionRuns;
+    private bool _gpuLodSelectionEnabled;
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
     private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
     private readonly HashSet<TerrainChunkCoord> _lodStagedKeys = new();
@@ -105,8 +112,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public int LodInFlightCount => _lodCoordinator.InFlightCount;
     public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
     public int LodWorkerCount => _lodCoordinator.WorkerCount;
-    public long LodSelectionWorkerRuns => _lodCoordinator.SelectionWorkerRuns;
-    public double LodSelectionMilliseconds => _lodCoordinator.LastSelectionMilliseconds;
+    public long LodSelectionWorkerRuns => _gpuLodSelectionEnabled
+        ? _gpuLodSelectionRuns
+        : _lodCoordinator.SelectionWorkerRuns;
+    public double LodSelectionMilliseconds => _gpuLodSelectionEnabled
+        ? 0d
+        : _lodCoordinator.LastSelectionMilliseconds;
+    public bool GpuLodBootstrap => !_lodBootstrapCompleted;
     public string? LodBuildError => _lodCoordinator.LastBuildErrorMessage;
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
     public bool IsBuildingOverview => false;
@@ -223,6 +235,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             catch { /* Pending edit errors are reported during normal frame processing. */ }
         }
 
+        await _gpuLodHierarchyWorker.DisposeAsync().ConfigureAwait(false);
         await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
     }
 
@@ -237,6 +250,74 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
     /// are published independently, while unfinished roots retain their prior cover.
     /// </summary>
+    private void PumpGpuLodHierarchy(int maximumLod, bool enabled)
+    {
+        if (!enabled)
+            return;
+
+        while (_gpuLodHierarchyWorker.TryDequeue(out TerrainGpuLodHierarchyData data))
+        {
+            if (data.SourceVersion != _world.Version ||
+                data.MaximumLod != maximumLod)
+                continue;
+
+            _latestGpuLodHierarchy = data;
+            _gpuLodHierarchyDirty = true;
+            TerrainDiagnostics.Meshing(
+                $"GPU_LOD_HIERARCHY_READY version={data.SourceVersion} " +
+                $"nodes={data.Nodes.Length} roots={data.RootCount} maximumLod={data.MaximumLod}");
+        }
+
+        bool hierarchyMatches =
+            _latestGpuLodHierarchy is TerrainGpuLodHierarchyData current &&
+            current.SourceVersion == _world.Version &&
+            current.MaximumLod == maximumLod;
+        if (hierarchyMatches ||
+            (_requestedGpuLodSourceVersion == _world.Version &&
+             _requestedGpuLodMaximum == maximumLod))
+            return;
+
+        TerrainLodSelectionSnapshot snapshot = _world.CaptureLodSelectionSnapshot();
+        if (!_gpuLodHierarchyWorker.TryRequest(
+                snapshot,
+                _adaptiveHierarchyCache,
+                chunkCells: 32,
+                maximumLod))
+            return;
+
+        _requestedGpuLodSourceVersion = _world.Version;
+        _requestedGpuLodMaximum = maximumLod;
+        TerrainDiagnostics.Meshing(
+            $"GPU_LOD_HIERARCHY_REQUEST version={_world.Version} " +
+            $"maximumLod={maximumLod} storedBlocks={_world.GetStorageStatistics().AllocatedBlocks}");
+    }
+
+    public bool TryTakeGpuLodHierarchy(out TerrainGpuLodHierarchyData data)
+    {
+        if (_gpuLodHierarchyDirty &&
+            _latestGpuLodHierarchy is TerrainGpuLodHierarchyData current)
+        {
+            _gpuLodHierarchyDirty = false;
+            data = current;
+            return true;
+        }
+
+        data = null!;
+        return false;
+    }
+
+    public bool ApplyGpuLodSelection(in TerrainGpuLodSelectionResult result)
+    {
+        bool changed = _lodCoordinator.ApplyGpuSelection(result, _world.Version);
+        if (result.SourceVersion == _world.Version &&
+            result.MaximumLod == _lastMaximumLod)
+        {
+            _gpuLodSelectionRuns++;
+            _gpuLodSelectionEnabled = true;
+        }
+        return changed;
+    }
+
     public bool RequestCpuTerrainFallback(
         TerrainLodNodeKey node,
         byte transitionMask)
@@ -259,10 +340,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         float targetErrorPixels,
         int maximumLod,
         int maxNodesPerFrame,
-        double captureBudgetMs)
+        double captureBudgetMs,
+        bool useGpuLodSelection = true)
     {
         ProcessPendingBrushEdits();
         _lodCoordinator.SetMaximumLod(maximumLod);
+        _gpuLodSelectionEnabled = useGpuLodSelection;
+        PumpGpuLodHierarchy(maximumLod, useGpuLodSelection);
         _lastMaximumLod = maximumLod;
 
         if (!_lodBootstrapCompleted &&
@@ -284,7 +368,12 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             2f * MathF.Atan(1f / 2.25f),
             selectionErrorPixels);
 
-        _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
+        if (!useGpuLodSelection)
+            _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
+        else if (_latestGpuLodHierarchy is null ||
+                 _latestGpuLodHierarchy.SourceVersion != _world.Version ||
+                 _latestGpuLodHierarchy.MaximumLod != maximumLod)
+            _lodCoordinator.SetMaximumLod(maximumLod);
 
         // Do not invalidate root tokens at stroke time: before the background
         // selector applies the new source version, a frame could mark old cached
