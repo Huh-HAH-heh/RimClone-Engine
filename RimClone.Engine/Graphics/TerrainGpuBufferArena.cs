@@ -5,6 +5,7 @@ using Brutal;
 using Brutal.Memory;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
+using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Graphics;
 
@@ -15,7 +16,7 @@ namespace RimClone.Engine.Graphics;
 /// </summary>
 internal sealed class TerrainGpuBufferArena : IDisposable
 {
-    private const ulong DefaultSegmentBytes = 64UL * 1024UL * 1024UL;
+    private const ulong DefaultSegmentBytes = 16UL * 1024UL * 1024UL;
     private const ulong MinimumPartitionBytes = 256UL;
 
     private readonly DeviceEx _device;
@@ -404,7 +405,10 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
         bool completed = _stagingPool.WaitFor(0);
         if (completed && _pendingCopies == 0)
+        {
             DrainDeferredFrees();
+            TrimEmptySegments();
+        }
         return completed;
     }
 
@@ -426,6 +430,26 @@ internal sealed class TerrainGpuBufferArena : IDisposable
     {
         while (_deferredFree.TryDequeue(out BufferSlice slice))
             slice.Partition.Free();
+    }
+
+    // A segment is released only after every partition has been returned and
+    // the staging pool confirms that no upload can still reference its buffer.
+    // Keep one warm segment to avoid allocate/free churn in an otherwise idle scene.
+    private void TrimEmptySegments()
+    {
+        for (int i = _segments.Count - 1; i > 0; i--)
+        {
+            Segment segment = _segments[i];
+            if (segment.Partitioner.Count != 0 ||
+                (ulong)segment.Partitioner.FreeSpace.Bytes != segment.CapacityBytes)
+                continue;
+
+            segment.Buffer.Dispose();
+            _segments.RemoveAt(i);
+            TerrainDiagnostics.Gpu(
+                $"GPU_ARENA_SEGMENT_RELEASED capacityMiB={segment.CapacityBytes / 1048576d:0.##} " +
+                $"remainingSegments={_segments.Count} reservedMiB={ReservedBytes / 1048576d:0.##}");
+        }
     }
 
     private CommandBuffer GetUploadCommandBuffer()
