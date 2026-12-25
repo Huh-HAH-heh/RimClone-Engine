@@ -1392,7 +1392,11 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ToDescriptor(mesh.EditOverridesSlice),
                 ToDescriptor(mesh.OutputPage.AllocatorSlice),
                 ToDescriptor(_transitionLookupTable),
-                ToDescriptor(_sourcePageCache?.PageStorage ?? _dummyEditOverridesSlice)
+                ToDescriptor(
+                    _sourcePageCache is not null &&
+                    _sourcePageCache.PageStorage.Segment is not null
+                        ? _sourcePageCache.PageStorage
+                        : _dummyEditOverridesSlice)
             };
 
         Span<VkWriteDescriptorSet> writes =
