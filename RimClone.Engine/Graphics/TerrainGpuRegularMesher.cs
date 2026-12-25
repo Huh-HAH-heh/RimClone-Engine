@@ -27,8 +27,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     internal const int MaximumMeshesPerOutputPage = 32;
-    // GPU count/allocation no longer waits on CPU. Allow four page transactions
-    // per frame while preserving the bounded per-page and per-frame job queues.
+    // Each page holds up to 32 nodes and is processed as one bounded GPU batch.
+    // The per-frame limit bounds aggregate input/output staging and descriptor use.
     private const ulong InitialOutputPageBytes = 256UL * 1024UL;
     private const ulong MaximumOutputPageBytes = 64UL * 1024UL * 1024UL;
     private const int DescriptorPageSets = 256;
@@ -309,6 +309,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             if (page.IsReleased) continue;
 
             page.Seal();
+            if (ReferenceEquals(_enqueuePage, page))
+                _enqueuePage = null;
             TerrainGpuRegularMesh[] pageMeshes = page.GetMeshes();
             TerrainGpuRegularMesh[] activeMeshes =
                 ArrayPool<TerrainGpuRegularMesh>.Shared.Rent(Math.Max(1, pageMeshes.Length));
@@ -327,14 +329,15 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 continue;
             }
 
-            page.ReadbackIndex = slot.OutputPages.Count;
-            page.RecordedJobs = activeCount;
-            slot.OutputPages.Add(page);
-            for (int i = 0; i < activeCount; i++) slot.Jobs.Add(activeMeshes[i]);
-
             try
             {
-                slot.Batches.Add(BuildBatch(slot, page, activeMeshes, activeCount));
+                PendingBatch batch = BuildBatch(slot, page, activeMeshes, activeCount);
+                page.ReadbackIndex = slot.OutputPages.Count;
+                page.RecordedJobs = activeCount;
+                slot.OutputPages.Add(page);
+                for (int i = 0; i < activeCount; i++)
+                    slot.Jobs.Add(activeMeshes[i]);
+                slot.Batches.Add(batch);
             }
             catch
             {
@@ -606,30 +609,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             TerrainDiagnostics.Gpu(
                 $"GPU_TERRAIN_BATCH batches={slot.Batches.Count} jobs={dispatchedJobs} " +
                 $"proceduralSdfBatches={sdfBatches} " +
-                $"dispatches={slot.Batches.Count * (sdfBatches == 0 ? 3 : 4)} " +
+                $"dispatches={slot.Batches.Count * 4 + sdfBatches} " +
                 "count=GPU prefix=GPU allocation=GPU emission=GPU");
         }
         return dispatchedJobs;
-    }
-
-    private void TryFinalizePageAfterDiscard(
-        CommandBuffer commandBuffer,
-        FrameSlot slot,
-        TerrainGpuOutputPage outputPage)
-    {
-        if (outputPage.IsReleased ||
-            outputPage.ReadbackRecorded ||
-            !outputPage.IsSealed ||
-            outputPage.MeshCount == 0 ||
-            outputPage.RecordedJobs != outputPage.MeshCount ||
-            outputPage.LastDescriptorSet.IsNull())
-            return;
-
-        RecordPageStatusReadback(
-            commandBuffer,
-            slot,
-            outputPage,
-            outputPage.LastDescriptorSet);
     }
 
     private void RecordPageStatusReadback(
@@ -826,7 +809,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 
         for (int start = 0; start < meshes.Length; start += groupSize)
         {
-            TerrainGpuOutputPage replacement = new(_arena, nextCapacity);
+            TerrainGpuOutputPage replacement = new(
+                _arena, nextCapacity, outputPage.SourceTable);
             int end = Math.Min(meshes.Length, start + groupSize);
             for (int i = start; i < end; i++)
             {
