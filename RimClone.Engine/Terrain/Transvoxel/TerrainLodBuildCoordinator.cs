@@ -790,8 +790,9 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Captures and submits at most maxNodes immutable mesh snapshots this frame.
-    /// The source revision must match the latest completed asynchronous selection.
+    /// Enqueues at most maxNodes immutable source-page capture requests this frame.
+    /// Tile views and mesh inputs are created by the bounded worker pool, never here.
+    /// The source revision must match the latest completed GPU selection.
     /// </summary>
     public int EnqueueSnapshotBatch(
         TerrainWorldData world,

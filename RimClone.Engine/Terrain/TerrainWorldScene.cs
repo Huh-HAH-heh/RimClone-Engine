@@ -281,7 +281,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 continue;
             }
 
-            TerrainGpuLodHierarchyData data = result.Data;
+            TerrainGpuLodHierarchyData data = result.Data!;
             _latestGpuLodHierarchy = data;
             _gpuLodHierarchyDirty = true;
             _gpuLodHierarchyFailures = 0;

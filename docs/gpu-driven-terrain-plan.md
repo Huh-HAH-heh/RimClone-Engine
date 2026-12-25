@@ -807,3 +807,26 @@ Validation boundary:
 
 - Static source checks confirm 29-word node records and 5-word job records match the GLSL layouts, sample offsets are expressed in sample records, and count/emit use the same per-node indexing.
 - The active batch path is source-integrated only. No .NET build, ShaderC compile, Vulkan validation-layer run, visual Transvoxel seam parity test or overflow/retry runtime test has been completed here. Do not treat Stage 2 as accepted until those checks pass on the target device.
+
+## GPU LOD system — 2026-12-25
+
+Implementation added on `feature/gpu-driven-terrain`:
+
+- A source-revision worker constructs a complete immutable octree once when world data or maximum LOD changes. It stores parent/child/root indices, world-space cell bounds, conservative surface error, edit/topology constraints and approximate-empty validation flags. Camera updates do not rebuild or walk this hierarchy on CPU.
+- `TerrainGpuLodSelector` retains that hierarchy and its split/previous-split state in GPU buffers. Camera/projection changes update push constants only. The GPU evaluates split decisions top-down, one octree depth per dispatch, with hysteresis.
+- The GPU performs iterative 2:1 balancing with ping-pong state and face-quadrant neighbour probes, then computes the six Transvoxel transition bits and compacts selected surface leaves.
+- GPU priority is accumulated into 16 bounded bins with 256 requests per bin. Edited/forced nodes and near-camera/high-error nodes receive higher scores. Overflow is reported rather than growing buffers without limit.
+- The existing coarse page generations stay active while finer nodes are asynchronously captured, meshed and uploaded. Existing root-wise publication replaces a root only after its requested replacement cover is ready.
+- CPU no longer runs `TerrainLodSelectionWorker` when the Vulkan compute selector is available. It consumes compact selected-leaf keys and bounded priority requests only to enqueue source/mesh work. The CPU selector remains the fallback on devices without a compute queue or a valid GPU selector.
+- Source capture moved off the render thread: the bounded LOD mesh-worker channel (96 queued requests, 4 workers) receives an immutable `TerrainLodSelectionSnapshot` and node key. A worker builds a small halo tile view and then prepares the mesh/GPU-source record. This avoids synchronously capturing one source tile per selected node during a camera update. The GPU source-page cache still performs Vulkan resource allocation and uploads on the render thread, using only pages intersecting each requested node/halo.
+- Hierarchy build failures are returned to the scene with diagnostics and bounded exponential retry (100 ms to 5 s); a failed rebuild no longer leaves a source revision permanently stuck as requested.
+
+Current CPU responsibilities are limited to:
+- one source snapshot and one immutable hierarchy description per source revision/configuration;
+- frame camera/projection constants and Vulkan command submission;
+- consuming selected leaf IDs and prioritised missing-source requests;
+- immutable tile view capture and mesh preparation through the bounded worker queue;
+- Vulkan source-page lease management/upload and root-wise coarse-to-fine publication.
+
+Validation boundary:
+- Static layout and source-flow checks are possible, but no .NET build, ShaderC compilation, Vulkan validation-layer run, runtime camera sweep, 2:1 adjacency assertion, transition-seam parity test or page-pressure test has been performed in this environment. Stage 3 is not accepted until those target-device checks pass.
