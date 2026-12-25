@@ -17,6 +17,7 @@ namespace RimClone.Engine.Graphics;
 internal sealed class TerrainGpuBufferArena : IDisposable
 {
     private const ulong DefaultSegmentBytes = 16UL * 1024UL * 1024UL;
+    private const ulong MinimumSegmentBytes = 4UL * 1024UL * 1024UL;
     private const ulong MinimumPartitionBytes = 256UL;
 
     private readonly DeviceEx _device;
@@ -114,7 +115,10 @@ internal sealed class TerrainGpuBufferArena : IDisposable
                 return existing;
         }
 
-        Segment owner = CreateSegment(GetRequiredSegmentBytes(size));
+        ulong minimumSegmentBytes = Math.Max(
+            MinimumSegmentBytes, RoundUpPowerOfTwo((ulong)size.Bytes));
+        Segment owner = CreateSegment(
+            GetRequiredSegmentBytes(size), minimumSegmentBytes);
         if (!TryAllocateSingle(owner, size, out BufferSlice slice))
             throw new OutOfMemoryException(
                 $"Terrain GPU arena segment ({owner.CapacityBytes} bytes) could not fit storage range.");
@@ -282,7 +286,14 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
         if (owner is null)
         {
-            owner = CreateSegment(GetRequiredSegmentBytes(vertexSize, indexSize));
+            ulong minimumSegmentBytes = Math.Max(
+                MinimumSegmentBytes,
+                RoundUpPowerOfTwo(checked(
+                    RoundUpPowerOfTwo((ulong)vertexSize.Bytes) +
+                    RoundUpPowerOfTwo((ulong)indexSize.Bytes))));
+            owner = CreateSegment(
+                GetRequiredSegmentBytes(vertexSize, indexSize),
+                minimumSegmentBytes);
             if (!TryAllocateChunk(owner, vertexSize, indexSize, out allocation))
                 throw new OutOfMemoryException(
                     $"Terrain arena segment ({owner.CapacityBytes} bytes) could not fit vertex/index ranges.");
@@ -334,7 +345,9 @@ internal sealed class TerrainGpuBufferArena : IDisposable
             break;
         }
 
-        owner ??= CreateSegment(GetRequiredSegmentBytes(size));
+        owner ??= CreateSegment(
+            GetRequiredSegmentBytes(size),
+            Math.Max(MinimumSegmentBytes, RoundUpPowerOfTwo((ulong)size.Bytes)));
         if (slice.Segment is null && !TryAllocateSingle(owner, size, out slice))
             throw new OutOfMemoryException(
                 $"Terrain arena segment ({owner.CapacityBytes} bytes) could not fit index range.");
@@ -566,49 +579,75 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         return true;
     }
 
-    private Segment CreateSegment(ulong capacityBytes)
+    private Segment CreateSegment(
+        ulong capacityBytes,
+        ulong minimumCapacityBytes)
     {
-        BufferEx buffer;
-        try
-        {
-            buffer = _device.CreateBuffer(new BufferEx.CreateInfo
-            {
-                Name = $"TerrainGpuArena[{_segments.Count}]",
-                BufferSize = ByteSize.Of((nuint)capacityBytes),
-                BufferUsage =
-                    VkBufferUsageFlags.TransferSrcBit |
-                    VkBufferUsageFlags.TransferDstBit |
-                    VkBufferUsageFlags.VertexBufferBit |
-                    VkBufferUsageFlags.IndexBufferBit |
-                    VkBufferUsageFlags.StorageBufferBit |
-                    VkBufferUsageFlags.IndirectBufferBit,
-                AllocPreference = MemoryPreference.PreferGpu
-            });
-        }
-        catch (Exception exception)
-        {
-            TerrainDiagnostics.Gpu(
-                $"GPU_ARENA_ALLOC_FAILED requestMiB={capacityBytes / 1048576d:0.##} " +
-                $"reservedMiB={ReservedBytes / 1048576d:0.##} " +
-                $"freeMiB={FreeBytes / 1048576d:0.##} segments={_segments.Count} " +
-                $"partitions={LivePartitions} type={exception.GetType().Name} " +
-                $"message={exception.Message}");
-            throw;
-        }
+        if (minimumCapacityBytes < MinimumSegmentBytes ||
+            (minimumCapacityBytes & (minimumCapacityBytes - 1UL)) != 0 ||
+            capacityBytes < minimumCapacityBytes)
+            throw new ArgumentOutOfRangeException(nameof(minimumCapacityBytes));
 
-        try
+        ulong candidateBytes = capacityBytes;
+        while (true)
         {
-            var segment = new Segment(buffer, capacityBytes);
-            _segments.Add(segment);
-            TerrainDiagnostics.Gpu(
-                $"GPU_ARENA_SEGMENT_CREATED capacityMiB={capacityBytes / 1048576d:0.##} " +
-                $"segments={_segments.Count} reservedMiB={ReservedBytes / 1048576d:0.##}");
-            return segment;
-        }
-        catch
-        {
-            buffer.Dispose();
-            throw;
+            BufferEx buffer;
+            try
+            {
+                buffer = _device.CreateBuffer(new BufferEx.CreateInfo
+                {
+                    Name = $"TerrainGpuArena[{_segments.Count}]",
+                    BufferSize = ByteSize.Of((nuint)candidateBytes),
+                    BufferUsage =
+                        VkBufferUsageFlags.TransferSrcBit |
+                        VkBufferUsageFlags.TransferDstBit |
+                        VkBufferUsageFlags.VertexBufferBit |
+                        VkBufferUsageFlags.IndexBufferBit |
+                        VkBufferUsageFlags.StorageBufferBit |
+                        VkBufferUsageFlags.IndirectBufferBit,
+                    AllocPreference = MemoryPreference.PreferGpu
+                });
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Gpu(
+                    $"GPU_ARENA_ALLOC_RETRY requestMiB={candidateBytes / 1048576d:0.##} " +
+                    $"minimumMiB={minimumCapacityBytes / 1048576d:0.##} " +
+                    $"reservedMiB={ReservedBytes / 1048576d:0.##} " +
+                    $"freeMiB={FreeBytes / 1048576d:0.##} segments={_segments.Count} " +
+                    $"partitions={LivePartitions} type={exception.GetType().Name}");
+
+                if (candidateBytes == minimumCapacityBytes)
+                {
+                    TerrainDiagnostics.Gpu(
+                        $"GPU_ARENA_ALLOC_FAILED minimumMiB={minimumCapacityBytes / 1048576d:0.##} " +
+                        $"reservedMiB={ReservedBytes / 1048576d:0.##} " +
+                        $"freeMiB={FreeBytes / 1048576d:0.##} segments={_segments.Count} " +
+                        $"partitions={LivePartitions} type={exception.GetType().Name} " +
+                        $"message={exception.Message}");
+                    throw;
+                }
+
+                candidateBytes = Math.Max(
+                    minimumCapacityBytes,
+                    candidateBytes >> 1);
+                continue;
+            }
+
+            try
+            {
+                var segment = new Segment(buffer, candidateBytes);
+                _segments.Add(segment);
+                TerrainDiagnostics.Gpu(
+                    $"GPU_ARENA_SEGMENT_CREATED capacityMiB={candidateBytes / 1048576d:0.##} " +
+                    $"segments={_segments.Count} reservedMiB={ReservedBytes / 1048576d:0.##}");
+                return segment;
+            }
+            catch
+            {
+                buffer.Dispose();
+                throw;
+            }
         }
     }
 
