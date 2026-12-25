@@ -132,6 +132,7 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         int minVoxelY,
         int minVoxelZ,
         int step,
+        ReadOnlySpan<TerrainGpuSourcePageRequest> requests,
         out uint[]? pageSlots,
         out int pageSlotCount)
     {
@@ -141,8 +142,11 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         if (!ReferenceEquals(source.SharedSource, table.Snapshot))
             throw new InvalidOperationException(
                 "A node tried to acquire pages from a different immutable source snapshot.");
+
         pageSlots = null;
         pageSlotCount = 0;
+        if (requests.IsEmpty)
+            return;
 
         source.GetGpuEditPageBounds(
             pointsPerAxis,
@@ -163,7 +167,8 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
         if (blockMinX > blockMaxX ||
             blockMinY > blockMaxY ||
             blockMinZ > blockMaxZ)
-            return;
+            throw new InvalidOperationException(
+                "A source-page request list was produced for an empty node bounds.");
 
         if ((uint)blockMinX >= (uint)table.BlocksX ||
             (uint)blockMinY >= (uint)table.BlocksY ||
@@ -174,20 +179,10 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
             throw new InvalidOperationException(
                 "Edited page bounds exceed the GPU source table dimensions.");
 
-        int pageCount = 0;
-        for (int z = blockMinZ; z <= blockMaxZ; z++)
-        for (int y = blockMinY; y <= blockMaxY; y++)
-        for (int x = blockMinX; x <= blockMaxX; x++)
-            if (source.TryGetStorageBlock(x, y, z, out _))
-                pageCount++;
-
-        if (pageCount == 0)
-            return;
-
-        uint[] acquired = ArrayPool<uint>.Shared.Rent(pageCount);
+        uint[] acquired = ArrayPool<uint>.Shared.Rent(requests.Length);
+        uint[] row = ArrayPool<uint>.Shared.Rent(blockMaxX - blockMinX + 1);
         int acquiredCount = 0;
-        int rowCount = blockMaxX - blockMinX + 1;
-        uint[] row = ArrayPool<uint>.Shared.Rent(rowCount);
+        int requestIndex = 0;
         bool computeReadBarrierRecorded = false;
 
         try
@@ -205,9 +200,15 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
                         x + table.BlocksX * (y + table.BlocksY * z)));
                     int rowIndex = x - blockMinX;
 
-                    if (source.TryGetStorageBlock(x, y, z, out TerrainStorageBlock? block) &&
-                        block is not null)
+                    if (requestIndex < requests.Length &&
+                        requests[requestIndex].BlockKey < key)
+                        throw new InvalidOperationException(
+                            "Source-page requests are not sorted by their global page-table key.");
+
+                    if (requestIndex < requests.Length &&
+                        requests[requestIndex].BlockKey == key)
                     {
+                        TerrainStorageBlock block = requests[requestIndex++].Block;
                         uint slot = AcquirePage(key, block, out uint generation);
                         acquired[acquiredCount++] = slot;
                         uint packedPage = (generation << SlotBits) | slot;
@@ -233,13 +234,12 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
                 _arena.UploadStorageAt(
                     table.PageTableSlice,
                     offsetBytes,
-                    row.AsSpan(0, rowCount),
+                    row.AsSpan(0, blockMaxX - blockMinX + 1),
                     orderAfterPreviousTransferWrite: true,
                     synchronizePreviousShaderReads: !computeReadBarrierRecorded);
                 computeReadBarrierRecorded = true;
 
-                // Update CPU shadow state only after the matching GPU copy has been
-                // recorded successfully. A failed upload can therefore be retried.
+                // CPU shadow state changes only after the upload copy was recorded.
                 for (int x = blockMinX; x <= blockMaxX; x++)
                 {
                     uint key = checked((uint)(
@@ -251,6 +251,10 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
                         table.MappedPages[key] = packedPage;
                 }
             }
+
+            if (requestIndex != requests.Length)
+                throw new InvalidOperationException(
+                    "Source-page request list contains a key outside the node's SDF/halo bounds.");
 
             pageSlots = acquired;
             pageSlotCount = acquiredCount;

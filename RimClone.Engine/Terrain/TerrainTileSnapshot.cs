@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 
 namespace RimClone.Engine.Terrain;
@@ -140,6 +141,94 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         blockMaxX = sampleMaxX / TerrainGrid.StorageBlockSize;
         blockMaxY = sampleMaxY / TerrainGrid.StorageBlockSize;
         blockMaxZ = sampleMaxZ / TerrainGrid.StorageBlockSize;
+    }
+
+    /// <summary>
+    /// Resolves edited source blocks on the bounded mesh worker and returns a
+    /// sorted request list for the render-thread Vulkan upload stage. The returned
+    /// array is pooled and belongs to the caller until the sample block is disposed.
+    /// </summary>
+    internal TerrainGpuSourcePageRequest[]? CaptureGpuSourcePageRequests(
+        int pointsPerAxis,
+        int minVoxelX,
+        int minVoxelY,
+        int minVoxelZ,
+        int step,
+        out int requestCount)
+    {
+        requestCount = 0;
+        if (_sharedSource is null)
+            return null;
+
+        GetGpuEditPageBounds(
+            pointsPerAxis,
+            minVoxelX,
+            minVoxelY,
+            minVoxelZ,
+            step,
+            out _,
+            out _,
+            out _,
+            out int minX,
+            out int minY,
+            out int minZ,
+            out int maxX,
+            out int maxY,
+            out int maxZ);
+        if (minX > maxX || minY > maxY || minZ > maxZ)
+            return null;
+
+        int capacity = checked(
+            checked(maxX - minX + 1) *
+            checked(maxY - minY + 1) *
+            checked(maxZ - minZ + 1));
+        if (capacity == 0)
+            return null;
+
+        TerrainGpuSourcePageRequest[] requests =
+            ArrayPool<TerrainGpuSourcePageRequest>.Shared.Rent(capacity);
+        int blocksX = checked(
+            (WidthSamples + TerrainGrid.StorageBlockSize - 1) /
+            TerrainGrid.StorageBlockSize);
+        int blocksY = checked(
+            (HeightSamples + TerrainGrid.StorageBlockSize - 1) /
+            TerrainGrid.StorageBlockSize);
+
+        try
+        {
+            // The request list is sorted by the global dense page-table key:
+            // Z, then Y, then X. The renderer can therefore update contiguous
+            // X rows without touching the world snapshot or looking pages up again.
+            for (int z = minZ; z <= maxZ; z++)
+            for (int y = minY; y <= maxY; y++)
+            for (int x = minX; x <= maxX; x++)
+            {
+                if (!TryGetStorageBlock(x, y, z, out TerrainStorageBlock? block) ||
+                    block is null)
+                    continue;
+
+                uint key = checked((uint)(
+                    x + blocksX * (y + blocksY * z)));
+                requests[requestCount++] =
+                    new TerrainGpuSourcePageRequest(key, block);
+            }
+
+            if (requestCount == 0)
+            {
+                ArrayPool<TerrainGpuSourcePageRequest>.Shared.Return(
+                    requests, clearArray: true);
+                return null;
+            }
+
+            return requests;
+        }
+        catch
+        {
+            ArrayPool<TerrainGpuSourcePageRequest>.Shared.Return(
+                requests, clearArray: true);
+            requestCount = 0;
+            throw;
+        }
     }
 
     private static ulong Mix(ulong hash, uint value) =>

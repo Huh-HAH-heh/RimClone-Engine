@@ -230,6 +230,19 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 }
             }
 
+            TerrainGpuSourcePageRequest[]? sourcePageRequests = null;
+            int sourcePageRequestCount = 0;
+            if (evaluateProceduralSdfOnGpu && editContentHash != 0UL)
+            {
+                sourcePageRequests = _source.CaptureGpuSourcePageRequests(
+                    PointsPerAxis,
+                    MinVoxelX,
+                    MinVoxelY,
+                    MinVoxelZ,
+                    LodStep,
+                    out sourcePageRequestCount);
+            }
+
             var samples = new TerrainGpuSourceSampleBlock(
                 _main,
                 materialFlags,
@@ -256,7 +269,9 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 0,
                 faceSamples,
                 faceSampleWordCount,
-                _source);
+                _source,
+                sourcePageRequests,
+                sourcePageRequestCount);
 
             _mainDetached = true;
             materialFlags = null;

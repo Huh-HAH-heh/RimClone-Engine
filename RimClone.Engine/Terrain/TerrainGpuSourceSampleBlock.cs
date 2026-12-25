@@ -6,6 +6,10 @@ using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
+internal readonly record struct TerrainGpuSourcePageRequest(
+    uint BlockKey,
+    TerrainStorageBlock Block);
+
 /// <summary>
 /// Owns one immutable SDF input block until it has been copied into GPU storage.
 /// Main samples use the CPU Transvoxel sign convention (negative = solid).
@@ -67,6 +71,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     private readonly int _editOverrideWordCount;
     private uint[]? _faceSamples;
     private readonly int _faceSampleWordCount;
+    private TerrainGpuSourcePageRequest[]? _sourcePageRequests;
+    private readonly int _sourcePageRequestCount;
 
     public int SampleCount { get; }
     public int ChunkCells { get; }
@@ -91,6 +97,11 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public bool HasCpuCountReference { get; }
     public ulong GeometryHash { get; }
     public TerrainTileSnapshot? Source { get; }
+    public ReadOnlySpan<TerrainGpuSourcePageRequest> SourcePageRequests =>
+        _sourcePageRequests is null
+            ? ReadOnlySpan<TerrainGpuSourcePageRequest>.Empty
+            : _sourcePageRequests.AsSpan(0, _sourcePageRequestCount);
+    public int SourcePageRequestCount => _sourcePageRequestCount;
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
 
@@ -169,7 +180,9 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         int editOverrideWordCount = 0,
         uint[]? faceSamples = null,
         int faceSampleWordCount = 0,
-        TerrainTileSnapshot? source = null)
+        TerrainTileSnapshot? source = null,
+        TerrainGpuSourcePageRequest[]? sourcePageRequests = null,
+        int sourcePageRequestCount = 0)
     {
         if (sampleCount <= 0 ||
             (samples is null && !evaluateProceduralSdfOnGpu) ||
@@ -189,6 +202,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
                 ? faceSampleWordCount != 0
                 : faceSampleWordCount <= 0 || faceSampleWordCount > faceSamples.Length)
             throw new ArgumentOutOfRangeException(nameof(faceSampleWordCount));
+        if (sourcePageRequests is null
+                ? sourcePageRequestCount != 0
+                : sourcePageRequestCount < 0 || sourcePageRequestCount > sourcePageRequests.Length)
+            throw new ArgumentOutOfRangeException(nameof(sourcePageRequestCount));
 
         _samples = samples;
         _materialFlags = materialFlags;
@@ -196,6 +213,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         _editOverrideWordCount = editOverrideWordCount;
         _faceSamples = faceSamples;
         _faceSampleWordCount = faceSampleWordCount;
+        _sourcePageRequests = sourcePageRequests;
+        _sourcePageRequestCount = sourcePageRequestCount;
         SampleCount = sampleCount;
         ChunkCells = chunkCells;
         PointsPerAxis = pointsPerAxis;
@@ -363,5 +382,10 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         uint[]? faceSamples = Interlocked.Exchange(ref _faceSamples, null);
         if (faceSamples is not null)
             ArrayPool<uint>.Shared.Return(faceSamples, clearArray: false);
+        TerrainGpuSourcePageRequest[]? pageRequests =
+            Interlocked.Exchange(ref _sourcePageRequests, null);
+        if (pageRequests is not null)
+            ArrayPool<TerrainGpuSourcePageRequest>.Shared.Return(
+                pageRequests, clearArray: true);
     }
 }

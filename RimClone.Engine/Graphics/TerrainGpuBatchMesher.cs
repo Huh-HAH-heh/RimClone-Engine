@@ -199,7 +199,10 @@ internal sealed unsafe class TerrainGpuBatchMesher : IDisposable
                     _sourcePageCache.AcquireNodePages(
                         sourceTable, source, samples.PointsPerAxis,
                         samples.MinVoxelX, samples.MinVoxelY, samples.MinVoxelZ,
-                        samples.LodStep, out sourcePageSlots, out sourcePageSlotCount);
+                        samples.LodStep,
+                        samples.SourcePageRequests,
+                        out sourcePageSlots,
+                        out sourcePageSlotCount);
                 }
             }
             else
