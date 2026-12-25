@@ -188,6 +188,52 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         _clip = null;
     }
 
+    internal static TerrainTileSnapshot CaptureLodChunk(
+        TerrainLodSelectionSnapshot sharedSource,
+        TerrainLodNodeKey node,
+        int chunkCells)
+    {
+        ArgumentNullException.ThrowIfNull(sharedSource);
+        if (node.Lod < 0 || node.Lod > 8 || chunkCells < 4)
+            throw new ArgumentOutOfRangeException(nameof(node));
+
+        int step = 1 << node.Lod;
+        int size = checked(chunkCells * step);
+        int originX = checked(node.X * size);
+        int originY = checked(node.Y * size);
+        int originZ = checked(node.Z * size);
+        int halo = checked(step * 2);
+
+        if (originX < 0 || originY < 0 || originZ < 0 ||
+            originX >= sharedSource.WidthCells ||
+            originY >= sharedSource.HeightCells ||
+            originZ >= sharedSource.DepthCells)
+            throw new ArgumentOutOfRangeException(nameof(node));
+
+        int minX = Math.Clamp(originX - halo, 0, sharedSource.WidthSamples - 1);
+        int minY = Math.Clamp(originY - halo, 0, sharedSource.HeightSamples - 1);
+        int minZ = Math.Clamp(originZ - halo, 0, sharedSource.DepthSamples - 1);
+        int maxX = Math.Clamp(originX + size + halo, 0, sharedSource.WidthSamples - 1);
+        int maxY = Math.Clamp(originY + size + halo, 0, sharedSource.HeightSamples - 1);
+        int maxZ = Math.Clamp(originZ + size + halo, 0, sharedSource.DepthSamples - 1);
+
+        int minBlockX = minX / TerrainGrid.StorageBlockSize;
+        int minBlockY = minY / TerrainGrid.StorageBlockSize;
+        int minBlockZ = minZ / TerrainGrid.StorageBlockSize;
+        int blocksX = maxX / TerrainGrid.StorageBlockSize - minBlockX + 1;
+        int blocksY = maxY / TerrainGrid.StorageBlockSize - minBlockY + 1;
+        int blocksZ = maxZ / TerrainGrid.StorageBlockSize - minBlockZ + 1;
+
+        return new TerrainTileSnapshot(
+            sharedSource,
+            minBlockX,
+            minBlockY,
+            minBlockZ,
+            blocksX,
+            blocksY,
+            blocksZ);
+    }
+
     public TerrainTileSnapshot(
         int widthSamples, int heightSamples, int depthSamples,
         Vector3 originMeters, long version,

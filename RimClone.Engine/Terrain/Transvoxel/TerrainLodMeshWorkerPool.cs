@@ -11,6 +11,7 @@ internal readonly record struct TerrainLodBuildRequest(
     long SourceVersion,
     TerrainLodDrawCommand Command,
     TerrainTileSnapshot? Snapshot,
+    TerrainLodSelectionSnapshot? SharedSource,
     ulong SourceFingerprint,
     int ChunkCells,
     long EnqueuedTimestamp);
@@ -112,8 +113,17 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         long sourceVersion,
         TerrainLodDrawCommand command,
         TerrainTileSnapshot? snapshot,
+        TerrainLodSelectionSnapshot? sharedSource,
         ulong sourceFingerprint)
     {
+        if (snapshot is null && sharedSource is null)
+            throw new ArgumentException(
+                "A mesh request must contain an immutable source revision.",
+                nameof(sharedSource));
+        if (snapshot is not null && snapshot.Version != sourceVersion ||
+            sharedSource is not null && sharedSource.Version != sourceVersion)
+            return false;
+
         long enqueuedTimestamp = TerrainDiagnostics.BeginStage();
         Interlocked.Increment(ref _pendingRequests);
         if (_requests.Writer.TryWrite(new TerrainLodBuildRequest(
@@ -121,6 +131,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                 sourceVersion,
                 command,
                 snapshot,
+                sharedSource,
                 sourceFingerprint,
                 _chunkCells,
                 enqueuedTimestamp)))
@@ -197,22 +208,36 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                             out packet);
                     bakeReadMs = Stopwatch.GetElapsedTime(bakeReadStarted).TotalMilliseconds;
 
-                    if (!fromBake && request.Snapshot is null)
+                    if (!fromBake)
                     {
-                        // The bake disappeared or was corrupt after the render-thread
-                        // existence check. Ask for a source capture and retry without
-                        // blocking this worker on world-owned data.
-                        needsSnapshot = true;
-                    }
-                    else if (!fromBake)
-                    {
-                        long meshStarted = Stopwatch.GetTimestamp();
-                        packet = mesher.Build(
-                            request.Snapshot!,
-                            request.Command,
-                            request.ChunkCells);
-                        meshBuildMs = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+                        // Source capture runs on this bounded worker queue, not on
+                        // the render thread. SharedSource is immutable COW state, so
+                        // a tile view can safely be created off-thread with its stride
+                        // scaled halo and no per-node storage-block reference array.
+                        TerrainTileSnapshot? snapshot = request.Snapshot;
+                        if (snapshot is null &&
+                            request.SharedSource is TerrainLodSelectionSnapshot shared &&
+                            shared.Version == request.SourceVersion)
+                        {
+                            snapshot = TerrainTileSnapshot.CaptureLodChunk(
+                                shared,
+                                request.Command.Node,
+                                request.ChunkCells);
+                        }
 
+                        if (snapshot is null)
+                        {
+                            needsSnapshot = true;
+                        }
+                        else
+                        {
+                            long meshStarted = Stopwatch.GetTimestamp();
+                            packet = mesher.Build(
+                                snapshot,
+                                request.Command,
+                                request.ChunkCells);
+                            meshBuildMs = Stopwatch.GetElapsedTime(meshStarted).TotalMilliseconds;
+                        }
                         if (packet is TerrainLodMeshPacket built &&
                             built.GpuSourceSamples is not null &&
                             built.TriangleCount == 0)
@@ -251,6 +276,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
                                 request.Command,
                                 request.SourceFingerprint,
                                 packet);
+                        }
                         }
                     }
 

@@ -35,6 +35,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private readonly List<TerrainLodNodeKey> _stalePatchNodes = new(128);
     private IReadOnlyDictionary<TerrainChunkCoord, ulong>? _activeGeometryAtEdit;
     private readonly HashSet<(long SourceVersion, TerrainLodDrawCommand Command)> _inFlight = new();
+    private TerrainLodSelectionSnapshot? _meshSourceSnapshot;
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
     private readonly List<TerrainLodDrawCommand> _captureCommands = new(256);
@@ -806,6 +807,11 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         long started = Stopwatch.GetTimestamp();
         int queued = 0;
         int processed = 0;
+        TerrainLodSelectionSnapshot sourceSnapshot = _meshSourceSnapshot is
+            TerrainLodSelectionSnapshot cached &&
+            cached.Version == world.Version
+                ? cached
+                : (_meshSourceSnapshot = world.CaptureLodSelectionSnapshot());
 
         while (processed < maxNodes &&
                (processed == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
@@ -868,22 +874,23 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
             if (!_workers.CanAccept)
                 break;
 
-            ulong sourceFingerprint = world.GetLodBakeSourceFingerprint(
-                command.Node, _chunkCells);
+            // GPU mesh jobs never use the CPU bake store. Keep their source
+            // fingerprint cheap and submit only the immutable revision + node key;
+            // the bounded worker queue captures the tile view and edited-page halo.
+            bool useBake = !TerrainGpuSourceSampleBlock.MeshEnabled;
+            ulong sourceFingerprint = useBake
+                ? world.GetLodBakeSourceFingerprint(command.Node, _chunkCells)
+                : 0UL;
             TerrainTileSnapshot? snapshot = null;
-            if (!_workers.HasBake(command, sourceFingerprint))
-            {
-                long captureStarted = TerrainDiagnostics.BeginStage();
-                snapshot = world.CaptureLodChunk(command.Node, _chunkCells);
-                TerrainDiagnostics.RecordStage(
-                    TerrainProfileStage.SnapshotCapture, captureStarted);
-            }
+            if (useBake && _workers.HasBake(command, sourceFingerprint))
+                snapshot = null;
 
             if (!_workers.TryEnqueue(
                     _selectionRevision,
                     world.Version,
                     command,
                     snapshot,
+                    sourceSnapshot,
                     sourceFingerprint))
                 break;
             _inFlight.Add(inFlightKey);
