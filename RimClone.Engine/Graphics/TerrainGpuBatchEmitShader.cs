@@ -238,8 +238,8 @@ internal static class TerrainGpuBatchEmitShader
         
                 uint faceMaterialAt(uint face, int u, int v, int voxelX, int voxelY, int voxelZ)
                 {
-                    uint sample = faceSampleIndex(face, 0u, u, v);
-                    uint packed = sourceWords[sample * 2u + 1u];
+                    uint faceSample = faceSampleIndex(face, 0u, u, v);
+                    uint packed = sourceWords[faceSample * 2u + 1u];
                     return resolveMaterialFlags(packed, voxelX, voxelY, voxelZ);
                 }
         
