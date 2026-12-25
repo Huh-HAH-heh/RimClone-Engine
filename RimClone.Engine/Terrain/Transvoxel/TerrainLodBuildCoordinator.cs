@@ -38,6 +38,8 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     private HashSet<TerrainLodDrawCommand> _desiredSet = new();
     private TerrainLodDrawCommand[] _commands = [];
     private readonly List<TerrainLodDrawCommand> _captureCommands = new(256);
+    private readonly List<TerrainLodDrawCommand> _priorityCommandScratch = new(4096);
+    private readonly HashSet<TerrainLodDrawCommand> _priorityCommandSet = new();
     private TerrainSampleBounds _pendingEditBounds = TerrainSampleBounds.Empty;
     private bool _pendingEditCanPatch;
     private int _nextCommand;
@@ -312,6 +314,94 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
         }
 
         return selectionChanged;
+    }
+
+    /// <summary>
+    /// Applies the GPU-produced leaf selection. The CPU only consumes the bounded
+    /// selected-leaf list and orders missing source captures; it does not traverse
+    /// or refine the octree.
+    /// </summary>
+    public bool ApplyGpuSelection(
+        in TerrainGpuLodSelectionResult gpuResult,
+        long currentSourceVersion)
+    {
+        if (gpuResult.SourceVersion != currentSourceVersion ||
+            gpuResult.MaximumLod != _maximumLod ||
+            gpuResult.Commands is null)
+            return false;
+
+        ulong signature = ComputeGpuSelectionSignature(gpuResult.Commands);
+        var selection = new TerrainLodSelectionResult(
+            gpuResult.Commands,
+            gpuResult.Statistics,
+            signature);
+
+        bool changed = ApplySelection(
+            gpuResult.SourceVersion,
+            gpuResult.MaximumLod,
+            selection,
+            _pendingEditBounds,
+            localSelection: false,
+            isCoarseBootstrap: gpuResult.IsCoarseBootstrap);
+
+        PrioritizeMissingCaptures(gpuResult.PriorityRequests);
+        return changed;
+    }
+
+    private void PrioritizeMissingCaptures(
+        ReadOnlySpan<TerrainLodDrawCommand> priorityRequests)
+    {
+        if (_captureCommands.Count == 0)
+            return;
+
+        _priorityCommandScratch.Clear();
+        _priorityCommandSet.Clear();
+
+        for (int i = 0; i < priorityRequests.Length; i++)
+        {
+            TerrainLodDrawCommand command = priorityRequests[i];
+            if (_missingSet.Contains(command) &&
+                _priorityCommandSet.Add(command))
+                _priorityCommandScratch.Add(command);
+        }
+
+        for (int i = 0; i < _captureCommands.Count; i++)
+        {
+            TerrainLodDrawCommand command = _captureCommands[i];
+            if (_missingSet.Contains(command) &&
+                _priorityCommandSet.Add(command))
+                _priorityCommandScratch.Add(command);
+        }
+
+        _captureCommands.Clear();
+        _captureCommands.AddRange(_priorityCommandScratch);
+        _nextCommand = 0;
+    }
+
+    private static ulong ComputeGpuSelectionSignature(
+        ReadOnlySpan<TerrainLodDrawCommand> commands)
+    {
+        ulong xor = 0UL;
+        ulong sum = 0UL;
+        foreach (TerrainLodDrawCommand command in commands)
+        {
+            TerrainLodNodeKey node = command.Node;
+            ulong hash = 14695981039346656037UL;
+            Mix(ref hash, (uint)node.Lod);
+            Mix(ref hash, unchecked((uint)node.X));
+            Mix(ref hash, unchecked((uint)node.Y));
+            Mix(ref hash, unchecked((uint)node.Z));
+            Mix(ref hash, command.TransitionMask);
+            xor ^= BitOperations.RotateLeft(hash, (int)(hash & 63UL));
+            sum += hash * 0x9E3779B185EBCA87UL;
+        }
+        return xor ^ BitOperations.RotateLeft(sum, 23) ^ (ulong)commands.Length;
+
+        static void Mix(ref ulong hash, uint value)
+        {
+            hash ^= value;
+            hash *= 1099511628211UL;
+        }
     }
 
     private int CacheSurfaceFreePackets(
