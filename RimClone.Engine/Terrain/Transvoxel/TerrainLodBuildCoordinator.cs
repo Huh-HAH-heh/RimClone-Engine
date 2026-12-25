@@ -797,10 +797,10 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
     public int EnqueueSnapshotBatch(
         TerrainWorldData world,
         int maxNodes = 16,
-        double captureBudgetMs = 2.0d)
+        double enqueueBudgetMs = 2.0d)
     {
         ArgumentNullException.ThrowIfNull(world);
-        if (maxNodes <= 0 || captureBudgetMs <= 0d ||
+        if (maxNodes <= 0 || enqueueBudgetMs <= 0d ||
             world.Version != _selectedSourceVersion ||
             _selectedMaximumLod != _maximumLod)
             return 0;
@@ -815,7 +815,7 @@ internal sealed class TerrainLodBuildCoordinator : IAsyncDisposable
                 : (_meshSourceSnapshot = world.CaptureLodSelectionSnapshot());
 
         while (processed < maxNodes &&
-               (processed == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < captureBudgetMs))
+               (processed == 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < enqueueBudgetMs))
         {
             bool isUrgent = _urgentEditQueue.TryPeek(out TerrainLodDrawCommand urgentCommand);
             TerrainLodDrawCommand retryCommand = default;

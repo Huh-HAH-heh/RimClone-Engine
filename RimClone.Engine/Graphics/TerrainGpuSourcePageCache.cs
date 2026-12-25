@@ -121,8 +121,9 @@ internal sealed class TerrainGpuSourcePageCache : IDisposable
     }
 
     /// <summary>
-    /// Acquires only pages intersecting this node's SDF samples and halo. Updates
-    /// changed table rows in-place; every node still uses one global O(1) GPU lookup.
+    /// Uploads the immutable page list prepared by a bounded source worker for this
+    /// node's SDF samples and halo. No world block lookup occurs on the render thread;
+    /// changed table rows are updated in-place and the GPU keeps one global O(1) lookup.
     /// </summary>
     public void AcquireNodePages(
         SourceTable table,
