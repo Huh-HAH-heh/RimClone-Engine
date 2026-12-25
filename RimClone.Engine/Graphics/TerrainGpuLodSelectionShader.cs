@@ -375,20 +375,31 @@ internal static class TerrainGpuLodSelectionShader
 
             if (phase == 0u)
             {
-                uint split = 0u;
-                if ((node.flags & NODE_VALID) != 0u &&
-                    (node.flags & NODE_HAS_SURFACE) != 0u &&
-                    node.lod > 0u &&
-                    p.values[22] == 0u)
+                uint depth = p.values[23];
+                if (node.lod != p.values[12] - depth)
+                    return;
+
+                // The CPU clears the complete split table before the root pass.
+                // Each subsequent depth is evaluated only when its parent was
+                // split by an earlier top-down dispatch.
+                if ((node.flags & NODE_VALID) == 0u ||
+                    (node.parentIndex != MISSING_NODE &&
+                     !isSplit(node.parentIndex)) ||
+                    (node.flags & NODE_HAS_SURFACE) == 0u ||
+                    node.lod == 0u ||
+                    p.values[22] != 0u)
                 {
-                    float errorPixels = projectedError(node);
-                    float targetError = uintBitsToFloat(p.values[21]);
-                    float threshold = targetError *
-                        (previousSplit[index] != 0u ? 0.70 : 1.20);
-                    bool forced = (node.flags & NODE_FORCE_SPLIT) != 0u;
-                    split = forced || errorPixels > threshold ? 1u : 0u;
+                    baseSplit[index] = 0u;
+                    return;
                 }
-                baseSplit[index] = split;
+
+                float errorPixels = projectedError(node);
+                float targetError = uintBitsToFloat(p.values[21]);
+                float threshold = targetError *
+                    (previousSplit[index] != 0u ? 0.70 : 1.20);
+                bool forced = (node.flags & NODE_FORCE_SPLIT) != 0u;
+                baseSplit[index] =
+                    forced || errorPixels > threshold ? 1u : 0u;
                 return;
             }
 

@@ -244,6 +244,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         // These fills are recorded in the same graphics command buffer as the
         // selector dispatches, so there is no cross-queue state reset or wait.
         RecordFill(commandBuffer, state.Control);
+        RecordFill(commandBuffer, state.BaseSplit);
         RecordFill(commandBuffer, state.BalanceA);
         RecordFill(commandBuffer, state.BalanceB);
         VkMemoryBarrier resetReady = new()
@@ -274,9 +275,15 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         int nodeCount = state.Data.Nodes.Length;
         int groups = (nodeCount + WorkgroupSize - 1) / WorkgroupSize;
 
-        PushConstants(commandBuffer, state, phase: 0, balanceParity: 0);
-        commandBuffer.Dispatch(groups, 1, 1);
-        RecordComputeBarrier(commandBuffer);
+        // Split decisions are top-down. Parent decisions are visible to
+        // child levels through a compute barrier; hidden descendants do not
+        // acquire stale hysteresis state while an ancestor remains coarse.
+        for (uint depth = 0; depth <= (uint)state.Data.MaximumLod; depth++)
+        {
+            PushConstants(commandBuffer, state, phase: 0, balanceParity: depth);
+            commandBuffer.Dispatch(groups, 1, 1);
+            RecordComputeBarrier(commandBuffer);
+        }
 
         uint balanceParity = 0u;
         for (int iteration = 0; iteration < state.Data.MaximumLod; iteration++)
