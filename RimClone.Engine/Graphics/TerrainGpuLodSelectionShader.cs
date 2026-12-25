@@ -196,39 +196,76 @@ internal static class TerrainGpuLodSelectionShader
             return node.worldErrorMeters * inverseProjection / depth;
         }
 
+        void balanceNeighbourAt(
+            TerrainLodNode node,
+            uint face,
+            int uQuarter,
+            int vQuarter,
+            inout uint splitCount)
+        {
+            int size = int(node.cellSize);
+            int originX = node.x * size;
+            int originY = node.y * size;
+            int originZ = node.z * size;
+            int u = size * uQuarter / 4;
+            int v = size * vQuarter / 4;
+            int sampleX = originX + size / 2;
+            int sampleY = originY + size / 2;
+            int sampleZ = originZ + size / 2;
+
+            if (face < 2u)
+            {
+                sampleY = originY + u;
+                sampleZ = originZ + v;
+                sampleX = face == 0u ? originX - 1 : originX + size;
+            }
+            else if (face < 4u)
+            {
+                sampleX = originX + u;
+                sampleZ = originZ + v;
+                sampleY = face == 2u ? originY - 1 : originY + size;
+            }
+            else
+            {
+                sampleX = originX + u;
+                sampleY = originY + v;
+                sampleZ = face == 4u ? originZ - 1 : originZ + size;
+            }
+
+            uint neighbour = findLeafAtCell(sampleX, sampleY, sampleZ);
+            if (neighbour == MISSING_NODE ||
+                nodes[neighbour].lod <= node.lod + 1u)
+                return;
+
+            uint oldValue = p.values[23] == 0u
+                ? atomicOr(balanceB[neighbour], 1u)
+                : atomicOr(balanceA[neighbour], 1u);
+            if (oldValue == 0u)
+                splitCount++;
+        }
+
         void balanceOneFace(
             TerrainLodNode node,
             uint nodeIndex,
             uint face,
             inout uint splitCount)
         {
-            int halfSize = int(node.cellSize / 2u);
-            int x = node.x * int(node.cellSize);
-            int y = node.y * int(node.cellSize);
-            int z = node.z * int(node.cellSize);
-            int sampleX = x + halfSize;
-            int sampleY = y + halfSize;
-            int sampleZ = z + halfSize;
+            balanceNeighbourAt(node, face, 1, 1, splitCount);
+            balanceNeighbourAt(node, face, 1, 3, splitCount);
+            balanceNeighbourAt(node, face, 3, 1, splitCount);
+            balanceNeighbourAt(node, face, 3, 3, splitCount);
+        }
 
-            if (face == 0u) sampleX = x - 1;
-            else if (face == 1u) sampleX = x + int(node.cellSize);
-            else if (face == 2u) sampleY = y - 1;
-            else if (face == 3u) sampleY = y + int(node.cellSize);
-            else if (face == 4u) sampleZ = z - 1;
-            else sampleZ = z + int(node.cellSize);
-
-            uint neighbour = findLeafAtCell(sampleX, sampleY, sampleZ);
-            if (neighbour == MISSING_NODE)
+        void propagateExistingBalance(uint nodeIndex)
+        {
+            uint current = currentBalance(nodeIndex);
+            if (baseSplit[nodeIndex] == 0u && current == 0u)
                 return;
 
-            if (nodes[neighbour].lod > node.lod + 1u)
-            {
-                uint oldValue = p.values[23] == 0u
-                    ? atomicOr(balanceB[neighbour], 1u)
-                    : atomicOr(balanceA[neighbour], 1u);
-                if (oldValue == 0u)
-                    splitCount++;
-            }
+            if (p.values[23] == 0u)
+                atomicOr(balanceB[nodeIndex], 1u);
+            else
+                atomicOr(balanceA[nodeIndex], 1u);
         }
 
         bool hasFinerNeighbour(
@@ -357,8 +394,14 @@ internal static class TerrainGpuLodSelectionShader
 
             if (phase == 1u)
             {
-                if (!isSelectedLeaf(index) ||
-                    (node.flags & NODE_VALID) == 0u)
+                if ((node.flags & NODE_VALID) == 0u)
+                    return;
+
+                // Ping-pong balancing must carry forward every split from the
+                // previous iteration. Without propagation, earlier coarse-node
+                // splits disappear when their children become the active leaves.
+                propagateExistingBalance(index);
+                if (!isSelectedLeaf(index))
                     return;
 
                 uint splitCount = 0u;
