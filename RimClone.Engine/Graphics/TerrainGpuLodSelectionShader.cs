@@ -12,6 +12,8 @@ internal static class TerrainGpuLodSelectionShader
         const uint NODE_HAS_SURFACE = 1u << 1u;
         const uint NODE_FORCE_SPLIT = 1u << 2u;
         const uint NODE_EDITED = 1u << 3u;
+        const uint NODE_TOPOLOGY_MISMATCH = 1u << 4u;
+        const uint NODE_APPROXIMATE_SURFACE_FREE = 1u << 5u;
 
         const uint CONTROL_LEAF_COUNT = 0u;
         const uint CONTROL_LEAF_OVERFLOW = 1u;
@@ -382,10 +384,14 @@ internal static class TerrainGpuLodSelectionShader
                 // The CPU clears the complete split table before the root pass.
                 // Each subsequent depth is evaluated only when its parent was
                 // split by an earlier top-down dispatch.
+                bool hasSurface =
+                    (node.flags & NODE_HAS_SURFACE) != 0u;
+                bool approximateFree =
+                    (node.flags & NODE_APPROXIMATE_SURFACE_FREE) != 0u;
                 if ((node.flags & NODE_VALID) == 0u ||
                     (node.parentIndex != MISSING_NODE &&
                      !isSplit(node.parentIndex)) ||
-                    (node.flags & NODE_HAS_SURFACE) == 0u ||
+                    (!hasSurface && !approximateFree) ||
                     node.lod == 0u ||
                     p.values[22] != 0u)
                 {
@@ -397,9 +403,15 @@ internal static class TerrainGpuLodSelectionShader
                 float targetError = uintBitsToFloat(p.values[21]);
                 float threshold = targetError *
                     (previousSplit[index] != 0u ? 0.70 : 1.20);
+                float projectedDiameter =
+                    float(node.cellSize) * uintBitsToFloat(p.values[19]) *
+                    uintBitsToFloat(p.values[20]) / distanceToNodeAabb(node);
+                float validationThreshold = max(8.0, targetError * 3.0);
+                bool validateApproximate =
+                    approximateFree && projectedDiameter >= validationThreshold;
                 bool forced = (node.flags & NODE_FORCE_SPLIT) != 0u;
                 baseSplit[index] =
-                    forced || errorPixels > threshold ? 1u : 0u;
+                    forced || errorPixels > threshold || validateApproximate ? 1u : 0u;
                 return;
             }
 

@@ -11,7 +11,8 @@ internal enum TerrainGpuLodNodeFlags : uint
     HasSurface = 1u << 1,
     ForceSplit = 1u << 2,
     Edited = 1u << 3,
-    TopologyMismatch = 1u << 4
+    TopologyMismatch = 1u << 4,
+    ApproximateSurfaceFree = 1u << 5
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -190,7 +191,9 @@ internal static class TerrainGpuLodHierarchyBuilder
                             analysis.NearestSurfaceDistance >
                                 analysis.MaxDensityResidual + 0.35f;
 
-                        if (!provenEmpty && !canCollapse)
+                        if (!provenEmpty && canCollapse)
+                            flags |= TerrainGpuLodNodeFlags.ApproximateSurfaceFree;
+                        else if (!provenEmpty)
                         {
                             flags |= TerrainGpuLodNodeFlags.HasSurface;
                             worldError = analysis.MaxSurfaceErrorMeters;
