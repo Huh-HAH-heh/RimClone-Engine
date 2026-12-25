@@ -727,7 +727,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
         {
             bindings[i] = new VkDescriptorSetLayoutBinding
             {
-                Binding = checked((uint)i),
+                Binding = i,
                 DescriptorType = VkDescriptorType.StorageBuffer,
                 DescriptorCount = 1,
                 StageFlags = VkShaderStageFlags.ComputeBit
@@ -838,7 +838,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
                 writes[i] = new VkWriteDescriptorSet
                 {
                     DstSet = descriptorSet,
-                    DstBinding = checked((uint)i),
+                    DstBinding = i,
                     DescriptorCount = 1,
                     DescriptorType = VkDescriptorType.StorageBuffer,
                     BufferInfo = infos + i
