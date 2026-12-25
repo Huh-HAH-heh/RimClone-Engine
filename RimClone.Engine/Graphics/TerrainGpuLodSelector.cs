@@ -750,7 +750,7 @@ internal sealed unsafe class TerrainGpuLodSelector : IDisposable
             new()
             {
                 StageFlags = VkShaderStageFlags.ComputeBit,
-                Offset = ByteSize32.Zero,
+                Offset = (ByteSize32)0,
                 Size = (ByteSize32)(sizeof(uint) * PushConstantWords)
             }
         };

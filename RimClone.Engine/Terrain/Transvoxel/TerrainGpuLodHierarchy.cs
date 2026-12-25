@@ -126,7 +126,6 @@ internal static class TerrainGpuLodHierarchyBuilder
                 int childOffset = depth < maximumLod
                     ? LevelOffsets[depth + 1]
                     : -1;
-                int coordinateMask = (1 << depth) - 1;
                 int lod = maximumLod - depth;
                 int cellSize = checked(chunkCells << lod);
 
