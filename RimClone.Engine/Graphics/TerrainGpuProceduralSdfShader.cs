@@ -2,7 +2,7 @@ namespace RimClone.Engine.Graphics;
 
 internal static class TerrainGpuProceduralSdfShader
 {
-    internal const uint Revision = 5;
+    internal const uint Revision = 6;
 
     internal static ReadOnlySpan<byte> Source =>
         """
@@ -19,6 +19,13 @@ internal static class TerrainGpuProceduralSdfShader
         {
             uint overrideWords[];
         };
+
+        layout(set = 0, binding = 8, std430) readonly buffer SourcePages
+        {
+            uint sourcePageWords[];
+        };
+
+        const uint SOURCE_PAGE_WORDS = 12288u;
 
         layout(push_constant) uniform SourcePush
         {
@@ -74,7 +81,7 @@ internal static class TerrainGpuProceduralSdfShader
 
             uint headerOffset = 1u + low * 2u;
             return overrideWords[headerOffset] == key
-                ? overrideWords[headerOffset + 1u]
+                ? overrideWords[headerOffset + 1u] * SOURCE_PAGE_WORDS
                 : 0xffffffffu;
         }
 
@@ -484,12 +491,12 @@ internal static class TerrainGpuProceduralSdfShader
                 : pageDataOffset + localIndex * 3u;
             uint presence = pageDataOffset == 0xffffffffu
                 ? 0u
-                : overrideWords[overrideOffset + 2u];
+                : sourcePageWords[overrideOffset + 2u];
 
             float signedDensity;
             if ((presence & 1u) != 0u)
             {
-                uint densityBits = overrideWords[overrideOffset] & 65535u;
+                uint densityBits = sourcePageWords[overrideOffset] & 65535u;
                 int quantizedDensity = int(densityBits);
                 if ((densityBits & 32768u) != 0u)
                     quantizedDensity -= 65536;
@@ -510,7 +517,7 @@ internal static class TerrainGpuProceduralSdfShader
 
             if (presence != 0u)
             {
-                uint packed = overrideWords[overrideOffset + 1u];
+                uint packed = sourcePageWords[overrideOffset + 1u];
                 if ((presence & 2u) != 0u)
                     resolvedMaterialFlags |= packed & 65535u;
                 if ((presence & 4u) != 0u)

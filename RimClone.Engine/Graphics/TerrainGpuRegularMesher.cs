@@ -23,7 +23,7 @@ namespace RimClone.Engine.Graphics;
 /// </summary>
 internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
 {
-    private const int BindingCount = 8;
+    private const int BindingCount = 9;
     private const int WorkgroupSize = 64;
     private const int MaximumJobsPerFrame = 256;
     internal const int MaximumMeshesPerOutputPage = 8;
@@ -77,6 +77,7 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
     private TerrainGpuBufferArena.BufferSlice _regularLookupTable;
     private TerrainGpuBufferArena.BufferSlice _transitionLookupTable;
     private TerrainGpuBufferArena.BufferSlice _dummyEditOverridesSlice;
+    private TerrainGpuSourcePageCache? _sourcePageCache;
     private bool _proceduralSdfAvailable;
     private bool _disposed;
 
@@ -127,7 +128,10 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _dummyEditOverridesSlice = _arena.UploadStorage<uint>([0u, 0u, 0u]);
 
             if (TerrainGpuSourceSampleBlock.ProceduralSdfRequested)
+            {
+                _sourcePageCache = new TerrainGpuSourcePageCache(_arena);
                 CreateProceduralSdfSupport();
+            }
 
             if (_proceduralSdfAvailable)
                 TerrainGpuSourceSampleBlock.EnableProceduralSdf();
@@ -174,11 +178,17 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             {
                 sampleSlice = _arena.AllocateStorage(ByteSize.Of<uint>(packedWordCount));
 
-                ReadOnlySpan<uint> editOverrides = samples.EditOverrides;
-                if (!editOverrides.IsEmpty)
+                if (_sourcePageCache is not null &&
+                    samples.Source is TerrainTileSnapshot source)
                 {
-                    editOverridesSlice = _arena.UploadStorage<uint>(editOverrides);
-                    ownsEditOverridesSlice = true;
+                    editOverridesSlice = _sourcePageCache.BuildNodeReferences(
+                        source,
+                        samples.PointsPerAxis,
+                        samples.MinVoxelX,
+                        samples.MinVoxelY,
+                        samples.MinVoxelZ,
+                        samples.LodStep);
+                    ownsEditOverridesSlice = editOverridesSlice.Segment is not null;
                 }
             }
             else
@@ -1022,6 +1032,13 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
             _arena.Free(_transitionLookupTable);
         if (_dummyEditOverridesSlice.Segment is not null)
             _arena.Free(_dummyEditOverridesSlice);
+        if (_sourcePageCache is not null)
+        {
+            if (_sourcePageCache.PageStorage.Segment is not null)
+                _arena.Free(_sourcePageCache.PageStorage);
+            _sourcePageCache.Dispose();
+            _sourcePageCache = null;
+        }
 
         if (!_pipeline.IsNull())
             _device.DestroyPipeline(_pipeline, null);
@@ -1369,7 +1386,8 @@ internal sealed unsafe class TerrainGpuRegularMesher : IDisposable
                 ToDescriptor(mesh.MetadataSlice),
                 ToDescriptor(mesh.EditOverridesSlice),
                 ToDescriptor(mesh.OutputPage.AllocatorSlice),
-                ToDescriptor(_transitionLookupTable)
+                ToDescriptor(_transitionLookupTable),
+                ToDescriptor(_sourcePageCache?.PageStorage ?? _dummyEditOverridesSlice)
             };
 
         Span<VkWriteDescriptorSet> writes =

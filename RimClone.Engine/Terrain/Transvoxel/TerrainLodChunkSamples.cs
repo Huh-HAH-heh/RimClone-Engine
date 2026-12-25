@@ -118,16 +118,9 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         // The cache key uses only intersecting edited 16³ pages, never the full sample array.
         ulong editContentHash = _source.GetEditedContentHash(
             MinVoxelX, MinVoxelY, MinVoxelZ, PointsPerAxis, LodStep);
-        int editOverrideWordCount = evaluateProceduralSdfOnGpu
-            ? _source.GetGpuEditOverrideWordCount(
-                PointsPerAxis, MinVoxelX, MinVoxelY, MinVoxelZ, LodStep)
-            : 0;
         uint[]? materialFlags = evaluateProceduralSdfOnGpu
             ? null
             : ArrayPool<uint>.Shared.Rent(MainSampleCount);
-        uint[]? editOverrides = editOverrideWordCount > 0
-            ? ArrayPool<uint>.Shared.Rent(editOverrideWordCount)
-            : null;
         // GPU transition gradients need one fine sample beyond every face edge.
         int facePoints = 2 * ChunkCells + 3;
         int faceSampleCount = checked(facePoints * facePoints);
@@ -139,20 +132,6 @@ internal sealed class TerrainLodChunkSamples : IDisposable
             : null;
         try
         {
-            if (editOverrides is not null)
-            {
-                int copiedWords = _source.CopyGpuEditOverrides(
-                    editOverrides.AsSpan(0, editOverrideWordCount),
-                    PointsPerAxis,
-                    MinVoxelX,
-                    MinVoxelY,
-                    MinVoxelZ,
-                    LodStep);
-                if (copiedWords != editOverrideWordCount)
-                    throw new InvalidOperationException(
-                        "GPU edited-page payload changed during immutable snapshot capture.");
-            }
-
             if (faceSamples is not null)
             {
                 // Pack the exact fine-resolution SDF stencil around each
@@ -271,15 +250,15 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 _source.WidthSamples,
                 _source.HeightSamples,
                 _source.DepthSamples,
-                editOverrides,
+                null,
                 editContentHash,
-                editOverrideWordCount,
+                0,
                 faceSamples,
-                faceSampleWordCount);
+                faceSampleWordCount,
+                _source);
 
             _mainDetached = true;
             materialFlags = null;
-            editOverrides = null;
             faceSamples = null;
             return samples;
         }
@@ -287,8 +266,6 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         {
             if (materialFlags is not null)
                 ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
-            if (editOverrides is not null)
-                ArrayPool<uint>.Shared.Return(editOverrides, clearArray: false);
             if (faceSamples is not null)
                 ArrayPool<uint>.Shared.Return(faceSamples, clearArray: false);
         }

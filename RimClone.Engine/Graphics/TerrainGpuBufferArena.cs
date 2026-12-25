@@ -142,6 +142,32 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         }
     }
 
+    public void UploadStorageAt<T>(
+        BufferSlice destination,
+        ulong destinationOffsetBytes,
+        ReadOnlySpan<T> source)
+        where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (destination.Segment is null)
+            throw new ArgumentException("The destination storage slice is not allocated.", nameof(destination));
+        if (source.IsEmpty)
+            throw new ArgumentException("An empty storage upload is not valid.", nameof(source));
+
+        ByteSize size = ByteSize.Of((nuint)checked(
+            source.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>()));
+        ulong alignedSize = (ulong)AlignCopySize(size).Bytes;
+        ulong destinationSize = (ulong)destination.DataSize.Bytes;
+        if ((destinationOffsetBytes & 3UL) != 0 ||
+            destinationOffsetBytes > destinationSize ||
+            alignedSize > destinationSize - destinationOffsetBytes)
+            throw new ArgumentOutOfRangeException(nameof(destinationOffsetBytes));
+
+        BufferEx staging = CreateStagingBuffer(source);
+        CommandBuffer commandBuffer = GetUploadCommandBuffer();
+        RecordCopy(commandBuffer, staging, destination, destinationOffsetBytes, size);
+    }
+
     public ChunkAllocation Upload(TerrainGpuMeshData mesh)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -304,15 +330,25 @@ internal sealed class TerrainGpuBufferArena : IDisposable
         CommandBuffer commandBuffer,
         BufferEx staging,
         BufferSlice destination,
+        ByteSize size) =>
+        RecordCopy(commandBuffer, staging, destination, 0, size);
+
+    private void RecordCopy(
+        CommandBuffer commandBuffer,
+        BufferEx staging,
+        BufferSlice destination,
+        ulong destinationOffsetBytes,
         ByteSize size)
     {
+        ulong destinationOffset = checked(
+            (ulong)destination.Offset.Bytes + destinationOffsetBytes);
         commandBuffer.CopyBuffer(
             staging.VkBuffer,
             destination.Buffer,
             new VkBufferCopy
             {
                 SrcOffset = ByteSize.Zero,
-                DstOffset = destination.Offset,
+                DstOffset = ByteSize.Of((nuint)destinationOffset),
                 Size = AlignCopySize(size)
             });
         _pendingCopies++;

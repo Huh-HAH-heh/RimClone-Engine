@@ -90,6 +90,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
     public int RequiredTriangleCount { get; }
     public bool HasCpuCountReference { get; }
     public ulong GeometryHash { get; }
+    public TerrainTileSnapshot? Source { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
 
@@ -167,7 +168,8 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         ulong editContentHash = 0,
         int editOverrideWordCount = 0,
         uint[]? faceSamples = null,
-        int faceSampleWordCount = 0)
+        int faceSampleWordCount = 0,
+        TerrainTileSnapshot? source = null)
     {
         if (sampleCount <= 0 ||
             (samples is null && !evaluateProceduralSdfOnGpu) ||
@@ -212,6 +214,7 @@ internal sealed class TerrainGpuSourceSampleBlock : IDisposable
         HeightSamples = heightSamples;
         DepthSamples = depthSamples;
         TransitionMask = transitionMask;
+        Source = source;
 
         // CPU reference counting covers only the regular-cell lookup. Transition
         // counts are GPU-owned now, so never compare a mixed topology against a
