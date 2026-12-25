@@ -447,11 +447,30 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
     // A segment is released only after every partition has been returned and
     // the staging pool confirms that no upload can still reference its buffer.
-    // Keep one warm segment to avoid allocate/free churn in an otherwise idle scene.
+    // Keep the smallest empty segment warm; do not pin an oversized first allocation.
     private void TrimEmptySegments()
     {
-        for (int i = _segments.Count - 1; i > 0; i--)
+        int warmIndex = -1;
+        ulong warmCapacity = ulong.MaxValue;
+        for (int i = 0; i < _segments.Count; i++)
         {
+            Segment segment = _segments[i];
+            if (segment.Partitioner.Count != 0 ||
+                (ulong)segment.Partitioner.FreeSpace.Bytes != segment.CapacityBytes)
+                continue;
+
+            if (segment.CapacityBytes < warmCapacity)
+            {
+                warmIndex = i;
+                warmCapacity = segment.CapacityBytes;
+            }
+        }
+
+        for (int i = _segments.Count - 1; i >= 0; i--)
+        {
+            if (i == warmIndex)
+                continue;
+
             Segment segment = _segments[i];
             if (segment.Partitioner.Count != 0 ||
                 (ulong)segment.Partitioner.FreeSpace.Bytes != segment.CapacityBytes)
