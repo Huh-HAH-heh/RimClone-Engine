@@ -763,7 +763,7 @@ Implemented on `feature/gpu-driven-terrain`:
 - Every immutable `TerrainLodSelectionSnapshot` owns one dense GPU page table. Its linear address is `blockX + blocksX * (blockY + blocksY * blockZ)`; the shader no longer binary-searches a CPU-built per-node list.
 - The table is allocated and cleared with a GPU fill. CPU uploads only its generation/dimension header and contiguous X rows whose page-slot mapping changed. Before an in-place row write, the upload command buffer inserts a compute-read → transfer-write dependency for the table, preventing a later frame from modifying it while an earlier SDF dispatch is still reading it. A node therefore does not upload a separate copy of its page-reference list.
 - Page payloads are still lazy: each node acquires only edited 16³ pages intersecting its SDF volume and halo. The same source page is uploaded once while resident and shared by overlapping jobs.
-- Dense table entries pack a 10-bit page slot and 22-bit slot generation. The generation array is stored in the tail of the same persistent page-data buffer; the shader rejects a stale slot entry before reading the payload.
+- Dense table entries pack a 9-bit page slot and 23-bit slot generation. The generation array is stored in the tail of the same persistent page-data buffer; the shader rejects a stale slot entry before reading the payload.
 - A 26-word per-node SSBO record carries the SDF sampling origin/stride, world dimensions, source-table generation, source revision and node generation. The procedural SDF shader reads it directly rather than receiving the full per-node parameter block in push constants.
 - Page slots retain per-mesh leases until the corresponding frame fence. Slot reuse increments its generation. Source tables remain cached while referenced and a small idle set is trimmed only after staging uploads have completed.
 - Temporary source/node allocations are placed on a deferred-free queue when an upload may still target them; the arena returns their ranges only after its staging fence completes.
@@ -771,7 +771,7 @@ Implemented on `feature/gpu-driven-terrain`:
 Resource bounds:
 
 - The default world page table has 584,647 entries, approximately 2.23 MiB plus its small header.
-- The page-data arena has 1,024 reusable 16³ slots (48 MiB + 4 KiB for the generation words). This bounds *simultaneously referenced page versions*, not the number of edits over the lifetime of the world.
+- The page-data arena has 512 reusable 16³ slots (24 MiB + 2 KiB for the generation words). This bounds *simultaneously referenced page versions*, not the number of edits over the lifetime of the world.
 - Up to two idle source tables are retained for reuse. Active tables are never evicted while a mesh lease is alive.
 
 Still CPU-owned:
@@ -782,7 +782,7 @@ Still CPU-owned:
 
 Validation boundary:
 
-- Source-level descriptor and buffer layouts were cross-checked: 10 descriptor bindings (0–9), 26 node words, 12,288 words per edited page and a 1,024-entry generation tail.
+- Source-level descriptor and buffer layouts were cross-checked: 10 descriptor bindings (0–9), 26 node words, 12,288 words per edited page and a 512-entry generation tail.
 - The local environment did not provide the .NET SDK or a standalone GLSL compiler, so this commit has not been built or run against a Vulkan device here. Keep runtime/validation-layer and seam checks as the final acceptance gate.
 
 ## Unified GPU batch mesher — 2026-12-25
@@ -830,3 +830,20 @@ Current CPU responsibilities are limited to:
 
 Validation boundary:
 - Static layout and source-flow checks are possible, but no .NET build, ShaderC compilation, Vulkan validation-layer run, runtime camera sweep, 2:1 adjacency assertion, transition-seam parity test or page-pressure test has been performed in this environment. Stage 3 is not accepted until those target-device checks pass.
+
+
+## GPU memory pressure guardrails — 2026-12-25
+
+The previous allocation pattern could reserve 64 MiB arena segments for small terrain uploads, allocate a 48 MiB edited-page store up front, and allow an output page to grow to 64 MiB. This can exhaust dedicated or shared device memory on lower-budget GPUs even when the live geometry payload is much smaller.
+
+Current source limits:
+
+- Terrain arena segments now use a 16 MiB default allocation granularity. Larger individual ranges still request the next power-of-two segment required by that range.
+- After the staging pool confirms uploads are complete, fully empty arena segments beyond one warm segment are released. A segment with any live partition is never released.
+- GPU output pages are capped at 16 MiB. Aggregate overflow continues through the existing retry/split path; a single node that cannot fit the cap follows the CPU compatibility fallback.
+- The edited source-page cache is bounded to 512 simultaneously referenced page versions (24 MiB payload plus generation words), with a matching 9-bit slot / 23-bit generation encoding in GLSL.
+- Arena creation and release now log segment size, reserved/free bytes, partition count and allocation failure details.
+
+These are local allocator guardrails, not a complete physical-device memory budget. The arena can still grow as active geometry residency grows, and VMA allocations can still fail when the device heap is genuinely exhausted. The next target-device trace must include GPU device/heap data and the new `GPU_ARENA_SEGMENT_CREATED`, `GPU_ARENA_SEGMENT_RELEASED` and `GPU_ARENA_ALLOC_FAILED` events.
+
+Validation boundary: source-level size/encoding checks only. No local .NET build, GLSL compile or Vulkan target-device memory-pressure test was possible in this environment.
