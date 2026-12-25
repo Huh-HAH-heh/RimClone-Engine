@@ -568,24 +568,41 @@ internal sealed class TerrainGpuBufferArena : IDisposable
 
     private Segment CreateSegment(ulong capacityBytes)
     {
-        var buffer = _device.CreateBuffer(new BufferEx.CreateInfo
+        BufferEx buffer;
+        try
         {
-            Name = $"TerrainGpuArena[{_segments.Count}]",
-            BufferSize = ByteSize.Of((nuint)capacityBytes),
-            BufferUsage =
-                VkBufferUsageFlags.TransferSrcBit |
-                VkBufferUsageFlags.TransferDstBit |
-                VkBufferUsageFlags.VertexBufferBit |
-                VkBufferUsageFlags.IndexBufferBit |
-                VkBufferUsageFlags.StorageBufferBit |
-                VkBufferUsageFlags.IndirectBufferBit,
-            AllocPreference = MemoryPreference.PreferGpu
-        });
+            buffer = _device.CreateBuffer(new BufferEx.CreateInfo
+            {
+                Name = $"TerrainGpuArena[{_segments.Count}]",
+                BufferSize = ByteSize.Of((nuint)capacityBytes),
+                BufferUsage =
+                    VkBufferUsageFlags.TransferSrcBit |
+                    VkBufferUsageFlags.TransferDstBit |
+                    VkBufferUsageFlags.VertexBufferBit |
+                    VkBufferUsageFlags.IndexBufferBit |
+                    VkBufferUsageFlags.StorageBufferBit |
+                    VkBufferUsageFlags.IndirectBufferBit,
+                AllocPreference = MemoryPreference.PreferGpu
+            });
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Gpu(
+                $"GPU_ARENA_ALLOC_FAILED requestMiB={capacityBytes / 1048576d:0.##} " +
+                $"reservedMiB={ReservedBytes / 1048576d:0.##} " +
+                $"freeMiB={FreeBytes / 1048576d:0.##} segments={_segments.Count} " +
+                $"partitions={LivePartitions} type={exception.GetType().Name} " +
+                $"message={exception.Message}");
+            throw;
+        }
 
         try
         {
             var segment = new Segment(buffer, capacityBytes);
             _segments.Add(segment);
+            TerrainDiagnostics.Gpu(
+                $"GPU_ARENA_SEGMENT_CREATED capacityMiB={capacityBytes / 1048576d:0.##} " +
+                $"segments={_segments.Count} reservedMiB={ReservedBytes / 1048576d:0.##}");
             return segment;
         }
         catch
