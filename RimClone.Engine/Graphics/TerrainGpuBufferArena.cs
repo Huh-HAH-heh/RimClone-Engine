@@ -155,12 +155,15 @@ internal sealed class TerrainGpuBufferArena : IDisposable
             throw new ArgumentOutOfRangeException(nameof(destination));
 
         CommandBuffer commandBuffer = GetUploadCommandBuffer();
-        commandBuffer.PInvoke.vkCmdFillBuffer.Invoke(
-            commandBuffer.Handle,
-            destination.Buffer,
-            destination.Offset64,
-            new ByteSize64(size),
-            value);
+        unsafe
+        {
+            commandBuffer.PInvoke.vkCmdFillBuffer.Invoke(
+                commandBuffer.Handle,
+                destination.Buffer,
+                destination.Offset64,
+                new ByteSize64(size),
+                unchecked((int)value));
+        }
         _pendingCopies++;
 
         VkBufferMemoryBarrier fillToUpload = new()
