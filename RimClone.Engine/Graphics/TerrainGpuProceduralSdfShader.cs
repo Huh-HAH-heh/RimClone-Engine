@@ -53,12 +53,16 @@ internal static class TerrainGpuProceduralSdfShader
             uint sourceVersionHigh;
             uint nodeGeneration;
             uint pageCount;
+            uint sourceSampleOffset;
+            uint pageMeshIndex;
+            uint outputCapacity;
         };
 
         layout(set = 0, binding = 9, std430) readonly buffer SourceNodeBuffer
         {
-            TerrainSourceNode params;
+            TerrainSourceNode nodes[];
         };
+        #define params (nodes[gl_WorkGroupID.y])
 
         const uint SOURCE_PAGE_WORDS = 12288u;
         const uint SOURCE_PAGE_SLOT_BITS = 10u;
@@ -623,6 +627,7 @@ internal static class TerrainGpuProceduralSdfShader
             uint resolvedMaterialFlags;
             float signedDensity = evaluateSourceVoxel(
                 voxelX, voxelY, voxelZ, resolvedMaterialFlags);
+            destinationSample += params.sourceSampleOffset;
             sourceWords[destinationSample * 2u] = floatBitsToUint(signedDensity);
             sourceWords[destinationSample * 2u + 1u] = resolvedMaterialFlags;
         }
