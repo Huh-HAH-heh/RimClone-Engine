@@ -131,6 +131,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
         uint[]? faceSamples = faceSampleWordCount > 0
             ? ArrayPool<uint>.Shared.Rent(faceSampleWordCount)
             : null;
+        TerrainGpuSourcePageRequest[]? sourcePageRequests = null;
+        int sourcePageRequestCount = 0;
         try
         {
             if (faceSamples is not null)
@@ -230,8 +232,6 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 }
             }
 
-            TerrainGpuSourcePageRequest[]? sourcePageRequests = null;
-            int sourcePageRequestCount = 0;
             if (evaluateProceduralSdfOnGpu && editContentHash != 0UL)
             {
                 sourcePageRequests = _source.CaptureGpuSourcePageRequests(
@@ -273,6 +273,8 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 sourcePageRequests,
                 sourcePageRequestCount);
 
+            // Ownership of pooled arrays has moved into the source block.
+            sourcePageRequests = null;
             _mainDetached = true;
             materialFlags = null;
             faceSamples = null;
@@ -284,6 +286,9 @@ internal sealed class TerrainLodChunkSamples : IDisposable
                 ArrayPool<uint>.Shared.Return(materialFlags, clearArray: false);
             if (faceSamples is not null)
                 ArrayPool<uint>.Shared.Return(faceSamples, clearArray: false);
+            if (sourcePageRequests is not null)
+                ArrayPool<TerrainGpuSourcePageRequest>.Shared.Return(
+                    sourcePageRequests, clearArray: true);
         }
     }
 
