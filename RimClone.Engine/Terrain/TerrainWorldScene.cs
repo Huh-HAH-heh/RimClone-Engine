@@ -289,13 +289,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _requestedGpuLodMaximum = maximumLod;
         TerrainDiagnostics.Meshing(
             $"GPU_LOD_HIERARCHY_REQUEST version={_world.Version} " +
-            $"maximumLod={maximumLod} storedBlocks={_world.GetStorageStatistics().AllocatedBlocks}");
+            $"maximumLod={maximumLod} storedBlocks={_world.StoredBlockCount}");
     }
 
     public bool TryTakeGpuLodHierarchy(out TerrainGpuLodHierarchyData data)
     {
         if (_gpuLodHierarchyDirty &&
-            _latestGpuLodHierarchy is TerrainGpuLodHierarchyData current)
+            _latestGpuLodHierarchy is TerrainGpuLodHierarchyData current &&
+            current.SourceVersion == _world.Version &&
+            current.MaximumLod == _lastMaximumLod)
         {
             _gpuLodHierarchyDirty = false;
             data = current;
@@ -370,10 +372,6 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
         if (!useGpuLodSelection)
             _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
-        else if (_latestGpuLodHierarchy is null ||
-                 _latestGpuLodHierarchy.SourceVersion != _world.Version ||
-                 _latestGpuLodHierarchy.MaximumLod != maximumLod)
-            _lodCoordinator.SetMaximumLod(maximumLod);
 
         // Do not invalidate root tokens at stroke time: before the background
         // selector applies the new source version, a frame could mark old cached

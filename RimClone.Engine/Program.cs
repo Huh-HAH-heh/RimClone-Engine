@@ -596,7 +596,11 @@ internal static class Program
                 targetErrorPixels: settings.TerrainLodTargetErrorPixels,
                 maximumLod: settings.TerrainLodMaximumLevel,
                 maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
-                captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
+                captureBudgetMs: settings.TerrainLodCaptureBudgetMs,
+                useGpuLodSelection: renderer.GpuLodSelectionAvailable);
+
+            if (worldScene.TryTakeGpuLodHierarchy(out TerrainGpuLodHierarchyData hierarchy))
+                renderer.SetTerrainGpuLodHierarchy(hierarchy);
             double lodUpdateMs =
                 System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
             renderer.SetFastLodEdits(
@@ -669,6 +673,9 @@ internal static class Program
                     cameraState.Target.X,
                     cameraState.Target.Y,
                     cameraState.Target.Z),
+                settings.TerrainLodMaximumLevel,
+                settings.TerrainLodTargetErrorPixels,
+                worldScene.GpuLodBootstrap,
                 settings.HorizontalSliceHeightMeters,
                 showHorizontalSlice,
                 worldScene.UseDetailedSurface,
@@ -682,6 +689,12 @@ internal static class Program
                 environmentFrame,
                 guiBackend,
                 ImGui.GetDrawData());
+
+            while (renderer.TryDequeueGpuLodSelection(
+                       out TerrainGpuLodSelectionResult gpuSelection))
+            {
+                worldScene.ApplyGpuLodSelection(gpuSelection);
+            }
 
             // A terminal GPU-SDF failure is retried once by the renderer.
             // Rebuild only the failed LOD command through CPU Transvoxel; the
