@@ -14,7 +14,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainLodBakeStore : IAsyncDisposable
 {
     private const uint Magic = 0x444F4C52; // RLOD
-    private const int FormatVersion = 1;
+    private const int FormatVersion = 2;
     private const long MaxQueuedBytes = 128L * 1024 * 1024;
     private const long MaxCacheBytes = 4L * 1024 * 1024 * 1024;
     private const long PruneTargetBytes = 3L * 1024 * 1024 * 1024;
@@ -189,7 +189,11 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
                 (long)drawRangeCount * Marshal.SizeOf<TerrainDrawRange>() +
                 (long)meshletCount * Marshal.SizeOf<TerrainMeshletBounds>();
             if (expectedLength != stream.Length)
-                throw new InvalidDataException("LOD bake payload length does not match its header.");
+                throw new InvalidDataException(
+                    $"LOD bake payload length mismatch: file={stream.Length}, expected={expectedLength}, " +
+                    $"gpuVertexStride={Marshal.SizeOf<TerrainGpuVertex>()}, " +
+                    $"drawRangeStride={Marshal.SizeOf<TerrainDrawRange>()}, " +
+                    $"meshletStride={Marshal.SizeOf<TerrainMeshletBounds()}.");
 
             var positions = new Vector3[cpuVertexCount];
             var normals = new Vector3[cpuVertexCount];
@@ -337,15 +341,15 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
             return long.MaxValue;
 
         return 76L +
-            (long)value.Positions.Length * 24 +
-            (long)value.Normals.Length * 12 +
+            (long)value.Positions.Length * Marshal.SizeOf<Vector3>() +
+            (long)value.Normals.Length * Marshal.SizeOf<Vector3>() +
             (long)value.Indices.Length * sizeof(uint) +
             (long)value.MaterialIds.Length * sizeof(ushort) +
             (long)value.Flags.Length * sizeof(ushort) +
-            (long)gpu.Vertices.Length * 24 +
+            (long)gpu.Vertices.Length * Marshal.SizeOf<TerrainGpuVertex>() +
             (long)gpu.IndexCount * (gpu.Uses16BitIndices ? sizeof(ushort) : sizeof(uint)) +
-            (long)gpu.DrawRanges.Length * 12 +
-            (long)gpu.Meshlets.Length * 64;
+            (long)gpu.DrawRanges.Length * Marshal.SizeOf<TerrainDrawRange>() +
+            (long)gpu.Meshlets.Length * Marshal.SizeOf<TerrainMeshletBounds>();
     }
 
     private async Task WriteLoopAsync()
