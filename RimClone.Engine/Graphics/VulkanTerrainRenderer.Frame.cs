@@ -130,6 +130,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
+
+        // Assemble contiguous node/sample SSBOs before submitting the staging
+        // queue; the following compute command buffer consumes the whole batch.
+        _terrainGpuRegularMesher?.PrepareNext(_frameIndex);
         bool submittedTerrainUploads = _terrainGpuBufferArena.SubmitPendingUploads();
         if (submittedTerrainUploads)
         {
