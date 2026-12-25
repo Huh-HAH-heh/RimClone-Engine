@@ -295,7 +295,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                      supportsCompute && !candidateQueueSupportsCompute))
                 {
                     candidateQueueFamily = i;
-                    candidateTimestampValidBits = families[i].TimestampValidBits;
+                    candidateTimestampValidBits = checked((int)families[i].TimestampValidBits);
                     candidateQueueSupportsCompute = supportsCompute;
                 }
 
@@ -527,9 +527,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
 
-        int imageCount = Math.Max(capabilities.MinImageCount, 2);
-        if (capabilities.MaxImageCount > 0)
-            imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
+        int minImageCount = checked((int)capabilities.MinImageCount);
+        int maxImageCount = checked((int)capabilities.MaxImageCount);
+        int imageCount = Math.Max(minImageCount, 2);
+        if (maxImageCount > 0)
+            imageCount = Math.Min(imageCount, maxImageCount);
         MinImageCount = imageCount;
 
         VkExtent2D extent = capabilities.CurrentExtent;
