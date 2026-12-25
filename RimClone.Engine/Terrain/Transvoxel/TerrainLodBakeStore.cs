@@ -193,7 +193,7 @@ internal sealed class TerrainLodBakeStore : IAsyncDisposable
                     $"LOD bake payload length mismatch: file={stream.Length}, expected={expectedLength}, " +
                     $"gpuVertexStride={Marshal.SizeOf<TerrainGpuVertex>()}, " +
                     $"drawRangeStride={Marshal.SizeOf<TerrainDrawRange>()}, " +
-                    $"meshletStride={Marshal.SizeOf<TerrainMeshletBounds()}.");
+                    $"meshletStride={Marshal.SizeOf<TerrainMeshletBounds>()}.");
 
             var positions = new Vector3[cpuVertexCount];
             var normals = new Vector3[cpuVertexCount];
