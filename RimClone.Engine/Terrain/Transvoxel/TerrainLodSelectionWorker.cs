@@ -34,7 +34,8 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
     private readonly Channel<TerrainLodSelectionRequest> _requests;
     private readonly Channel<TerrainLodSelectionWorkResult> _completed;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Task _worker;
+    private Task? _worker;
+    private int _workerStarted;
     private readonly int _chunkCells;
     private long _runs;
     private long _lastElapsedTicks;
@@ -63,11 +64,18 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
                 AllowSynchronousContinuations = false
             });
 
-        _worker = Task.Run(WorkerLoopAsync);
     }
 
-    public bool TryRequest(in TerrainLodSelectionRequest request) =>
-        _requests.Writer.TryWrite(request);
+    public bool TryRequest(in TerrainLodSelectionRequest request)
+    {
+        if (!_requests.Writer.TryWrite(request))
+            return false;
+
+        if (Interlocked.CompareExchange(ref _workerStarted, 1, 0) == 0)
+            _worker = Task.Run(WorkerLoopAsync);
+
+        return true;
+    }
 
     public bool TryDequeue(out TerrainLodSelectionWorkResult result) =>
         _completed.Reader.TryRead(out result);
@@ -154,7 +162,10 @@ internal sealed class TerrainLodSelectionWorker : IAsyncDisposable
         _shutdown.Cancel();
         try
         {
-            await _worker.ConfigureAwait(false);
+            if (_worker is Task worker)
+                await worker.ConfigureAwait(false);
+            else
+                _completed.Writer.TryComplete();
         }
         finally
         {
