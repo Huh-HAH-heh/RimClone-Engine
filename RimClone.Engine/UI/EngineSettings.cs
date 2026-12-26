@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 23;
+    private const int CurrentSchemaVersion = 24;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -48,7 +48,7 @@ internal sealed class EngineSettings
     public float TerrainBrushStrength { get; set; } = 4f;
     public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
-    public int FrameRateLimit { get; set; }
+    public int FrameRateLimit { get; set; } = 60;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
     public DateTimeOffset EnvironmentStartUtc { get; set; } = DateTimeOffset.UtcNow;
@@ -320,6 +320,15 @@ internal sealed class EngineSettings
             // Zero keeps the FIFO display-refresh cap without an additional CPU-side limit.
             FrameRateLimit = 0;
             SchemaVersion = 23;
+        }
+
+        if (SchemaVersion < 24)
+        {
+            // Use one bounded frame in each 60 Hz display interval by default.
+            // Preserve an explicit non-zero user cap from older settings.
+            if (FrameRateLimit <= 0)
+                FrameRateLimit = 60;
+            SchemaVersion = 24;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
