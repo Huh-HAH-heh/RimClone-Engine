@@ -14,6 +14,7 @@ layout(push_constant) uniform DensityPush
     vec4 brushCenterRadius;
     vec4 brushStrength;
     ivec4 destinationOffset;
+    ivec4 clipmapRing;
 } pc;
 
 float lerp1(float a, float b, float t) { return a + (b - a) * t; }
@@ -419,14 +420,17 @@ void main()
             ivec3 yp = destination + ivec3(0,  1, 0);
             ivec3 zm = destination + ivec3(0, 0, -1);
             ivec3 zp = destination + ivec3(0, 0,  1);
-            if (pc.destinationOffset.w != 0)
+            if (pc.clipmapRing.w != 0)
             {
-                xm = (xm + extent) % extent;
-                xp = (xp + extent) % extent;
-                ym = (ym + extent) % extent;
-                yp = (yp + extent) % extent;
-                zm = (zm + extent) % extent;
-                zp = (zp + extent) % extent;
+                // Wrap physical texture coordinates, but clamp at the logical
+                // world-window edge. Opposite sides of a clipmap are not neighbors.
+                ivec3 logical = (destination - pc.clipmapRing.xyz + extent) % extent;
+                xm = logical.x == 0 ? destination : (xm + extent) % extent;
+                xp = logical.x == extent.x - 1 ? destination : (xp + extent) % extent;
+                ym = logical.y == 0 ? destination : (ym + extent) % extent;
+                yp = logical.y == extent.y - 1 ? destination : (yp + extent) % extent;
+                zm = logical.z == 0 ? destination : (zm + extent) % extent;
+                zp = logical.z == extent.z - 1 ? destination : (zp + extent) % extent;
             }
             else
             {
