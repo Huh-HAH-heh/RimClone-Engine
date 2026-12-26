@@ -27,6 +27,8 @@ RIMCLONE_NANOVDB_RAW_GRID="$PWD/sphere.rawgrid" dotnet run --project RimClone.En
 
 When the environment variable is absent, normal terrain rendering is unchanged. When present, the renderer uploads the raw grid once to a persistent Vulkan storage buffer and draws a full-screen triangle whose fragment shader ray-marches the NanoVDB SDF. The conventional terrain pass remains active underneath the preview; the NanoVDB image is drawn above it and below ImGui.
 
+The NanoVDB GLSL header contains double-precision map helpers. Device selection queries shaderFloat64 and enables it when available; preview initialization reports a clear failure and leaves normal terrain rendering active when the feature is unavailable. Successful initialization logs NANOVDB_GPU_RENDER_READY. That log means upload and pipeline creation completed; visually verify the sphere in the window to confirm the shader's runtime samples.
+
 ## Scope
 
 - One uncompressed raw grid payload, not the outer multi-grid/compressed .nvdb container.
