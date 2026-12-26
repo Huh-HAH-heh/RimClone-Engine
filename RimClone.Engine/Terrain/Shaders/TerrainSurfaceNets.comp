@@ -47,6 +47,14 @@ int cellLinearIndex(ivec3 cell)
     return cell.x + cell.y * CELL_COUNT + cell.z * CELL_COUNT * CELL_COUNT;
 }
 
+ivec3 cellDimensions()
+{
+    return ivec3(
+        pc.blockOffset.x == 0 ? CELL_COUNT : CELL_COUNT - 1,
+        pc.blockOffset.y == 0 ? CELL_COUNT : CELL_COUNT - 1,
+        pc.blockOffset.z == 0 ? CELL_COUNT : CELL_COUNT - 1);
+}
+
 float densityAt(ivec3 coordinate)
 {
     coordinate = clamp(coordinate, ivec3(0), imageSize(densityImage) - ivec3(1));
@@ -56,7 +64,7 @@ float densityAt(ivec3 coordinate)
 int readCellVertex(ivec3 cell)
 {
     if (any(lessThan(cell, ivec3(0))) ||
-        any(greaterThanEqual(cell, ivec3(CELL_COUNT))))
+        any(greaterThanEqual(cell, cellDimensions())))
         return -1;
     return cellVertex[cellLinearIndex(cell)];
 }
@@ -138,7 +146,7 @@ void main()
 
     if (mode == 1)
     {
-        if (any(greaterThanEqual(gid, ivec3(CELL_COUNT))))
+        if (any(greaterThanEqual(gid, cellDimensions())))
             return;
         int cellIndex = cellLinearIndex(gid);
         cellVertex[cellIndex] = -1;
@@ -201,19 +209,26 @@ void main()
     {
         if (any(greaterThanEqual(gid, ivec3(CELL_COUNT))))
             return;
-        if (gid.y < CELL_COUNT - 1 && gid.z < CELL_COUNT - 1)
+        ivec3 dimensions = cellDimensions();
+        if (gid.x < dimensions.x &&
+            gid.y < dimensions.y - 1 &&
+            gid.z < dimensions.z - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x, gid.y + 1, gid.z + 1);
             emitCrossingEdge(sampleA, gid, gid + ivec3(0, 1, 0),
                 gid + ivec3(0, 1, 1), gid + ivec3(0, 0, 1), 0);
         }
-        if (gid.x < CELL_COUNT - 1 && gid.z < CELL_COUNT - 1)
+        if (gid.y < dimensions.y &&
+            gid.x < dimensions.x - 1 &&
+            gid.z < dimensions.z - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y, gid.z + 1);
             emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),
                 gid + ivec3(1, 0, 1), gid + ivec3(0, 0, 1), 1);
         }
-        if (gid.x < CELL_COUNT - 1 && gid.y < CELL_COUNT - 1)
+        if (gid.z < dimensions.z &&
+            gid.x < dimensions.x - 1 &&
+            gid.y < dimensions.y - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y + 1, gid.z);
             emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),

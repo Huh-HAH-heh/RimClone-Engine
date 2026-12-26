@@ -460,7 +460,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 (blockId & 1) * 32,
                 ((blockId >> 1) & 1) * 32,
                 ((blockId >> 2) & 1) * 32);
-            Vector3 maximum = minimum + new Vector3(32f);
+            Vector3 maximum = minimum + new Vector3(
+                (blockId & 1) == 0 ? 32f : 31f,
+                ((blockId >> 1) & 1) == 0 ? 32f : 31f,
+                ((blockId >> 2) & 1) == 0 ? 32f : 31f);
             Vector3 closest = Vector3.Clamp(stroke.Center, minimum, maximum);
             if (Vector3.DistanceSquared(closest, stroke.Center) <=
                 stroke.RadiusMeters * stroke.RadiusMeters)
