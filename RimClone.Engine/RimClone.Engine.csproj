@@ -18,6 +18,8 @@
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainDensity.comp" />
     <EmbeddedResource Include="Terrain/Shaders/TerrainSurfaceNets.comp"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainSurfaceNets.comp" />
+    <EmbeddedResource Include="Terrain/Shaders/TerrainGpuCulling.comp"
+                      LogicalName="RimClone.Engine.Terrain.Shaders.TerrainGpuCulling.comp" />
   </ItemGroup>
 
   <ItemGroup>
