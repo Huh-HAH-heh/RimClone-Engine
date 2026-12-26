@@ -23,6 +23,11 @@ layout(std430, set = 0, binding = 5) buffer IndirectBuffer
 {
     DrawIndexedCommand drawCommands[];
 };
+layout(std430, set = 0, binding = 6) buffer PageBoundsBuffer
+{
+    uvec4 minimumOrdered[16];
+    uvec4 maximumOrdered[16];
+} pageBounds;
 
 layout(push_constant) uniform SurfacePush
 {
@@ -47,6 +52,18 @@ const ivec2 EDGES[12] = ivec2[12](
 int cellLinearIndex(ivec3 cell)
 {
     return cell.x + cell.y * HALO_COUNT + cell.z * HALO_COUNT * HALO_COUNT;
+}
+
+uint orderedFloat(float value)
+{
+    uint bits = floatBitsToUint(value);
+    return (bits & 0x80000000u) != 0u ? ~bits : (bits ^ 0x80000000u);
+}
+
+void resetPageBounds(uint page)
+{
+    pageBounds.minimumOrdered[page] = uvec4(0xffffffffu);
+    pageBounds.maximumOrdered[page] = uvec4(0u);
 }
 
 ivec3 coreCellDimensions()
@@ -172,13 +189,17 @@ void main()
             counters.vertexCount = 0u;
             counters.indexCount = 0u;
             resetDrawCommand(page);
+            resetPageBounds(uint(page));
         }
         return;
     }
     if (mode == 4)
     {
         if (all(equal(gl_GlobalInvocationID, uvec3(0))))
+        {
             resetDrawCommand(page);
+            resetPageBounds(uint(page));
+        }
         return;
     }
 
@@ -257,6 +278,17 @@ void main()
         vertexData[floatBase + 3u] = normal.x;
         vertexData[floatBase + 4u] = normal.y;
         vertexData[floatBase + 5u] = normal.z;
+
+        uvec3 orderedPosition = uvec3(
+            orderedFloat(worldPosition.x),
+            orderedFloat(worldPosition.y),
+            orderedFloat(worldPosition.z));
+        atomicMin(pageBounds.minimumOrdered[page].x, orderedPosition.x);
+        atomicMin(pageBounds.minimumOrdered[page].y, orderedPosition.y);
+        atomicMin(pageBounds.minimumOrdered[page].z, orderedPosition.z);
+        atomicMax(pageBounds.maximumOrdered[page].x, orderedPosition.x);
+        atomicMax(pageBounds.maximumOrdered[page].y, orderedPosition.y);
+        atomicMax(pageBounds.maximumOrdered[page].z, orderedPosition.z);
         cellVertex[cellIndex] = int(vertex);
         return;
     }
