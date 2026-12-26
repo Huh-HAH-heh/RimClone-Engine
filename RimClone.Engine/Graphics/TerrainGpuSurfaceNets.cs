@@ -22,11 +22,11 @@ namespace RimClone.Engine.Graphics;
 internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 {
     private const int CellsPerAxis = 32;
-    private const int BlockCount = 8;
+    private const int BlockCount = 16;
     private const int HaloCellsPerAxis = CellsPerAxis + 2;
     private const int HaloCellCountSquared = HaloCellsPerAxis * HaloCellsPerAxis;
     private const int HaloCellCountCubed = HaloCellCountSquared * HaloCellsPerAxis;
-    private const int MaximumQuadsPerPage = 3 * CellsPerAxis * CellsPerAxis * CellsPerAxis;
+    private const int MaximumQuadsPerPage = 43_690;
     private const int MaximumIndicesPerPage = MaximumQuadsPerPage * 6;
     private const int VertexStride = 6 * sizeof(float);
     private const int CounterBytes = 2 * sizeof(uint);
@@ -44,7 +44,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
     private readonly DeviceEx _device;
     private readonly VmaAllocator _allocator;
-    private readonly VkImageView[] _densityViews = new VkImageView[2];
+    private readonly VkImageView[] _densityViews = new VkImageView[4];
     private readonly VkBuffer[] _buffers = new VkBuffer[BufferCount];
     private readonly VmaAllocation[] _allocations = new VmaAllocation[BufferCount];
     private readonly int[] _bufferSizes =
@@ -56,7 +56,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         checked(BlockCount * IndirectCommandBytes)
     ];
 
-    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[2];
+    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[4];
     private readonly int[] _blockToPage = new int[BlockCount];
     private readonly int[] _pageToBlock = new int[BlockCount];
     private readonly int[] _freePages = new int[BlockCount];
@@ -67,6 +67,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private readonly bool[] _retiring = new bool[BlockCount];
     private readonly bool[] _clearSubmitted = new bool[BlockCount];
     private readonly bool[] _pendingRebuild = new bool[BlockCount];
+    private readonly int[] _pendingDensityImage = new int[BlockCount];
+    private readonly Vector4[] _pendingSampleOriginSpacing = new Vector4[BlockCount];
+    private readonly Vector4[] _pendingClipmapRing = new Vector4[BlockCount];
 
 
     private int _freePageCount;
@@ -93,18 +96,26 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         public int BlockOffsetZ;
         public int Padding2;
         public Vector4 SampleOriginSpacing;
+        public int RingX;
+        public int RingY;
+        public int RingZ;
+        public int Toroidal;
     }
 
     public TerrainGpuSurfaceNets(
         DeviceEx device,
         VmaAllocator allocator,
         VkImageView densityView0,
-        VkImageView densityView1)
+        VkImageView densityView1,
+        VkImageView clipmapView0,
+        VkImageView clipmapView1)
     {
         _device = device;
         _allocator = allocator;
         _densityViews[0] = densityView0;
         _densityViews[1] = densityView1;
+        _densityViews[2] = clipmapView0;
+        _densityViews[3] = clipmapView1;
         Array.Fill(_blockToPage, -1);
         Array.Fill(_pageToBlock, -1);
 
@@ -136,7 +147,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         }
 
         TerrainDiagnostics.Gpu(
-            $"GPU_MESH_POOL_READY pages={BlockCount} blocks={BlockCount} " +
+            $"GPU_MESH_POOL_READY pages={BlockCount} clipmapLevels=2 blocksPerLevel=8 " +
             $"pageVertexCapacity={HaloCellCountCubed} coreCells={CellsPerAxis}^3 " +
             $"halo={HaloCellsPerAxis}^3 pageIndices={MaximumIndicesPerPage} " +
             $"vertexBytes={_bufferSizes[VertexSlot]} indexBytes={_bufferSizes[IndexSlot]} " +
@@ -268,37 +279,37 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         poolSizes[0] = new VkDescriptorPoolSize
         {
             Type = VkDescriptorType.StorageImage,
-            DescriptorCount = 2
+            DescriptorCount = 4
         };
         poolSizes[1] = new VkDescriptorPoolSize
         {
             Type = VkDescriptorType.StorageBuffer,
-            DescriptorCount = 2 * BufferCount
+            DescriptorCount = 4 * BufferCount
         };
         _descriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
-                MaxSets = 2,
+                MaxSets = 4,
                 PoolSizeCount = 2,
                 PoolSizes = poolSizes
             },
             null);
 
-        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[2];
-        layouts[0] = _descriptorSetLayout;
-        layouts[1] = _descriptorSetLayout;
+        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[4];
+        for (int i = 0; i < 4; i++)
+            layouts[i] = _descriptorSetLayout;
         _device.AllocateDescriptorSets(
             new VkDescriptorSetAllocateInfo
             {
                 DescriptorPool = _descriptorPool,
-                DescriptorSetCount = 2,
+                DescriptorSetCount = 4,
                 SetLayouts = layouts
             },
             _descriptorSets);
 
-        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[2];
-        Span<VkDescriptorBufferInfo> bufferInfos = stackalloc VkDescriptorBufferInfo[2 * BufferCount];
-        for (int set = 0; set < 2; set++)
+        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[4];
+        Span<VkDescriptorBufferInfo> bufferInfos = stackalloc VkDescriptorBufferInfo[4 * BufferCount];
+        for (int set = 0; set < 4; set++)
         {
             imageInfos[set] = new VkDescriptorImageInfo
             {
@@ -316,11 +327,11 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             }
         }
 
-        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[2 * (BufferCount + 1)];
+        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[4 * (BufferCount + 1)];
         fixed (VkDescriptorImageInfo* imageInfoPointer = imageInfos)
         fixed (VkDescriptorBufferInfo* bufferInfoPointer = bufferInfos)
         {
-            for (int set = 0; set < 2; set++)
+            for (int set = 0; set < 4; set++)
             {
                 int first = set * (BufferCount + 1);
                 writes[first] = new VkWriteDescriptorSet
