@@ -172,9 +172,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
         bool selectedMultiDrawIndirect = false;
+        uint selectedMaxDrawIndirectCount = 1;
+        var deviceRejections = new List<string>();
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
+            VkPhysicalDeviceProperties properties = candidate.GetProperties();
             VkQueueFamilyProperties[] families =
                 new VkQueueFamilyProperties[candidate.GetQueueFamilyProperties_Count()];
             candidate.GetQueueFamilyProperties_Write(families);
@@ -199,9 +202,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             }
 
             if (candidateQueueFamily < 0)
+            {
+                deviceRejections.Add(
+                    $"type={properties.DeviceType} vendor=0x{properties.VendorID:X4} " +
+                    $"device=0x{properties.DeviceID:X4} reason=no_graphics_compute_present_queue");
                 continue;
-
-            VkPhysicalDeviceProperties properties = candidate.GetProperties();
+            }
             bool hasMeshShaderExtension = candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
             VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
             VkPhysicalDeviceFeatures2 featureQuery = new()
@@ -211,11 +217,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             candidate.GetFeatures2(ref featureQuery);
 
             bool supportsMultiDrawIndirect = featureQuery.Features.MultiDrawIndirect;
-            bool supportsRequiredIndirectCount =
-                properties.Limits.MaxDrawIndirectCount >=
-                (uint)TerrainGpuSurfaceNets.DrawCommandCount;
-            if (!supportsMultiDrawIndirect || !supportsRequiredIndirectCount)
+            uint maxDrawIndirectCount = properties.Limits.MaxDrawIndirectCount;
+            if (maxDrawIndirectCount == 0)
+            {
+                deviceRejections.Add(
+                    $"type={properties.DeviceType} vendor=0x{properties.VendorID:X4} " +
+                    $"device=0x{properties.DeviceID:X4} reason=maxDrawIndirectCount_zero");
                 continue;
+            }
 
             bool supportsMeshShaderFeature =
                 hasMeshShaderExtension && meshFeatures.MeshShader;
@@ -250,13 +259,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedMeshShaderFeature = supportsMeshShaderFeature;
             selectedIndirectCountExtension = supportsIndirectCount;
             selectedMultiDrawIndirect = supportsMultiDrawIndirect;
+            selectedMaxDrawIndirectCount = maxDrawIndirectCount;
         }
 
-        _physicalDevice = selectedDevice
-            ?? throw new NotSupportedException(
-                "GPU-driven terrain requires graphics+compute+present, multiDrawIndirect, " +
-                $"and maxDrawIndirectCount >= {TerrainGpuSurfaceNets.DrawCommandCount}. " +
+        if (selectedDevice is null)
+        {
+            string rejectionDetails = deviceRejections.Count == 0
+                ? "No Vulkan physical devices were enumerated."
+                : string.Join(" | ", deviceRejections);
+            throw new NotSupportedException(
+                "GPU terrain requires one queue family supporting graphics+compute+present and " +
+                "maxDrawIndirectCount >= 1. multiDrawIndirect is optional; fixed indirect-page " +
+                $"submission is used when unavailable. Device details: {rejectionDetails}. " +
                 "CPU chunk traversal fallback is disabled.");
+        }
+
+        _physicalDevice = selectedDevice;
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
@@ -283,7 +301,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _physicalDevice);
 
         VkPhysicalDeviceFeatures enabledFeatures = default;
-        enabledFeatures.MultiDrawIndirect = true;
+        enabledFeatures.MultiDrawIndirect = selectedMultiDrawIndirect;
         float queuePriority = 1.0f;
         _device = _physicalDevice.CreateDevice(
             new DeviceEx.CreateInfo
@@ -438,7 +456,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
         InitializeGpuTimestampQueries();
-        _terrainGpuDensity = new TerrainGpuDensityStorage(_device, _physicalDevice, _allocator);
+        _terrainGpuDensity = new TerrainGpuDensityStorage(
+            _device, _physicalDevice, _allocator,
+            selectedMaxDrawIndirectCount, selectedMultiDrawIndirect);
     }
 
 }
