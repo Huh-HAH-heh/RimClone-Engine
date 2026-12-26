@@ -72,6 +72,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
     private readonly LinkedList<TerrainPendingBrushEdit> _pendingBrushEdits = new();
     private readonly List<TerrainFastLodEdit> _fastLodEdits = new(64);
+    private readonly List<TerrainFastLodEdit> _committedGpuDensityEdits = new(16);
     private readonly List<long> _fastLodRetireIds = new(16);
     private TerrainFastLodEdit[] _fastLodEditsSnapshot = [];
     private Task<TerrainBrushEditBuildResult>? _pendingBrushBuild;
@@ -112,6 +113,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0 || _fastLodEdits.Count > 0;
     public long FastLodEditRevision => _fastLodEditRevision;
     public TerrainFastLodEdit[] FastLodEdits => _fastLodEditsSnapshot;
+
+    public TerrainFastLodEdit[] DrainCommittedGpuDensityEdits()
+    {
+        if (_committedGpuDensityEdits.Count == 0)
+            return [];
+
+        TerrainFastLodEdit[] edits = _committedGpuDensityEdits.ToArray();
+        _committedGpuDensityEdits.Clear();
+        return edits;
+    }
     public long EditMarkerRevision => _editMarkerRevision;
     public TerrainSurfacePacket? EditMarkerPacket
     {
@@ -1038,6 +1049,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                             SampleBounds = result.ChangedBounds,
                             CommittedSourceVersion = committedVersion
                         };
+                        _committedGpuDensityEdits.Add(_fastLodEdits[i]);
                         break;
                     }
 

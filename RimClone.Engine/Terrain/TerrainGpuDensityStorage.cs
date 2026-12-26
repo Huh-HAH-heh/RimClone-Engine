@@ -1,0 +1,945 @@
+using System.Collections.Concurrent;
+using System.Numerics;
+
+using Brutal;
+using Brutal.Memory;
+using Brutal.ShaderCApi;
+using Brutal.Strings;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
+
+using RimClone.Engine.Diagnostics;
+
+namespace RimClone.Engine.Terrain;
+
+/// <summary>
+/// Fixed 64^3 GPU SDF work volume used to validate the density pipeline before
+/// replacing the world residency model with moving 3D clipmaps.
+/// The two R32_SFLOAT images are ping-ponged for brush operations.
+/// </summary>
+internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
+{
+    private const int VolumeSize = 64;
+    private const int LocalSize = 4;
+    private const int VoxelCount = VolumeSize * VolumeSize * VolumeSize;
+    private const int ReadbackBytes = VoxelCount * sizeof(float) * 2;
+    private const float DensitySpacing = 1f;
+
+    private static readonly Vector3 WorldOrigin = new(-2304f, 0f, -2304f);
+    private const float WorldWidth = TerrainWorldData.WorldSizeMeters;
+    private const float WorldDepth = TerrainWorldData.WorldSizeMeters;
+    private const float WorldHeight = TerrainWorldData.WorldHeightMeters;
+
+    private static readonly Vector3 FirstSampleOrigin = new(-32f, 8f, -32f);
+    private static readonly Vector3 OverlapSampleOrigin = new(0f, 8f, -32f);
+    private static readonly Vector3 ValidationBrushCenter = new(0f, 40f, 0f);
+    private const float ValidationBrushRadius = 8f;
+    private const float ValidationBrushStrength = 0.125f;
+
+    private readonly DeviceEx _device;
+    private readonly VmaAllocator _allocator;
+
+    private readonly VkImage[] _images = new VkImage[2];
+    private readonly VmaAllocation[] _imageAllocations = new VmaAllocation[2];
+    private readonly VkImageView[] _views = new VkImageView[2];
+    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[2];
+
+    private VkDescriptorSetLayout _descriptorSetLayout;
+    private VkDescriptorPool _descriptorPool;
+    private VkPipelineLayout _pipelineLayout;
+    private VkPipeline _computePipeline;
+
+    private VkBuffer _readbackBuffer;
+    private VmaAllocation _readbackAllocation;
+    private float* _readbackMapped;
+    private float[]? _baselineDensity;
+
+    private readonly ConcurrentQueue<TerrainFastLodEdit> _pendingBrushes = new();
+    private long _lastQueuedBrushId;
+    private long _brushReadbackSerial;
+    private long _validationFrameSerial;
+    private int _activeImage;
+    private bool _initialized;
+    private bool _validationPending;
+    private bool _validationCompleted;
+    private bool _brushReadbackPending;
+    private bool _brushReadbackNeedsSubmit;
+    private bool _disposed;
+
+    private struct DensityPushConstants
+    {
+        public int Mode;
+        public int SizeX;
+        public int SizeY;
+        public int SizeZ;
+        public Vector4 SampleOriginStep;
+        public Vector4 WorldOriginWidth;
+        public Vector4 WorldDepthHeight;
+        public Vector4 BrushCenterRadius;
+        public Vector4 BrushStrength;
+    }
+
+    public bool ValidationPending => _validationPending;
+    public bool BrushReadbackPending => _brushReadbackPending;
+
+    public TerrainGpuDensityStorage(
+        DeviceEx device,
+        PhysicalDevice physicalDevice,
+        VmaAllocator allocator)
+    {
+        _device = device;
+        _allocator = allocator;
+
+        VkFormat format = physicalDevice.FindSupportedFormat(
+            [VkFormat.R32Sfloat],
+            VkImageTiling.Optimal,
+            VkFormatFeatureFlags.StorageImageBit | VkFormatFeatureFlags.TransferSrcBit);
+
+        if (format == VkFormat.Undefined)
+            throw new NotSupportedException(
+                "The selected Vulkan device does not support R32_SFLOAT storage images with transfer-source usage.");
+
+        CreateImages(format);
+        CreateDescriptors();
+        CreateComputePipeline();
+        CreateReadbackBuffer();
+
+        TerrainDiagnostics.Gpu(
+            $"DENSITY_GPU_READY volume={VolumeSize}x{VolumeSize}x{VolumeSize} " +
+            $"format=R32_SFLOAT imageBytes={VoxelCount * sizeof(float) * 2} " +
+            $"readbackBytes={ReadbackBytes} sampleOrigin={FirstSampleOrigin} " +
+            "mode=3d-storage-image pingPong=true");
+    }
+
+    private void CreateImages(VkFormat format)
+    {
+        VkImageSubresourceRange range = new()
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            BaseMipLevel = 0,
+            LevelCount = 1,
+            BaseArrayLayer = 0,
+            LayerCount = 1
+        };
+
+        for (int i = 0; i < 2; i++)
+        {
+            VkImageCreateInfo imageInfo = new()
+            {
+                ImageType = VkImageType._3D,
+                Format = format,
+                Extent = new VkExtent3D
+                {
+                    Width = VolumeSize,
+                    Height = VolumeSize,
+                    Depth = VolumeSize
+                },
+                MipLevels = 1,
+                ArrayLayers = 1,
+                Samples = VkSampleCountFlags._1Bit,
+                Tiling = VkImageTiling.Optimal,
+                Usage = VkImageUsageFlags.StorageBit | VkImageUsageFlags.TransferSrcBit,
+                SharingMode = VkSharingMode.Exclusive,
+                InitialLayout = VkImageLayout.Undefined
+            };
+
+            VkResult result = _allocator.CreateImage(
+                imageInfo,
+                new VmaAllocationCreateInfo { Usage = VmaMemoryUsage.Auto },
+                out _images[i],
+                out _imageAllocations[i],
+                out _);
+
+            if (result != VkResult.Success)
+                throw new InvalidOperationException(
+                    $"GPU density 3D image allocation failed for slot {i}: {result}.");
+
+            _views[i] = _device.CreateImageView(
+                new VkImageViewCreateInfo
+                {
+                    Image = _images[i],
+                    ViewType = VkImageViewType._3D,
+                    Format = format,
+                    SubresourceRange = range
+                },
+                null);
+        }
+    }
+
+    private void CreateDescriptors()
+    {
+        Span<VkDescriptorSetLayoutBinding> bindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        bindings[0] = new VkDescriptorSetLayoutBinding
+        {
+            Binding = 0,
+            DescriptorType = VkDescriptorType.StorageImage,
+            DescriptorCount = 1,
+            StageFlags = VkShaderStageFlags.ComputeBit
+        };
+        bindings[1] = new VkDescriptorSetLayoutBinding
+        {
+            Binding = 1,
+            DescriptorType = VkDescriptorType.StorageImage,
+            DescriptorCount = 1,
+            StageFlags = VkShaderStageFlags.ComputeBit
+        };
+
+        _descriptorSetLayout = _device.CreateDescriptorSetLayout(
+            new VkDescriptorSetLayoutCreateInfo
+            {
+                BindingCount = bindings.Length,
+                Bindings = bindings.AsPointer()
+            },
+            null);
+
+        VkDescriptorPoolSize poolSize = new()
+        {
+            Type = VkDescriptorType.StorageImage,
+            DescriptorCount = 4
+        };
+        _descriptorPool = _device.CreateDescriptorPool(
+            new VkDescriptorPoolCreateInfo
+            {
+                MaxSets = 2,
+                PoolSizeCount = 1,
+                PoolSizes = &poolSize
+            },
+            null);
+
+        VkDescriptorSetLayout* setLayouts = stackalloc VkDescriptorSetLayout[2];
+        setLayouts[0] = _descriptorSetLayout;
+        setLayouts[1] = _descriptorSetLayout;
+        _device.AllocateDescriptorSets(
+            new VkDescriptorSetAllocateInfo
+            {
+                DescriptorPool = _descriptorPool,
+                DescriptorSetCount = 2,
+                SetLayouts = setLayouts
+            },
+            _descriptorSets);
+
+        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[4];
+        imageInfos[0] = new VkDescriptorImageInfo
+        {
+            ImageView = _views[1],
+            ImageLayout = VkImageLayout.General
+        };
+        imageInfos[1] = new VkDescriptorImageInfo
+        {
+            ImageView = _views[0],
+            ImageLayout = VkImageLayout.General
+        };
+        imageInfos[2] = new VkDescriptorImageInfo
+        {
+            ImageView = _views[0],
+            ImageLayout = VkImageLayout.General
+        };
+        imageInfos[3] = new VkDescriptorImageInfo
+        {
+            ImageView = _views[1],
+            ImageLayout = VkImageLayout.General
+        };
+
+        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[4];
+        fixed (VkDescriptorImageInfo* imageInfoPointer = imageInfos)
+        {
+            for (int i = 0; i < writes.Length; i++)
+            {
+                writes[i] = new VkWriteDescriptorSet
+                {
+                    DstSet = _descriptorSets[i / 2],
+                    DstBinding = i % 2,
+                    DescriptorCount = 1,
+                    DescriptorType = VkDescriptorType.StorageImage,
+                    ImageInfo = imageInfoPointer + i
+                };
+            }
+
+            _device.UpdateDescriptorSets(writes, []);
+        }
+    }
+
+    private void CreateComputePipeline()
+    {
+        Span<VkDescriptorSetLayout> layouts = stackalloc VkDescriptorSetLayout[1];
+        layouts[0] = _descriptorSetLayout;
+
+        VkPushConstantRange pushRange = new()
+        {
+            StageFlags = VkShaderStageFlags.ComputeBit,
+            Offset = (ByteSize32)0,
+            Size = (ByteSize32)sizeof(DensityPushConstants)
+        };
+
+        _pipelineLayout = _device.CreatePipelineLayout(
+            new VkPipelineLayoutCreateInfo
+            {
+                SetLayoutCount = 1,
+                SetLayouts = layouts.AsPointer(),
+                PushConstantRangeCount = 1,
+                PushConstantRanges = &pushRange
+            },
+            null);
+
+        using var stream = typeof(TerrainGpuDensityStorage).Assembly.GetManifestResourceStream(
+            "RimClone.Engine.Terrain.Shaders.TerrainDensity.comp")
+            ?? throw new InvalidOperationException("Embedded TerrainDensity.comp shader was not found.");
+
+        byte[] source = new byte[checked((int)stream.Length)];
+        stream.ReadExactly(source);
+
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
+            source,
+            ShaderKind.ComputeShader,
+            "terrain-density"u8,
+            "main"u8,
+            options);
+
+        VkShaderModule module = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), checked((int)spirv.GetLength())),
+            null);
+
+        try
+        {
+            VkComputePipelineCreateInfo pipelineInfo = new()
+            {
+                Stage = Presets.ShaderStage.Compute(module),
+                Layout = _pipelineLayout,
+                BasePipelineIndex = -1
+            };
+
+            Span<VkPipeline> pipelines = stackalloc VkPipeline[1];
+            VkResult result = _device.CreateComputePipelines(
+                VkPipelineCache.NullHandle,
+                [pipelineInfo],
+                null,
+                pipelines);
+
+            if (result != VkResult.Success)
+                throw new InvalidOperationException($"GPU density compute pipeline creation failed: {result}.");
+
+            _computePipeline = pipelines[0];
+        }
+        finally
+        {
+            _device.DestroyShaderModule(module, null);
+        }
+    }
+
+    private void CreateReadbackBuffer()
+    {
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = ByteSize.Of(ReadbackBytes),
+                Usage = VkBufferUsageFlags.TransferDstBit,
+                SharingMode = VkSharingMode.Exclusive
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags = VmaAllocationCreateFlags.HostAccessRandomBit |
+                        VmaAllocationCreateFlags.MappedBit
+            },
+            out _readbackBuffer,
+            out _readbackAllocation,
+            out VmaAllocationInfo allocationInfo);
+
+        if (result != VkResult.Success)
+            throw new InvalidOperationException($"GPU density readback buffer allocation failed: {result}.");
+
+        _readbackMapped = (float*)allocationInfo.PMappedData;
+        if (_readbackMapped == null)
+            throw new InvalidOperationException("GPU density readback buffer was not persistently mapped.");
+    }
+
+    public void QueueBrushes(ReadOnlySpan<TerrainFastLodEdit> edits)
+    {
+        foreach (TerrainFastLodEdit edit in edits)
+        {
+            if (edit.Id <= _lastQueuedBrushId)
+                continue;
+
+            _lastQueuedBrushId = edit.Id;
+            if (edit.CommittedSourceVersion <= 0 ||
+                edit.SampleBounds.IsEmpty ||
+                edit.Mode == TerrainLodFastEditMode.Paint)
+                continue;
+
+            _pendingBrushes.Enqueue(edit);
+        }
+    }
+
+    public void Record(CommandBuffer commandBuffer)
+    {
+        if (!_initialized)
+        {
+            RecordInitialGeneration(commandBuffer);
+            _initialized = true;
+            return;
+        }
+
+        // Keep the startup validation readback intact until its owning frame fence completes.
+        if (_validationPending)
+            return;
+
+        bool applied = false;
+        while (_pendingBrushes.TryDequeue(out TerrainFastLodEdit edit))
+        {
+            if (!IntersectsWorkVolume(edit.Stroke, edit.Mode))
+            {
+                TerrainDiagnostics.Gpu(
+                    $"DENSITY_GPU_BRUSH_SKIPPED id={edit.Id} reason=outside-validation-volume " +
+                    $"center={edit.Stroke.Center} radius={edit.Stroke.RadiusMeters:0.###}");
+                continue;
+            }
+
+            RecordBrush(commandBuffer, edit);
+            applied = true;
+        }
+
+        if (applied)
+        {
+            RecordReadback(commandBuffer);
+            _brushReadbackPending = true;
+            _brushReadbackNeedsSubmit = true;
+        }
+    }
+
+    public void MarkBrushReadbackSubmitted(long frameSerial)
+    {
+        if (!_brushReadbackNeedsSubmit)
+            return;
+
+        _brushReadbackSerial = frameSerial;
+        _brushReadbackNeedsSubmit = false;
+    }
+
+    public void CompleteBrushReadback(long completedFrameSerial)
+    {
+        if (!_brushReadbackPending ||
+            _brushReadbackSerial <= 0 ||
+            completedFrameSerial < _brushReadbackSerial ||
+            _baselineDensity is null)
+            return;
+
+        VkResult invalidate = _allocator.InvalidateAllocation(
+            _readbackAllocation,
+            ByteSize.Zero,
+            ByteSize.Of(ReadbackBytes));
+        if (invalidate != VkResult.Success)
+            throw new InvalidOperationException(
+                $"GPU density brush readback invalidation failed: {invalidate}.");
+
+        float* active = _readbackMapped + _activeImage * VoxelCount;
+        int changed = 0;
+        float maximumDelta = 0f;
+        for (int i = 0; i < VoxelCount; i++)
+        {
+            float delta = MathF.Abs(active[i] - _baselineDensity[i]);
+            if (delta <= 0.5f / TerrainGrid.DensityQuantization)
+                continue;
+
+            changed++;
+            maximumDelta = MathF.Max(maximumDelta, delta);
+        }
+
+        TerrainDiagnostics.Gpu(
+            $"DENSITY_GPU_BRUSH_READBACK status={(changed > 0 ? "PASS" : "NO_CHANGE")} " +
+            $"serial={_brushReadbackSerial} activeImage={_activeImage} " +
+            $"changedVoxelsVsBase={changed} maxDelta={maximumDelta:0.######}");
+
+        _brushReadbackPending = false;
+        _brushReadbackNeedsSubmit = false;
+        _brushReadbackSerial = 0;
+    }
+
+    private void RecordInitialGeneration(CommandBuffer commandBuffer)
+    {
+        VkImageMemoryBarrier barrierA = CreateImageBarrier(
+            _images[0],
+            VkImageLayout.Undefined,
+            VkImageLayout.General,
+            VkAccessFlags.None,
+            VkAccessFlags.ShaderWriteBit);
+        VkImageMemoryBarrier barrierB = CreateImageBarrier(
+            _images[1],
+            VkImageLayout.Undefined,
+            VkImageLayout.General,
+            VkAccessFlags.None,
+            VkAccessFlags.ShaderWriteBit);
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.TopOfPipeBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [],
+            [],
+            [barrierA, barrierB]);
+
+        Dispatch(
+            commandBuffer,
+            descriptorSetIndex: 0,
+            mode: 0,
+            FirstSampleOrigin,
+            default);
+
+        BarrierForCompute(commandBuffer, _images[0]);
+
+        // Exercise storage-image read/write and the exact raise/lower brush math.
+        TerrainBrushStroke validationStroke = new(
+            ValidationBrushCenter,
+            ValidationBrushRadius,
+            ValidationBrushStrength,
+            1);
+
+        Dispatch(
+            commandBuffer,
+            descriptorSetIndex: 1,
+            mode: (int)TerrainLodFastEditMode.Raise + 1,
+            FirstSampleOrigin,
+            validationStroke);
+        BarrierAllForCompute(commandBuffer);
+
+        Dispatch(
+            commandBuffer,
+            descriptorSetIndex: 0,
+            mode: (int)TerrainLodFastEditMode.Lower + 1,
+            FirstSampleOrigin,
+            validationStroke);
+        BarrierAllForCompute(commandBuffer);
+
+        // A second volume has a different local origin but shares 32 X layers.
+        // The overlapping texels are compared after the first frame fence.
+        Dispatch(
+            commandBuffer,
+            descriptorSetIndex: 1,
+            mode: 0,
+            OverlapSampleOrigin,
+            default);
+        BarrierForCompute(commandBuffer, _images[1]);
+
+        RecordReadback(commandBuffer);
+
+        // Restore the persistent working volume after the write/read smoke test.
+        Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
+        BarrierForCompute(commandBuffer, _images[0]);
+
+        _activeImage = 0;
+        _validationPending = true;
+
+        TerrainDiagnostics.Gpu(
+            $"DENSITY_GPU_DISPATCH volume={VolumeSize}^3 groups={VolumeSize / LocalSize}^3 " +
+            $"sampleOrigin={FirstSampleOrigin} overlapOrigin={OverlapSampleOrigin} " +
+            "passes=generate,raise,lower,overlap-generate,readback");
+    }
+
+    private void RecordBrush(CommandBuffer commandBuffer, in TerrainFastLodEdit edit)
+    {
+        int destinationSet = _activeImage == 0 ? 1 : 0;
+        int shaderMode = (int)edit.Mode + 1;
+
+        Dispatch(
+            commandBuffer,
+            destinationSet,
+            shaderMode,
+            FirstSampleOrigin,
+            edit.Stroke);
+
+        BarrierAllForCompute(commandBuffer);
+        _activeImage = 1 - _activeImage;
+
+        TerrainDiagnostics.Gpu(
+            $"DENSITY_GPU_BRUSH id={edit.Id} mode={edit.Mode} sourceVersion={edit.CommittedSourceVersion} " +
+            $"activeImage={_activeImage} center={edit.Stroke.Center} radius={edit.Stroke.RadiusMeters:0.###} " +
+            $"strength={edit.Stroke.Strength:0.###}");
+    }
+
+    private bool IntersectsWorkVolume(
+        in TerrainBrushStroke stroke,
+        TerrainLodFastEditMode mode)
+    {
+        Vector3 minimum = FirstSampleOrigin;
+        Vector3 maximum = FirstSampleOrigin +
+            new Vector3(VolumeSize - 1) * DensitySpacing;
+
+        if (mode == TerrainLodFastEditMode.Smooth)
+        {
+            Vector3 innerMinimum = minimum + new Vector3(DensitySpacing);
+            Vector3 innerMaximum = maximum - new Vector3(DensitySpacing);
+            return stroke.Center.X - stroke.RadiusMeters >= innerMinimum.X &&
+                   stroke.Center.Y - stroke.RadiusMeters >= innerMinimum.Y &&
+                   stroke.Center.Z - stroke.RadiusMeters >= innerMinimum.Z &&
+                   stroke.Center.X + stroke.RadiusMeters <= innerMaximum.X &&
+                   stroke.Center.Y + stroke.RadiusMeters <= innerMaximum.Y &&
+                   stroke.Center.Z + stroke.RadiusMeters <= innerMaximum.Z;
+        }
+
+        Vector3 closest = Vector3.Clamp(stroke.Center, minimum, maximum);
+        return Vector3.DistanceSquared(closest, stroke.Center) <=
+            stroke.RadiusMeters * stroke.RadiusMeters;
+    }
+
+    private void Dispatch(
+        CommandBuffer commandBuffer,
+        int descriptorSetIndex,
+        int mode,
+        Vector3 sampleOrigin,
+        in TerrainBrushStroke stroke)
+    {
+        DensityPushConstants constants = new()
+        {
+            Mode = mode,
+            SizeX = VolumeSize,
+            SizeY = VolumeSize,
+            SizeZ = VolumeSize,
+            SampleOriginStep = new Vector4(
+                sampleOrigin.X, sampleOrigin.Y, sampleOrigin.Z, DensitySpacing),
+            WorldOriginWidth = new Vector4(
+                WorldOrigin.X, WorldOrigin.Y, WorldOrigin.Z, WorldWidth),
+            WorldDepthHeight = new Vector4(WorldDepth, WorldHeight, 0f, 0f),
+            BrushCenterRadius = new Vector4(
+                stroke.Center.X, stroke.Center.Y, stroke.Center.Z, stroke.RadiusMeters),
+            BrushStrength = new Vector4(stroke.Strength, 0f, 0f, 0f)
+        };
+
+        commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
+        commandBuffer.BindDescriptorSets(
+            VkPipelineBindPoint.Compute,
+            _pipelineLayout,
+            0,
+            [_descriptorSets[descriptorSetIndex]],
+            []);
+        commandBuffer.PushConstants(
+            _pipelineLayout,
+            VkShaderStageFlags.ComputeBit,
+            0,
+            constants);
+        commandBuffer.Dispatch(
+            VolumeSize / LocalSize,
+            VolumeSize / LocalSize,
+            VolumeSize / LocalSize);
+    }
+
+    private void BarrierForCompute(CommandBuffer commandBuffer, VkImage image)
+    {
+        VkImageMemoryBarrier barrier = CreateImageBarrier(
+            image,
+            VkImageLayout.General,
+            VkImageLayout.General,
+            VkAccessFlags.ShaderWriteBit,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [],
+            [],
+            [barrier]);
+    }
+
+    private void BarrierAllForCompute(CommandBuffer commandBuffer)
+    {
+        VkImageMemoryBarrier barrierA = CreateImageBarrier(
+            _images[0],
+            VkImageLayout.General,
+            VkImageLayout.General,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+        VkImageMemoryBarrier barrierB = CreateImageBarrier(
+            _images[1],
+            VkImageLayout.General,
+            VkImageLayout.General,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [],
+            [],
+            [barrierA, barrierB]);
+    }
+
+    private void RecordReadback(CommandBuffer commandBuffer)
+    {
+        VkBufferMemoryBarrier reuseReadbackBuffer = new()
+        {
+            SrcAccessMask = VkAccessFlags.HostReadBit | VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _readbackBuffer,
+            Offset = ByteSize.Zero,
+            Size = ByteSize.Of(ReadbackBytes)
+        };
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.HostBit | VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.TransferBit,
+            VkDependencyFlags.None,
+            [],
+            [reuseReadbackBuffer],
+            []);
+
+        VkImageMemoryBarrier barrierA = CreateImageBarrier(
+            _images[0],
+            VkImageLayout.General,
+            VkImageLayout.TransferSrcOptimal,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
+            VkAccessFlags.TransferReadBit);
+        VkImageMemoryBarrier barrierB = CreateImageBarrier(
+            _images[1],
+            VkImageLayout.General,
+            VkImageLayout.TransferSrcOptimal,
+            VkAccessFlags.ShaderWriteBit,
+            VkAccessFlags.TransferReadBit);
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.TransferBit,
+            VkDependencyFlags.None,
+            [],
+            [],
+            [barrierA, barrierB]);
+
+        VkBufferImageCopy firstCopy = CreateCopyRegion(ByteSize.Zero);
+        VkBufferImageCopy secondCopy = CreateCopyRegion(ByteSize.Of(VoxelCount * sizeof(float)));
+
+        commandBuffer.CopyImageToBuffer(
+            _images[0],
+            VkImageLayout.TransferSrcOptimal,
+            _readbackBuffer,
+            [firstCopy]);
+        commandBuffer.CopyImageToBuffer(
+            _images[1],
+            VkImageLayout.TransferSrcOptimal,
+            _readbackBuffer,
+            [secondCopy]);
+
+        VkMemoryBarrier hostReadBarrier = new()
+        {
+            SrcAccessMask = VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.HostReadBit
+        };
+
+        VkImageMemoryBarrier restoreA = CreateImageBarrier(
+            _images[0],
+            VkImageLayout.TransferSrcOptimal,
+            VkImageLayout.General,
+            VkAccessFlags.TransferReadBit,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+        VkImageMemoryBarrier restoreB = CreateImageBarrier(
+            _images[1],
+            VkImageLayout.TransferSrcOptimal,
+            VkImageLayout.General,
+            VkAccessFlags.TransferReadBit,
+            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.HostBit | VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [hostReadBarrier],
+            [],
+            [restoreA, restoreB]);
+    }
+
+    private static VkBufferImageCopy CreateCopyRegion(ByteSize offset) => new()
+    {
+        BufferOffset = offset,
+        ImageSubresource = new VkImageSubresourceLayers
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            MipLevel = 0,
+            BaseArrayLayer = 0,
+            LayerCount = 1
+        },
+        ImageOffset = new VkOffset3D { X = 0, Y = 0, Z = 0 },
+        ImageExtent = new VkExtent3D
+        {
+            Width = VolumeSize,
+            Height = VolumeSize,
+            Depth = VolumeSize
+        }
+    };
+
+    private static VkImageMemoryBarrier CreateImageBarrier(
+        VkImage image,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        VkAccessFlags sourceAccess,
+        VkAccessFlags destinationAccess) => new()
+    {
+        SrcAccessMask = sourceAccess,
+        DstAccessMask = destinationAccess,
+        OldLayout = oldLayout,
+        NewLayout = newLayout,
+        SrcQueueFamilyIndex = -1,
+        DstQueueFamilyIndex = -1,
+        Image = image,
+        SubresourceRange = new VkImageSubresourceRange
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            BaseMipLevel = 0,
+            LevelCount = 1,
+            BaseArrayLayer = 0,
+            LayerCount = 1
+        }
+    };
+
+    public void MarkValidationSubmitted(long frameSerial)
+    {
+        if (_validationPending && _validationFrameSerial == 0)
+            _validationFrameSerial = frameSerial;
+    }
+
+    public void CompleteValidation(long completedFrameSerial)
+    {
+        if (!_validationPending ||
+            _validationCompleted ||
+            _validationFrameSerial <= 0 ||
+            completedFrameSerial < _validationFrameSerial)
+            return;
+
+        VkResult invalidate = _allocator.InvalidateAllocation(
+            _readbackAllocation,
+            ByteSize.Zero,
+            ByteSize.Of(ReadbackBytes));
+        if (invalidate != VkResult.Success)
+            throw new InvalidOperationException(
+                $"GPU density readback invalidation failed: {invalidate}.");
+
+        float* first = _readbackMapped;
+        float* second = _readbackMapped + VoxelCount;
+        int compared = 0;
+        int caveCompared = 0;
+        float maximumError = 0f;
+        int cpuMismatches = 0;
+        _baselineDensity = new float[VoxelCount];
+
+        // Exhaustively compare the whole validation brick against the CPU field.
+        // This is startup-only diagnostic work; all runtime density generation remains GPU-side.
+        for (int z = 0; z < VolumeSize; z++)
+        for (int y = 0; y < VolumeSize; y++)
+        for (int x = 0; x < VolumeSize; x++)
+        {
+            int index = x + y * VolumeSize + z * VolumeSize * VolumeSize;
+            Vector3 position = FirstSampleOrigin +
+                new Vector3(x, y, z) * DensitySpacing;
+            float baseline = TerrainDensitySource.GetDensity(
+                position, WorldOrigin, WorldWidth, WorldDepth);
+            _baselineDensity[index] = baseline;
+
+            float expected = baseline;
+            float distanceSquared = Vector3.DistanceSquared(position, ValidationBrushCenter);
+            if (distanceSquared <= ValidationBrushRadius * ValidationBrushRadius)
+            {
+                float distance = MathF.Sqrt(distanceSquared);
+                float t = distance / ValidationBrushRadius;
+                float inverse = 1f - t;
+                float falloff = inverse * inverse * (1f + 2f * t);
+
+                float raised = expected + ValidationBrushStrength * falloff;
+                float encodedRaised = QuantizeDensity(raised);
+                if (encodedRaised != QuantizeDensity(expected))
+                    expected = encodedRaised;
+
+                float lowered = expected - ValidationBrushStrength * falloff;
+                float encodedLowered = QuantizeDensity(lowered);
+                if (encodedLowered != QuantizeDensity(expected))
+                    expected = encodedLowered;
+
+                caveCompared++;
+            }
+
+            float actual = first[index];
+            float error = MathF.Abs(actual - expected);
+            maximumError = MathF.Max(maximumError, error);
+            if (!float.IsFinite(actual) || error > 0.02f)
+                cpuMismatches++;
+            compared++;
+        }
+
+        int boundarySamples = 0;
+        int boundaryMismatches = 0;
+        float boundaryMaximumError = 0f;
+        for (int z = 0; z < VolumeSize; z++)
+        for (int y = 0; y < VolumeSize; y++)
+        for (int x = 0; x < VolumeSize / 2; x++)
+        {
+            Vector3 position = FirstSampleOrigin +
+                new Vector3(x + VolumeSize / 2, y, z) * DensitySpacing;
+            if (Vector3.DistanceSquared(position, ValidationBrushCenter) <=
+                ValidationBrushRadius * ValidationBrushRadius)
+                continue;
+
+            int aIndex = (x + VolumeSize / 2) + y * VolumeSize + z * VolumeSize * VolumeSize;
+            int bIndex = x + y * VolumeSize + z * VolumeSize * VolumeSize;
+            float a = first[aIndex];
+            float b = second[bIndex];
+            float error = MathF.Abs(a - b);
+            boundaryMaximumError = MathF.Max(boundaryMaximumError, error);
+            if (BitConverter.SingleToInt32Bits(a) != BitConverter.SingleToInt32Bits(b))
+                boundaryMismatches++;
+            boundarySamples++;
+        }
+
+        bool passed =
+            cpuMismatches == 0 &&
+            boundaryMismatches == 0 &&
+            maximumError <= 0.02f &&
+            boundaryMaximumError == 0f;
+
+        TerrainDiagnostics.Gpu(
+            $"DENSITY_GPU_VALIDATION status={(passed ? "PASS" : "FAIL")} " +
+            $"cpuSamples={compared} cpuMismatches={cpuMismatches} maxCpuError={maximumError:0.######} " +
+            $"caveSamples={caveCompared} boundarySamples={boundarySamples} " +
+            $"boundaryMismatches={boundaryMismatches} boundaryMaxError={boundaryMaximumError:0.######} " +
+            $"brushRoundTrip=raise-lower");
+
+        _validationCompleted = true;
+        _validationPending = false;
+        _validationFrameSerial = 0;
+    }
+
+    private static float QuantizeDensity(float value) =>
+        Math.Clamp(MathF.Round(value * TerrainGrid.DensityQuantization, MidpointRounding.ToEven),
+            short.MinValue, short.MaxValue) / TerrainGrid.DensityQuantization;
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _device.WaitIdle();
+
+        if (!_readbackBuffer.IsNull())
+            _allocator.DestroyBuffer(_readbackBuffer, _readbackAllocation);
+
+        if (!_computePipeline.IsNull())
+            _device.DestroyPipeline(_computePipeline, null);
+        if (!_pipelineLayout.IsNull())
+            _device.DestroyPipelineLayout(_pipelineLayout, null);
+        if (!_descriptorPool.IsNull())
+            _device.DestroyDescriptorPool(_descriptorPool, null);
+        if (!_descriptorSetLayout.IsNull())
+            _device.DestroyDescriptorSetLayout(_descriptorSetLayout, null);
+
+        for (int i = 0; i < 2; i++)
+        {
+            if (!_views[i].IsNull())
+                _device.DestroyImageView(_views[i], null);
+            if (!_images[i].IsNull())
+                _allocator.DestroyImage(_images[i], _imageAllocations[i]);
+        }
+
+        _disposed = true;
+    }
+}

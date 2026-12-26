@@ -42,6 +42,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             fenceStarted);
 
         frame.CompletedSerial = frame.SubmittedSerial;
+        _terrainGpuDensity.CompleteValidation(frame.CompletedSerial);
+        _terrainGpuDensity.CompleteBrushReadback(frame.CompletedSerial);
         ReadGpuTimestampResults(frame);
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
@@ -114,6 +116,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
+        _terrainGpuDensity.Record(_commandBuffer);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -312,6 +315,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             [signalSemaphore],
             frame.Fence);
         frame.SubmittedSerial = _recordingFrameSerial;
+        _terrainGpuDensity.MarkValidationSubmitted(_recordingFrameSerial);
+        _terrainGpuDensity.MarkBrushReadbackSubmitted(_recordingFrameSerial);
 
         int presentIndex = imageIndex;
         VkSwapchainKHR swapchain = _swapchain;

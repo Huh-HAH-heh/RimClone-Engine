@@ -31,6 +31,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly DeviceEx _device;
     private readonly Queue _graphicsQueue;
     private readonly VmaAllocator _allocator;
+    private readonly TerrainGpuDensityStorage _terrainGpuDensity;
 
     private readonly VkSwapchainKHR _swapchain;
     private readonly VkFormat _colorFormat;
@@ -183,8 +184,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             {
                 bool supportsGraphics =
                     (families[i].QueueFlags & VkQueueFlags.GraphicsBit) != 0;
+                bool supportsCompute =
+                    (families[i].QueueFlags & VkQueueFlags.ComputeBit) != 0;
 
-                if (supportsGraphics && candidate.GetSurfaceSupportKHR(i, _surface))
+                if (supportsGraphics &&
+                    supportsCompute &&
+                    candidate.GetSurfaceSupportKHR(i, _surface))
                 {
                     candidateQueueFamily = i;
                     candidateTimestampValidBits = families[i].TimestampValidBits;
@@ -242,7 +247,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
-                "No Vulkan GPU supports both graphics and presentation.");
+                "No Vulkan queue family supports graphics, compute, and presentation.");
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
@@ -419,6 +424,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
         InitializeGpuTimestampQueries();
+        _terrainGpuDensity = new TerrainGpuDensityStorage(_device, _physicalDevice, _allocator);
     }
 
 }

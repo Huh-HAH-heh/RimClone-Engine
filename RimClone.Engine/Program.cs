@@ -590,6 +590,11 @@ internal static class Program
             renderer.SetFastLodEdits(
                 worldScene.FastLodEdits,
                 worldScene.FastLodEditRevision);
+            TerrainFastLodEdit[] committedDensityEdits =
+                worldScene.DrainCommittedGpuDensityEdits();
+            if (committedDensityEdits.Length > 0)
+                renderer.QueueGpuDensityEdits(committedDensityEdits);
+
             // Stage replacements first. The previous active cover stays resident
             // until every replacement buffer has been created successfully.
             long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();

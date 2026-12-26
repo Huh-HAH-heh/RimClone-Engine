@@ -42,6 +42,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _fastLodPreviewOutputRevision = -1;
     private int _fastLodPreviewOutputIndex;
 
+    public void QueueGpuDensityEdits(ReadOnlySpan<TerrainFastLodEdit> edits) =>
+        _terrainGpuDensity.QueueBrushes(edits);
+
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
     {
         ArgumentNullException.ThrowIfNull(edits);
