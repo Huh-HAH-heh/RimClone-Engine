@@ -205,11 +205,16 @@ void main()
 
     if (mode == 5)
     {
-        uint slot = gl_GlobalInvocationID.x;
-        if (slot < 16u)
+        // The compute local size is 4x4x4. Restrict initialization to one
+        // invocation per X slot so no two work-items write the same metadata.
+        if (gl_GlobalInvocationID.y == 0u && gl_GlobalInvocationID.z == 0u)
         {
-            resetDrawCommand(int(slot));
-            resetPageBounds(slot);
+            uint slot = gl_GlobalInvocationID.x;
+            if (slot < 16u)
+            {
+                resetDrawCommand(int(slot));
+                resetPageBounds(slot);
+            }
         }
         return;
     }
