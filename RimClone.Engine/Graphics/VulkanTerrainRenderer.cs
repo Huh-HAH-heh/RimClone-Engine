@@ -246,6 +246,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
+        _shaderFloat64Supported = selectedShaderFloat64;
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
