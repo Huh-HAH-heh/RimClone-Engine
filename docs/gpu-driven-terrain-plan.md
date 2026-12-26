@@ -5,6 +5,26 @@ Target branch: `feature/terrain-gpu-rework`
 Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`  
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
 
+## Current execution status — 2026-12-26
+
+### Runtime findings and corrections from the 2026-12-26 GPU run
+
+The first target-device run reached Vulkan initialization and recorded all 16 mesh-page builds, but **terrain drawing was intentionally gated off** by startup density validation. The reported 40.2 FPS is therefore not a measurement of the completed GPU terrain renderer: the GPU timestamp windows showed terrain=0 ms because no terrain draw was submitted.
+
+The validation report isolated the only failing group to the three shifted-volume overlap comparisons. Base-field, brush, cave, fine/coarse clipmap and shared-lattice checks were within their existing numeric tolerances. The old overlap check nevertheless required bit-for-bit equality for independently evaluated floating-point samples. It now uses the same 0.02 density tolerance as the other reference checks, while separately reporting exact-bit mismatches, maximum numeric error and per-axis mismatch counts. A mismatch larger than the tolerance still blocks terrain publication.
+
+The CPU reference comparison now runs on a background task after its GPU readback fence completes. The render thread keeps the captured clipmap mapping and readback buffer immutable until that task finishes; it does not block on the CPU comparison in the frame loop.
+
+The user's AMD device reported maxDrawIndirectCount=-1. The Brutal binding exposes the Vulkan unsigned 32-bit limit as a signed int, so -1 is the UINT32_MAX sentinel, not a zero/unsupported limit. The indirect-page batch policy now treats negative values as larger than the fixed 16-command array. With multiDrawIndirect=true, the effective batch is 16; without that feature, it remains one fixed GPU-generated command per call. Neither path enumerates terrain pages on the CPU.
+
+Frame pacing now prefers MAILBOX presentation when supported and when the surface can provide at least three swapchain images. Otherwise it uses the mandatory FIFO mode. Existing settings migrate to a 60 FPS software cap, and the display settings page exposes the cap. The limiter uses Glfw.WaitEventsTimeout, not a sleeping worker or busy spin. Acquire, submit and present CPU durations are now separate profiler stages so the next run can identify where frame time is spent.
+
+**Acceptance is still pending.** The 2026-12-26 run ended with 40.2 average FPS and a 1.7 s maximum frame interval; the next run must show DENSITY_GPU_VALIDATION status=PASS, GPU_MESH_POOL_READY ... indirectBatchSize=16, SWAPCHAIN_READY, non-zero terrain GPU timestamps, and the new acquire/present timing columns. No stable 60 FPS result has been established yet.
+
+### GPU LOD coverage is still deliberately limited
+
+The active GPU clipmap has two levels only: 64 cells at 1 m spacing (64 m extent) and 64 cells at 2 m spacing (128 m extent). It does not yet provide 4 m / 8 m / 16 m / 32 m rings across the 4.6 km world. The 2:1 transition geometry at the 1 m / 2 m boundary is also not implemented. Therefore the current GPU path is not yet a complete world-scale LOD renderer; do not describe the fixed two-level clipmap as full-world LOD. The next LOD milestone is to validate the existing 2:1 transition first, then generalize clipmap storage, page budgets, culling and transitions to farther rings.
+
 ## Current execution status — 2026-12-20
 
 Implemented in the latest pass:
@@ -29,7 +49,7 @@ Added in the Phase 0/1 source pass (runtime validation pending):
 GPU-driven rendering source integration added on 2026-12-26:
 - Surface Nets compute maintains a world-space AABB for every fixed GPU mesh page using ordered-float atomic min/max. No vertex/index or bounds readback is used.
 - A dedicated compute pass derives the camera frustum and planet-curvature expansion on the GPU, tests all 16 fixed page bounds, and writes visibility to each indirect command's instanceCount.
-- Graphics submits the full command array with one vkCmdDrawIndexedIndirect call. multiDrawIndirect is queried and enabled at logical-device creation; hardware without the feature or a sufficient maxDrawIndirectCount is rejected.
+- Graphics submits the fixed 16-command array through bounded indirect batches. multiDrawIndirect is optional: when enabled the signed-boundary maxDrawIndirectCount is interpreted correctly and capped to the 16 available slots; without it, commands are submitted one at a time. No CPU chunk/page traversal is used.
 - The main application loop no longer calls UpdateCameraLod, uploads CPU terrain packets, sets a CPU active-chunk draw list, or submits CPU terrain/wireframe geometry.
 - The legacy CPU LOD selector and Transvoxel worker tasks now start lazily only if the dormant CPU LOD API is invoked; the GPU-driven application loop leaves those workers unstarted.
 - GPU culling and mesh generation share the persistent device-local vertex/index/indirect/bounds buffers. Page retirement conservatively waits for both frame-slot serials of the shared indirect pool.
@@ -50,7 +70,7 @@ Implemented on this branch before beginning the GPU backend:
 - Geometry preview no longer displaces vertices independently per patch; Paint remains previewable.
 - Changed-SDF root patches plus an LOD-scaled halo are grouped for atomic publication and remain grouped until the accepted source revision is fully published.
 
-Phase 0/1 plus the GPU visibility/indirect-submission source path are integrated, but they remain unaccepted until built, validated and profiled on the target Vulkan device. The GPU path is mandatory in the main loop; unsupported multiDrawIndirect devices fail explicitly instead of switching to CPU terrain traversal.
+Phase 0/1 plus the GPU visibility/indirect-submission source path are integrated, but they remain unaccepted until built, validated and profiled on the target Vulkan device. The GPU path is mandatory in the main loop; missing multiDrawIndirect support selects fixed one-command indirect submissions instead of switching to CPU terrain traversal.
 
 ## Fresh LOD publication correction — 2026-12-20
 
@@ -417,7 +437,7 @@ Do not start by porting the entire procedural terrain to GLSL. First make timing
 
 ## GPU-driven rendering integration — 2026-12-26
 
-The renderer's terrain visibility work is GPU-owned. Surface Nets computes per-page bounds; the culling compute shader calculates the six planes from camera constants, computes the planet-curvature expansion, and toggles the instance count in the indirect buffer. The graphics pass emits one fixed-count multi-draw indirect command for 16 pages. The culling pass does not read geometry, page lists or visibility results back to CPU.
+The renderer's terrain visibility work is GPU-owned. Surface Nets computes per-page bounds; the culling compute shader calculates the six planes from camera constants, computes the planet-curvature expansion, and toggles the instance count in the indirect buffer. The graphics pass submits the fixed 16-command array in batches bounded by the selected device's reported limit. When multiDrawIndirect is available, the batch is capped at 16; otherwise 16 single-command indirect calls are used. The CPU does not visit pages. The binding exposes the Vulkan unsigned maximum draw count as signed -1 on the reported device, which is treated as the UINT32_MAX sentinel. The culling pass does not read geometry, page lists or visibility results back to CPU.
 
 The main loop retains CPU editor/world-source operations and camera input, but does not invoke the legacy CPU LOD selector, publish CPU terrain meshes, enumerate active chunks, or decide which pages are visible. The CPU indexed-renderer implementation remains dormant for now, not an automatic fallback.
 
