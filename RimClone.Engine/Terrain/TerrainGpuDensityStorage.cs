@@ -134,7 +134,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         CreateDescriptors();
         CreateComputePipeline();
         CreateReadbackBuffer();
-        _surfaceNets = new TerrainGpuSurfaceNets(_device, _allocator, _views[0], _views[1]);
+        _surfaceNets = new TerrainGpuSurfaceNets(
+            _device, _allocator,
+            _views[0], _views[1],
+            _clipmapViews[0], _clipmapViews[1]);
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_READY volume={VolumeSize}x{VolumeSize}x{VolumeSize} " +
@@ -486,8 +489,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             return;
         }
 
-        Span<bool> dirtyBlocks = stackalloc bool[8];
-        dirtyBlocks.Clear();
         bool applied = false;
         while (_pendingBrushes.TryDequeue(out TerrainFastLodEdit edit))
         {
@@ -499,8 +500,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 continue;
             }
 
+            // Keep the old fixed volume only as a diagnostic/reference path.
+            // Rendered geometry now comes exclusively from the 1 m / 2 m rings.
             RecordBrush(commandBuffer, edit);
-            MarkDirtySurfaceBlocks(edit.Stroke, dirtyBlocks);
             applied = true;
         }
 
@@ -509,22 +511,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             RecordReadback(commandBuffer);
             _brushReadbackPending = true;
             _brushReadbackNeedsSubmit = true;
-
-            int rebuiltBlocks = 0;
-            for (int blockId = 0; blockId < dirtyBlocks.Length; blockId++)
-            {
-                if (!dirtyBlocks[blockId])
-                    continue;
-                _surfaceNets.RecordBuild(commandBuffer, _activeImage, blockId);
-                rebuiltBlocks++;
-            }
-
-            TerrainDiagnostics.Gpu(
-                $"GPU_MESH_DIRTY_BATCH rebuiltBlocks={rebuiltBlocks} " +
-                $"densityEditsApplied=true sourceImage={_activeImage}");
         }
 
-        _surfaceNets.RecordPendingRebuilds(commandBuffer, _activeImage);
+        _surfaceNets.RecordPendingRebuilds(commandBuffer);
         _surfaceNets.RecordPendingRemovals(
             commandBuffer, recordingFrameIndex, recordingFrameSerial,
             completedFrameSerial0, completedFrameSerial1);
@@ -957,9 +946,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         // Restore the persistent working volume after the write/read smoke test.
         Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
         BarrierForCompute(commandBuffer, _images[0]);
-        for (int blockId = 0; blockId < 8; blockId++)
-            _surfaceNets.RecordBuild(commandBuffer, 0, blockId);
-
         _activeImage = 0;
         _validationPending = true;
 
