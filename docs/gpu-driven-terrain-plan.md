@@ -31,6 +31,7 @@ GPU-driven rendering source integration added on 2026-12-26:
 - A dedicated compute pass derives the camera frustum and planet-curvature expansion on the GPU, tests all 16 fixed page bounds, and writes visibility to each indirect command's instanceCount.
 - Graphics submits the full command array with one vkCmdDrawIndexedIndirect call. multiDrawIndirect is queried and enabled at logical-device creation; hardware without the feature or a sufficient maxDrawIndirectCount is rejected.
 - The main application loop no longer calls UpdateCameraLod, uploads CPU terrain packets, sets a CPU active-chunk draw list, or submits CPU terrain/wireframe geometry.
+- The legacy CPU LOD selector and Transvoxel worker tasks now start lazily only if the dormant CPU LOD API is invoked; the GPU-driven application loop leaves those workers unstarted.
 - GPU culling and mesh generation share the persistent device-local vertex/index/indirect/bounds buffers. Page retirement conservatively waits for both frame-slot serials of the shared indirect pool.
 - CPU sends only camera/gameplay values and records Vulkan command buffers; it does not test or enumerate terrain pages.
 
