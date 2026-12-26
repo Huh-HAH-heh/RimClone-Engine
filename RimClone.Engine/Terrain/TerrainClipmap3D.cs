@@ -125,8 +125,7 @@ internal sealed class TerrainClipmap3D
 
     public static int BuildFullRegions(
         in TerrainClipmapLevelUpdate state,
-        Span<TerrainClipmapRegion> output,
-        Vector3 worldOrigin)
+        Span<TerrainClipmapRegion> output)
     {
         if (output.Length < RegionCapacity)
             throw new ArgumentException($"Output must hold at least {RegionCapacity} regions.", nameof(output));
@@ -366,9 +365,9 @@ internal sealed class TerrainClipmap3D
         int ringY,
         int ringZ)
     {
-        Span<AxisSegment> xSegments = stackalloc AxisSegment[2];
-        Span<AxisSegment> ySegments = stackalloc AxisSegment[2];
-        Span<AxisSegment> zSegments = stackalloc AxisSegment[2];
+        Span<AxisSegment> xSegments = stackalloc AxisSegment[3];
+        Span<AxisSegment> ySegments = stackalloc AxisSegment[3];
+        Span<AxisSegment> zSegments = stackalloc AxisSegment[3];
 
         int xCount = SplitWrappedRange(logicalX, sizeX, ringX, xSegments);
         int yCount = SplitWrappedRange(logicalY, sizeY, ringY, ySegments);
