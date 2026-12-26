@@ -520,6 +520,11 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         bool toroidal,
         int clipmapLevel)
     {
+        if ((uint)densityImageIndex >= 4u)
+            throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
+        if ((uint)blockId >= BlockCount)
+            throw new ArgumentOutOfRangeException(nameof(blockId));
+
         if (!_poolInitialized)
         {
             // Initialize every fixed MDI slot on the GPU before the first draw.
@@ -530,11 +535,6 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             BarrierForCompute(commandBuffer);
             _poolInitialized = true;
         }
-
-        if ((uint)densityImageIndex >= 4u)
-            throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
-        if ((uint)blockId >= BlockCount)
-            throw new ArgumentOutOfRangeException(nameof(blockId));
 
         _pendingDensityImage[blockId] = densityImageIndex;
         _pendingSampleOriginSpacing[blockId] = sampleOriginSpacing;
