@@ -1788,8 +1788,8 @@ Check(clipmapPositiveShift.Fine.RingX == 2 &&
       clipmapPositiveShift.Coarse.RingY == 1 &&
       clipmapPositiveShift.Coarse.RingZ == 1,
     "Torus offsets wrap independently at 1 m and 2 m spacing");
-Check(clipmapPositiveShift.Fine.UpdatedSamples == 65L * 65 * 65 - 62L * 62 * 62 &&
-      clipmapPositiveShift.Coarse.UpdatedSamples == 65L * 65 * 65 - 63L * 63 * 63,
+Check(clipmapPositiveShift.Fine.UpdatedSamples == 65L * 65 * 65 - 63L * 63 * 63 &&
+      clipmapPositiveShift.Coarse.UpdatedSamples == 65L * 65 * 65 - 64L * 64 * 64,
     "Three-axis movement updates the exact non-overlapping exposed volume, not the full ring");
 ValidateClipmapRegions(
     clipmapFineRegions, clipmapPositiveShift.Fine.RegionCount, 1, clipmap,
