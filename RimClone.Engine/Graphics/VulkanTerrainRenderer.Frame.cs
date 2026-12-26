@@ -68,12 +68,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
         float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
 
+        long acquireStarted = Stopwatch.GetTimestamp();
         _device.AcquireNextImageKHR(
             _swapchain,
             -1,
             frame.ImageAvailable,
             VkFence.NullHandle,
             out int imageIndex);
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.SwapchainAcquire,
+            acquireStarted);
 
         // Reset only after a swapchain image was successfully acquired. An
         // out-of-date acquire must not leave this slot with an unsignaled fence.
@@ -203,18 +207,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _commandBuffer.End();
 
         VkSemaphore signalSemaphore = _renderFinished[imageIndex];
+        long submitStarted = Stopwatch.GetTimestamp();
         _graphicsQueue.Submit(
             [frame.ImageAvailable],
             [VkPipelineStageFlags.ColorAttachmentOutputBit],
             [_commandBuffer],
             [signalSemaphore],
             frame.Fence);
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.QueueSubmit,
+            submitStarted);
         frame.SubmittedSerial = _recordingFrameSerial;
         _terrainGpuDensity.MarkValidationSubmitted(_recordingFrameSerial);
         _terrainGpuDensity.MarkBrushReadbackSubmitted(_recordingFrameSerial);
 
         int presentIndex = imageIndex;
         VkSwapchainKHR swapchain = _swapchain;
+        long presentStarted = Stopwatch.GetTimestamp();
         _graphicsQueue.PresentKHR(
             new VkPresentInfoKHR
             {
@@ -224,6 +233,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Swapchains = &swapchain,
                 ImageIndices = &presentIndex
             });
+        TerrainDiagnostics.RecordStage(
+            TerrainProfileStage.QueuePresent,
+            presentStarted);
 
         _frameIndex = (_frameIndex + 1) % FramesInFlight;
     }
