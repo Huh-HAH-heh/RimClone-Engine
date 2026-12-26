@@ -170,7 +170,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         DeviceEx device,
         PhysicalDevice physicalDevice,
         VmaAllocator allocator,
-        uint maxDrawIndirectCount,
+        int maxDrawIndirectCount,
         bool multiDrawIndirectEnabled)
     {
         _device = device;
