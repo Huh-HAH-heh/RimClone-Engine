@@ -819,7 +819,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         float* first = _readbackMapped;
         float* second = _readbackMapped + VoxelCount;
         int compared = 0;
-        int caveCompared = 0;
+        int brushCompared = 0;
         float maximumError = 0f;
         int cpuMismatches = 0;
         _baselineDensity = new float[VoxelCount];
@@ -856,7 +856,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 if (encodedLowered != QuantizeDensity(expected))
                     expected = encodedLowered;
 
-                caveCompared++;
+                brushCompared++;
             }
 
             float actual = first[index];
@@ -900,7 +900,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_VALIDATION status={(passed ? "PASS" : "FAIL")} " +
             $"cpuSamples={compared} cpuMismatches={cpuMismatches} maxCpuError={maximumError:0.######} " +
-            $"caveSamples={caveCompared} boundarySamples={boundarySamples} " +
+            $"brushSamples={brushCompared} boundarySamples={boundarySamples} " +
             $"boundaryMismatches={boundaryMismatches} boundaryMaxError={boundaryMaximumError:0.######} " +
             $"brushRoundTrip=raise-lower");
 
