@@ -203,6 +203,17 @@ void main()
         return;
     }
 
+    if (mode == 5)
+    {
+        uint slot = gl_GlobalInvocationID.x;
+        if (slot < 16u)
+        {
+            resetDrawCommand(int(slot));
+            resetPageBounds(slot);
+        }
+        return;
+    }
+
     if (mode == 1)
     {
         ivec3 haloDimensions = haloCellDimensions();
