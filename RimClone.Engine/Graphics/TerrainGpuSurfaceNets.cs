@@ -838,11 +838,15 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         VkMemoryBarrier before = new()
         {
-            SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+            // The same indirect array was read by the preceding frame's MDI.
+            // Order that read before this frame overwrites instanceCount.
+            SrcAccessMask =
+                VkAccessFlags.IndirectCommandReadBit |
+                VkAccessFlags.ShaderWriteBit,
             DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit
         };
         commandBuffer.PipelineBarrier(
-            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.DrawIndirectBit | VkPipelineStageFlags.ComputeShaderBit,
             VkPipelineStageFlags.ComputeShaderBit,
             VkDependencyFlags.None,
             [before], [], []);
