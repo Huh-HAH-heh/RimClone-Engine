@@ -169,7 +169,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     public TerrainGpuDensityStorage(
         DeviceEx device,
         PhysicalDevice physicalDevice,
-        VmaAllocator allocator)
+        VmaAllocator allocator,
+        uint maxDrawIndirectCount,
+        bool multiDrawIndirectEnabled)
     {
         _device = device;
         _allocator = allocator;
@@ -190,7 +192,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         _surfaceNets = new TerrainGpuSurfaceNets(
             _device, _allocator,
             _views[0], _views[1],
-            _clipmapViews[0], _clipmapViews[1]);
+            _clipmapViews[0], _clipmapViews[1],
+            maxDrawIndirectCount, multiDrawIndirectEnabled);
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_READY volume={VolumeSize}x{VolumeSize}x{VolumeSize} " +
