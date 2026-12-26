@@ -129,6 +129,18 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     public bool DensityValidationPassed => _validationCompleted && _validationPassed;
     public bool BrushReadbackPending => _brushReadbackPending;
 
+    public void RecordSurfaceVisibility(
+        CommandBuffer commandBuffer,
+        in TerrainCameraFrustum frustum,
+        float curvatureExpansionMeters)
+    {
+        if (!DensityValidationPassed)
+            return;
+
+        _surfaceNets.RecordCulling(
+            commandBuffer, frustum, curvatureExpansionMeters);
+    }
+
     public int DrawSurfaceNets(
         CommandBuffer commandBuffer,
         VkPipeline terrainPipeline,
