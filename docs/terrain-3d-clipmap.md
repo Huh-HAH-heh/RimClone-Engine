@@ -1,6 +1,6 @@
 # 3D terrain clipmap - first two levels
 
-Status: **1 m / 2 m density rings and regular Surface Nets pages are connected; focus anchoring is corrected; 2:1 transition geometry, GPU-only cutover and runtime validation remain incomplete**.
+Status: **1 m / 2 m density rings, regular Surface Nets pages and GPU-driven visibility/indirect submission are source-connected; 2:1 transition geometry and target-device runtime validation remain incomplete**.
 
 ## Fixed first-stage layout
 
@@ -23,7 +23,7 @@ The renderer passes the orbit focus / terrain target to `TerrainGpuDensityStorag
 
 Committed brush operations are retained in a GPU-side runtime edit log. A newly exposed region is regenerated from the procedural field and then receives all intersecting committed operations in their original order. New operations are applied to the currently resident rings before newly exposed regions are overwritten, then replayed into those regions; this avoids applying the same stroke twice to a sample that is exposed in the same frame. `Smooth` uses canonical-to-scratch and scratch-to-canonical dispatches rather than racing reads and writes in the same image. The original fixed validation volume and its readback path remain separate.
 
-The uploaded run also proves the renderer is still in a staged dual-path state: the legacy CPU LOD path selected about 75,475 leaves and continued uploading indexed tile meshes while the GPU clipmap rebuilt its own pages. The frame renderer explicitly draws both the active CPU chunk list and the GPU Surface Nets pool. The report peaked at about 2.88 GiB working set, 2.21 GiB managed heap and 2.94 GiB/s managed allocations. This is not a GPU-only cutover and the legacy path must be retired only after the GPU transition path is valid.
+The uploaded performance run above predates the 2026-12-26 GPU-driven rendering integration: at that time the CPU LOD selector and indexed tile uploads still ran beside the GPU clipmap. The current main application loop no longer calls CPU LOD selection, CPU terrain mesh upload, CPU active-chunk draw-list publication, or CPU terrain wireframe/marker draws. Runtime verification of the GPU-only rendering path is still pending.
 
 The coarse Surface Nets shader currently omits cells in the inner 2 m volume with the stated intent that a transition pass will replace them. No 13-point 2:1 transition pass is currently dispatched by the GPU Surface Nets implementation; the existing CPU Transvoxel mesher is a separate path and does not stitch these GPU pages. Therefore the rendered clipmap is still topologically incomplete. The edit log is runtime state and is not yet a serialized world-save format.
 
@@ -69,9 +69,20 @@ The planner and tests are statically inspected in source; they have not been exe
 ## Still required before calling this a working rendered clipmap
 
 1. Implement and validate the six 2:1 transition faces between the 1 m and 2 m GPU levels.
-2. Stop the legacy CPU LOD selector / mesher / indexed uploads from running in parallel once the GPU path provides complete coverage; keep only a deliberate fallback during bring-up.
+2. Validate that the GPU culling pass and single multi-draw indirect submission remain correct under camera movement, toroidal shifts, brush edits and page retirement. The main loop is already disconnected from CPU LOD selection and CPU terrain draws; do not reconnect that path as a fallback.
 3. Persist the runtime edit log in the world-save format and compact old edits without changing their result.
 4. Add explicit mesh-index overflow detection for the fixed 262,140-index page cap.
 5. Run ShaderC compilation and Vulkan validation-layer tests on the user's runtime GPU.
 
 Do not add 4 m / 8 m levels until two-level data persistence, mesh updates, and transition seams are verified.
+
+
+## GPU-driven visibility and submission — source integration, 2026-12-26
+
+Surface Nets writes a world-space AABB for each generated GPU page into the persistent bounds buffer. The same compute pipeline family uses a dedicated visibility pass: camera target/orientation/projection constants are uploaded, then the shader calculates the frustum planes and the planet-curvature margin on GPU. Each page's indirect instance count is set to zero or one. No page bounds, visible-page IDs or geometry are read back.
+
+The render pass submits the fixed 16-command indirect array with one multi-draw indirect command. Vulkan multiDrawIndirect is queried and explicitly enabled; unsupported devices fail initialization rather than using CPU chunk traversal. Pool retirement waits against the shared indirect pool's last-use serials in both frame slots.
+
+There is currently one material group because the GPU SDF/Surface Nets path has no material-ID field yet. Multi-material grouping is therefore not claimed as complete. The main loop no longer schedules CPU LOD selection or CPU terrain mesh uploads/draws, but CPU editor/world-source operations remain outside the visibility/submission path.
+
+This is source integration only. .NET compilation, ShaderC compilation, Vulkan validation layers, and target-device profiling have not yet passed. The 1 m / 2 m 2:1 transition geometry remains missing, so this must not be treated as a fully accepted rendered clipmap.
