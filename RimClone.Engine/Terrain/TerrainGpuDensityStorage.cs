@@ -441,6 +441,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 edit.Mode == TerrainLodFastEditMode.Paint)
                 continue;
 
+            // Keep the committed operation log so newly exposed toroidal cells
+            // can be reconstructed from the procedural field plus all edits.
+            _committedClipmapEdits.Add(edit);
+            _pendingClipmapEdits.Add(edit);
             _pendingBrushes.Enqueue(edit);
         }
     }
@@ -531,11 +535,17 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     {
         if (!_clipmapImagesInitialized)
         {
-            Span<VkImageMemoryBarrier> initialBarriers = stackalloc VkImageMemoryBarrier[2];
+            Span<VkImageMemoryBarrier> initialBarriers = stackalloc VkImageMemoryBarrier[4];
             for (int level = 0; level < 2; level++)
             {
                 initialBarriers[level] = CreateImageBarrier(
                     _clipmapImages[level],
+                    VkImageLayout.Undefined,
+                    VkImageLayout.General,
+                    VkAccessFlags.None,
+                    VkAccessFlags.ShaderWriteBit);
+                initialBarriers[level + 2] = CreateImageBarrier(
+                    _clipmapScratchImages[level],
                     VkImageLayout.Undefined,
                     VkImageLayout.General,
                     VkAccessFlags.None,
@@ -552,20 +562,29 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             _clipmapImagesInitialized = true;
         }
 
-        int barrierCount = 0;
-        Span<VkImageMemoryBarrier> barriers = stackalloc VkImageMemoryBarrier[2];
+        // Edits reach the already-resident part before newly exposed slabs are
+        // regenerated. Those slabs are then rebuilt from base + the whole log,
+        // so no edit is ever applied twice to the same sample.
+        if (_clipmapDataGenerated && _pendingClipmapEdits.Count > 0)
+        {
+            foreach (TerrainFastLodEdit edit in _pendingClipmapEdits)
+            {
+                DispatchClipmapEditToResidentLevel(commandBuffer, 0, update.Fine, edit);
+                DispatchClipmapEditToResidentLevel(commandBuffer, 1, update.Coarse, edit);
+            }
+        }
 
         if (update.Fine.RegionCount > 0)
         {
             for (int i = 0; i < update.Fine.RegionCount; i++)
-                DispatchClipmapRegion(commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters, fineRegions[i]);
+                DispatchClipmapRegion(
+                    commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters,
+                    fineRegions[i], mode: 0, descriptorSet: 2, default);
 
-            barriers[barrierCount++] = CreateImageBarrier(
-                _clipmapImages[0],
-                VkImageLayout.General,
-                VkImageLayout.General,
-                VkAccessFlags.ShaderWriteBit,
-                VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+            BarrierForCompute(commandBuffer, _clipmapImages[0]);
+            ReplayCommittedEditsIntoRegions(
+                commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters,
+                fineRegions[..update.Fine.RegionCount]);
 
             TerrainDiagnostics.Gpu(
                 $"CLIPMAP_DENSITY_UPDATE level=0 spacing=1m origin=({update.Fine.OriginSampleX}," +
@@ -578,14 +597,14 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         if (update.Coarse.RegionCount > 0)
         {
             for (int i = 0; i < update.Coarse.RegionCount; i++)
-                DispatchClipmapRegion(commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters, coarseRegions[i]);
+                DispatchClipmapRegion(
+                    commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters,
+                    coarseRegions[i], mode: 0, descriptorSet: 5, default);
 
-            barriers[barrierCount++] = CreateImageBarrier(
-                _clipmapImages[1],
-                VkImageLayout.General,
-                VkImageLayout.General,
-                VkAccessFlags.ShaderWriteBit,
-                VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+            BarrierForCompute(commandBuffer, _clipmapImages[1]);
+            ReplayCommittedEditsIntoRegions(
+                commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters,
+                coarseRegions[..update.Coarse.RegionCount]);
 
             TerrainDiagnostics.Gpu(
                 $"CLIPMAP_DENSITY_UPDATE level=1 spacing=2m origin=({update.Coarse.OriginSampleX}," +
@@ -595,27 +614,108 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 $"samples={update.Coarse.UpdatedSamples} full={update.Coarse.FullRefresh}");
         }
 
-        if (barrierCount > 0)
+        _clipmapDataGenerated = true;
+        _pendingClipmapEdits.Clear();
+    }
+
+    private void DispatchClipmapEditToResidentLevel(
+        CommandBuffer commandBuffer,
+        int level,
+        in TerrainClipmapLevelUpdate state,
+        in TerrainFastLodEdit edit)
+    {
+        int spacing = state.SpacingMeters;
+        var fullVolume = new TerrainClipmapRegion(
+            state.RingX, state.RingY, state.RingZ,
+            VolumeSize, VolumeSize, VolumeSize,
+            state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ);
+        ApplyClipmapEditToRegion(commandBuffer, level, spacing, fullVolume, edit);
+    }
+
+    private void ReplayCommittedEditsIntoRegions(
+        CommandBuffer commandBuffer,
+        int level,
+        int spacingMeters,
+        ReadOnlySpan<TerrainClipmapRegion> regions)
+    {
+        foreach (TerrainClipmapRegion region in regions)
         {
-            commandBuffer.PipelineBarrier(
-                VkPipelineStageFlags.ComputeShaderBit,
-                VkPipelineStageFlags.ComputeShaderBit,
-                VkDependencyFlags.None,
-                [],
-                [],
-                barriers[..barrierCount]);
+            foreach (TerrainFastLodEdit edit in _committedClipmapEdits)
+            {
+                if (!IntersectsClipmapRegion(region, spacingMeters, edit))
+                    continue;
+
+                ApplyClipmapEditToRegion(
+                    commandBuffer, level, spacingMeters, region, edit);
+            }
         }
+    }
+
+    private static bool IntersectsClipmapRegion(
+        in TerrainClipmapRegion region,
+        int spacingMeters,
+        in TerrainFastLodEdit edit)
+    {
+        float expansion = edit.Mode == TerrainLodFastEditMode.Smooth
+            ? spacingMeters
+            : 0f;
+        Vector3 minimum = new(
+            WorldOrigin.X + region.WorldSampleX - expansion,
+            WorldOrigin.Y + region.WorldSampleY - expansion,
+            WorldOrigin.Z + region.WorldSampleZ - expansion);
+        Vector3 maximum = minimum + new Vector3(
+            Math.Max(0, region.SizeX - 1) * spacingMeters + expansion * 2f,
+            Math.Max(0, region.SizeY - 1) * spacingMeters + expansion * 2f,
+            Math.Max(0, region.SizeZ - 1) * spacingMeters + expansion * 2f);
+        Vector3 closest = Vector3.Clamp(edit.Stroke.Center, minimum, maximum);
+        return Vector3.DistanceSquared(closest, edit.Stroke.Center) <=
+            edit.Stroke.RadiusMeters * edit.Stroke.RadiusMeters;
+    }
+
+    private void ApplyClipmapEditToRegion(
+        CommandBuffer commandBuffer,
+        int level,
+        int spacingMeters,
+        in TerrainClipmapRegion region,
+        in TerrainFastLodEdit edit)
+    {
+        int canonicalSet = level == 0 ? 2 : 5;
+        int scratchSet = level == 0 ? 3 : 6;
+        int copyBackSet = level == 0 ? 4 : 7;
+        int shaderMode = (int)edit.Mode + 1;
+
+        if (edit.Mode == TerrainLodFastEditMode.Smooth)
+        {
+            DispatchClipmapRegion(
+                commandBuffer, level, spacingMeters, region,
+                shaderMode, scratchSet, edit.Stroke);
+            BarrierForCompute(commandBuffer, _clipmapScratchImages[level]);
+            DispatchClipmapRegion(
+                commandBuffer, level, spacingMeters, region,
+                mode: 7, descriptorSet: copyBackSet, default);
+        }
+        else
+        {
+            DispatchClipmapRegion(
+                commandBuffer, level, spacingMeters, region,
+                shaderMode, canonicalSet, edit.Stroke);
+        }
+
+        BarrierForCompute(commandBuffer, _clipmapImages[level]);
     }
 
     private void DispatchClipmapRegion(
         CommandBuffer commandBuffer,
         int level,
         int spacingMeters,
-        in TerrainClipmapRegion region)
+        in TerrainClipmapRegion region,
+        int mode,
+        int descriptorSet,
+        in TerrainBrushStroke stroke)
     {
         DensityPushConstants constants = new()
         {
-            Mode = 0,
+            Mode = mode,
             SizeX = region.SizeX,
             SizeY = region.SizeY,
             SizeZ = region.SizeZ,
@@ -627,9 +727,13 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             WorldOriginWidth = new Vector4(
                 WorldOrigin.X, WorldOrigin.Y, WorldOrigin.Z, WorldWidth),
             WorldDepthHeight = new Vector4(WorldDepth, WorldHeight, 0f, 0f),
+            BrushCenterRadius = new Vector4(
+                stroke.Center.X, stroke.Center.Y, stroke.Center.Z, stroke.RadiusMeters),
+            BrushStrength = new Vector4(stroke.Strength, 0f, 0f, 0f),
             DestinationOffsetX = region.TextureX,
             DestinationOffsetY = region.TextureY,
-            DestinationOffsetZ = region.TextureZ
+            DestinationOffsetZ = region.TextureZ,
+            DestinationOffsetPadding = 1
         };
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
@@ -637,7 +741,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             VkPipelineBindPoint.Compute,
             _pipelineLayout,
             0,
-            [_descriptorSets[2 + level]],
+            [_descriptorSets[descriptorSet]],
             []);
         commandBuffer.PushConstants(
             _pipelineLayout,
