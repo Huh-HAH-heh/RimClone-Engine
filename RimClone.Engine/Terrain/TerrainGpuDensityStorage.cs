@@ -619,7 +619,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             _pipelineLayout,
             VkShaderStageFlags.ComputeBit,
             0,
-            MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref constants, 1)));
+            MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(in constants, 1)));
         commandBuffer.Dispatch(
             VolumeSize / LocalSize,
             VolumeSize / LocalSize,
