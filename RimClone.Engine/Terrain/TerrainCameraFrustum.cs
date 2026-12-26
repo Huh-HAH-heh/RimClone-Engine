@@ -22,27 +22,6 @@ internal readonly struct TerrainCameraFrustum
     private readonly Vector4 _top;
 
     public bool IsValid { get; }
-    public Vector3 CameraTarget => _cameraTarget;
-
-    public void CopyPlanesTo(Span<Vector4> destination)
-    {
-        if (destination.Length < 6)
-            throw new ArgumentException("A frustum requires six output planes.", nameof(destination));
-
-        if (!IsValid)
-        {
-            destination[..6].Clear();
-            return;
-        }
-
-        destination[0] = _near;
-        destination[1] = _far;
-        destination[2] = _left;
-        destination[3] = _right;
-        destination[4] = _bottom;
-        destination[5] = _top;
-    }
-
     private TerrainCameraFrustum(
         Vector3 cameraTarget,
         Vector4 near,
