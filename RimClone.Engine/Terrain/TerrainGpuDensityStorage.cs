@@ -66,6 +66,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private float[]? _baselineDensity;
 
     private readonly ConcurrentQueue<TerrainFastLodEdit> _pendingBrushes = new();
+    private readonly ConcurrentQueue<TerrainFastLodEdit> _incomingClipmapEdits = new();
     private readonly List<TerrainFastLodEdit> _committedClipmapEdits = new(128);
     private readonly List<TerrainFastLodEdit> _pendingClipmapEdits = new(16);
     private long _lastQueuedBrushId;
@@ -443,8 +444,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
             // Keep the committed operation log so newly exposed toroidal cells
             // can be reconstructed from the procedural field plus all edits.
-            _committedClipmapEdits.Add(edit);
-            _pendingClipmapEdits.Add(edit);
+            _incomingClipmapEdits.Enqueue(edit);
             _pendingBrushes.Enqueue(edit);
         }
     }
@@ -533,6 +533,13 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         ReadOnlySpan<TerrainClipmapRegion> fineRegions,
         ReadOnlySpan<TerrainClipmapRegion> coarseRegions)
     {
+        // Transfer new commits to render-thread-owned lists without locks.
+        while (_incomingClipmapEdits.TryDequeue(out TerrainFastLodEdit incomingEdit))
+        {
+            _committedClipmapEdits.Add(incomingEdit);
+            _pendingClipmapEdits.Add(incomingEdit);
+        }
+
         if (!_clipmapImagesInitialized)
         {
             Span<VkImageMemoryBarrier> initialBarriers = stackalloc VkImageMemoryBarrier[4];
