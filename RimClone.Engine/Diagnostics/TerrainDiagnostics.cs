@@ -20,6 +20,9 @@ internal enum TerrainProfileStage
     GpuBufferUpload,
     TerrainCommandRecord,
     FrameFenceWait,
+    SwapchainAcquire,
+    QueueSubmit,
+    QueuePresent,
     RetiredBufferDrain,
     PreviewQueueDrain,
     Count
@@ -491,6 +494,9 @@ internal static class TerrainDiagnostics
         AppendStageSample(row, TerrainProfileStage.GpuBufferUpload);
         AppendStageSample(row, TerrainProfileStage.TerrainCommandRecord);
         AppendStageSample(row, TerrainProfileStage.FrameFenceWait);
+        AppendStageSample(row, TerrainProfileStage.SwapchainAcquire);
+        AppendStageSample(row, TerrainProfileStage.QueueSubmit);
+        AppendStageSample(row, TerrainProfileStage.QueuePresent);
         AppendStageSample(row, TerrainProfileStage.RetiredBufferDrain);
         AppendStageSample(row, TerrainProfileStage.PreviewQueueDrain);
 
@@ -919,6 +925,9 @@ internal static class TerrainDiagnostics
         "gpu_buffer_upload_ms,gpu_buffer_upload_max_ms,gpu_buffer_upload_calls,gpu_buffer_upload_mb," +
         "terrain_command_record_ms,terrain_command_record_max_ms,terrain_command_record_calls,terrain_command_record_mb," +
         "frame_fence_wait_ms,frame_fence_wait_max_ms,frame_fence_wait_calls,frame_fence_wait_mb," +
+        "swapchain_acquire_ms,swapchain_acquire_max_ms,swapchain_acquire_calls,swapchain_acquire_mb," +
+        "queue_submit_ms,queue_submit_max_ms,queue_submit_calls,queue_submit_mb," +
+        "queue_present_ms,queue_present_max_ms,queue_present_calls,queue_present_mb," +
         "retired_buffer_drain_ms,retired_buffer_drain_max_ms,retired_buffer_drain_calls,retired_buffer_drain_mb," +
         "preview_queue_drain_ms,preview_queue_drain_max_ms,preview_queue_drain_calls,preview_queue_drain_mb";
 }
