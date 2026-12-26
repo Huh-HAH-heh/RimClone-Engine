@@ -431,6 +431,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         }
         else if (!TryAllocatePage(blockId, out page))
         {
+            _pendingRebuild[blockId] = true;
             return;
         }
 
@@ -465,9 +466,15 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         if ((uint)blockId >= BlockCount)
             throw new ArgumentOutOfRangeException(nameof(blockId));
         int page = _blockToPage[blockId];
-        if (page < 0 || _retiring[page])
+        if (page < 0)
+        {
+            _pendingRebuild[blockId] = false;
+            return;
+        }
+        if (_retiring[page])
             return;
 
+        _pendingRebuild[blockId] = false;
         _retiring[page] = true;
         _retirementCount++;
         TerrainDiagnostics.Gpu(
