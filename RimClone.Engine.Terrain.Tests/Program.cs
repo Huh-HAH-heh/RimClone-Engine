@@ -1666,9 +1666,9 @@ static long ValidateClipmapRegions(
     Action<bool, string> check,
     string label)
 {
-    var occupied = new byte[TerrainClipmap3D.CellsPerAxis *
-                            TerrainClipmap3D.CellsPerAxis *
-                            TerrainClipmap3D.CellsPerAxis];
+    var occupied = new byte[TerrainClipmap3D.SamplesPerAxis *
+                            TerrainClipmap3D.SamplesPerAxis *
+                            TerrainClipmap3D.SamplesPerAxis];
     long visited = 0;
     bool valid = true;
 
@@ -1677,9 +1677,9 @@ static long ValidateClipmapRegions(
         TerrainClipmapRegion region = regions[r];
         valid &= region.TextureX >= 0 && region.TextureY >= 0 && region.TextureZ >= 0 &&
                  region.SizeX > 0 && region.SizeY > 0 && region.SizeZ > 0 &&
-                 region.TextureX + region.SizeX <= TerrainClipmap3D.CellsPerAxis &&
-                 region.TextureY + region.SizeY <= TerrainClipmap3D.CellsPerAxis &&
-                 region.TextureZ + region.SizeZ <= TerrainClipmap3D.CellsPerAxis;
+                 region.TextureX + region.SizeX <= TerrainClipmap3D.SamplesPerAxis &&
+                 region.TextureY + region.SizeY <= TerrainClipmap3D.SamplesPerAxis &&
+                 region.TextureZ + region.SizeZ <= TerrainClipmap3D.SamplesPerAxis;
 
         Vector3 expectedOrigin = new(
             region.WorldSampleX - 2304f,
@@ -1693,8 +1693,8 @@ static long ValidateClipmapRegions(
         for (int y = region.TextureY; y < region.TextureY + region.SizeY; y++)
         for (int x = region.TextureX; x < region.TextureX + region.SizeX; x++)
         {
-            int index = x + y * TerrainClipmap3D.CellsPerAxis +
-                z * TerrainClipmap3D.CellsPerAxis * TerrainClipmap3D.CellsPerAxis;
+            int index = x + y * TerrainClipmap3D.SamplesPerAxis +
+                z * TerrainClipmap3D.SamplesPerAxis * TerrainClipmap3D.SamplesPerAxis;
             valid &= occupied[index] == 0;
             occupied[index] = 1;
             visited++;
@@ -1724,10 +1724,10 @@ Check(clipmapInitial.Fine.SpacingMeters == 1 &&
     "3D clipmap starts with the requested 1 m and 2 m levels");
 ValidateClipmapRegions(
     clipmapFineRegions, clipmapInitial.Fine.RegionCount, 1, clipmap,
-    64L * 64 * 64, Check, "Initial fine clipmap");
+    65L * 65 * 65, Check, "Initial fine clipmap");
 ValidateClipmapRegions(
     clipmapCoarseRegions, clipmapInitial.Coarse.RegionCount, 2, clipmap,
-    64L * 64 * 64, Check, "Initial coarse clipmap");
+    65L * 65 * 65, Check, "Initial coarse clipmap");
 Check(clipmapInitial.Fine.OriginSampleX % 2 == 0 &&
       clipmapInitial.Fine.OriginSampleY % 2 == 0 &&
       clipmapInitial.Fine.OriginSampleZ % 2 == 0 &&
@@ -1788,8 +1788,8 @@ Check(clipmapPositiveShift.Fine.RingX == 2 &&
       clipmapPositiveShift.Coarse.RingY == 1 &&
       clipmapPositiveShift.Coarse.RingZ == 1,
     "Torus offsets wrap independently at 1 m and 2 m spacing");
-Check(clipmapPositiveShift.Fine.UpdatedSamples == 64L * 64 * 64 - 62L * 62 * 62 &&
-      clipmapPositiveShift.Coarse.UpdatedSamples == 64L * 64 * 64 - 63L * 63 * 63,
+Check(clipmapPositiveShift.Fine.UpdatedSamples == 65L * 65 * 65 - 62L * 62 * 62 &&
+      clipmapPositiveShift.Coarse.UpdatedSamples == 65L * 65 * 65 - 63L * 63 * 63,
     "Three-axis movement updates the exact non-overlapping exposed volume, not the full ring");
 ValidateClipmapRegions(
     clipmapFineRegions, clipmapPositiveShift.Fine.RegionCount, 1, clipmap,
@@ -1803,9 +1803,9 @@ Check(Vector3.DistanceSquared(overlapBeforeShift, overlapAfterShift) < 1e-6f,
 
 int nestedSamples = 0;
 bool nestedLatticeValid = true;
-for (int z = 0; z < TerrainClipmap3D.CellsPerAxis; z++)
-for (int y = 0; y < TerrainClipmap3D.CellsPerAxis; y++)
-for (int x = 0; x < TerrainClipmap3D.CellsPerAxis; x++)
+for (int z = 0; z < TerrainClipmap3D.SamplesPerAxis; z++)
+for (int y = 0; y < TerrainClipmap3D.SamplesPerAxis; y++)
+for (int x = 0; x < TerrainClipmap3D.SamplesPerAxis; x++)
 {
     long sx = clipmapPositiveShift.Coarse.OriginSampleX + x * 2L;
     long sy = clipmapPositiveShift.Coarse.OriginSampleY + y * 2L;
@@ -1815,9 +1815,9 @@ for (int x = 0; x < TerrainClipmap3D.CellsPerAxis; x++)
 
     Vector3 fineWorld = clipmap.GetWorldPositionAtTexture(1, tx, ty, tz);
     Vector3 coarseWorld = clipmap.GetWorldPositionAtTexture(2,
-        (x + clipmapPositiveShift.Coarse.RingX) % 64,
-        (y + clipmapPositiveShift.Coarse.RingY) % 64,
-        (z + clipmapPositiveShift.Coarse.RingZ) % 64);
+        (x + clipmapPositiveShift.Coarse.RingX) % TerrainClipmap3D.SamplesPerAxis,
+        (y + clipmapPositiveShift.Coarse.RingY) % TerrainClipmap3D.SamplesPerAxis,
+        (z + clipmapPositiveShift.Coarse.RingZ) % TerrainClipmap3D.SamplesPerAxis);
     nestedLatticeValid &= Vector3.DistanceSquared(fineWorld, coarseWorld) < 1e-6f;
     nestedSamples++;
 }
@@ -1851,13 +1851,13 @@ TerrainClipmapUpdate nearWrap = wrapClipmap.Update(
 TerrainClipmapUpdate acrossWrap = wrapClipmap.Update(
     new Vector3(66f, 40f, 0f), wrapFineRegions, wrapCoarseRegions);
 Check(nearWrap.Fine.RingX == 62 &&
-      acrossWrap.Fine.RingX == 2 &&
+      acrossWrap.Fine.RingX == 1 &&
       acrossWrap.Fine.RegionCount > 1,
     "A positive toroidal wrap splits the newly exposed fine slab at the physical texture boundary");
 ValidateClipmapRegions(
     wrapFineRegions, acrossWrap.Fine.RegionCount, 1, wrapClipmap,
     acrossWrap.Fine.UpdatedSamples, Check, "Wrapped fine clipmap");
-Check(acrossWrap.Fine.UpdatedSamples == 4L * 64 * 64,
+Check(acrossWrap.Fine.UpdatedSamples == 4L * 65 * 65,
     "A wrap across the end of the ring refreshes only the four newly exposed sample planes");
 
 TerrainClipmapUpdate clipmapTeleport = clipmap.Update(
@@ -1865,15 +1865,15 @@ TerrainClipmapUpdate clipmapTeleport = clipmap.Update(
     clipmapFineRegions,
     clipmapCoarseRegions);
 Check(clipmapTeleport.Fine.FullRefresh && clipmapTeleport.Coarse.FullRefresh &&
-      clipmapTeleport.Fine.UpdatedSamples == 64L * 64 * 64 &&
-      clipmapTeleport.Coarse.UpdatedSamples == 64L * 64 * 64,
+      clipmapTeleport.Fine.UpdatedSamples == 65L * 65 * 65 &&
+      clipmapTeleport.Coarse.UpdatedSamples == 65L * 65 * 65,
     "A camera jump beyond a ring extent invalidates both levels instead of trying to reuse stale samples");
 ValidateClipmapRegions(
     clipmapFineRegions, clipmapTeleport.Fine.RegionCount, 1, clipmap,
-    64L * 64 * 64, Check, "Teleported fine clipmap");
+    65L * 65 * 65, Check, "Teleported fine clipmap");
 ValidateClipmapRegions(
     clipmapCoarseRegions, clipmapTeleport.Coarse.RegionCount, 2, clipmap,
-    64L * 64 * 64, Check, "Teleported coarse clipmap");
+    65L * 65 * 65, Check, "Teleported coarse clipmap");
 
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
