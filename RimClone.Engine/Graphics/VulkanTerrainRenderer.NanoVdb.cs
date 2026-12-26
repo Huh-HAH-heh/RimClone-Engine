@@ -31,6 +31,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private VkPipeline _nanoVdbPipeline;
     private bool _nanoVdbPipelineCreated;
     private bool _nanoVdbReady;
+    private bool _shaderFloat64Supported;
 
     private float _nanoVdbVoxelSizeX;
     private float _nanoVdbVoxelSizeY;
@@ -44,6 +45,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         try
         {
+            if (!_shaderFloat64Supported)
+                throw new NotSupportedException(
+                    "NanoVDB GLSL header requires shaderFloat64, which this Vulkan device does not support.");
+
             byte[] bytes = File.ReadAllBytes(path);
             NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
 
