@@ -44,7 +44,7 @@ internal sealed class TerrainClipmap3D
 {
     public const int CellsPerAxis = 64;
     public const int SamplesPerAxis = CellsPerAxis + 1;
-    public const int RegionCapacity = 24;
+    public const int RegionCapacity = 64;
     public const int FineSpacingMeters = 1;
     public const int CoarseSpacingMeters = 2;
 
@@ -107,14 +107,42 @@ internal sealed class TerrainClipmap3D
         if (!state.Initialized)
             throw new InvalidOperationException("Clipmap level has not been initialized.");
 
-        long logicalX = Mod(textureX - state.RingX, SamplesPerAxis);
-        long logicalY = Mod(textureY - state.RingY, SamplesPerAxis);
-        long logicalZ = Mod(textureZ - state.RingZ, SamplesPerAxis);
+        long logicalX = textureX == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(textureX - state.RingX, CellsPerAxis);
+        long logicalY = textureY == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(textureY - state.RingY, CellsPerAxis);
+        long logicalZ = textureZ == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(textureZ - state.RingZ, CellsPerAxis);
 
         return _worldOrigin + new Vector3(
             (float)(state.OriginSampleX + logicalX * spacingMeters),
             (float)(state.OriginSampleY + logicalY * spacingMeters),
             (float)(state.OriginSampleZ + logicalZ * spacingMeters));
+    }
+
+    public static int BuildFullRegions(
+        in TerrainClipmapLevelUpdate state,
+        Span<TerrainClipmapRegion> output,
+        Vector3 worldOrigin)
+    {
+        if (output.Length < RegionCapacity)
+            throw new ArgumentException($"Output must hold at least {RegionCapacity} regions.", nameof(output));
+
+        return AddBox(
+            output,
+            0, SamplesPerAxis,
+            0, SamplesPerAxis,
+            0, SamplesPerAxis,
+            state.OriginSampleX,
+            state.OriginSampleY,
+            state.OriginSampleZ,
+            state.SpacingMeters,
+            state.RingX,
+            state.RingY,
+            state.RingZ);
     }
 
     public bool TryMapWorldSampleToTexture(
@@ -155,9 +183,15 @@ internal sealed class TerrainClipmap3D
             return false;
         }
 
-        textureX = Mod(logicalX + state.RingX, SamplesPerAxis);
-        textureY = Mod(logicalY + state.RingY, SamplesPerAxis);
-        textureZ = Mod(logicalZ + state.RingZ, SamplesPerAxis);
+        textureX = logicalX == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(logicalX + state.RingX, CellsPerAxis);
+        textureY = logicalY == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(logicalY + state.RingY, CellsPerAxis);
+        textureZ = logicalZ == CellsPerAxis
+            ? CellsPerAxis
+            : Mod(logicalZ + state.RingZ, CellsPerAxis);
         return true;
     }
 
@@ -206,9 +240,9 @@ internal sealed class TerrainClipmap3D
         if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
             return Snapshot(state, spacingMeters, 0, 0, 0, 0, 0, fullRefresh: false);
 
-        state.RingX = Mod(state.RingX + deltaX, SamplesPerAxis);
-        state.RingY = Mod(state.RingY + deltaY, SamplesPerAxis);
-        state.RingZ = Mod(state.RingZ + deltaZ, SamplesPerAxis);
+        state.RingX = Mod(state.RingX + deltaX, CellsPerAxis);
+        state.RingY = Mod(state.RingY + deltaY, CellsPerAxis);
+        state.RingZ = Mod(state.RingZ + deltaZ, CellsPerAxis);
         state.OriginSampleX = targetOriginX;
         state.OriginSampleY = targetOriginY;
         state.OriginSampleZ = targetOriginZ;
@@ -237,7 +271,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaX, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], start, length, 0, SamplesPerAxis, 0, SamplesPerAxis,
+                    output[regionCount..], start, length, 0, CellsPerAxis, 0, CellsPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -246,7 +280,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaY, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, SamplesPerAxis,
+                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, CellsPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -256,6 +290,32 @@ internal sealed class TerrainClipmap3D
                 GetExposed(deltaZ, out int start, out int length);
                 regionCount += AddBox(
                     output[regionCount..], overlapX, overlapSizeX, overlapY, overlapSizeY, start, length,
+                    state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
+                    spacingMeters, state.RingX, state.RingY, state.RingZ);
+            }
+
+            // Sample 64 is the non-periodic positive boundary plane. It does
+            // not participate in the 64-cell torus and must be regenerated
+            // whenever this axis moves. Split the three planes into disjoint
+            // slabs to keep writes deterministic.
+            if (deltaX != 0)
+            {
+                regionCount += AddBox(
+                    output[regionCount..], CellsPerAxis, 1, 0, SamplesPerAxis, 0, SamplesPerAxis,
+                    state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
+                    spacingMeters, state.RingX, state.RingY, state.RingZ);
+            }
+            if (deltaY != 0)
+            {
+                regionCount += AddBox(
+                    output[regionCount..], 0, CellsPerAxis, CellsPerAxis, 1, 0, SamplesPerAxis,
+                    state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
+                    spacingMeters, state.RingX, state.RingY, state.RingZ);
+            }
+            if (deltaZ != 0)
+            {
+                regionCount += AddBox(
+                    output[regionCount..], 0, CellsPerAxis, 0, CellsPerAxis, CellsPerAxis, 1,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -344,27 +404,43 @@ internal sealed class TerrainClipmap3D
     {
         if (length <= 0)
             return 0;
-        if (logicalStart < 0 || length > SamplesPerAxis || logicalStart + length > SamplesPerAxis)
+        if (logicalStart < 0 || length > SamplesPerAxis ||
+            logicalStart + length > SamplesPerAxis)
             throw new ArgumentOutOfRangeException(nameof(length));
 
-        int textureStart = Mod(logicalStart + ringOffset, SamplesPerAxis);
-        int firstLength = Math.Min(length, SamplesPerAxis - textureStart);
-        output[0] = new AxisSegment(textureStart, logicalStart, firstLength);
-        if (firstLength == length)
-            return 1;
+        int written = 0;
+        int logicalEnd = logicalStart + length;
+        int interiorStart = logicalStart;
+        int interiorEnd = Math.Min(logicalEnd, CellsPerAxis);
+        if (interiorStart < interiorEnd)
+        {
+            int interiorLength = interiorEnd - interiorStart;
+            int textureStart = Mod(interiorStart + ringOffset, CellsPerAxis);
+            int firstLength = Math.Min(interiorLength, CellsPerAxis - textureStart);
+            output[written++] = new AxisSegment(textureStart, interiorStart, firstLength);
+            if (firstLength < interiorLength)
+            {
+                output[written++] = new AxisSegment(
+                    0,
+                    interiorStart + firstLength,
+                    interiorLength - firstLength);
+            }
+        }
 
-        output[1] = new AxisSegment(
-            0,
-            logicalStart + firstLength,
-            length - firstLength);
-        return 2;
+        if (logicalStart <= CellsPerAxis && logicalEnd > CellsPerAxis)
+            output[written++] = new AxisSegment(
+                CellsPerAxis,
+                CellsPerAxis,
+                1);
+
+        return written;
     }
 
     private static void GetExposed(int delta, out int start, out int length)
     {
         if (delta > 0)
         {
-            start = SamplesPerAxis - delta;
+            start = CellsPerAxis - delta;
             length = delta;
         }
         else
@@ -379,17 +455,17 @@ internal sealed class TerrainClipmap3D
         if (delta > 0)
         {
             start = 0;
-            length = SamplesPerAxis - delta;
+            length = CellsPerAxis - delta;
         }
         else if (delta < 0)
         {
             start = -delta;
-            length = SamplesPerAxis + delta;
+            length = CellsPerAxis + delta;
         }
         else
         {
             start = 0;
-            length = SamplesPerAxis;
+            length = CellsPerAxis;
         }
     }
 
