@@ -131,14 +131,24 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     public void RecordSurfaceVisibility(
         CommandBuffer commandBuffer,
-        in TerrainCameraFrustum frustum,
+        Vector3 cameraTarget,
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float aspectRatio,
         float curvatureExpansionMeters)
     {
         if (!DensityValidationPassed)
             return;
 
         _surfaceNets.RecordCulling(
-            commandBuffer, frustum, curvatureExpansionMeters);
+            commandBuffer,
+            cameraTarget,
+            yaw,
+            pitch,
+            cameraDistance,
+            aspectRatio,
+            curvatureExpansionMeters);
     }
 
     public int DrawSurfaceNets(
