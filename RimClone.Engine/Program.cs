@@ -207,7 +207,11 @@ internal static class Program
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
-        
+
+        TerrainDiagnostics.Engine(
+            $"FRAME_PACING targetFps={(settings.FrameRateLimit > 0 ? settings.FrameRateLimit : 0)} " +
+            "limiter=WaitEventsTimeout displaySync=swapchain-present-mode");
+
         TerrainDiagnostics.Camera(
             $"BINDINGS pan={settings.CameraBindings.PanButton}+{settings.CameraBindings.PanModifier} " +
             $"orbit={settings.CameraBindings.OrbitButton}+{settings.CameraBindings.OrbitModifier} " +
