@@ -50,7 +50,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private readonly VkImage[] _clipmapImages = new VkImage[2];
     private readonly VmaAllocation[] _clipmapImageAllocations = new VmaAllocation[2];
     private readonly VkImageView[] _clipmapViews = new VkImageView[2];
-    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[4];
+    private readonly VkImage[] _clipmapScratchImages = new VkImage[2];
+    private readonly VmaAllocation[] _clipmapScratchAllocations = new VmaAllocation[2];
+    private readonly VkImageView[] _clipmapScratchViews = new VkImageView[2];
+    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[8];
 
     private VkDescriptorSetLayout _descriptorSetLayout;
     private VkDescriptorPool _descriptorPool;
@@ -63,6 +66,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private float[]? _baselineDensity;
 
     private readonly ConcurrentQueue<TerrainFastLodEdit> _pendingBrushes = new();
+    private readonly List<TerrainFastLodEdit> _committedClipmapEdits = new(128);
+    private readonly List<TerrainFastLodEdit> _pendingClipmapEdits = new(16);
     private long _lastQueuedBrushId;
     private long _brushReadbackSerial;
     private long _validationFrameSerial;
@@ -73,6 +78,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private bool _brushReadbackPending;
     private bool _brushReadbackNeedsSubmit;
     private bool _clipmapImagesInitialized;
+    private bool _clipmapDataGenerated;
     private bool _disposed;
 
     private struct DensityPushConstants
@@ -144,7 +150,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             LayerCount = 1
         };
 
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 6; i++)
         {
             VkImageCreateInfo imageInfo = new()
             {
@@ -192,12 +198,19 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 _imageAllocations[i] = allocation;
                 _views[i] = view;
             }
-            else
+            else if (i < 4)
             {
                 int level = i - 2;
                 _clipmapImages[level] = image;
                 _clipmapImageAllocations[level] = allocation;
                 _clipmapViews[level] = view;
+            }
+            else
+            {
+                int level = i - 4;
+                _clipmapScratchImages[level] = image;
+                _clipmapScratchAllocations[level] = allocation;
+                _clipmapScratchViews[level] = view;
             }
         }
     }
@@ -231,40 +244,75 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         VkDescriptorPoolSize poolSize = new()
         {
             Type = VkDescriptorType.StorageImage,
-            DescriptorCount = 8
+            DescriptorCount = 16
         };
         _descriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
-                MaxSets = 4,
+                MaxSets = 8,
                 PoolSizeCount = 1,
                 PoolSizes = &poolSize
             },
             null);
 
-        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[4];
-        for (int i = 0; i < 4; i++)
+        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[8];
+        for (int i = 0; i < 8; i++)
             layouts[i] = _descriptorSetLayout;
         _device.AllocateDescriptorSets(
             new VkDescriptorSetAllocateInfo
             {
                 DescriptorPool = _descriptorPool,
-                DescriptorSetCount = 4,
+                DescriptorSetCount = 8,
                 SetLayouts = layouts
             },
             _descriptorSets);
 
-        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[8];
+        // 0/1: legacy validation ping-pong.
+        // 2/5: in-place clipmap edits.
+        // 3/6: canonical clipmap -> scratch (Smooth).
+        // 4/7: scratch -> canonical copy-back.
+        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[16];
         imageInfos[0] = new VkDescriptorImageInfo { ImageView = _views[1], ImageLayout = VkImageLayout.General };
         imageInfos[1] = new VkDescriptorImageInfo { ImageView = _views[0], ImageLayout = VkImageLayout.General };
         imageInfos[2] = new VkDescriptorImageInfo { ImageView = _views[0], ImageLayout = VkImageLayout.General };
         imageInfos[3] = new VkDescriptorImageInfo { ImageView = _views[1], ImageLayout = VkImageLayout.General };
-        imageInfos[4] = new VkDescriptorImageInfo { ImageView = _clipmapViews[0], ImageLayout = VkImageLayout.General };
-        imageInfos[5] = new VkDescriptorImageInfo { ImageView = _clipmapViews[0], ImageLayout = VkImageLayout.General };
-        imageInfos[6] = new VkDescriptorImageInfo { ImageView = _clipmapViews[1], ImageLayout = VkImageLayout.General };
-        imageInfos[7] = new VkDescriptorImageInfo { ImageView = _clipmapViews[1], ImageLayout = VkImageLayout.General };
 
-        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[8];
+        for (int level = 0; level < 2; level++)
+        {
+            int first = 4 + level * 6;
+            imageInfos[first + 0] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+            imageInfos[first + 1] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+            imageInfos[first + 2] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapScratchViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+            imageInfos[first + 3] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapScratchViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+            imageInfos[first + 4] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapScratchViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+            imageInfos[first + 5] = new VkDescriptorImageInfo
+            {
+                ImageView = _clipmapViews[level],
+                ImageLayout = VkImageLayout.General
+            };
+        }
+
+        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[16];
         fixed (VkDescriptorImageInfo* imageInfoPointer = imageInfos)
         {
             for (int i = 0; i < writes.Length; i++)
