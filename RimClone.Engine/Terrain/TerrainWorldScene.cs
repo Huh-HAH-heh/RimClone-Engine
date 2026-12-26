@@ -243,6 +243,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
     /// are published independently, while unfinished roots retain their prior cover.
     /// </summary>
+    public void UpdateGpuEdits() =>
+        ProcessPendingBrushEdits(skipCpuLod: true);
+
     public TerrainSurfaceChangeSet UpdateCameraLod(
         Vector3 cameraTarget,
         float cameraYaw,
@@ -989,7 +992,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _fastLodEditRevision++;
     }
 
-    private void ProcessPendingBrushEdits()
+    private void ProcessPendingBrushEdits(bool skipCpuLod = false)
     {
         if (_pendingBrushBuild is { IsCompleted: true } completed)
         {
@@ -1053,13 +1056,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                         break;
                     }
 
-                    InvalidateVisibleTiles(result.ChangedBounds);
-                    _pendingLodRootInvalidationBounds = MergeSampleBounds(
-                        _pendingLodRootInvalidationBounds, result.ChangedBounds);
-                    _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
-                    _atomicPublicationGroupingRevision = long.MinValue;
-                    _lodCoordinator.InvalidateBounds(
-                        result.ChangedBounds, committedVersion, _lodActiveHashes);
+                    if (!skipCpuLod)
+                    {
+                        InvalidateVisibleTiles(result.ChangedBounds);
+                        _pendingLodRootInvalidationBounds = MergeSampleBounds(
+                            _pendingLodRootInvalidationBounds, result.ChangedBounds);
+                        _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
+                        _atomicPublicationGroupingRevision = long.MinValue;
+                        _lodCoordinator.InvalidateBounds(
+                            result.ChangedBounds, committedVersion, _lodActiveHashes);
+                    }
 
                     _recentEditMarkers.Add(new TerrainEditMarker(
                         _activeBrushEdit.Stroke.Center,
@@ -1072,12 +1078,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                     _editMarkerRevision++;
                     _editMarkerPacket = null;
-                    PublishFastLodEdits();
+                    if (!skipCpuLod)
+                        PublishFastLodEdits();
 
                     TerrainDiagnostics.Editor(
                         $"FAST_LOD_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
                         $"version={result.ExpectedVersion}->{committedVersion} bounds={result.ChangedBounds}; " +
-                        "waiting for LOD coverage");
+                        (skipCpuLod ? "queued for GPU density/clipmap update" : "waiting for LOD coverage"));
                 }
             }
 
