@@ -85,6 +85,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private VkPipelineLayout _cullPipelineLayout;
     private VkPipeline _cullPipeline;
     private bool _built;
+    private bool _poolInitialized;
     private bool _disposed;
     private long _buildRevision;
     private long _updateCount;
@@ -526,6 +527,17 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         bool toroidal,
         int clipmapLevel)
     {
+        if (!_poolInitialized)
+        {
+            // Initialize every fixed MDI slot on the GPU before the first draw.
+            // Unallocated pages must never expose undefined indirect commands or bounds.
+            Dispatch(
+                commandBuffer, densityImageIndex, 5, 0, 0,
+                4, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, clipmapLevel);
+            BarrierForCompute(commandBuffer);
+            _poolInitialized = true;
+        }
+
         if ((uint)densityImageIndex >= 4u)
             throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
         if ((uint)blockId >= BlockCount)
