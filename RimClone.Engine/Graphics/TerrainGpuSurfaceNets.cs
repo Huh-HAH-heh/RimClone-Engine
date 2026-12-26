@@ -424,13 +424,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
     private struct CullPushConstants
     {
-        public Vector4 Plane0;
-        public Vector4 Plane1;
-        public Vector4 Plane2;
-        public Vector4 Plane3;
-        public Vector4 Plane4;
-        public Vector4 Plane5;
-        public Vector4 CameraTargetAndExpansion;
+        public Vector4 CameraTargetYaw;
+        public Vector4 CameraPitchDistanceAspectExpansion;
         public uint PageCount;
         public uint CullEnabled;
         public uint Padding0;
@@ -812,29 +807,32 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
     public void RecordCulling(
         CommandBuffer commandBuffer,
-        in TerrainCameraFrustum frustum,
+        Vector3 cameraTarget,
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float aspectRatio,
         float curvatureExpansionMeters)
     {
         if (!_built)
             return;
 
-        Span<Vector4> planes = stackalloc Vector4[6];
-        frustum.CopyPlanesTo(planes);
         bool cullingEnabled =
-            frustum.IsValid &&
+            IsFinite(cameraTarget) &&
+            float.IsFinite(yaw) &&
+            float.IsFinite(pitch) &&
+            float.IsFinite(cameraDistance) &&
+            cameraDistance > 0f &&
+            float.IsFinite(aspectRatio) &&
+            aspectRatio > 0f &&
             float.IsFinite(curvatureExpansionMeters) &&
             curvatureExpansionMeters >= 0f;
 
         CullPushConstants constants = new()
         {
-            Plane0 = planes[0],
-            Plane1 = planes[1],
-            Plane2 = planes[2],
-            Plane3 = planes[3],
-            Plane4 = planes[4],
-            Plane5 = planes[5],
-            CameraTargetAndExpansion = new Vector4(
-                frustum.CameraTarget,
+            CameraTargetYaw = new Vector4(cameraTarget, yaw),
+            CameraPitchDistanceAspectExpansion = new Vector4(
+                pitch, cameraDistance, aspectRatio,
                 cullingEnabled ? curvatureExpansionMeters : 0f),
             PageCount = (uint)BlockCount,
             CullEnabled = cullingEnabled ? 1u : 0u
@@ -877,6 +875,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 "GPU_CULLING_ACTIVE frames=120 pagesTested=1920 " +
                 "dispatches=120 indirectDrawCalls=120 cpuPageTraversal=false materialGroups=1");
     }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     public int DrawIndirect(
         CommandBuffer commandBuffer,
