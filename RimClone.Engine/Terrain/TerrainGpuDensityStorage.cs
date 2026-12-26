@@ -566,9 +566,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
         // Mark only pages whose density / halo support intersects changed slabs.
         for (int i = 0; i < update.Fine.RegionCount; i++)
-            MarkDirtyPagesForRegion(fineRegions[i], 0, dirtyPages);
+            MarkDirtyPagesForRegion(fineRegions[i], update.Fine, 0, dirtyPages);
         for (int i = 0; i < update.Coarse.RegionCount; i++)
-            MarkDirtyPagesForRegion(coarseRegions[i], 8, dirtyPages);
+            MarkDirtyPagesForRegion(coarseRegions[i], update.Coarse, 8, dirtyPages);
 
         // First rebuild each exposed slab from the base field and the old
         // committed log. Fresh edits are then applied once to the complete
@@ -670,41 +670,48 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private static UInt128 BuildAxisMask(int start, int length)
     {
         if (length >= TerrainClipmap3D.SamplesPerAxis)
-            return UInt128.MaxValue;
+            return (UInt128.One << TerrainClipmap3D.SamplesPerAxis) - 1;
 
         UInt128 mask = 0;
         for (int i = 0; i < length; i++)
-            mask |= (UInt128)1 << Mod65(start + i);
+            mask |= (UInt128)1 << (start + i);
         return mask;
     }
 
-    private static UInt128 BuildPageSupportMask(int pageOffset)
+    private static int Mod64(int value) => (value % 64 + 64) % 64;
+
+    private static UInt128 BuildPageSupportMask(int pageOffset, int ringOffset)
     {
         UInt128 mask = 0;
-        // 64 cells use 65 samples. A 32³ page needs the cell halo plus
-        // one gradient sample on each side, including wrapped sample 64.
         for (int i = -2; i <= 34; i++)
-            mask |= (UInt128)1 << Mod65(pageOffset + i);
+        {
+            int physical = Mod64(pageOffset + i);
+            int logical = Mod64(physical - ringOffset);
+            mask |= (UInt128)1 << physical;
+            if (logical == 63)
+                mask |= (UInt128)1 << TerrainClipmap3D.CellsPerAxis;
+        }
         return mask;
     }
 
     private static void MarkDirtyPagesForRegion(
         in TerrainClipmapRegion region,
+        in TerrainClipmapLevelUpdate state,
         int pageBase,
         Span<bool> dirtyPages)
     {
-        ulong regionX = BuildAxisMask(region.TextureX, region.SizeX);
-        ulong regionY = BuildAxisMask(region.TextureY, region.SizeY);
-        ulong regionZ = BuildAxisMask(region.TextureZ, region.SizeZ);
+        UInt128 regionX = BuildAxisMask(region.TextureX, region.SizeX);
+        UInt128 regionY = BuildAxisMask(region.TextureY, region.SizeY);
+        UInt128 regionZ = BuildAxisMask(region.TextureZ, region.SizeZ);
 
         for (int block = 0; block < 8; block++)
         {
             int offsetX = (block & 1) * 32;
             int offsetY = ((block >> 1) & 1) * 32;
             int offsetZ = ((block >> 2) & 1) * 32;
-            if ((regionX & BuildPageSupportMask(offsetX)) == 0 ||
-                (regionY & BuildPageSupportMask(offsetY)) == 0 ||
-                (regionZ & BuildPageSupportMask(offsetZ)) == 0)
+            if ((regionX & BuildPageSupportMask(offsetX, state.RingX)) == 0 ||
+                (regionY & BuildPageSupportMask(offsetY, state.RingY)) == 0 ||
+                (regionZ & BuildPageSupportMask(offsetZ, state.RingZ)) == 0)
                 continue;
 
             dirtyPages[pageBase + block] = true;
@@ -738,15 +745,21 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
             for (int i = -2; i <= 34; i++)
             {
-                int logicalX = Mod65(Mod65(offsetX + i) - state.RingX);
-                int logicalY = Mod65(Mod65(offsetY + i) - state.RingY);
-                int logicalZ = Mod65(Mod65(offsetZ + i) - state.RingZ);
+                int logicalX = Mod64(Mod64(offsetX + i) - state.RingX);
+                int logicalY = Mod64(Mod64(offsetY + i) - state.RingY);
+                int logicalZ = Mod64(Mod64(offsetZ + i) - state.RingZ);
                 float x = WorldOrigin.X + state.OriginSampleX + logicalX * spacing;
                 float y = WorldOrigin.Y + state.OriginSampleY + logicalY * spacing;
                 float z = WorldOrigin.Z + state.OriginSampleZ + logicalZ * spacing;
                 minX = MathF.Min(minX, x); maxX = MathF.Max(maxX, x);
                 minY = MathF.Min(minY, y); maxY = MathF.Max(maxY, y);
                 minZ = MathF.Min(minZ, z); maxZ = MathF.Max(maxZ, z);
+                if (logicalX == 63)
+                    maxX = MathF.Max(maxX, WorldOrigin.X + state.OriginSampleX + 64f * spacing);
+                if (logicalY == 63)
+                    maxY = MathF.Max(maxY, WorldOrigin.Y + state.OriginSampleY + 64f * spacing);
+                if (logicalZ == 63)
+                    maxZ = MathF.Max(maxZ, WorldOrigin.Z + state.OriginSampleZ + 64f * spacing);
             }
 
             Vector3 minimum = new(minX, minY, minZ);
@@ -763,12 +776,53 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         in TerrainClipmapLevelUpdate state,
         in TerrainFastLodEdit edit)
     {
+        Span<TerrainClipmapRegion> regions =
+            stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+        int count = TerrainClipmap3D.BuildFullRegions(state, regions);
         int spacing = state.SpacingMeters;
-        var fullVolume = new TerrainClipmapRegion(
-            state.RingX, state.RingY, state.RingZ,
-            ClipmapVolumeSize, ClipmapVolumeSize, ClipmapVolumeSize,
-            state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ);
-        ApplyClipmapEditToRegion(commandBuffer, level, state, fullVolume, edit);
+
+        if (edit.Mode == TerrainLodFastEditMode.Smooth)
+        {
+            int scratchSet = level == 0 ? 3 : 6;
+            int copyBackSet = level == 0 ? 4 : 7;
+            bool touched = false;
+            foreach (TerrainClipmapRegion region in regions[..count])
+            {
+                if (!IntersectsClipmapRegion(region, spacing, edit))
+                    continue;
+
+                DispatchClipmapRegion(
+                    commandBuffer, level, spacing, region,
+                    state.RingX, state.RingY, state.RingZ,
+                    (int)edit.Mode + 1, scratchSet, edit.Stroke);
+                touched = true;
+            }
+
+            if (!touched)
+                return;
+
+            BarrierForCompute(commandBuffer, _clipmapScratchImages[level]);
+            foreach (TerrainClipmapRegion region in regions[..count])
+            {
+                if (!IntersectsClipmapRegion(region, spacing, edit))
+                    continue;
+
+                DispatchClipmapRegion(
+                    commandBuffer, level, spacing, region,
+                    state.RingX, state.RingY, state.RingZ,
+                    mode: 7, descriptorSet: copyBackSet, stroke: default);
+            }
+            BarrierForCompute(commandBuffer, _clipmapImages[level]);
+            return;
+        }
+
+        foreach (TerrainClipmapRegion region in regions[..count])
+        {
+            if (!IntersectsClipmapRegion(region, spacing, edit))
+                continue;
+
+            ApplyClipmapEditToRegion(commandBuffer, level, state, region, edit);
+        }
     }
 
     private void ReplayCommittedEditsIntoRegions(
