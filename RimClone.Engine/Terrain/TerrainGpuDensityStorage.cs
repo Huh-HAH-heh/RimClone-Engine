@@ -86,8 +86,11 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     public bool ValidationPending => _validationPending;
     public bool BrushReadbackPending => _brushReadbackPending;
 
-    public bool DrawSurfaceNets(CommandBuffer commandBuffer, VkPipeline terrainPipeline) =>
-        _surfaceNets.DrawIndirect(commandBuffer, terrainPipeline);
+    public int DrawSurfaceNets(
+        CommandBuffer commandBuffer,
+        VkPipeline terrainPipeline,
+        long recordingFrameSerial) =>
+        _surfaceNets.DrawIndirect(commandBuffer, terrainPipeline, recordingFrameSerial);
 
     public TerrainGpuDensityStorage(
         DeviceEx device,
@@ -381,8 +384,13 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         }
     }
 
-    public void Record(CommandBuffer commandBuffer)
+    public void Record(
+        CommandBuffer commandBuffer,
+        long recordingFrameSerial,
+        long completedFrameSerial)
     {
+        _surfaceNets.CollectCompleted(completedFrameSerial);
+
         if (!_initialized)
         {
             RecordInitialGeneration(commandBuffer);
@@ -390,10 +398,15 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             return;
         }
 
-        // Keep the startup validation readback intact until its owning frame fence completes.
         if (_validationPending)
+        {
+            _surfaceNets.RecordPendingRemovals(
+                commandBuffer, recordingFrameSerial, completedFrameSerial);
             return;
+        }
 
+        Span<bool> dirtyBlocks = stackalloc bool[8];
+        dirtyBlocks.Clear();
         bool applied = false;
         while (_pendingBrushes.TryDequeue(out TerrainFastLodEdit edit))
         {
@@ -406,6 +419,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             }
 
             RecordBrush(commandBuffer, edit);
+            MarkDirtySurfaceBlocks(edit.Stroke, dirtyBlocks);
             applied = true;
         }
 
@@ -414,7 +428,43 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             RecordReadback(commandBuffer);
             _brushReadbackPending = true;
             _brushReadbackNeedsSubmit = true;
-            _surfaceNets.RecordBuild(commandBuffer, _activeImage);
+
+            int rebuiltBlocks = 0;
+            for (int blockId = 0; blockId < dirtyBlocks.Length; blockId++)
+            {
+                if (!dirtyBlocks[blockId])
+                    continue;
+                _surfaceNets.RecordBuild(commandBuffer, _activeImage, blockId);
+                rebuiltBlocks++;
+            }
+
+            TerrainDiagnostics.Gpu(
+                $"GPU_MESH_DIRTY_BATCH rebuiltBlocks={rebuiltBlocks} " +
+                $"densityEditsApplied=true sourceImage={_activeImage}");
+        }
+
+        _surfaceNets.RecordPendingRemovals(
+            commandBuffer, recordingFrameSerial, completedFrameSerial);
+    }
+
+    public void QueueRemoveSurfaceBlock(int blockId) =>
+        _surfaceNets.QueueRemoveBlock(blockId);
+
+    private static void MarkDirtySurfaceBlocks(
+        in TerrainBrushStroke stroke,
+        Span<bool> dirtyBlocks)
+    {
+        for (int blockId = 0; blockId < dirtyBlocks.Length; blockId++)
+        {
+            Vector3 minimum = FirstSampleOrigin + new Vector3(
+                (blockId & 1) * 32,
+                ((blockId >> 1) & 1) * 32,
+                ((blockId >> 2) & 1) * 32);
+            Vector3 maximum = minimum + new Vector3(32f);
+            Vector3 closest = Vector3.Clamp(stroke.Center, minimum, maximum);
+            if (Vector3.DistanceSquared(closest, stroke.Center) <=
+                stroke.RadiusMeters * stroke.RadiusMeters)
+                dirtyBlocks[blockId] = true;
         }
     }
 
@@ -536,7 +586,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         // Restore the persistent working volume after the write/read smoke test.
         Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
         BarrierForCompute(commandBuffer, _images[0]);
-        _surfaceNets.RecordBuild(commandBuffer, 0);
+        for (int blockId = 0; blockId < 8; blockId++)
+            _surfaceNets.RecordBuild(commandBuffer, 0, blockId);
 
         _activeImage = 0;
         _validationPending = true;

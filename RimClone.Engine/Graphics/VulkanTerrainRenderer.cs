@@ -50,6 +50,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private int _frameIndex;
     private long _nextFrameSerial;
     private long _recordingFrameSerial;
+    private long _completedGpuSerial;
 
     private readonly VkPipelineLayout _terrainPipelineLayout;
     private readonly VkPipeline _skyPipeline;

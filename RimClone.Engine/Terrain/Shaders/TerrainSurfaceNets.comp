@@ -1,75 +1,73 @@
 #version 450
-
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
 layout(r32f, set = 0, binding = 0) uniform readonly image3D densityImage;
-layout(std430, set = 0, binding = 1) buffer VertexBuffer
-{
-    float vertexData[];
-};
-layout(std430, set = 0, binding = 2) buffer CellVertexBuffer
-{
-    int cellVertex[];
-};
-layout(std430, set = 0, binding = 3) buffer IndexBuffer
-{
-    uint indexData[];
-};
+layout(std430, set = 0, binding = 1) buffer VertexBuffer { float vertexData[]; };
+layout(std430, set = 0, binding = 2) buffer IndexBuffer { uint indexData[]; };
+layout(std430, set = 0, binding = 3) buffer CellVertexBuffer { int cellVertex[]; };
 layout(std430, set = 0, binding = 4) buffer CounterBuffer
 {
     uint vertexCount;
     uint indexCount;
 } counters;
+
+struct DrawIndexedCommand
+{
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
 layout(std430, set = 0, binding = 5) buffer IndirectBuffer
 {
-    uint drawIndexCount;
-    uint drawInstanceCount;
-    uint drawFirstIndex;
-    int drawVertexOffset;
-    uint drawFirstInstance;
-} drawCommand;
+    DrawIndexedCommand drawCommands[];
+};
 
 layout(push_constant) uniform SurfacePush
 {
-    ivec4 modeCellOffset;
+    ivec4 modeCellPage;
+    ivec4 blockOffset;
     vec4 sampleOriginSpacing;
 } pc;
 
+const int CELL_COUNT = 32;
+const uint MAX_VERTICES_PER_PAGE = 32768u;
+const uint MAX_INDICES_PER_PAGE = 553536u;
 const ivec3 CORNERS[8] = ivec3[8](
-    ivec3(0, 0, 0),
-    ivec3(1, 0, 0),
-    ivec3(1, 1, 0),
-    ivec3(0, 1, 0),
-    ivec3(0, 0, 1),
-    ivec3(1, 0, 1),
-    ivec3(1, 1, 1),
-    ivec3(0, 1, 1));
-
+    ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
+    ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));
 const ivec2 EDGES[12] = ivec2[12](
     ivec2(0, 1), ivec2(1, 2), ivec2(2, 3), ivec2(3, 0),
     ivec2(4, 5), ivec2(5, 6), ivec2(6, 7), ivec2(7, 4),
     ivec2(0, 4), ivec2(1, 5), ivec2(2, 6), ivec2(3, 7));
 
-int linearCellIndex(ivec3 cell)
+int cellLinearIndex(ivec3 cell)
 {
-    int n = pc.modeCellOffset.y;
-    return cell.x + cell.y * n + cell.z * n * n;
+    return cell.x + cell.y * CELL_COUNT + cell.z * CELL_COUNT * CELL_COUNT;
 }
 
 float densityAt(ivec3 coordinate)
 {
-    ivec3 maximum = imageSize(densityImage) - ivec3(1);
-    coordinate = clamp(coordinate, ivec3(0), maximum);
+    coordinate = clamp(coordinate, ivec3(0), imageSize(densityImage) - ivec3(1));
     return imageLoad(densityImage, coordinate).r;
 }
 
 int readCellVertex(ivec3 cell)
 {
-    int n = pc.modeCellOffset.y;
     if (any(lessThan(cell, ivec3(0))) ||
-        any(greaterThanEqual(cell, ivec3(n))))
+        any(greaterThanEqual(cell, ivec3(CELL_COUNT))))
         return -1;
-    return cellVertex[linearCellIndex(cell)];
+    return cellVertex[cellLinearIndex(cell)];
+}
+
+void resetDrawCommand(int page)
+{
+    drawCommands[page].indexCount = 0u;
+    drawCommands[page].instanceCount = 1u;
+    drawCommands[page].firstIndex = uint(page) * MAX_INDICES_PER_PAGE;
+    drawCommands[page].vertexOffset = int(uint(page) * MAX_VERTICES_PER_PAGE);
+    drawCommands[page].firstInstance = 0u;
 }
 
 void emitQuad(ivec3 c0, ivec3 c1, ivec3 c2, ivec3 c3, bool reverseWinding)
@@ -82,51 +80,44 @@ void emitQuad(ivec3 c0, ivec3 c1, ivec3 c2, ivec3 c3, bool reverseWinding)
         return;
 
     uint first = atomicAdd(counters.indexCount, 6u);
+    if (first + 6u > MAX_INDICES_PER_PAGE)
+        return;
+
+    uint base = uint(pc.modeCellPage.z) * MAX_INDICES_PER_PAGE + first;
     uint a = uint(i0);
     uint b = uint(i1);
     uint c = uint(i2);
     uint d = uint(i3);
-
     if (!reverseWinding)
     {
-        indexData[first + 0u] = a;
-        indexData[first + 1u] = b;
-        indexData[first + 2u] = c;
-        indexData[first + 3u] = a;
-        indexData[first + 4u] = c;
-        indexData[first + 5u] = d;
+        indexData[base + 0u] = a; indexData[base + 1u] = b; indexData[base + 2u] = c;
+        indexData[base + 3u] = a; indexData[base + 4u] = c; indexData[base + 5u] = d;
     }
     else
     {
-        indexData[first + 0u] = a;
-        indexData[first + 1u] = c;
-        indexData[first + 2u] = b;
-        indexData[first + 3u] = a;
-        indexData[first + 4u] = d;
-        indexData[first + 5u] = c;
+        indexData[base + 0u] = a; indexData[base + 1u] = c; indexData[base + 2u] = b;
+        indexData[base + 3u] = a; indexData[base + 4u] = d; indexData[base + 5u] = c;
     }
 }
 
 void emitCrossingEdge(ivec3 sampleA, ivec3 c0, ivec3 c1, ivec3 c2, ivec3 c3, int axis)
 {
     float d0 = densityAt(sampleA);
-    float d1 = densityAt(sampleA + (axis == 0 ? ivec3(1, 0, 0) :
-                                      axis == 1 ? ivec3(0, 1, 0) :
-                                                  ivec3(0, 0, 1)));
+    float d1 = densityAt(sampleA +
+        (axis == 0 ? ivec3(1, 0, 0) :
+         axis == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1)));
     if ((d0 > 0.0) == (d1 > 0.0))
         return;
-
-    // Density > 0 is solid. Winding follows the solid-to-air direction.
     bool reverseWinding = axis == 1 ? (d0 > 0.0) : (d0 <= 0.0);
     emitQuad(c0, c1, c2, c3, reverseWinding);
 }
 
 void main()
 {
-    int mode = pc.modeCellOffset.x;
-    int n = pc.modeCellOffset.y;
-    ivec3 offset = ivec3(pc.modeCellOffset.z);
+    int mode = pc.modeCellPage.x;
+    int page = pc.modeCellPage.z;
     ivec3 gid = ivec3(gl_GlobalInvocationID.xyz);
+    ivec3 offset = pc.blockOffset.xyz;
 
     if (mode == 0)
     {
@@ -134,21 +125,22 @@ void main()
         {
             counters.vertexCount = 0u;
             counters.indexCount = 0u;
-            drawCommand.drawIndexCount = 0u;
-            drawCommand.drawInstanceCount = 1u;
-            drawCommand.drawFirstIndex = 0u;
-            drawCommand.drawVertexOffset = 0;
-            drawCommand.drawFirstInstance = 0u;
+            resetDrawCommand(page);
         }
+        return;
+    }
+    if (mode == 4)
+    {
+        if (all(equal(gl_GlobalInvocationID, uvec3(0))))
+            resetDrawCommand(page);
         return;
     }
 
     if (mode == 1)
     {
-        if (any(greaterThanEqual(gid, ivec3(n))))
+        if (any(greaterThanEqual(gid, ivec3(CELL_COUNT))))
             return;
-
-        int cellIndex = linearCellIndex(gid);
+        int cellIndex = cellLinearIndex(gid);
         cellVertex[cellIndex] = -1;
 
         float values[8];
@@ -158,7 +150,6 @@ void main()
             values[corner] = densityAt(offset + gid + CORNERS[corner]);
             insideCount += values[corner] > 0.0 ? 1 : 0;
         }
-
         if (insideCount == 0 || insideCount == 8)
             return;
 
@@ -172,96 +163,72 @@ void main()
             float db = values[b];
             if ((da > 0.0) == (db > 0.0))
                 continue;
-
             float t = clamp(da / (da - db), 0.0, 1.0);
-            average += vec3(CORNERS[a]) +
-                       (vec3(CORNERS[b] - CORNERS[a]) * t);
+            average += vec3(CORNERS[a]) + vec3(CORNERS[b] - CORNERS[a]) * t;
             crossingCount++;
         }
-
         if (crossingCount == 0)
             return;
 
-        vec3 localIntersection = average / float(crossingCount);
-        vec3 texturePosition = vec3(offset + gid) + localIntersection;
+        vec3 texturePosition = vec3(offset + gid) + average / float(crossingCount);
         ivec3 nearestSample = ivec3(floor(texturePosition + vec3(0.5)));
         vec3 gradient = vec3(
-            densityAt(nearestSample + ivec3(1, 0, 0)) -
-                densityAt(nearestSample - ivec3(1, 0, 0)),
-            densityAt(nearestSample + ivec3(0, 1, 0)) -
-                densityAt(nearestSample - ivec3(0, 1, 0)),
-            densityAt(nearestSample + ivec3(0, 0, 1)) -
-                densityAt(nearestSample - ivec3(0, 0, 1)));
-        vec3 normal = length(gradient) > 0.000001
-            ? normalize(-gradient)
-            : vec3(0.0, 1.0, 0.0);
-        vec3 worldPosition =
-            pc.sampleOriginSpacing.xyz +
+            densityAt(nearestSample + ivec3(1, 0, 0)) - densityAt(nearestSample - ivec3(1, 0, 0)),
+            densityAt(nearestSample + ivec3(0, 1, 0)) - densityAt(nearestSample - ivec3(0, 1, 0)),
+            densityAt(nearestSample + ivec3(0, 0, 1)) - densityAt(nearestSample - ivec3(0, 0, 1)));
+        vec3 normal = length(gradient) > 0.000001 ? normalize(-gradient) : vec3(0.0, 1.0, 0.0);
+        vec3 worldPosition = pc.sampleOriginSpacing.xyz +
             texturePosition * pc.sampleOriginSpacing.w;
 
         uint vertex = atomicAdd(counters.vertexCount, 1u);
-        uint vertexBase = vertex * 6u;
-        vertexData[vertexBase + 0u] = worldPosition.x;
-        vertexData[vertexBase + 1u] = worldPosition.y;
-        vertexData[vertexBase + 2u] = worldPosition.z;
-        vertexData[vertexBase + 3u] = normal.x;
-        vertexData[vertexBase + 4u] = normal.y;
-        vertexData[vertexBase + 5u] = normal.z;
+        if (vertex >= MAX_VERTICES_PER_PAGE)
+        {
+            cellVertex[cellIndex] = -1;
+            return;
+        }
+        uint floatBase = (uint(page) * MAX_VERTICES_PER_PAGE + vertex) * 6u;
+        vertexData[floatBase + 0u] = worldPosition.x;
+        vertexData[floatBase + 1u] = worldPosition.y;
+        vertexData[floatBase + 2u] = worldPosition.z;
+        vertexData[floatBase + 3u] = normal.x;
+        vertexData[floatBase + 4u] = normal.y;
+        vertexData[floatBase + 5u] = normal.z;
         cellVertex[cellIndex] = int(vertex);
         return;
     }
 
     if (mode == 2)
     {
-        if (any(greaterThanEqual(gid, ivec3(n))))
+        if (any(greaterThanEqual(gid, ivec3(CELL_COUNT))))
             return;
-
-        // Each cell invocation owns at most one edge of each axis. The four
-        // surrounding cells form one quad when all four have Surface Nets vertices.
-        if (gid.y < n - 1 && gid.z < n - 1)
+        if (gid.y < CELL_COUNT - 1 && gid.z < CELL_COUNT - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x, gid.y + 1, gid.z + 1);
-            emitCrossingEdge(
-                sampleA,
-                gid,
-                gid + ivec3(0, 1, 0),
-                gid + ivec3(0, 1, 1),
-                gid + ivec3(0, 0, 1),
-                0);
+            emitCrossingEdge(sampleA, gid, gid + ivec3(0, 1, 0),
+                gid + ivec3(0, 1, 1), gid + ivec3(0, 0, 1), 0);
         }
-
-        if (gid.x < n - 1 && gid.z < n - 1)
+        if (gid.x < CELL_COUNT - 1 && gid.z < CELL_COUNT - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y, gid.z + 1);
-            emitCrossingEdge(
-                sampleA,
-                gid,
-                gid + ivec3(1, 0, 0),
-                gid + ivec3(1, 0, 1),
-                gid + ivec3(0, 0, 1),
-                1);
+            emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),
+                gid + ivec3(1, 0, 1), gid + ivec3(0, 0, 1), 1);
         }
-
-        if (gid.x < n - 1 && gid.y < n - 1)
+        if (gid.x < CELL_COUNT - 1 && gid.y < CELL_COUNT - 1)
         {
             ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y + 1, gid.z);
-            emitCrossingEdge(
-                sampleA,
-                gid,
-                gid + ivec3(1, 0, 0),
-                gid + ivec3(1, 1, 0),
-                gid + ivec3(0, 1, 0),
-                2);
+            emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),
+                gid + ivec3(1, 1, 0), gid + ivec3(0, 1, 0), 2);
         }
         return;
     }
 
     if (mode == 3 && all(equal(gl_GlobalInvocationID, uvec3(0))))
     {
-        drawCommand.drawIndexCount = counters.indexCount;
-        drawCommand.drawInstanceCount = 1u;
-        drawCommand.drawFirstIndex = 0u;
-        drawCommand.drawVertexOffset = 0;
-        drawCommand.drawFirstInstance = 0u;
+        uint pageIndex = uint(page);
+        drawCommands[pageIndex].indexCount = min(counters.indexCount, MAX_INDICES_PER_PAGE);
+        drawCommands[pageIndex].instanceCount = 1u;
+        drawCommands[pageIndex].firstIndex = pageIndex * MAX_INDICES_PER_PAGE;
+        drawCommands[pageIndex].vertexOffset = int(pageIndex * MAX_VERTICES_PER_PAGE);
+        drawCommands[pageIndex].firstInstance = 0u;
     }
 }

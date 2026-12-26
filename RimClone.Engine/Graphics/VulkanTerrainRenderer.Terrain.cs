@@ -45,6 +45,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     public void QueueGpuDensityEdits(ReadOnlySpan<TerrainFastLodEdit> edits) =>
         _terrainGpuDensity.QueueBrushes(edits);
 
+    public void QueueGpuSurfaceBlockRemoval(int blockId) =>
+        _terrainGpuDensity.QueueRemoveSurfaceBlock(blockId);
+
     public void SetFastLodEdits(TerrainFastLodEdit[] edits, long revision)
     {
         ArgumentNullException.ThrowIfNull(edits);

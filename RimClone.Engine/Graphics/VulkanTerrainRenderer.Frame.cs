@@ -42,6 +42,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             fenceStarted);
 
         frame.CompletedSerial = frame.SubmittedSerial;
+        _completedGpuSerial = Math.Max(_completedGpuSerial, frame.CompletedSerial);
         _terrainGpuDensity.CompleteValidation(frame.CompletedSerial);
         _terrainGpuDensity.CompleteBrushReadback(frame.CompletedSerial);
         ReadGpuTimestampResults(frame);
@@ -116,7 +117,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
-        _terrainGpuDensity.Record(_commandBuffer);
+        _terrainGpuDensity.Record(
+            _commandBuffer, _recordingFrameSerial, _completedGpuSerial);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -245,8 +247,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
-        if (_terrainGpuDensity.DrawSurfaceNets(_commandBuffer, _terrainPipeline))
-            terrainDrawCalls++;
+        terrainDrawCalls += _terrainGpuDensity.DrawSurfaceNets(
+            _commandBuffer, _terrainPipeline, _recordingFrameSerial);
 
         double terrainCommandMs =
             Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
