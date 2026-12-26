@@ -10,6 +10,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
 
@@ -424,6 +425,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     {
         public Vector4 CameraTargetYaw;
         public Vector4 CameraPitchDistanceAspectPlanetRadius;
+        public Vector4 TerrainWorldDimensions;
         public uint PageCount;
         public uint CullEnabled;
         public uint Padding0;
@@ -832,6 +834,11 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             CameraPitchDistanceAspectPlanetRadius = new Vector4(
                 pitch, cameraDistance, aspectRatio,
                 cullingEnabled ? planetRadiusMeters : 1f),
+            TerrainWorldDimensions = new Vector4(
+                TerrainWorldData.WorldHalfSizeMeters,
+                TerrainWorldData.WorldHeightMeters,
+                0f,
+                0f),
             PageCount = (uint)BlockCount,
             CullEnabled = cullingEnabled ? 1u : 0u
         };
