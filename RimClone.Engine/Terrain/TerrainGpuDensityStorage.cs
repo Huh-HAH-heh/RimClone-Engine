@@ -292,7 +292,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             };
             imageInfos[first + 2] = new VkDescriptorImageInfo
             {
-                ImageView = _clipmapScratchViews[level],
+                ImageView = _clipmapViews[level],
                 ImageLayout = VkImageLayout.General
             };
             imageInfos[first + 3] = new VkDescriptorImageInfo
