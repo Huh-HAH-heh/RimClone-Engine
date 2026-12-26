@@ -39,7 +39,6 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private const int CellMapSlot = 2;
     private const int CounterSlot = 3;
     private const int IndirectSlot = 4;
-    private const int BoundsSlot = 5;
     private const int BufferCount = 6;
     public const int DrawCommandCount = BlockCount;
 
