@@ -1078,7 +1078,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                     _editMarkerRevision++;
                     _editMarkerPacket = null;
-                    if (!skipCpuLod)
+                    if (skipCpuLod)
+                        RemoveFastLodEdit(result.Id);
+                    else
                         PublishFastLodEdits();
 
                     TerrainDiagnostics.Editor(
