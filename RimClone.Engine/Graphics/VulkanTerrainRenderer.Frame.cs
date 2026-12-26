@@ -67,18 +67,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
         }
         float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
-        float maximumRegionDistance =
-            MathF.Sqrt(2f) * TerrainWorldData.WorldHalfSizeMeters;
-        float curvatureAngle = maximumRegionDistance / planetRadius;
-        float halfCurvatureSine = MathF.Sin(curvatureAngle * 0.5f);
-        float curvatureSag =
-            2f * planetRadius * halfCurvatureSine * halfCurvatureSine;
-        float horizontalCompression =
-            maximumRegionDistance - planetRadius * MathF.Sin(curvatureAngle);
-        float altitudeDrift =
-            TerrainWorldData.WorldHeightMeters * maximumRegionDistance / planetRadius;
-        float curvatureCullingExpansion =
-            MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
 
         _device.AcquireNextImageKHR(
             _swapchain,
@@ -111,7 +99,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             pitch,
             cameraDistance,
             aspectRatio,
-            curvatureCullingExpansion);
+            planetRadius);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
