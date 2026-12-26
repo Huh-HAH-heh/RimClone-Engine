@@ -536,7 +536,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         // Transfer new commits to render-thread-owned lists without locks.
         while (_incomingClipmapEdits.TryDequeue(out TerrainFastLodEdit incomingEdit))
         {
-            _committedClipmapEdits.Add(incomingEdit);
             _pendingClipmapEdits.Add(incomingEdit);
         }
 
@@ -569,18 +568,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             _clipmapImagesInitialized = true;
         }
 
-        // Edits reach the already-resident part before newly exposed slabs are
-        // regenerated. Those slabs are then rebuilt from base + the whole log,
-        // so no edit is ever applied twice to the same sample.
-        if (_clipmapDataGenerated && _pendingClipmapEdits.Count > 0)
-        {
-            foreach (TerrainFastLodEdit edit in _pendingClipmapEdits)
-            {
-                DispatchClipmapEditToResidentLevel(commandBuffer, 0, update.Fine, edit);
-                DispatchClipmapEditToResidentLevel(commandBuffer, 1, update.Coarse, edit);
-            }
-        }
-
+        // First rebuild each exposed slab from the base field and the old
+        // committed log. Fresh edits are then applied once to the complete
+        // updated ring, so Smooth never reads stale wrapped texels and no
+        // stroke is applied twice to newly exposed samples.
         if (update.Fine.RegionCount > 0)
         {
             for (int i = 0; i < update.Fine.RegionCount; i++)
@@ -619,6 +610,13 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 $"{update.Coarse.RingY},{update.Coarse.RingZ}) delta=({update.Coarse.DeltaCellsX}," +
                 $"{update.Coarse.DeltaCellsY},{update.Coarse.DeltaCellsZ}) boxes={update.Coarse.RegionCount} " +
                 $"samples={update.Coarse.UpdatedSamples} full={update.Coarse.FullRefresh}");
+        }
+
+        foreach (TerrainFastLodEdit edit in _pendingClipmapEdits)
+        {
+            DispatchClipmapEditToResidentLevel(commandBuffer, 0, update.Fine, edit);
+            DispatchClipmapEditToResidentLevel(commandBuffer, 1, update.Coarse, edit);
+            _committedClipmapEdits.Add(edit);
         }
 
         _clipmapDataGenerated = true;
