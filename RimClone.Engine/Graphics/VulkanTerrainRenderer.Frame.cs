@@ -121,7 +121,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _frameIndex,
             _recordingFrameSerial,
             _frames[0].CompletedSerial,
-            _frames[1].CompletedSerial);
+            _frames[1].CompletedSerial,
+            TerrainWorldScene.GetCameraPosition(
+                new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                yaw, pitch, cameraDistance));
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue

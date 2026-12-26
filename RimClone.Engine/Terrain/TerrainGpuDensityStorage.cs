@@ -43,10 +43,14 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private readonly VmaAllocator _allocator;
     private readonly TerrainGpuSurfaceNets _surfaceNets;
 
+    private readonly TerrainClipmap3D _clipmap = new(WorldOrigin);
     private readonly VkImage[] _images = new VkImage[2];
     private readonly VmaAllocation[] _imageAllocations = new VmaAllocation[2];
     private readonly VkImageView[] _views = new VkImageView[2];
-    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[2];
+    private readonly VkImage[] _clipmapImages = new VkImage[2];
+    private readonly VmaAllocation[] _clipmapImageAllocations = new VmaAllocation[2];
+    private readonly VkImageView[] _clipmapViews = new VkImageView[2];
+    private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[4];
 
     private VkDescriptorSetLayout _descriptorSetLayout;
     private VkDescriptorPool _descriptorPool;
@@ -68,6 +72,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private bool _validationCompleted;
     private bool _brushReadbackPending;
     private bool _brushReadbackNeedsSubmit;
+    private bool _clipmapImagesInitialized;
     private bool _disposed;
 
     private struct DensityPushConstants
@@ -81,6 +86,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         public Vector4 WorldDepthHeight;
         public Vector4 BrushCenterRadius;
         public Vector4 BrushStrength;
+        public int DestinationOffsetX;
+        public int DestinationOffsetY;
+        public int DestinationOffsetZ;
+        public int DestinationOffsetPadding;
     }
 
     public bool ValidationPending => _validationPending;
@@ -135,7 +144,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             LayerCount = 1
         };
 
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 4; i++)
         {
             VkImageCreateInfo imageInfo = new()
             {
@@ -159,23 +168,37 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             VkResult result = _allocator.CreateImage(
                 imageInfo,
                 new VmaAllocationCreateInfo { Usage = VmaMemoryUsage.Auto },
-                out _images[i],
-                out _imageAllocations[i],
+                out VkImage image,
+                out VmaAllocation allocation,
                 out _);
 
             if (result != VkResult.Success)
                 throw new InvalidOperationException(
-                    $"GPU density 3D image allocation failed for slot {i}: {result}.");
+                    $"GPU density clipmap image allocation failed for slot {i}: {result}.");
 
-            _views[i] = _device.CreateImageView(
+            VkImageView view = _device.CreateImageView(
                 new VkImageViewCreateInfo
                 {
-                    Image = _images[i],
+                    Image = image,
                     ViewType = VkImageViewType._3D,
                     Format = format,
                     SubresourceRange = range
                 },
                 null);
+
+            if (i < 2)
+            {
+                _images[i] = image;
+                _imageAllocations[i] = allocation;
+                _views[i] = view;
+            }
+            else
+            {
+                int level = i - 2;
+                _clipmapImages[level] = image;
+                _clipmapImageAllocations[level] = allocation;
+                _clipmapViews[level] = view;
+            }
         }
     }
 
@@ -208,52 +231,40 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         VkDescriptorPoolSize poolSize = new()
         {
             Type = VkDescriptorType.StorageImage,
-            DescriptorCount = 4
+            DescriptorCount = 8
         };
         _descriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
-                MaxSets = 2,
+                MaxSets = 4,
                 PoolSizeCount = 1,
                 PoolSizes = &poolSize
             },
             null);
 
-        VkDescriptorSetLayout* setLayouts = stackalloc VkDescriptorSetLayout[2];
-        setLayouts[0] = _descriptorSetLayout;
-        setLayouts[1] = _descriptorSetLayout;
+        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[4];
+        for (int i = 0; i < 4; i++)
+            layouts[i] = _descriptorSetLayout;
         _device.AllocateDescriptorSets(
             new VkDescriptorSetAllocateInfo
             {
                 DescriptorPool = _descriptorPool,
-                DescriptorSetCount = 2,
-                SetLayouts = setLayouts
+                DescriptorSetCount = 4,
+                SetLayouts = layouts
             },
             _descriptorSets);
 
-        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[4];
-        imageInfos[0] = new VkDescriptorImageInfo
-        {
-            ImageView = _views[1],
-            ImageLayout = VkImageLayout.General
-        };
-        imageInfos[1] = new VkDescriptorImageInfo
-        {
-            ImageView = _views[0],
-            ImageLayout = VkImageLayout.General
-        };
-        imageInfos[2] = new VkDescriptorImageInfo
-        {
-            ImageView = _views[0],
-            ImageLayout = VkImageLayout.General
-        };
-        imageInfos[3] = new VkDescriptorImageInfo
-        {
-            ImageView = _views[1],
-            ImageLayout = VkImageLayout.General
-        };
+        Span<VkDescriptorImageInfo> imageInfos = stackalloc VkDescriptorImageInfo[8];
+        imageInfos[0] = new VkDescriptorImageInfo { ImageView = _views[1], ImageLayout = VkImageLayout.General };
+        imageInfos[1] = new VkDescriptorImageInfo { ImageView = _views[0], ImageLayout = VkImageLayout.General };
+        imageInfos[2] = new VkDescriptorImageInfo { ImageView = _views[0], ImageLayout = VkImageLayout.General };
+        imageInfos[3] = new VkDescriptorImageInfo { ImageView = _views[1], ImageLayout = VkImageLayout.General };
+        imageInfos[4] = new VkDescriptorImageInfo { ImageView = _clipmapViews[0], ImageLayout = VkImageLayout.General };
+        imageInfos[5] = new VkDescriptorImageInfo { ImageView = _clipmapViews[0], ImageLayout = VkImageLayout.General };
+        imageInfos[6] = new VkDescriptorImageInfo { ImageView = _clipmapViews[1], ImageLayout = VkImageLayout.General };
+        imageInfos[7] = new VkDescriptorImageInfo { ImageView = _clipmapViews[1], ImageLayout = VkImageLayout.General };
 
-        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[4];
+        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[8];
         fixed (VkDescriptorImageInfo* imageInfoPointer = imageInfos)
         {
             for (int i = 0; i < writes.Length; i++)
@@ -391,9 +402,19 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         int recordingFrameIndex,
         long recordingFrameSerial,
         long completedFrameSerial0,
-        long completedFrameSerial1)
+        long completedFrameSerial1,
+        Vector3 cameraPosition)
     {
         _surfaceNets.CollectCompleted(completedFrameSerial0, completedFrameSerial1);
+
+        Span<TerrainClipmapRegion> fineRegions =
+            stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+        Span<TerrainClipmapRegion> coarseRegions =
+            stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+        TerrainClipmapUpdate clipmapUpdate = _clipmap.Update(
+            cameraPosition, fineRegions, coarseRegions);
+        RecordClipmapDensityUpdates(
+            commandBuffer, clipmapUpdate, fineRegions, coarseRegions);
 
         if (!_initialized)
         {
@@ -452,6 +473,133 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         _surfaceNets.RecordPendingRemovals(
             commandBuffer, recordingFrameIndex, recordingFrameSerial,
             completedFrameSerial0, completedFrameSerial1);
+    }
+
+    private void RecordClipmapDensityUpdates(
+        CommandBuffer commandBuffer,
+        in TerrainClipmapUpdate update,
+        ReadOnlySpan<TerrainClipmapRegion> fineRegions,
+        ReadOnlySpan<TerrainClipmapRegion> coarseRegions)
+    {
+        if (!_clipmapImagesInitialized)
+        {
+            Span<VkImageMemoryBarrier> initialBarriers = stackalloc VkImageMemoryBarrier[2];
+            for (int level = 0; level < 2; level++)
+            {
+                initialBarriers[level] = CreateImageBarrier(
+                    _clipmapImages[level],
+                    VkImageLayout.Undefined,
+                    VkImageLayout.General,
+                    VkAccessFlags.None,
+                    VkAccessFlags.ShaderWriteBit);
+            }
+
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.TopOfPipeBit,
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkDependencyFlags.None,
+                [],
+                [],
+                initialBarriers);
+            _clipmapImagesInitialized = true;
+        }
+
+        int barrierCount = 0;
+        Span<VkImageMemoryBarrier> barriers = stackalloc VkImageMemoryBarrier[2];
+
+        if (update.Fine.RegionCount > 0)
+        {
+            for (int i = 0; i < update.Fine.RegionCount; i++)
+                DispatchClipmapRegion(commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters, fineRegions[i]);
+
+            barriers[barrierCount++] = CreateImageBarrier(
+                _clipmapImages[0],
+                VkImageLayout.General,
+                VkImageLayout.General,
+                VkAccessFlags.ShaderWriteBit,
+                VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+
+            TerrainDiagnostics.Gpu(
+                $"CLIPMAP_DENSITY_UPDATE level=0 spacing=1m origin=({update.Fine.OriginSampleX}," +
+                $"{update.Fine.OriginSampleY},{update.Fine.OriginSampleZ}) ring=({update.Fine.RingX}," +
+                $"{update.Fine.RingY},{update.Fine.RingZ}) delta=({update.Fine.DeltaCellsX}," +
+                $"{update.Fine.DeltaCellsY},{update.Fine.DeltaCellsZ}) boxes={update.Fine.RegionCount} " +
+                $"samples={update.Fine.UpdatedSamples} full={update.Fine.FullRefresh}");
+        }
+
+        if (update.Coarse.RegionCount > 0)
+        {
+            for (int i = 0; i < update.Coarse.RegionCount; i++)
+                DispatchClipmapRegion(commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters, coarseRegions[i]);
+
+            barriers[barrierCount++] = CreateImageBarrier(
+                _clipmapImages[1],
+                VkImageLayout.General,
+                VkImageLayout.General,
+                VkAccessFlags.ShaderWriteBit,
+                VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
+
+            TerrainDiagnostics.Gpu(
+                $"CLIPMAP_DENSITY_UPDATE level=1 spacing=2m origin=({update.Coarse.OriginSampleX}," +
+                $"{update.Coarse.OriginSampleY},{update.Coarse.OriginSampleZ}) ring=({update.Coarse.RingX}," +
+                $"{update.Coarse.RingY},{update.Coarse.RingZ}) delta=({update.Coarse.DeltaCellsX}," +
+                $"{update.Coarse.DeltaCellsY},{update.Coarse.DeltaCellsZ}) boxes={update.Coarse.RegionCount} " +
+                $"samples={update.Coarse.UpdatedSamples} full={update.Coarse.FullRefresh}");
+        }
+
+        if (barrierCount > 0)
+        {
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkPipelineStageFlags.ComputeShaderBit,
+                VkDependencyFlags.None,
+                [],
+                [],
+                barriers[..barrierCount]);
+        }
+    }
+
+    private void DispatchClipmapRegion(
+        CommandBuffer commandBuffer,
+        int level,
+        int spacingMeters,
+        in TerrainClipmapRegion region)
+    {
+        DensityPushConstants constants = new()
+        {
+            Mode = 0,
+            SizeX = region.SizeX,
+            SizeY = region.SizeY,
+            SizeZ = region.SizeZ,
+            SampleOriginStep = new Vector4(
+                (float)(WorldOrigin.X + region.WorldSampleX),
+                (float)(WorldOrigin.Y + region.WorldSampleY),
+                (float)(WorldOrigin.Z + region.WorldSampleZ),
+                spacingMeters),
+            WorldOriginWidth = new Vector4(
+                WorldOrigin.X, WorldOrigin.Y, WorldOrigin.Z, WorldWidth),
+            WorldDepthHeight = new Vector4(WorldDepth, WorldHeight, 0f, 0f),
+            DestinationOffsetX = region.TextureX,
+            DestinationOffsetY = region.TextureY,
+            DestinationOffsetZ = region.TextureZ
+        };
+
+        commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
+        commandBuffer.BindDescriptorSets(
+            VkPipelineBindPoint.Compute,
+            _pipelineLayout,
+            0,
+            [_descriptorSets[2 + level]],
+            []);
+        commandBuffer.PushConstants(
+            _pipelineLayout,
+            VkShaderStageFlags.ComputeBit,
+            0,
+            MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(in constants, 1)));
+        commandBuffer.Dispatch(
+            (region.SizeX + LocalSize - 1) / LocalSize,
+            (region.SizeY + LocalSize - 1) / LocalSize,
+            (region.SizeZ + LocalSize - 1) / LocalSize);
     }
 
     public void QueueRemoveSurfaceBlock(int blockId) =>
@@ -675,7 +823,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             WorldDepthHeight = new Vector4(WorldDepth, WorldHeight, 0f, 0f),
             BrushCenterRadius = new Vector4(
                 stroke.Center.X, stroke.Center.Y, stroke.Center.Z, stroke.RadiusMeters),
-            BrushStrength = new Vector4(stroke.Strength, 0f, 0f, 0f)
+            BrushStrength = new Vector4(stroke.Strength, 0f, 0f, 0f),
+            DestinationOffsetX = 0,
+            DestinationOffsetY = 0,
+            DestinationOffsetZ = 0
         };
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
@@ -1010,6 +1161,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 _device.DestroyImageView(_views[i], null);
             if (!_images[i].IsNull())
                 _allocator.DestroyImage(_images[i], _imageAllocations[i]);
+            if (!_clipmapViews[i].IsNull())
+                _device.DestroyImageView(_clipmapViews[i], null);
+            if (!_clipmapImages[i].IsNull())
+                _allocator.DestroyImage(_clipmapImages[i], _clipmapImageAllocations[i]);
         }
 
         _disposed = true;
