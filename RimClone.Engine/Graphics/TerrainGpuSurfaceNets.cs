@@ -117,12 +117,12 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         VkImageView densityView1,
         VkImageView clipmapView0,
         VkImageView clipmapView1,
-        uint maxDrawIndirectCount,
+        int maxDrawIndirectCount,
         bool multiDrawIndirectEnabled)
     {
         _device = device;
         _maxIndirectBatchSize = multiDrawIndirectEnabled
-            ? (int)Math.Clamp(maxDrawIndirectCount, 1u, (uint)DrawCommandCount)
+            ? Math.Clamp(maxDrawIndirectCount, 1, DrawCommandCount)
             : 1;
         _allocator = allocator;
         _densityViews[0] = densityView0;
@@ -912,10 +912,10 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
              firstCommand < DrawCommandCount;
              firstCommand += _maxIndirectBatchSize)
         {
-            uint drawCount = checked((uint)Math.Min(
+            int drawCount = Math.Min(
                 _maxIndirectBatchSize,
-                DrawCommandCount - firstCommand));
-            uint commandOffset = checked((uint)firstCommand * (uint)IndirectCommandBytes);
+                DrawCommandCount - firstCommand);
+            ulong commandOffset = checked((ulong)firstCommand * (ulong)IndirectCommandBytes);
             commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
                 commandBuffer.Handle,
                 _buffers[IndirectSlot],
