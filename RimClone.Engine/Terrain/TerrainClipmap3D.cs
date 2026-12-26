@@ -270,7 +270,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaX, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], start, length, 0, CellsPerAxis, 0, CellsPerAxis,
+                    output[regionCount..], start, length, 0, SamplesPerAxis, 0, SamplesPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -279,7 +279,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaY, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, CellsPerAxis,
+                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, SamplesPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -307,14 +307,16 @@ internal sealed class TerrainClipmap3D
             if (deltaY != 0)
             {
                 regionCount += AddBox(
-                    output[regionCount..], 0, CellsPerAxis, CellsPerAxis, 1, 0, SamplesPerAxis,
+                    output[regionCount..], 0, deltaX == 0 ? SamplesPerAxis : CellsPerAxis,
+                    CellsPerAxis, 1, 0, SamplesPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
             if (deltaZ != 0)
             {
                 regionCount += AddBox(
-                    output[regionCount..], 0, CellsPerAxis, 0, CellsPerAxis, CellsPerAxis, 1,
+                    output[regionCount..], 0, deltaX == 0 ? SamplesPerAxis : CellsPerAxis,
+                    0, deltaY == 0 ? SamplesPerAxis : CellsPerAxis, CellsPerAxis, 1,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -464,7 +466,7 @@ internal sealed class TerrainClipmap3D
         else
         {
             start = 0;
-            length = CellsPerAxis;
+            length = SamplesPerAxis;
         }
     }
 
