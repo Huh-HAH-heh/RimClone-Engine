@@ -386,10 +386,12 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     public void Record(
         CommandBuffer commandBuffer,
+        int recordingFrameIndex,
         long recordingFrameSerial,
-        long completedFrameSerial)
+        long completedFrameSerial0,
+        long completedFrameSerial1)
     {
-        _surfaceNets.CollectCompleted(completedFrameSerial);
+        _surfaceNets.CollectCompleted(completedFrameSerial0, completedFrameSerial1);
 
         if (!_initialized)
         {
@@ -401,7 +403,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         if (_validationPending)
         {
             _surfaceNets.RecordPendingRemovals(
-                commandBuffer, recordingFrameSerial, completedFrameSerial);
+                commandBuffer, recordingFrameIndex, recordingFrameSerial,
+                completedFrameSerial0, completedFrameSerial1);
             return;
         }
 
@@ -443,8 +446,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 $"densityEditsApplied=true sourceImage={_activeImage}");
         }
 
+        _surfaceNets.RecordPendingRebuilds(commandBuffer, _activeImage);
         _surfaceNets.RecordPendingRemovals(
-            commandBuffer, recordingFrameSerial, completedFrameSerial);
+            commandBuffer, recordingFrameIndex, recordingFrameSerial,
+            completedFrameSerial0, completedFrameSerial1);
     }
 
     public void QueueRemoveSurfaceBlock(int blockId) =>

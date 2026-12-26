@@ -60,9 +60,13 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private readonly int[] _blockToPage = new int[BlockCount];
     private readonly int[] _pageToBlock = new int[BlockCount];
     private readonly int[] _freePages = new int[BlockCount];
-    private readonly long[] _lastUsedSerial = new long[BlockCount];
+    private readonly long[] _lastUsedSerial0 = new long[BlockCount];
+    private readonly long[] _lastUsedSerial1 = new long[BlockCount];
     private readonly long[] _releaseAfterSerial = new long[BlockCount];
+    private readonly int[] _releaseFrameIndex = new int[BlockCount];
     private readonly bool[] _retiring = new bool[BlockCount];
+    private readonly bool[] _clearSubmitted = new bool[BlockCount];
+    private readonly bool[] _pendingRebuild = new bool[BlockCount];
     private readonly bool[] _clearSubmitted = new bool[BlockCount];
 
     private int _freePageCount;
@@ -182,7 +186,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         _blockToPage[blockId] = page;
         _pageToBlock[page] = blockId;
-        _lastUsedSerial[page] = 0;
+        _lastUsedSerial0[page] = 0;
+        _lastUsedSerial1[page] = 0;
         _releaseAfterSerial[page] = 0;
         _allocationCount++;
         if (_allocationCount > BlockCount)
@@ -409,15 +414,17 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         {
             if (_clearSubmitted[page])
             {
+                _pendingRebuild[blockId] = true;
                 TerrainDiagnostics.Gpu(
                     $"GPU_MESH_UPDATE_DEFERRED block={blockId} page={page} " +
-                    $"releaseAfterSerial={_releaseAfterSerial[page]}");
+                    $"releaseAfterSerial={_releaseAfterSerial[page]} frameSlot={_releaseFrameIndex[page]}");
                 return;
             }
             if (_retiring[page])
             {
                 _retiring[page] = false;
                 _retirementCount--;
+                _pendingRebuild[blockId] = false;
                 TerrainDiagnostics.Gpu(
                     $"GPU_MESH_RETIRE_CANCELLED block={blockId} page={page} reason=changed-again");
             }
@@ -427,6 +434,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             return;
         }
 
+        _pendingRebuild[blockId] = false;
         BarrierBeforeRebuild(commandBuffer);
         Dispatch(commandBuffer, densityImageIndex, 0, page, blockId, 1, 1, 1);
         BarrierForCompute(commandBuffer);
@@ -464,16 +472,19 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         _retirementCount++;
         TerrainDiagnostics.Gpu(
             $"GPU_MESH_PAGE_RETIRE_QUEUED block={blockId} page={page} " +
-            $"lastUsedSerial={_lastUsedSerial[page]} free={_freePageCount}/{BlockCount}");
+            $"lastUsedSerial0={_lastUsedSerial0[page]} lastUsedSerial1={_lastUsedSerial1[page]} " +
+            $"free={_freePageCount}/{BlockCount}");
     }
 
-    public void CollectCompleted(long completedFrameSerial)
+    public void CollectCompleted(long completedFrameSerial0, long completedFrameSerial1)
     {
         for (int page = 0; page < BlockCount; page++)
         {
+            long completedReleaseSerial =
+                _releaseFrameIndex[page] == 0 ? completedFrameSerial0 : completedFrameSerial1;
             if (!_clearSubmitted[page] ||
                 _releaseAfterSerial[page] <= 0 ||
-                completedFrameSerial < _releaseAfterSerial[page])
+                completedReleaseSerial < _releaseAfterSerial[page])
                 continue;
 
             int blockId = _pageToBlock[page];
@@ -481,28 +492,34 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 _blockToPage[blockId] = -1;
 
             _pageToBlock[page] = -1;
-            _lastUsedSerial[page] = 0;
+            _lastUsedSerial0[page] = 0;
+            _lastUsedSerial1[page] = 0;
             _releaseAfterSerial[page] = 0;
+            _releaseFrameIndex[page] = 0;
             _retiring[page] = false;
             _clearSubmitted[page] = false;
             _retirementCount--;
             PushFreePage(page);
             TerrainDiagnostics.Gpu(
                 $"GPU_MESH_PAGE_RELEASED page={page} formerBlock={blockId} " +
-                $"completedSerial={completedFrameSerial} free={_freePageCount}/{BlockCount} reuseReady=true");
+                $"completedReleaseSerial={completedReleaseSerial} " +
+                $"free={_freePageCount}/{BlockCount} reuseReady=true");
         }
     }
 
     public void RecordPendingRemovals(
         CommandBuffer commandBuffer,
+        int recordingFrameIndex,
         long recordingFrameSerial,
-        long completedFrameSerial)
+        long completedFrameSerial0,
+        long completedFrameSerial1)
     {
         for (int page = 0; page < BlockCount; page++)
         {
             if (!_retiring[page] ||
                 _clearSubmitted[page] ||
-                _lastUsedSerial[page] > completedFrameSerial)
+                _lastUsedSerial0[page] > completedFrameSerial0 ||
+                _lastUsedSerial1[page] > completedFrameSerial1)
                 continue;
 
             int blockId = _pageToBlock[page];
@@ -515,9 +532,12 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
             _clearSubmitted[page] = true;
             _releaseAfterSerial[page] = recordingFrameSerial;
+            _releaseFrameIndex[page] = recordingFrameIndex;
             TerrainDiagnostics.Gpu(
                 $"GPU_MESH_PAGE_CLEAR_SUBMITTED block={blockId} page={page} " +
-                $"waitedForSerial={_lastUsedSerial[page]} releaseAfterSerial={recordingFrameSerial}");
+                $"waitedForSerial0={_lastUsedSerial0[page]} " +
+                $"waitedForSerial1={_lastUsedSerial1[page]} " +
+                $"releaseAfterSerial={recordingFrameSerial} frameSlot={recordingFrameIndex}");
         }
     }
 
@@ -619,6 +639,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     public int DrawIndirect(
         CommandBuffer commandBuffer,
         VkPipeline terrainPipeline,
+        int frameIndex,
         long recordingFrameSerial)
     {
         if (!_built)
@@ -640,10 +661,24 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 new ByteSize64((ulong)page * IndirectCommandBytes),
                 1,
                 IndirectCommandBytes);
-            _lastUsedSerial[page] = Math.Max(_lastUsedSerial[page], recordingFrameSerial);
+            if (frameIndex == 0)
+                _lastUsedSerial0[page] = Math.Max(_lastUsedSerial0[page], recordingFrameSerial);
+            else
+                _lastUsedSerial1[page] = Math.Max(_lastUsedSerial1[page], recordingFrameSerial);
             drawCalls++;
         }
         return drawCalls;
+    }
+
+    public void RecordPendingRebuilds(CommandBuffer commandBuffer, int densityImageIndex)
+    {
+        for (int blockId = 0; blockId < BlockCount; blockId++)
+        {
+            if (!_pendingRebuild[blockId] || _blockToPage[blockId] >= 0)
+                continue;
+
+            RecordBuild(commandBuffer, densityImageIndex, blockId);
+        }
     }
 
     public void Dispose()
