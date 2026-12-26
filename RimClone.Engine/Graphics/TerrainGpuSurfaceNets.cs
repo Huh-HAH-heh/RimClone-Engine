@@ -328,6 +328,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         if ((uint)densityImageIndex > 1u)
             throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
 
+        if (_built)
+            BarrierBeforeRebuild(commandBuffer);
+
         Dispatch(commandBuffer, densityImageIndex, mode: 0, 1, 1, 1);
         BarrierForCompute(commandBuffer);
 
@@ -381,6 +384,31 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             0,
             MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(in constants, 1)));
         commandBuffer.Dispatch(groupsX, groupsY, groupsZ);
+    }
+
+    private void BarrierBeforeRebuild(CommandBuffer commandBuffer)
+    {
+        // The buffers are persistent across frames. Wait for the previous
+        // indirect draw and vertex/index fetches before compute overwrites them.
+        VkMemoryBarrier barrier = new()
+        {
+            SrcAccessMask =
+                VkAccessFlags.VertexAttributeReadBit |
+                VkAccessFlags.IndexReadBit |
+                VkAccessFlags.IndirectCommandReadBit |
+                VkAccessFlags.ShaderWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderWriteBit
+        };
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.VertexInputBit |
+                VkPipelineStageFlags.DrawIndirectBit |
+                VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [barrier],
+            [],
+            []);
     }
 
     private void BarrierForCompute(CommandBuffer commandBuffer)
