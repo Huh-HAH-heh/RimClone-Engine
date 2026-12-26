@@ -61,29 +61,37 @@ ivec3 haloCellDimensions()
     return coreCellDimensions() + ivec3(2);
 }
 
-ivec3 wrapCoordinate(ivec3 coordinate, ivec3 extent)
+ivec3 wrapCellCoordinate(ivec3 coordinate)
 {
-    return ((coordinate % extent) + extent) % extent;
+    return ((coordinate % 64) + 64) % 64;
+}
+
+ivec3 logicalToPhysicalSample(ivec3 logicalCoordinate)
+{
+    logicalCoordinate = clamp(logicalCoordinate, ivec3(0), ivec3(64));
+    ivec3 physicalCoordinate;
+    physicalCoordinate.x = logicalCoordinate.x == 64
+        ? 64 : (logicalCoordinate.x + pc.clipmapRing.x) % 64;
+    physicalCoordinate.y = logicalCoordinate.y == 64
+        ? 64 : (logicalCoordinate.y + pc.clipmapRing.y) % 64;
+    physicalCoordinate.z = logicalCoordinate.z == 64
+        ? 64 : (logicalCoordinate.z + pc.clipmapRing.z) % 64;
+    return physicalCoordinate;
+}
+
+float densityAtLogical(ivec3 logicalCoordinate)
+{
+    ivec3 physicalCoordinate = logicalToPhysicalSample(logicalCoordinate);
+    return imageLoad(densityImage, physicalCoordinate).r;
 }
 
 float densityAt(ivec3 coordinate)
 {
     ivec3 extent = imageSize(densityImage);
     if (pc.clipmapRing.w != 0)
-        coordinate = wrapCoordinate(coordinate, extent);
-    else
-        coordinate = clamp(coordinate, ivec3(0), extent - ivec3(1));
+        return densityAtLogical(coordinate);
+    coordinate = clamp(coordinate, ivec3(0), extent - ivec3(1));
     return imageLoad(densityImage, coordinate).r;
-}
-
-float densityAtLogical(ivec3 logicalCoordinate)
-{
-    ivec3 extent = imageSize(densityImage);
-    logicalCoordinate = clamp(logicalCoordinate, ivec3(0), extent - ivec3(1));
-    ivec3 physicalCoordinate = logicalCoordinate;
-    if (pc.clipmapRing.w != 0)
-        physicalCoordinate = (logicalCoordinate + pc.clipmapRing.xyz) % extent;
-    return imageLoad(densityImage, physicalCoordinate).r;
 }
 
 int readCellVertex(ivec3 cell)
@@ -178,15 +186,11 @@ void main()
         cellVertex[cellIndex] = -1;
 
         ivec3 globalCell = offset + gid - ivec3(1);
-        ivec3 physicalCell = globalCell;
         ivec3 logicalCell = globalCell;
         if (pc.clipmapRing.w != 0)
         {
-            ivec3 extent = imageSize(densityImage);
-            physicalCell = wrapCoordinate(globalCell, extent);
-            logicalCell = wrapCoordinate(physicalCell - pc.clipmapRing.xyz, extent);
-            if (any(greaterThanEqual(logicalCell, extent - ivec3(1))))
-                return;
+            ivec3 physicalCell = wrapCellCoordinate(globalCell);
+            logicalCell = wrapCellCoordinate(physicalCell - pc.clipmapRing.xyz);
         }
         else if (any(lessThan(globalCell, ivec3(0))) ||
                  any(greaterThanEqual(globalCell, ivec3(63))))
@@ -198,7 +202,7 @@ void main()
         int insideCount = 0;
         for (int corner = 0; corner < 8; ++corner)
         {
-            values[corner] = densityAt(globalCell + CORNERS[corner]);
+            values[corner] = densityAtLogical(logicalCell + CORNERS[corner]);
             insideCount += values[corner] > 0.0 ? 1 : 0;
         }
         if (insideCount == 0 || insideCount == 8)
@@ -266,7 +270,7 @@ void main()
 
         ivec3 logicalBase = globalBase;
         if (pc.clipmapRing.w != 0)
-            logicalBase = wrapCoordinate(globalBase - pc.clipmapRing.xyz, imageSize(densityImage));
+            logicalBase = wrapCellCoordinate(globalBase - pc.clipmapRing.xyz);
 
         // The 2 m level provides only the outer shell. Its inner 32 m cube
         // (coarse logical cells 16..47) belongs to the 1 m level. Keep quads
@@ -287,21 +291,21 @@ void main()
 
         if (!skipX)
         {
-            ivec3 sampleX = globalBase + ivec3(0, 1, 1);
+            ivec3 sampleX = logicalBase + ivec3(0, 1, 1);
             emitCrossingEdge(sampleX, center, center + ivec3(0, 1, 0),
                 center + ivec3(0, 1, 1), center + ivec3(0, 0, 1), 0);
         }
 
         if (!skipY)
         {
-            ivec3 sampleY = globalBase + ivec3(1, 0, 1);
+            ivec3 sampleY = logicalBase + ivec3(1, 0, 1);
             emitCrossingEdge(sampleY, center, center + ivec3(1, 0, 0),
                 center + ivec3(1, 0, 1), center + ivec3(0, 0, 1), 1);
         }
 
         if (!skipZ)
         {
-            ivec3 sampleZ = globalBase + ivec3(1, 1, 0);
+            ivec3 sampleZ = logicalBase + ivec3(1, 1, 0);
             emitCrossingEdge(sampleZ, center, center + ivec3(1, 0, 0),
                 center + ivec3(1, 1, 0), center + ivec3(0, 1, 0), 2);
         }
