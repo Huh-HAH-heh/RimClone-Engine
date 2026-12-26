@@ -264,17 +264,47 @@ void main()
         ivec3 center = gid + ivec3(1);
         ivec3 globalBase = offset + gid;
 
-        ivec3 sampleX = globalBase + ivec3(0, 1, 1);
-        emitCrossingEdge(sampleX, center, center + ivec3(0, 1, 0),
-            center + ivec3(0, 1, 1), center + ivec3(0, 0, 1), 0);
+        ivec3 logicalBase = globalBase;
+        if (pc.clipmapRing.w != 0)
+            logicalBase = wrapCoordinate(globalBase - pc.clipmapRing.xyz, imageSize(densityImage));
 
-        ivec3 sampleY = globalBase + ivec3(1, 0, 1);
-        emitCrossingEdge(sampleY, center, center + ivec3(1, 0, 0),
-            center + ivec3(1, 0, 1), center + ivec3(0, 0, 1), 1);
+        // The 2 m level provides only the outer shell. Its inner 32 m cube
+        // (coarse logical cells 16..47) belongs to the 1 m level. Keep quads
+        // whose incident cells cross that boundary for the transition pass.
+        bool coarseLevel = pc.clipmapRing.w == 2;
+        bool skipX = coarseLevel &&
+            logicalBase.x >= 16 && logicalBase.x <= 47 &&
+            logicalBase.y >= 16 && logicalBase.y <= 46 &&
+            logicalBase.z >= 16 && logicalBase.z <= 46;
+        bool skipY = coarseLevel &&
+            logicalBase.x >= 16 && logicalBase.x <= 46 &&
+            logicalBase.y >= 16 && logicalBase.y <= 47 &&
+            logicalBase.z >= 16 && logicalBase.z <= 46;
+        bool skipZ = coarseLevel &&
+            logicalBase.x >= 16 && logicalBase.x <= 46 &&
+            logicalBase.y >= 16 && logicalBase.y <= 46 &&
+            logicalBase.z >= 16 && logicalBase.z <= 47;
 
-        ivec3 sampleZ = globalBase + ivec3(1, 1, 0);
-        emitCrossingEdge(sampleZ, center, center + ivec3(1, 0, 0),
-            center + ivec3(1, 1, 0), center + ivec3(0, 1, 0), 2);
+        if (!skipX)
+        {
+            ivec3 sampleX = globalBase + ivec3(0, 1, 1);
+            emitCrossingEdge(sampleX, center, center + ivec3(0, 1, 0),
+                center + ivec3(0, 1, 1), center + ivec3(0, 0, 1), 0);
+        }
+
+        if (!skipY)
+        {
+            ivec3 sampleY = globalBase + ivec3(1, 0, 1);
+            emitCrossingEdge(sampleY, center, center + ivec3(1, 0, 0),
+                center + ivec3(1, 0, 1), center + ivec3(0, 0, 1), 1);
+        }
+
+        if (!skipZ)
+        {
+            ivec3 sampleZ = globalBase + ivec3(1, 1, 0);
+            emitCrossingEdge(sampleZ, center, center + ivec3(1, 0, 0),
+                center + ivec3(1, 1, 0), center + ivec3(0, 1, 0), 2);
+        }
         return;
     }
 
