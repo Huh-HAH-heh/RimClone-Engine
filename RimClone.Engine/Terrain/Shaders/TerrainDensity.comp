@@ -65,7 +65,7 @@ uint arithmeticShiftRight(uint value, uint shift)
 uint hashGradient(ivec2 p, int seed)
 {
     uint h = uint(p.x) * 374761393u ^
-             uint(p.y) * 668265443u ^
+             uint(p.y) * 668265263u ^
              uint(seed) * 1442695041u;
 
     // TerrainNoise.HashGradient uses signed int arithmetic and arithmetic

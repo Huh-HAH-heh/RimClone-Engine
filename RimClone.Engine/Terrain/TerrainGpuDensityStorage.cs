@@ -1674,7 +1674,17 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             fineDensity, coarseDensity,
             ref crossLevelSamples, ref crossLevelMismatches);
 
+        bool clipmapLayoutValid =
+            _clipmapValidationCaptured &&
+            _validationFineLevel.FullRefresh &&
+            _validationCoarseLevel.FullRefresh &&
+            _validationFineLevel.SpacingMeters == TerrainClipmap3D.FineSpacingMeters &&
+            _validationCoarseLevel.SpacingMeters == TerrainClipmap3D.CoarseSpacingMeters &&
+            _validationFineLevel.RegionCount > 0 &&
+            _validationCoarseLevel.RegionCount > 0;
+
         bool passed =
+            clipmapLayoutValid &&
             compared == VoxelCount &&
             baseMismatches == 0 &&
             noiseSamples > 0 &&
@@ -1706,8 +1716,11 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             $"raiseMismatches={raiseMismatches} roundTripMismatches={roundTripMismatches} " +
             $"maxRaiseError={maximumRaiseError:0.######} maxRoundTripError={maximumRoundTripError:0.######} " +
             $"boundaryAxes=xyz boundarySamples={boundarySamples} boundaryMismatches={boundaryMismatches} " +
-            $"clipmapSamples={clipmapSamples} clipmapMismatches={clipmapMismatches} " +
-            $"maxClipmapError={maximumClipmapError:0.######} " +
+            $"clipmapLayoutValid={clipmapLayoutValid} " +
+            $"fineOrigin=({_validationFineLevel.OriginSampleX},{_validationFineLevel.OriginSampleY},{_validationFineLevel.OriginSampleZ}) " +
+            $"coarseOrigin=({_validationCoarseLevel.OriginSampleX},{_validationCoarseLevel.OriginSampleY},{_validationCoarseLevel.OriginSampleZ}) " +
+            $"clipmapSamples={clipmapSamples}/{2 * ClipmapVoxelCount} " +
+            $"clipmapMismatches={clipmapMismatches} maxClipmapError={maximumClipmapError:0.######} " +
             $"crossLevelSamples={crossLevelSamples} crossLevelMismatches={crossLevelMismatches}");
 
         if (!passed)
@@ -1729,9 +1742,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         ref int mismatches,
         ref float maximumError)
     {
-        for (int z = 0; z < ClipmapVolumeSize; z += 2)
-        for (int y = 0; y < ClipmapVolumeSize; y += 2)
-        for (int x = 0; x < ClipmapVolumeSize; x += 2)
+        for (int z = 0; z < ClipmapVolumeSize; z++)
+        for (int y = 0; y < ClipmapVolumeSize; y++)
+        for (int x = 0; x < ClipmapVolumeSize; x++)
         {
             Vector3 worldPosition = _clipmap.GetWorldPositionAtTexture(
                 spacingMeters, x, y, z);
