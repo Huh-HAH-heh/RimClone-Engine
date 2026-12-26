@@ -368,13 +368,19 @@ void main()
     ivec3 size = pc.modeSize.yzw;
     if (any(greaterThanEqual(p, size))) return;
 
-    ivec3 destination = p + pc.destinationOffset.xyz;
+    ivec3 extent = imageSize(destinationDensity);
+    ivec3 destination = (p + pc.destinationOffset.xyz) % extent;
     vec3 worldPosition = pc.sampleOriginStep.xyz + vec3(p) * pc.sampleOriginStep.w;
     int mode = pc.modeSize.x;
 
     if (mode == 0)
     {
         imageStore(destinationDensity, destination, vec4(densityAt(worldPosition), 0.0, 0.0, 0.0));
+        return;
+    }
+    if (mode == 7)
+    {
+        imageStore(destinationDensity, destination, imageLoad(sourceDensity, destination));
         return;
     }
 
@@ -406,14 +412,38 @@ void main()
         }
         else if (mode == 5)
         {
-            ivec3 maxP = imageSize(sourceDensity) - ivec3(1);
+            ivec3 maxP = extent - ivec3(1);
+            ivec3 xm = destination + ivec3(-1, 0, 0);
+            ivec3 xp = destination + ivec3( 1, 0, 0);
+            ivec3 ym = destination + ivec3(0, -1, 0);
+            ivec3 yp = destination + ivec3(0,  1, 0);
+            ivec3 zm = destination + ivec3(0, 0, -1);
+            ivec3 zp = destination + ivec3(0, 0,  1);
+            if (pc.destinationOffset.w != 0)
+            {
+                xm = (xm + extent) % extent;
+                xp = (xp + extent) % extent;
+                ym = (ym + extent) % extent;
+                yp = (yp + extent) % extent;
+                zm = (zm + extent) % extent;
+                zp = (zp + extent) % extent;
+            }
+            else
+            {
+                xm = clamp(xm, ivec3(0), maxP);
+                xp = clamp(xp, ivec3(0), maxP);
+                ym = clamp(ym, ivec3(0), maxP);
+                yp = clamp(yp, ivec3(0), maxP);
+                zm = clamp(zm, ivec3(0), maxP);
+                zp = clamp(zp, ivec3(0), maxP);
+            }
             float average =
-                imageLoad(sourceDensity, clamp(destination + ivec3(-1, 0, 0), ivec3(0), maxP)).r +
-                imageLoad(sourceDensity, clamp(destination + ivec3( 1, 0, 0), ivec3(0), maxP)).r +
-                imageLoad(sourceDensity, clamp(destination + ivec3(0, -1, 0), ivec3(0), maxP)).r +
-                imageLoad(sourceDensity, clamp(destination + ivec3(0,  1, 0), ivec3(0), maxP)).r +
-                imageLoad(sourceDensity, clamp(destination + ivec3(0, 0, -1), ivec3(0), maxP)).r +
-                imageLoad(sourceDensity, clamp(destination + ivec3(0, 0,  1), ivec3(0), maxP)).r;
+                imageLoad(sourceDensity, xm).r +
+                imageLoad(sourceDensity, xp).r +
+                imageLoad(sourceDensity, ym).r +
+                imageLoad(sourceDensity, yp).r +
+                imageLoad(sourceDensity, zm).r +
+                imageLoad(sourceDensity, zp).r;
             average *= (1.0 / 6.0);
             density += (average - density) * blend;
         }
