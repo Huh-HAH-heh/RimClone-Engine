@@ -471,8 +471,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
         TerrainClipmapUpdate clipmapUpdate = _clipmap.Update(
             cameraPosition, fineRegions, coarseRegions);
+        Span<bool> dirtyClipmapPages = stackalloc bool[16];
+        dirtyClipmapPages.Clear();
         RecordClipmapDensityUpdates(
-            commandBuffer, clipmapUpdate, fineRegions, coarseRegions);
+            commandBuffer, clipmapUpdate, fineRegions, coarseRegions, dirtyClipmapPages);
 
         if (!_initialized)
         {
@@ -523,7 +525,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         CommandBuffer commandBuffer,
         in TerrainClipmapUpdate update,
         ReadOnlySpan<TerrainClipmapRegion> fineRegions,
-        ReadOnlySpan<TerrainClipmapRegion> coarseRegions)
+        ReadOnlySpan<TerrainClipmapRegion> coarseRegions,
+        Span<bool> dirtyPages)
     {
         // Transfer new commits to render-thread-owned lists without locks.
         while (_incomingClipmapEdits.TryDequeue(out TerrainFastLodEdit incomingEdit))
@@ -559,6 +562,12 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 initialBarriers);
             _clipmapImagesInitialized = true;
         }
+
+        // Mark only pages whose density / halo support intersects changed slabs.
+        for (int i = 0; i < update.Fine.RegionCount; i++)
+            MarkDirtyPagesForRegion(fineRegions[i], 0, dirtyPages);
+        for (int i = 0; i < update.Coarse.RegionCount; i++)
+            MarkDirtyPagesForRegion(coarseRegions[i], 8, dirtyPages);
 
         // First rebuild each exposed slab from the base field and the old
         // committed log. Fresh edits are then applied once to the complete
@@ -610,10 +619,139 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         {
             DispatchClipmapEditToResidentLevel(commandBuffer, 0, update.Fine, edit);
             DispatchClipmapEditToResidentLevel(commandBuffer, 1, update.Coarse, edit);
+            MarkDirtyPagesForEdit(update.Fine, 0, edit, dirtyPages);
+            MarkDirtyPagesForEdit(update.Coarse, 8, edit, dirtyPages);
             _committedClipmapEdits.Add(edit);
         }
 
+        Vector4 fineOriginSpacing = new(
+            WorldOrigin.X + update.Fine.OriginSampleX,
+            WorldOrigin.Y + update.Fine.OriginSampleY,
+            WorldOrigin.Z + update.Fine.OriginSampleZ,
+            update.Fine.SpacingMeters);
+        Vector4 coarseOriginSpacing = new(
+            WorldOrigin.X + update.Coarse.OriginSampleX,
+            WorldOrigin.Y + update.Coarse.OriginSampleY,
+            WorldOrigin.Z + update.Coarse.OriginSampleZ,
+            update.Coarse.SpacingMeters);
+
+        int rebuiltFine = 0;
+        int rebuiltCoarse = 0;
+        for (int blockId = 0; blockId < 8; blockId++)
+        {
+            if (dirtyPages[blockId])
+            {
+                _surfaceNets.RecordClipmapBuild(
+                    commandBuffer, 0, blockId,
+                    fineOriginSpacing,
+                    update.Fine.RingX, update.Fine.RingY, update.Fine.RingZ);
+                rebuiltFine++;
+            }
+
+            if (dirtyPages[8 + blockId])
+            {
+                _surfaceNets.RecordClipmapBuild(
+                    commandBuffer, 1, blockId,
+                    coarseOriginSpacing,
+                    update.Coarse.RingX, update.Coarse.RingY, update.Coarse.RingZ);
+                rebuiltCoarse++;
+            }
+        }
+
+        if (rebuiltFine > 0 || rebuiltCoarse > 0)
+            TerrainDiagnostics.Gpu(
+                $"CLIPMAP_MESH_DIRTY fine={rebuiltFine}/8 coarse={rebuiltCoarse}/8 " +
+                $"poolPages=16 buildReason=sample-or-edit-change");
+
         _pendingClipmapEdits.Clear();
+    }
+
+    private static ulong BuildAxisMask(int start, int length)
+    {
+        if (length >= TerrainClipmap3D.CellsPerAxis)
+            return ulong.MaxValue;
+
+        ulong mask = 0;
+        for (int i = 0; i < length; i++)
+            mask |= 1UL << ((start + i) & 63);
+        return mask;
+    }
+
+    private static ulong BuildPageSupportMask(int pageOffset)
+    {
+        ulong mask = 0;
+        // Surface Nets needs one cell halo plus one gradient sample on each
+        // side. This is the complete physical sample support for a 32³ page.
+        for (int i = -2; i <= 34; i++)
+            mask |= 1UL << ((pageOffset + i) & 63);
+        return mask;
+    }
+
+    private static void MarkDirtyPagesForRegion(
+        in TerrainClipmapRegion region,
+        int pageBase,
+        Span<bool> dirtyPages)
+    {
+        ulong regionX = BuildAxisMask(region.TextureX, region.SizeX);
+        ulong regionY = BuildAxisMask(region.TextureY, region.SizeY);
+        ulong regionZ = BuildAxisMask(region.TextureZ, region.SizeZ);
+
+        for (int block = 0; block < 8; block++)
+        {
+            int offsetX = (block & 1) * 32;
+            int offsetY = ((block >> 1) & 1) * 32;
+            int offsetZ = ((block >> 2) & 1) * 32;
+            if ((regionX & BuildPageSupportMask(offsetX)) == 0 ||
+                (regionY & BuildPageSupportMask(offsetY)) == 0 ||
+                (regionZ & BuildPageSupportMask(offsetZ)) == 0)
+                continue;
+
+            dirtyPages[pageBase + block] = true;
+        }
+    }
+
+    private static int Mod64(int value) => (value % 64 + 64) % 64;
+
+    private static void MarkDirtyPagesForEdit(
+        in TerrainClipmapLevelUpdate state,
+        int pageBase,
+        in TerrainFastLodEdit edit,
+        Span<bool> dirtyPages)
+    {
+        float expansion = edit.Mode == TerrainLodFastEditMode.Smooth
+            ? state.SpacingMeters
+            : 0f;
+        float radius = edit.Stroke.RadiusMeters + expansion;
+        float radiusSquared = radius * radius;
+        int spacing = state.SpacingMeters;
+
+        for (int block = 0; block < 8; block++)
+        {
+            int offsetX = (block & 1) * 32;
+            int offsetY = ((block >> 1) & 1) * 32;
+            int offsetZ = ((block >> 2) & 1) * 32;
+            float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
+            float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
+
+            for (int i = -2; i <= 34; i++)
+            {
+                int logicalX = Mod64(Mod64(offsetX + i) - state.RingX);
+                int logicalY = Mod64(Mod64(offsetY + i) - state.RingY);
+                int logicalZ = Mod64(Mod64(offsetZ + i) - state.RingZ);
+                float x = WorldOrigin.X + state.OriginSampleX + logicalX * spacing;
+                float y = WorldOrigin.Y + state.OriginSampleY + logicalY * spacing;
+                float z = WorldOrigin.Z + state.OriginSampleZ + logicalZ * spacing;
+                minX = MathF.Min(minX, x); maxX = MathF.Max(maxX, x);
+                minY = MathF.Min(minY, y); maxY = MathF.Max(maxY, y);
+                minZ = MathF.Min(minZ, z); maxZ = MathF.Max(maxZ, z);
+            }
+
+            Vector3 minimum = new(minX, minY, minZ);
+            Vector3 maximum = new(maxX, maxY, maxZ);
+            Vector3 closest = Vector3.Clamp(edit.Stroke.Center, minimum, maximum);
+            if (Vector3.DistanceSquared(closest, edit.Stroke.Center) <= radiusSquared)
+                dirtyPages[pageBase + block] = true;
+        }
     }
 
     private void DispatchClipmapEditToResidentLevel(
@@ -805,28 +943,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     public void QueueRemoveSurfaceBlock(int blockId) =>
         _surfaceNets.QueueRemoveBlock(blockId);
-
-    private static void MarkDirtySurfaceBlocks(
-        in TerrainBrushStroke stroke,
-        Span<bool> dirtyBlocks)
-    {
-        for (int blockId = 0; blockId < dirtyBlocks.Length; blockId++)
-        {
-            Vector3 blockOffset = new(
-                (blockId & 1) * 32,
-                ((blockId >> 1) & 1) * 32,
-                ((blockId >> 2) & 1) * 32);
-            Vector3 minimum = FirstSampleOrigin + blockOffset - new Vector3(2f);
-            Vector3 maximum = FirstSampleOrigin + blockOffset + new Vector3(
-                (blockId & 1) == 0 ? 34f : 33f,
-                ((blockId >> 1) & 1) == 0 ? 34f : 33f,
-                ((blockId >> 2) & 1) == 0 ? 34f : 33f);
-            Vector3 closest = Vector3.Clamp(stroke.Center, minimum, maximum);
-            if (Vector3.DistanceSquared(closest, stroke.Center) <=
-                stroke.RadiusMeters * stroke.RadiusMeters)
-                dirtyBlocks[blockId] = true;
-        }
-    }
 
     public void MarkBrushReadbackSubmitted(long frameSerial)
     {
