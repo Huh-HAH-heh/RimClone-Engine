@@ -189,7 +189,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             (brushPreview.W > 0f ? 16f : 0f);
         _commandBuffer.PushConstants(
             _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderFlags.VertexBit,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
