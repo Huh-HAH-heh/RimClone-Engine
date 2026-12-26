@@ -413,12 +413,49 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         }
     }
 
-    public void RecordBuild(CommandBuffer commandBuffer, int densityImageIndex, int blockId)
+    public void RecordBuild(CommandBuffer commandBuffer, int densityImageIndex, int blockId) =>
+        RecordBuild(
+            commandBuffer, densityImageIndex, blockId,
+            SampleOriginSpacing, 0, 0, 0, toroidal: false);
+
+    public void RecordClipmapBuild(
+        CommandBuffer commandBuffer,
+        int level,
+        int blockId,
+        Vector4 sampleOriginSpacing,
+        int ringX,
+        int ringY,
+        int ringZ)
     {
-        if ((uint)densityImageIndex > 1u)
+        if ((uint)level >= 2u)
+            throw new ArgumentOutOfRangeException(nameof(level));
+        if ((uint)blockId >= 8u)
+            throw new ArgumentOutOfRangeException(nameof(blockId));
+
+        RecordBuild(
+            commandBuffer, 2 + level, level * 8 + blockId,
+            sampleOriginSpacing, ringX, ringY, ringZ, toroidal: true);
+    }
+
+    private void RecordBuild(
+        CommandBuffer commandBuffer,
+        int densityImageIndex,
+        int blockId,
+        Vector4 sampleOriginSpacing,
+        int ringX,
+        int ringY,
+        int ringZ,
+        bool toroidal)
+    {
+        if ((uint)densityImageIndex >= 4u)
             throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
         if ((uint)blockId >= BlockCount)
             throw new ArgumentOutOfRangeException(nameof(blockId));
+
+        _pendingDensityImage[blockId] = densityImageIndex;
+        _pendingSampleOriginSpacing[blockId] = sampleOriginSpacing;
+        _pendingClipmapRing[blockId] = new Vector4(
+            ringX, ringY, ringZ, toroidal ? 1f : 0f);
 
         int page = _blockToPage[blockId];
         if (page >= 0)
@@ -448,28 +485,39 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         _pendingRebuild[blockId] = false;
         BarrierBeforeRebuild(commandBuffer);
-        Dispatch(commandBuffer, densityImageIndex, 0, page, blockId, 1, 1, 1);
+        Dispatch(
+            commandBuffer, densityImageIndex, 0, page, blockId,
+            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
         BarrierForCompute(commandBuffer);
-        Dispatch(commandBuffer, densityImageIndex, 1, page, blockId,
+        Dispatch(
+            commandBuffer, densityImageIndex, 1, page, blockId,
             (HaloCellsPerAxis + 3) / 4,
             (HaloCellsPerAxis + 3) / 4,
-            (HaloCellsPerAxis + 3) / 4);
+            (HaloCellsPerAxis + 3) / 4,
+            sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
         BarrierForCompute(commandBuffer);
-        Dispatch(commandBuffer, densityImageIndex, 2, page, blockId,
-            CellsPerAxis / 4, CellsPerAxis / 4, CellsPerAxis / 4);
+        Dispatch(
+            commandBuffer, densityImageIndex, 2, page, blockId,
+            CellsPerAxis / 4, CellsPerAxis / 4, CellsPerAxis / 4,
+            sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
         BarrierForCompute(commandBuffer);
-        Dispatch(commandBuffer, densityImageIndex, 3, page, blockId, 1, 1, 1);
+        Dispatch(
+            commandBuffer, densityImageIndex, 3, page, blockId,
+            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
         BarrierForGraphics(commandBuffer);
 
         _built = true;
         _buildRevision++;
         _updateCount++;
+        int localBlockId = blockId & 7;
         TerrainDiagnostics.Gpu(
             $"GPU_MESH_PAGE_BUILD block={blockId} page={page} revision={_buildRevision} " +
             $"pageUpdate={_updateCount} vertexCapacity={HaloCellCountCubed} " +
             $"indexCapacity={MaximumIndicesPerPage} halo=1 " +
-            $"sampleOffset=({(blockId & 1) * CellsPerAxis},{((blockId >> 1) & 1) * CellsPerAxis}," +
-            $"{((blockId >> 2) & 1) * CellsPerAxis})");
+            $"sampleOffset=({(localBlockId & 1) * CellsPerAxis}," +
+            $"{((localBlockId >> 1) & 1) * CellsPerAxis}," +
+            $"{((localBlockId >> 2) & 1) * CellsPerAxis}) " +
+            $"densitySet={densityImageIndex} ring=({ringX},{ringY},{ringZ})");
     }
 
     public void QueueRemoveBlock(int blockId)
@@ -545,7 +593,13 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 throw new InvalidOperationException("Retiring GPU mesh page has no owning block.");
 
             BarrierBeforeRebuild(commandBuffer);
-            Dispatch(commandBuffer, 0, 4, page, blockId, 1, 1, 1);
+            Dispatch(
+                commandBuffer, _pendingDensityImage[blockId], 4, page, blockId,
+                1, 1, 1, _pendingSampleOriginSpacing[blockId],
+                (int)_pendingClipmapRing[blockId].X,
+                (int)_pendingClipmapRing[blockId].Y,
+                (int)_pendingClipmapRing[blockId].Z,
+                _pendingClipmapRing[blockId].W != 0f);
             BarrierForGraphics(commandBuffer);
 
             _clearSubmitted[page] = true;
@@ -567,17 +621,27 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         int blockId,
         int groupsX,
         int groupsY,
-        int groupsZ)
+        int groupsZ,
+        Vector4 sampleOriginSpacing,
+        int ringX,
+        int ringY,
+        int ringZ,
+        bool toroidal)
     {
+        int localBlockId = blockId & 7;
         SurfacePushConstants constants = new()
         {
             Mode = mode,
             CellCount = CellsPerAxis,
             PageIndex = page,
-            BlockOffsetX = (blockId & 1) * CellsPerAxis,
-            BlockOffsetY = ((blockId >> 1) & 1) * CellsPerAxis,
-            BlockOffsetZ = ((blockId >> 2) & 1) * CellsPerAxis,
-            SampleOriginSpacing = SampleOriginSpacing
+            BlockOffsetX = (localBlockId & 1) * CellsPerAxis,
+            BlockOffsetY = ((localBlockId >> 1) & 1) * CellsPerAxis,
+            BlockOffsetZ = ((localBlockId >> 2) & 1) * CellsPerAxis,
+            SampleOriginSpacing = sampleOriginSpacing,
+            RingX = ringX,
+            RingY = ringY,
+            RingZ = ringZ,
+            Toroidal = toroidal ? 1 : 0
         };
         commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
         commandBuffer.BindDescriptorSets(
@@ -688,14 +752,23 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         return drawCalls;
     }
 
-    public void RecordPendingRebuilds(CommandBuffer commandBuffer, int densityImageIndex)
+    public void RecordPendingRebuilds(CommandBuffer commandBuffer)
     {
         for (int blockId = 0; blockId < BlockCount; blockId++)
         {
             if (!_pendingRebuild[blockId] || _blockToPage[blockId] >= 0)
                 continue;
 
-            RecordBuild(commandBuffer, densityImageIndex, blockId);
+            Vector4 ring = _pendingClipmapRing[blockId];
+            RecordBuild(
+                commandBuffer,
+                _pendingDensityImage[blockId],
+                blockId,
+                _pendingSampleOriginSpacing[blockId],
+                (int)ring.X,
+                (int)ring.Y,
+                (int)ring.Z,
+                ring.W != 0f);
         }
     }
 
