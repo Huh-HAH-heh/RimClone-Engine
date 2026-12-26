@@ -977,7 +977,6 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _pendingBrushEdits.AddLast(operation);
         _fastLodEdits.Add(new TerrainFastLodEdit(
             id, brush.FastLodMode, stroke, changedBounds, CommittedSourceVersion: 0));
-        PublishFastLodEdits();
 
         TerrainDiagnostics.Editor(
             $"FAST_LOD_EDIT_QUEUED id={id} brush={brush.Name} sourceVersion={_world.Version} " +
