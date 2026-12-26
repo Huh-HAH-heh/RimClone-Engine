@@ -27,6 +27,23 @@ The uploaded run also proves the renderer is still in a staged dual-path state: 
 
 The coarse Surface Nets shader currently omits cells in the inner 2 m volume with the stated intent that a transition pass will replace them. No 13-point 2:1 transition pass is currently dispatched by the GPU Surface Nets implementation; the existing CPU Transvoxel mesher is a separate path and does not stitch these GPU pages. Therefore the rendered clipmap is still topologically incomplete. The edit log is runtime state and is not yet a serialized world-save format.
 
+## GPU density stage-one validation
+
+Startup now records the actual 65^3 fine and coarse clipmap density images into a readback buffer, together with a dedicated 64^3 diagnostic brick. The diagnostic brick spans the central surface and cave bands instead of sitting wholly below the surface.
+
+Before Surface Nets geometry is allowed to draw, the completed frame fence gates a readback validation pass. It checks:
+- all 64^3 base density samples against the CPU reference;
+- that the selected test brick actually exercises non-zero surface-noise contributions;
+- known lower, middle and upper cave-interior probes;
+- an independent GPU Raise snapshot and the subsequent Lower round-trip;
+- bit-identical overlapping density samples for volumes shifted on X, Y and Z;
+- sampled values from both real clipmap storage images against the CPU reference;
+- exact equality between fine and coarse values on their shared 2 m lattice.
+
+The shader hash explicitly reproduces the signed 32-bit arithmetic-shift behavior of the CPU noise hash; unsigned logical shifts produced different noise values for negative hash bit patterns. The readback copies density only for this startup validation. No geometry arrays are copied back. Surface Nets drawing remains disabled until all checks pass; a failed check emits DENSITY_GPU_VALIDATION status=FAIL and DENSITY_GPU_NOT_READY.
+
+These checks are implemented but still require execution on the target Vulkan device. A source-level test or a CPU-only run does not prove the GPU result.
+
 ## Verification currently present
 
 The local terrain test program checks:
@@ -40,7 +57,7 @@ The local terrain test program checks:
 - exact nesting of the 1 m and 2 m sample lattices in their overlap, including odd camera coordinates;
 - full invalidation after a jump larger than the clipmap extent.
 
-The planner and tests are statically inspected in source; they have not been executed here. The focus-anchor regression test was added but not run with the local .NET 10 SDK. The GPU edit replay path and the focus-centered GPU meshes have not yet been run through ShaderC/Vulkan validation.
+The planner and tests are statically inspected in source; they have not been executed here. The focus-anchor regression test was added but not run with the local .NET 10 SDK. The new density readback checks also have not yet been executed on the target Vulkan GPU. ShaderC/Vulkan runtime validation remains a required external verification step.
 
 ## Frame pacing
 

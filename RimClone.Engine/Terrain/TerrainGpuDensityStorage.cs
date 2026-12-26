@@ -26,17 +26,35 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private const int ClipmapVolumeSize = TerrainClipmap3D.SamplesPerAxis;
     private const int LocalSize = 4;
     private const int VoxelCount = VolumeSize * VolumeSize * VolumeSize;
-    private const int ReadbackBytes = VoxelCount * sizeof(float) * 2;
+    private const int ClipmapVoxelCount = ClipmapVolumeSize * ClipmapVolumeSize * ClipmapVolumeSize;
+    private const int ValidationVolumeSlots = 6;
+    private const int ClipmapFineReadbackOffset =
+        ValidationVolumeSlots * VoxelCount * sizeof(float);
+    private const int ClipmapCoarseReadbackOffset =
+        ClipmapFineReadbackOffset + ClipmapVoxelCount * sizeof(float);
+    private const int ReadbackBytes =
+        ClipmapCoarseReadbackOffset + ClipmapVoxelCount * sizeof(float);
     private const float DensitySpacing = 1f;
+    private const float DensityValidationTolerance = 0.02f;
+
+    private const int BaseReadbackSlot = 0;
+    private const int OverlapXReadbackSlot = 1;
+    private const int OverlapYReadbackSlot = 2;
+    private const int OverlapZReadbackSlot = 3;
+    private const int RaiseLowerReadbackSlot = 4;
+    private const int RaiseOnlyReadbackSlot = 5;
 
     private static readonly Vector3 WorldOrigin = new(-2304f, 0f, -2304f);
     private const float WorldWidth = TerrainWorldData.WorldSizeMeters;
     private const float WorldDepth = TerrainWorldData.WorldSizeMeters;
     private const float WorldHeight = TerrainWorldData.WorldHeightMeters;
 
-    private static readonly Vector3 FirstSampleOrigin = new(-32f, 8f, -32f);
-    private static readonly Vector3 OverlapSampleOrigin = new(0f, 8f, -32f);
-    private static readonly Vector3 ValidationBrushCenter = new(0f, 40f, 0f);
+    // This diagnostic brick crosses the central surface and the lower/middle/upper caves.
+    private static readonly Vector3 FirstSampleOrigin = new(-32f, 40f, -32f);
+    private static readonly Vector3 OverlapSampleOriginX = new(0f, 40f, -32f);
+    private static readonly Vector3 OverlapSampleOriginY = new(-32f, 72f, -32f);
+    private static readonly Vector3 OverlapSampleOriginZ = new(-32f, 40f, 0f);
+    private static readonly Vector3 ValidationBrushCenter = new(24f, 90f, 24f);
     private const float ValidationBrushRadius = 8f;
     private const float ValidationBrushStrength = 0.125f;
 
@@ -80,6 +98,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private bool _brushReadbackPending;
     private bool _brushReadbackNeedsSubmit;
     private bool _clipmapImagesInitialized;
+    private bool _clipmapValidationCaptured;
+    private bool _validationPassed;
+    private TerrainClipmapLevelUpdate _validationFineLevel;
+    private TerrainClipmapLevelUpdate _validationCoarseLevel;
     private bool _disposed;
 
     private struct DensityPushConstants
@@ -104,15 +126,23 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     }
 
     public bool ValidationPending => _validationPending;
+    public bool DensityValidationPassed => _validationCompleted && _validationPassed;
     public bool BrushReadbackPending => _brushReadbackPending;
 
     public int DrawSurfaceNets(
         CommandBuffer commandBuffer,
         VkPipeline terrainPipeline,
         int frameIndex,
-        long recordingFrameSerial) =>
-        _surfaceNets.DrawIndirect(
+        long recordingFrameSerial)
+    {
+        // Do not expose meshes built from density data until the GPU field has
+        // passed its startup readback, brush, feature and boundary checks.
+        if (!DensityValidationPassed)
+            return 0;
+
+        return _surfaceNets.DrawIndirect(
             commandBuffer, terrainPipeline, frameIndex, recordingFrameSerial);
+    }
 
     public TerrainGpuDensityStorage(
         DeviceEx device,
@@ -472,6 +502,23 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
         TerrainClipmapUpdate clipmapUpdate = _clipmap.Update(
             clipmapFocusPosition, fineRegions, coarseRegions);
+        if (!_clipmapValidationCaptured &&
+            clipmapUpdate.Fine.FullRefresh &&
+            clipmapUpdate.Coarse.FullRefresh)
+        {
+            _validationFineLevel = clipmapUpdate.Fine;
+            _validationCoarseLevel = clipmapUpdate.Coarse;
+            _clipmapValidationCaptured = true;
+        }
+
+        if (_validationCompleted && !_validationPassed)
+        {
+            _surfaceNets.RecordPendingRemovals(
+                commandBuffer, recordingFrameIndex, recordingFrameSerial,
+                completedFrameSerial0, completedFrameSerial1);
+            return;
+        }
+
         Span<bool> dirtyClipmapPages = stackalloc bool[16];
         dirtyClipmapPages.Clear();
         RecordClipmapDensityUpdates(
@@ -479,6 +526,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
         if (!_initialized)
         {
+            if (!_clipmapValidationCaptured)
+                throw new InvalidOperationException(
+                    "GPU density validation cannot start before both clipmap levels have been initialized.");
+
             RecordInitialGeneration(commandBuffer);
             _initialized = true;
             return;
@@ -1047,6 +1098,17 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     private void RecordInitialGeneration(CommandBuffer commandBuffer)
     {
+        BeginReadbackBufferWrite(commandBuffer);
+
+        // Capture the real 1 m / 2 m clipmap images, not only the legacy
+        // diagnostic brick. Their ring origins are retained for address reconstruction.
+        CopyImageToReadback(
+            commandBuffer, _clipmapImages[0],
+            ClipmapFineReadbackOffset, ClipmapVolumeSize);
+        CopyImageToReadback(
+            commandBuffer, _clipmapImages[1],
+            ClipmapCoarseReadbackOffset, ClipmapVolumeSize);
+
         VkImageMemoryBarrier barrierA = CreateImageBarrier(
             _images[0],
             VkImageLayout.Undefined,
@@ -1068,29 +1130,30 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             [],
             [barrierA, barrierB]);
 
-        Dispatch(
-            commandBuffer,
-            descriptorSetIndex: 0,
-            mode: 0,
-            FirstSampleOrigin,
-            default);
-
+        // Base SDF generation and direct readback establish the storage-image write path.
+        Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
         BarrierForCompute(commandBuffer, _images[0]);
+        CopyImageToReadback(
+            commandBuffer, _images[0],
+            ReadbackOffset(BaseReadbackSlot), VolumeSize);
 
-        // Exercise storage-image read/write and the exact raise/lower brush math.
         TerrainBrushStroke validationStroke = new(
             ValidationBrushCenter,
             ValidationBrushRadius,
             ValidationBrushStrength,
             1);
 
+        // Read back the raised image before applying Lower. This prevents a
+        // raise/lower round trip from hiding a broken write path.
         Dispatch(
             commandBuffer,
             descriptorSetIndex: 1,
             mode: (int)TerrainLodFastEditMode.Raise + 1,
             FirstSampleOrigin,
             validationStroke);
-        BarrierAllForCompute(commandBuffer);
+        CopyImageToReadback(
+            commandBuffer, _images[1],
+            ReadbackOffset(RaiseOnlyReadbackSlot), VolumeSize);
 
         Dispatch(
             commandBuffer,
@@ -1098,30 +1161,41 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             mode: (int)TerrainLodFastEditMode.Lower + 1,
             FirstSampleOrigin,
             validationStroke);
-        BarrierAllForCompute(commandBuffer);
+        CopyImageToReadback(
+            commandBuffer, _images[0],
+            ReadbackOffset(RaiseLowerReadbackSlot), VolumeSize);
 
-        // A second volume has a different local origin but shares 32 X layers.
-        // The overlapping texels are compared after the first frame fence.
-        Dispatch(
-            commandBuffer,
-            descriptorSetIndex: 1,
-            mode: 0,
-            OverlapSampleOrigin,
-            default);
-        BarrierForCompute(commandBuffer, _images[1]);
+        // The same deterministic world-space field is regenerated in volumes
+        // shifted along X, Y and Z. Their shared samples must match bit-for-bit.
+        Dispatch(commandBuffer, 1, 0, OverlapSampleOriginX, default);
+        CopyImageToReadback(
+            commandBuffer, _images[1],
+            ReadbackOffset(OverlapXReadbackSlot), VolumeSize);
 
-        RecordReadback(commandBuffer);
+        Dispatch(commandBuffer, 1, 0, OverlapSampleOriginY, default);
+        CopyImageToReadback(
+            commandBuffer, _images[1],
+            ReadbackOffset(OverlapYReadbackSlot), VolumeSize);
 
-        // Restore the persistent working volume after the write/read smoke test.
+        Dispatch(commandBuffer, 1, 0, OverlapSampleOriginZ, default);
+        CopyImageToReadback(
+            commandBuffer, _images[1],
+            ReadbackOffset(OverlapZReadbackSlot), VolumeSize);
+
+        // Restore the persistent fixed work image; validation snapshots stay in
+        // the readback buffer until the first frame fence completes.
         Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
         BarrierForCompute(commandBuffer, _images[0]);
         _activeImage = 0;
+
+        FinishReadbackBufferWrite(commandBuffer);
         _validationPending = true;
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_DISPATCH volume={VolumeSize}^3 groups={VolumeSize / LocalSize}^3 " +
-            $"sampleOrigin={FirstSampleOrigin} overlapOrigin={OverlapSampleOrigin} " +
-            "passes=generate,raise,lower,overlap-generate,readback");
+            $"sampleOrigin={FirstSampleOrigin} brushCenter={ValidationBrushCenter} " +
+            $"overlapAxes=xyz clipmapSamples={ClipmapVolumeSize}^3x2 " +
+            "passes=base-readback,raise-readback,lower-readback,overlap-x,overlap-y,overlap-z,clipmap-readback");
     }
 
     private void RecordBrush(CommandBuffer commandBuffer, in TerrainFastLodEdit edit)
@@ -1256,7 +1330,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             [barrierA, barrierB]);
     }
 
-    private void RecordReadback(CommandBuffer commandBuffer)
+    private void BeginReadbackBufferWrite(CommandBuffer commandBuffer)
     {
         VkBufferMemoryBarrier reuseReadbackBuffer = new()
         {
@@ -1276,18 +1350,19 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             [],
             [reuseReadbackBuffer],
             []);
+    }
 
-        VkImageMemoryBarrier barrierA = CreateImageBarrier(
-            _images[0],
+    private void CopyImageToReadback(
+        CommandBuffer commandBuffer,
+        VkImage image,
+        int offsetBytes,
+        int imageSize)
+    {
+        VkImageMemoryBarrier toTransfer = CreateImageBarrier(
+            image,
             VkImageLayout.General,
             VkImageLayout.TransferSrcOptimal,
             VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit,
-            VkAccessFlags.TransferReadBit);
-        VkImageMemoryBarrier barrierB = CreateImageBarrier(
-            _images[1],
-            VkImageLayout.General,
-            VkImageLayout.TransferSrcOptimal,
-            VkAccessFlags.ShaderWriteBit,
             VkAccessFlags.TransferReadBit);
 
         commandBuffer.PipelineBarrier(
@@ -1296,36 +1371,16 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             VkDependencyFlags.None,
             [],
             [],
-            [barrierA, barrierB]);
-
-        VkBufferImageCopy firstCopy = CreateCopyRegion(ByteSize.Zero);
-        VkBufferImageCopy secondCopy = CreateCopyRegion(ByteSize.Of(VoxelCount * sizeof(float)));
+            [toTransfer]);
 
         commandBuffer.CopyImageToBuffer(
-            _images[0],
+            image,
             VkImageLayout.TransferSrcOptimal,
             _readbackBuffer,
-            [firstCopy]);
-        commandBuffer.CopyImageToBuffer(
-            _images[1],
-            VkImageLayout.TransferSrcOptimal,
-            _readbackBuffer,
-            [secondCopy]);
+            [CreateCopyRegion(ByteSize.Of(offsetBytes), imageSize)]);
 
-        VkMemoryBarrier hostReadBarrier = new()
-        {
-            SrcAccessMask = VkAccessFlags.TransferWriteBit,
-            DstAccessMask = VkAccessFlags.HostReadBit
-        };
-
-        VkImageMemoryBarrier restoreA = CreateImageBarrier(
-            _images[0],
-            VkImageLayout.TransferSrcOptimal,
-            VkImageLayout.General,
-            VkAccessFlags.TransferReadBit,
-            VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit);
-        VkImageMemoryBarrier restoreB = CreateImageBarrier(
-            _images[1],
+        VkImageMemoryBarrier restore = CreateImageBarrier(
+            image,
             VkImageLayout.TransferSrcOptimal,
             VkImageLayout.General,
             VkAccessFlags.TransferReadBit,
@@ -1333,14 +1388,46 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
         commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.TransferBit,
-            VkPipelineStageFlags.HostBit | VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [],
+            [],
+            [restore]);
+    }
+
+    private void FinishReadbackBufferWrite(CommandBuffer commandBuffer)
+    {
+        VkMemoryBarrier hostReadBarrier = new()
+        {
+            SrcAccessMask = VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.HostReadBit
+        };
+
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.HostBit,
             VkDependencyFlags.None,
             [hostReadBarrier],
             [],
-            [restoreA, restoreB]);
+            []);
     }
 
-    private static VkBufferImageCopy CreateCopyRegion(ByteSize offset) => new()
+    private void RecordReadback(CommandBuffer commandBuffer)
+    {
+        BeginReadbackBufferWrite(commandBuffer);
+        CopyImageToReadback(
+            commandBuffer, _images[0],
+            ReadbackOffset(0), VolumeSize);
+        CopyImageToReadback(
+            commandBuffer, _images[1],
+            ReadbackOffset(1), VolumeSize);
+        FinishReadbackBufferWrite(commandBuffer);
+    }
+
+    private static int ReadbackOffset(int slot) =>
+        checked(slot * VoxelCount * sizeof(float));
+
+    private static VkBufferImageCopy CreateCopyRegion(ByteSize offset, int imageSize) => new()
     {
         BufferOffset = offset,
         ImageSubresource = new VkImageSubresourceLayers
@@ -1353,9 +1440,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         ImageOffset = new VkOffset3D { X = 0, Y = 0, Z = 0 },
         ImageExtent = new VkExtent3D
         {
-            Width = VolumeSize,
-            Height = VolumeSize,
-            Depth = VolumeSize
+            Width = (uint)imageSize,
+            Height = (uint)imageSize,
+            Depth = (uint)imageSize
         }
     };
 
@@ -1405,16 +1492,31 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             throw new InvalidOperationException(
                 $"GPU density readback invalidation failed: {invalidate}.");
 
-        float* first = _readbackMapped;
-        float* second = _readbackMapped + VoxelCount;
-        int compared = 0;
-        int brushCompared = 0;
-        float maximumError = 0f;
-        int cpuMismatches = 0;
-        _baselineDensity = new float[VoxelCount];
+        float* baseDensity = _readbackMapped + BaseReadbackSlot * VoxelCount;
+        float* overlapX = _readbackMapped + OverlapXReadbackSlot * VoxelCount;
+        float* overlapY = _readbackMapped + OverlapYReadbackSlot * VoxelCount;
+        float* overlapZ = _readbackMapped + OverlapZReadbackSlot * VoxelCount;
+        float* raisedDensity = _readbackMapped + RaiseOnlyReadbackSlot * VoxelCount;
+        float* roundTripDensity = _readbackMapped + RaiseLowerReadbackSlot * VoxelCount;
+        float* fineDensity = _readbackMapped + ClipmapFineReadbackOffset / sizeof(float);
+        float* coarseDensity = _readbackMapped + ClipmapCoarseReadbackOffset / sizeof(float);
 
-        // Exhaustively compare the whole validation brick against the CPU field.
-        // This is startup-only diagnostic work; all runtime density generation remains GPU-side.
+        _baselineDensity = new float[VoxelCount];
+        int compared = 0;
+        int baseMismatches = 0;
+        float maximumBaseError = 0f;
+        int noiseSamples = 0;
+        int noiseMismatches = 0;
+
+        int brushSamples = 0;
+        int raisedChangedSamples = 0;
+        int raiseMismatches = 0;
+        int roundTripMismatches = 0;
+        float maximumRaiseError = 0f;
+        float maximumRoundTripError = 0f;
+
+        // Compare every sample in the 64^3 brick with the authoritative CPU field.
+        // CPU evaluation is startup-only; runtime density generation remains in Compute.
         for (int z = 0; z < VolumeSize; z++)
         for (int y = 0; y < VolumeSize; y++)
         for (int x = 0; x < VolumeSize; x++)
@@ -1422,12 +1524,47 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             int index = x + y * VolumeSize + z * VolumeSize * VolumeSize;
             Vector3 position = FirstSampleOrigin +
                 new Vector3(x, y, z) * DensitySpacing;
-            float baseline = TerrainDensitySource.GetDensity(
+            float expectedBase = TerrainDensitySource.GetDensity(
                 position, WorldOrigin, WorldWidth, WorldDepth);
-            _baselineDensity[index] = baseline;
+            _baselineDensity[index] = expectedBase;
 
-            float expected = baseline;
-            float distanceSquared = Vector3.DistanceSquared(position, ValidationBrushCenter);
+            float actualBase = baseDensity[index];
+            float baseError = MathF.Abs(actualBase - expectedBase);
+            maximumBaseError = MathF.Max(maximumBaseError, baseError);
+            if (!float.IsFinite(actualBase) ||
+                !float.IsFinite(expectedBase) ||
+                baseError > DensityValidationTolerance)
+                baseMismatches++;
+            compared++;
+
+            // Explicitly require the branch which adds surface noise to execute
+            // in this brick, away from cave and cliff overrides.
+            Vector3 local = position - WorldOrigin;
+            float unnoised = TerrainLandform.EvaluateBaseSolidDistance(
+                local.X, local.Y, local.Z, WorldWidth, WorldDepth);
+            float cave = TerrainCaveField.Sample(
+                local, WorldWidth * 0.5f, WorldDepth * 0.5f);
+            float cliffX = local.X - WorldWidth * 0.5f;
+            float cliffZ = local.Z - WorldDepth * 0.5f;
+            bool insideCliff =
+                MathF.Abs(cliffX) < 62f && MathF.Abs(cliffZ) < 10f &&
+                local.Y > 0f && local.Y < 99f;
+            if (!insideCliff && cave <= 0f && MathF.Abs(unnoised) < 0.65f)
+            {
+                float noiseContribution = TerrainNoise.PerlinNoise(
+                    position.X * 0.8f, position.Z * 0.8f, 1207) * 0.12f;
+                if (MathF.Abs(noiseContribution) > 0.005f)
+                {
+                    noiseSamples++;
+                    float expectedNoisy = unnoised + noiseContribution;
+                    if (MathF.Abs(actualBase - expectedNoisy) > DensityValidationTolerance ||
+                        MathF.Abs(actualBase - unnoised) < MathF.Abs(noiseContribution) * 0.5f)
+                        noiseMismatches++;
+                }
+            }
+
+            float distanceSquared = Vector3.DistanceSquared(
+                position, ValidationBrushCenter);
             if (distanceSquared <= ValidationBrushRadius * ValidationBrushRadius)
             {
                 float distance = MathF.Sqrt(distanceSquared);
@@ -1435,67 +1572,215 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 float inverse = 1f - t;
                 float falloff = inverse * inverse * (1f + 2f * t);
 
-                float raised = expected + ValidationBrushStrength * falloff;
-                float encodedRaised = QuantizeDensity(raised);
-                if (encodedRaised != QuantizeDensity(expected))
-                    expected = encodedRaised;
+                float expectedRaised = ApplyValidationBrush(
+                    expectedBase, ValidationBrushStrength * falloff, raise: true);
+                float expectedRoundTrip = ApplyValidationBrush(
+                    expectedRaised, ValidationBrushStrength * falloff, raise: false);
 
-                float lowered = expected - ValidationBrushStrength * falloff;
-                float encodedLowered = QuantizeDensity(lowered);
-                if (encodedLowered != QuantizeDensity(expected))
-                    expected = encodedLowered;
+                float actualRaised = raisedDensity[index];
+                float actualRoundTrip = roundTripDensity[index];
+                float raiseError = MathF.Abs(actualRaised - expectedRaised);
+                float roundTripError = MathF.Abs(actualRoundTrip - expectedRoundTrip);
+                maximumRaiseError = MathF.Max(maximumRaiseError, raiseError);
+                maximumRoundTripError = MathF.Max(maximumRoundTripError, roundTripError);
 
-                brushCompared++;
+                if (!float.IsFinite(actualRaised) ||
+                    raiseError > DensityValidationTolerance)
+                    raiseMismatches++;
+                if (!float.IsFinite(actualRoundTrip) ||
+                    roundTripError > DensityValidationTolerance)
+                    roundTripMismatches++;
+                if (MathF.Abs(actualRaised - actualBase) > 0.5f / TerrainGrid.DensityQuantization)
+                    raisedChangedSamples++;
+
+                brushSamples++;
             }
-
-            float actual = first[index];
-            float error = MathF.Abs(actual - expected);
-            maximumError = MathF.Max(maximumError, error);
-            if (!float.IsFinite(actual) || error > 0.02f)
-                cpuMismatches++;
-            compared++;
         }
 
+        // Three full half-volume overlap slabs catch axis-specific origin/offset mistakes.
         int boundarySamples = 0;
         int boundaryMismatches = 0;
-        float boundaryMaximumError = 0f;
         for (int z = 0; z < VolumeSize; z++)
         for (int y = 0; y < VolumeSize; y++)
-        for (int x = 0; x < VolumeSize / 2; x++)
+        for (int i = 0; i < VolumeSize / 2; i++)
         {
-            Vector3 position = FirstSampleOrigin +
-                new Vector3(x + VolumeSize / 2, y, z) * DensitySpacing;
-            if (Vector3.DistanceSquared(position, ValidationBrushCenter) <=
-                ValidationBrushRadius * ValidationBrushRadius)
-                continue;
+            int baseX = (i + VolumeSize / 2) + y * VolumeSize + z * VolumeSize * VolumeSize;
+            int baseY = i + (y + VolumeSize / 2) * VolumeSize + z * VolumeSize * VolumeSize;
+            int baseZ = i + y * VolumeSize + (z + VolumeSize / 2) * VolumeSize * VolumeSize;
+            int overlapIndex = i + y * VolumeSize + z * VolumeSize * VolumeSize;
 
-            int aIndex = (x + VolumeSize / 2) + y * VolumeSize + z * VolumeSize * VolumeSize;
-            int bIndex = x + y * VolumeSize + z * VolumeSize * VolumeSize;
-            float a = first[aIndex];
-            float b = second[bIndex];
-            float error = MathF.Abs(a - b);
-            boundaryMaximumError = MathF.Max(boundaryMaximumError, error);
-            if (BitConverter.SingleToInt32Bits(a) != BitConverter.SingleToInt32Bits(b))
+            if (BitConverter.SingleToInt32Bits(baseDensity[baseX]) !=
+                BitConverter.SingleToInt32Bits(overlapX[overlapIndex]))
                 boundaryMismatches++;
-            boundarySamples++;
+            if (BitConverter.SingleToInt32Bits(baseDensity[baseY]) !=
+                BitConverter.SingleToInt32Bits(overlapY[overlapIndex]))
+                boundaryMismatches++;
+            if (BitConverter.SingleToInt32Bits(baseDensity[baseZ]) !=
+                BitConverter.SingleToInt32Bits(overlapZ[overlapIndex]))
+                boundaryMismatches++;
+            boundarySamples += 3;
         }
 
+        // Probe known lower, middle and upper cave interiors.
+        int caveProbes = 0;
+        int caveMismatches = 0;
+        ReadOnlySpan<Vector3> cavePoints =
+        [
+            new Vector3(0f, 40f, 0f),
+            new Vector3(0f, 63f, 0f),
+            new Vector3(0f, 76f, 0f)
+        ];
+        foreach (Vector3 cavePoint in cavePoints)
+        {
+            int x = (int)MathF.Round((cavePoint.X - FirstSampleOrigin.X) / DensitySpacing);
+            int y = (int)MathF.Round((cavePoint.Y - FirstSampleOrigin.Y) / DensitySpacing);
+            int z = (int)MathF.Round((cavePoint.Z - FirstSampleOrigin.Z) / DensitySpacing);
+            int index = x + y * VolumeSize + z * VolumeSize * VolumeSize;
+            Vector3 local = cavePoint - WorldOrigin;
+            float caveInterior = TerrainCaveField.Sample(
+                local, WorldWidth * 0.5f, WorldDepth * 0.5f);
+            float expected = TerrainDensitySource.GetDensity(
+                cavePoint, WorldOrigin, WorldWidth, WorldDepth);
+            float actual = baseDensity[index];
+            if (caveInterior <= 0f ||
+                expected >= 0f ||
+                actual >= 0f ||
+                MathF.Abs(actual - expected) > DensityValidationTolerance)
+                caveMismatches++;
+            caveProbes++;
+        }
+
+        // Validate the actual clipmap storage images against the CPU reference,
+        // then compare every shared 2 m lattice value bit-for-bit.
+        int clipmapSamples = 0;
+        int clipmapMismatches = 0;
+        float maximumClipmapError = 0f;
+        int crossLevelSamples = 0;
+        int crossLevelMismatches = 0;
+
+        ValidateClipmapSamples(
+            fineDensity,
+            TerrainClipmap3D.FineSpacingMeters,
+            ref clipmapSamples,
+            ref clipmapMismatches,
+            ref maximumClipmapError);
+        ValidateClipmapSamples(
+            coarseDensity,
+            TerrainClipmap3D.CoarseSpacingMeters,
+            ref clipmapSamples,
+            ref clipmapMismatches,
+            ref maximumClipmapError);
+        ValidateClipmapSharedLattice(
+            fineDensity, coarseDensity,
+            ref crossLevelSamples, ref crossLevelMismatches);
+
         bool passed =
-            cpuMismatches == 0 &&
+            compared == VoxelCount &&
+            baseMismatches == 0 &&
+            noiseSamples > 0 &&
+            noiseMismatches == 0 &&
+            brushSamples > 0 &&
+            raisedChangedSamples > 0 &&
+            raiseMismatches == 0 &&
+            roundTripMismatches == 0 &&
+            boundarySamples == 3 * (VolumeSize / 2) * VolumeSize * VolumeSize &&
             boundaryMismatches == 0 &&
-            maximumError <= 0.02f &&
-            boundaryMaximumError == 0f;
+            caveProbes == 3 &&
+            caveMismatches == 0 &&
+            clipmapSamples > 0 &&
+            clipmapMismatches == 0 &&
+            crossLevelSamples > 0 &&
+            crossLevelMismatches == 0;
+
+        _validationCompleted = true;
+        _validationPassed = passed;
+        _validationPending = false;
+        _validationFrameSerial = 0;
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_VALIDATION status={(passed ? "PASS" : "FAIL")} " +
-            $"cpuSamples={compared} cpuMismatches={cpuMismatches} maxCpuError={maximumError:0.######} " +
-            $"brushSamples={brushCompared} boundarySamples={boundarySamples} " +
-            $"boundaryMismatches={boundaryMismatches} boundaryMaxError={boundaryMaximumError:0.######} " +
-            $"brushRoundTrip=raise-lower");
+            $"readWriteSamples={compared} baseMismatches={baseMismatches} maxBaseError={maximumBaseError:0.######} " +
+            $"noiseSamples={noiseSamples} noiseMismatches={noiseMismatches} " +
+            $"caveProbes={caveProbes} caveMismatches={caveMismatches} " +
+            $"brushSamples={brushSamples} raiseChanged={raisedChangedSamples} " +
+            $"raiseMismatches={raiseMismatches} roundTripMismatches={roundTripMismatches} " +
+            $"maxRaiseError={maximumRaiseError:0.######} maxRoundTripError={maximumRoundTripError:0.######} " +
+            $"boundaryAxes=xyz boundarySamples={boundarySamples} boundaryMismatches={boundaryMismatches} " +
+            $"clipmapSamples={clipmapSamples} clipmapMismatches={clipmapMismatches} " +
+            $"maxClipmapError={maximumClipmapError:0.######} " +
+            $"crossLevelSamples={crossLevelSamples} crossLevelMismatches={crossLevelMismatches}");
 
-        _validationCompleted = true;
-        _validationPending = false;
-        _validationFrameSerial = 0;
+        if (!passed)
+            TerrainDiagnostics.Gpu(
+                "DENSITY_GPU_NOT_READY reason=startup-validation-failed surfaceNetsDraw=disabled");
+    }
+
+    private static float ApplyValidationBrush(float density, float amount, bool raise)
+    {
+        float modified = raise ? density + amount : density - amount;
+        float encoded = QuantizeDensity(modified);
+        return encoded != QuantizeDensity(density) ? encoded : density;
+    }
+
+    private void ValidateClipmapSamples(
+        float* values,
+        int spacingMeters,
+        ref int compared,
+        ref int mismatches,
+        ref float maximumError)
+    {
+        for (int z = 0; z < ClipmapVolumeSize; z += 2)
+        for (int y = 0; y < ClipmapVolumeSize; y += 2)
+        for (int x = 0; x < ClipmapVolumeSize; x += 2)
+        {
+            Vector3 worldPosition = _clipmap.GetWorldPositionAtTexture(
+                spacingMeters, x, y, z);
+            float expected = TerrainDensitySource.GetDensity(
+                worldPosition, WorldOrigin, WorldWidth, WorldDepth);
+            float actual = values[x + y * ClipmapVolumeSize + z * ClipmapVolumeSize * ClipmapVolumeSize];
+            float error = MathF.Abs(actual - expected);
+            maximumError = MathF.Max(maximumError, error);
+            if (!float.IsFinite(actual) ||
+                !float.IsFinite(expected) ||
+                error > DensityValidationTolerance)
+                mismatches++;
+            compared++;
+        }
+    }
+
+    private void ValidateClipmapSharedLattice(
+        float* fine,
+        float* coarse,
+        ref int compared,
+        ref int mismatches)
+    {
+        for (int z = 0; z < ClipmapVolumeSize; z++)
+        for (int y = 0; y < ClipmapVolumeSize; y++)
+        for (int x = 0; x < ClipmapVolumeSize; x++)
+        {
+            Vector3 worldPosition = _clipmap.GetWorldPositionAtTexture(
+                TerrainClipmap3D.FineSpacingMeters, x, y, z);
+            long sampleX = (long)MathF.Round(worldPosition.X - WorldOrigin.X);
+            long sampleY = (long)MathF.Round(worldPosition.Y - WorldOrigin.Y);
+            long sampleZ = (long)MathF.Round(worldPosition.Z - WorldOrigin.Z);
+
+            if ((sampleX & 1L) != 0L ||
+                (sampleY & 1L) != 0L ||
+                (sampleZ & 1L) != 0L ||
+                !_clipmap.TryMapWorldSampleToTexture(
+                    TerrainClipmap3D.CoarseSpacingMeters,
+                    sampleX, sampleY, sampleZ,
+                    out int coarseX, out int coarseY, out int coarseZ))
+                continue;
+
+            int fineIndex = x + y * ClipmapVolumeSize + z * ClipmapVolumeSize * ClipmapVolumeSize;
+            int coarseIndex = coarseX + coarseY * ClipmapVolumeSize +
+                coarseZ * ClipmapVolumeSize * ClipmapVolumeSize;
+            if (BitConverter.SingleToInt32Bits(fine[fineIndex]) !=
+                BitConverter.SingleToInt32Bits(coarse[coarseIndex]))
+                mismatches++;
+            compared++;
+        }
     }
 
     private static float QuantizeDensity(float value) =>

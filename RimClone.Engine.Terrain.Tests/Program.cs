@@ -17,6 +17,60 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+var gpuDensityValidationOrigin = new Vector3(-2304f, 0f, -2304f);
+const float gpuDensityWorldSize = TerrainWorldData.WorldSizeMeters;
+Vector3 lowerCaveProbe = new(0f, 40f, 0f);
+Vector3 middleCaveProbe = new(0f, 63f, 0f);
+Vector3 upperCaveProbe = new(0f, 76f, 0f);
+
+foreach (Vector3 caveProbe in new[] { lowerCaveProbe, middleCaveProbe, upperCaveProbe })
+{
+    Vector3 localProbe = caveProbe - gpuDensityValidationOrigin;
+    float caveInterior = TerrainCaveField.Sample(
+        localProbe, gpuDensityWorldSize * 0.5f, gpuDensityWorldSize * 0.5f);
+    Check(caveInterior > 0f &&
+          TerrainDensitySource.GetDensity(
+              caveProbe, gpuDensityValidationOrigin,
+              gpuDensityWorldSize, gpuDensityWorldSize) < 0f,
+        $"GPU density validation fixture intersects the {(caveProbe.Y < 50f ? "lower" : caveProbe.Y < 70f ? "middle" : "upper")} cave");
+}
+
+int gpuNoiseValidationSamples = 0;
+for (int z = -32; z < 32; z++)
+for (int x = -32; x < 32; x++)
+{
+    float localX = gpuDensityWorldSize * 0.5f + x;
+    float localZ = gpuDensityWorldSize * 0.5f + z;
+    float surfaceHeight = TerrainLandform.EvaluateBaseSolidDistance(
+        localX, 0f, localZ, gpuDensityWorldSize, gpuDensityWorldSize);
+    int y = (int)MathF.Round(surfaceHeight);
+    if (y is < 40 or > 103 || (MathF.Abs(x) < 62f && MathF.Abs(z) < 10f))
+        continue;
+
+    Vector3 local = new(localX, y, localZ);
+    if (TerrainCaveField.Sample(
+            local, gpuDensityWorldSize * 0.5f, gpuDensityWorldSize * 0.5f) > 0f)
+        continue;
+
+    float unnoised = TerrainLandform.EvaluateBaseSolidDistance(
+        localX, y, localZ, gpuDensityWorldSize, gpuDensityWorldSize);
+    if (MathF.Abs(unnoised) >= 0.65f)
+        continue;
+
+    float noise = TerrainNoise.PerlinNoise(x * 0.8f, z * 0.8f, 1207) * 0.12f;
+    if (MathF.Abs(noise) <= 0.005f)
+        continue;
+
+    float expected = TerrainDensitySource.GetDensity(
+        new Vector3(x, y, z), gpuDensityValidationOrigin,
+        gpuDensityWorldSize, gpuDensityWorldSize);
+    if (MathF.Abs(expected - (unnoised + noise)) <= 0.02f)
+        gpuNoiseValidationSamples++;
+}
+
+Check(gpuNoiseValidationSamples > 0,
+    "GPU density validation fixture crosses non-zero procedural surface-noise samples");
+
 var optimizerSourcePacket = new TerrainSurfacePacket(
     new TerrainChunkCoord(0, 0, 0),
     [
