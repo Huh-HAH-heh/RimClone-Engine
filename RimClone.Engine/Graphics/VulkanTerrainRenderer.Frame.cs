@@ -295,6 +295,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 frustum, _terrainFrustumCulling, curvatureCullingExpansion);
         }
 
+        DrawNanoVdbVolume(
+            _commandBuffer,
+            yaw,
+            pitch,
+            cameraDistance,
+            aspectRatio);
+
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
