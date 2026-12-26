@@ -456,14 +456,15 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     {
         for (int blockId = 0; blockId < dirtyBlocks.Length; blockId++)
         {
-            Vector3 minimum = FirstSampleOrigin + new Vector3(
+            Vector3 blockOffset = new(
                 (blockId & 1) * 32,
                 ((blockId >> 1) & 1) * 32,
                 ((blockId >> 2) & 1) * 32);
-            Vector3 maximum = minimum + new Vector3(
-                (blockId & 1) == 0 ? 32f : 31f,
-                ((blockId >> 1) & 1) == 0 ? 32f : 31f,
-                ((blockId >> 2) & 1) == 0 ? 32f : 31f);
+            Vector3 minimum = FirstSampleOrigin + blockOffset - new Vector3(2f);
+            Vector3 maximum = FirstSampleOrigin + blockOffset + new Vector3(
+                (blockId & 1) == 0 ? 34f : 33f,
+                ((blockId >> 1) & 1) == 0 ? 34f : 33f,
+                ((blockId >> 2) & 1) == 0 ? 34f : 33f);
             Vector3 closest = Vector3.Clamp(stroke.Center, minimum, maximum);
             if (Vector3.DistanceSquared(closest, stroke.Center) <=
                 stroke.RadiusMeters * stroke.RadiusMeters)

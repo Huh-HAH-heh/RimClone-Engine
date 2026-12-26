@@ -23,8 +23,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 {
     private const int CellsPerAxis = 32;
     private const int BlockCount = 8;
-    private const int CellCountSquared = CellsPerAxis * CellsPerAxis;
-    private const int CellCountCubed = CellCountSquared * CellsPerAxis;
+    private const int HaloCellsPerAxis = CellsPerAxis + 2;
+    private const int HaloCellCountSquared = HaloCellsPerAxis * HaloCellsPerAxis;
+    private const int HaloCellCountCubed = HaloCellCountSquared * HaloCellsPerAxis;
     private const int MaximumQuadsPerPage = 3 * CellsPerAxis * (CellsPerAxis - 1) * (CellsPerAxis - 1);
     private const int MaximumIndicesPerPage = MaximumQuadsPerPage * 6;
     private const int VertexStride = 6 * sizeof(float);
@@ -48,9 +49,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private readonly VmaAllocation[] _allocations = new VmaAllocation[BufferCount];
     private readonly int[] _bufferSizes =
     [
-        checked(BlockCount * CellCountCubed * VertexStride),
+        checked(BlockCount * HaloCellCountCubed * VertexStride),
         checked(BlockCount * MaximumIndicesPerPage * sizeof(uint)),
-        checked(CellCountCubed * sizeof(int)),
+        checked(HaloCellCountCubed * sizeof(int)),
         CounterBytes,
         checked(BlockCount * IndirectCommandBytes)
     ];
@@ -132,7 +133,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         TerrainDiagnostics.Gpu(
             $"GPU_MESH_POOL_READY pages={BlockCount} blocks={BlockCount} " +
-            $"pageVertices={CellCountCubed} pageIndices={MaximumIndicesPerPage} " +
+            $"pageVertexCapacity={HaloCellCountCubed} coreCells={CellsPerAxis}^3 " +
+            $"halo={HaloCellsPerAxis}^3 pageIndices={MaximumIndicesPerPage} " +
             $"vertexBytes={_bufferSizes[VertexSlot]} indexBytes={_bufferSizes[IndexSlot]} " +
             $"scratchBytes={_bufferSizes[CellMapSlot] + _bufferSizes[CounterSlot]} " +
             $"indirectBytes={_bufferSizes[IndirectSlot]} totalBytes={poolBytes} " +
@@ -429,7 +431,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         Dispatch(commandBuffer, densityImageIndex, 0, page, blockId, 1, 1, 1);
         BarrierForCompute(commandBuffer);
         Dispatch(commandBuffer, densityImageIndex, 1, page, blockId,
-            CellsPerAxis / 4, CellsPerAxis / 4, CellsPerAxis / 4);
+            (HaloCellsPerAxis + 3) / 4,
+            (HaloCellsPerAxis + 3) / 4,
+            (HaloCellsPerAxis + 3) / 4);
         BarrierForCompute(commandBuffer);
         Dispatch(commandBuffer, densityImageIndex, 2, page, blockId,
             CellsPerAxis / 4, CellsPerAxis / 4, CellsPerAxis / 4);
@@ -442,7 +446,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         _updateCount++;
         TerrainDiagnostics.Gpu(
             $"GPU_MESH_PAGE_BUILD block={blockId} page={page} revision={_buildRevision} " +
-            $"pageUpdate={_updateCount} vertexCapacity={CellCountCubed} indexCapacity={MaximumIndicesPerPage} " +
+            $"pageUpdate={_updateCount} vertexCapacity={HaloCellCountCubed} " +
+            $"indexCapacity={MaximumIndicesPerPage} halo=1 " +
             $"sampleOffset=({(blockId & 1) * CellsPerAxis},{((blockId >> 1) & 1) * CellsPerAxis}," +
             $"{((blockId >> 2) & 1) * CellsPerAxis})");
     }

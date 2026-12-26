@@ -32,7 +32,8 @@ layout(push_constant) uniform SurfacePush
 } pc;
 
 const int CELL_COUNT = 32;
-const uint MAX_VERTICES_PER_PAGE = 32768u;
+const int HALO_COUNT = 34;
+const uint MAX_VERTICES_PER_PAGE = 39304u;
 const uint MAX_INDICES_PER_PAGE = 553536u;
 const ivec3 CORNERS[8] = ivec3[8](
     ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
@@ -44,15 +45,20 @@ const ivec2 EDGES[12] = ivec2[12](
 
 int cellLinearIndex(ivec3 cell)
 {
-    return cell.x + cell.y * CELL_COUNT + cell.z * CELL_COUNT * CELL_COUNT;
+    return cell.x + cell.y * HALO_COUNT + cell.z * HALO_COUNT * HALO_COUNT;
 }
 
-ivec3 cellDimensions()
+ivec3 coreCellDimensions()
 {
     return ivec3(
         pc.blockOffset.x == 0 ? CELL_COUNT : CELL_COUNT - 1,
         pc.blockOffset.y == 0 ? CELL_COUNT : CELL_COUNT - 1,
         pc.blockOffset.z == 0 ? CELL_COUNT : CELL_COUNT - 1);
+}
+
+ivec3 haloCellDimensions()
+{
+    return coreCellDimensions() + ivec3(2);
 }
 
 float densityAt(ivec3 coordinate)
@@ -64,7 +70,7 @@ float densityAt(ivec3 coordinate)
 int readCellVertex(ivec3 cell)
 {
     if (any(lessThan(cell, ivec3(0))) ||
-        any(greaterThanEqual(cell, cellDimensions())))
+        any(greaterThanEqual(cell, haloCellDimensions())))
         return -1;
     return cellVertex[cellLinearIndex(cell)];
 }
@@ -146,16 +152,22 @@ void main()
 
     if (mode == 1)
     {
-        if (any(greaterThanEqual(gid, cellDimensions())))
+        ivec3 haloDimensions = haloCellDimensions();
+        if (any(greaterThanEqual(gid, haloDimensions)))
             return;
         int cellIndex = cellLinearIndex(gid);
         cellVertex[cellIndex] = -1;
+
+        ivec3 globalCell = offset + gid - ivec3(1);
+        if (any(lessThan(globalCell, ivec3(0))) ||
+            any(greaterThanEqual(globalCell, ivec3(63))))
+            return;
 
         float values[8];
         int insideCount = 0;
         for (int corner = 0; corner < 8; ++corner)
         {
-            values[corner] = densityAt(offset + gid + CORNERS[corner]);
+            values[corner] = densityAt(globalCell + CORNERS[corner]);
             insideCount += values[corner] > 0.0 ? 1 : 0;
         }
         if (insideCount == 0 || insideCount == 8)
@@ -178,7 +190,7 @@ void main()
         if (crossingCount == 0)
             return;
 
-        vec3 texturePosition = vec3(offset + gid) + average / float(crossingCount);
+        vec3 texturePosition = vec3(globalCell) + average / float(crossingCount);
         ivec3 nearestSample = ivec3(floor(texturePosition + vec3(0.5)));
         vec3 gradient = vec3(
             densityAt(nearestSample + ivec3(1, 0, 0)) - densityAt(nearestSample - ivec3(1, 0, 0)),
@@ -207,33 +219,27 @@ void main()
 
     if (mode == 2)
     {
-        if (any(greaterThanEqual(gid, ivec3(CELL_COUNT))))
+        ivec3 dimensions = coreCellDimensions();
+        if (any(greaterThanEqual(gid, dimensions)))
             return;
-        ivec3 dimensions = cellDimensions();
-        if (gid.x < dimensions.x &&
-            gid.y < dimensions.y - 1 &&
-            gid.z < dimensions.z - 1)
-        {
-            ivec3 sampleA = offset + ivec3(gid.x, gid.y + 1, gid.z + 1);
-            emitCrossingEdge(sampleA, gid, gid + ivec3(0, 1, 0),
-                gid + ivec3(0, 1, 1), gid + ivec3(0, 0, 1), 0);
-        }
-        if (gid.y < dimensions.y &&
-            gid.x < dimensions.x - 1 &&
-            gid.z < dimensions.z - 1)
-        {
-            ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y, gid.z + 1);
-            emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),
-                gid + ivec3(1, 0, 1), gid + ivec3(0, 0, 1), 1);
-        }
-        if (gid.z < dimensions.z &&
-            gid.x < dimensions.x - 1 &&
-            gid.y < dimensions.y - 1)
-        {
-            ivec3 sampleA = offset + ivec3(gid.x + 1, gid.y + 1, gid.z);
-            emitCrossingEdge(sampleA, gid, gid + ivec3(1, 0, 0),
-                gid + ivec3(1, 1, 0), gid + ivec3(0, 1, 0), 2);
-        }
+
+        // Every quad belongs to the page containing its minimum-coordinate
+        // cell. The one-cell halo supplies the other three vertices even
+        // when the quad crosses a page boundary.
+        ivec3 center = gid + ivec3(1);
+        ivec3 globalBase = offset + gid;
+
+        ivec3 sampleX = globalBase + ivec3(0, 1, 1);
+        emitCrossingEdge(sampleX, center, center + ivec3(0, 1, 0),
+            center + ivec3(0, 1, 1), center + ivec3(0, 0, 1), 0);
+
+        ivec3 sampleY = globalBase + ivec3(1, 0, 1);
+        emitCrossingEdge(sampleY, center, center + ivec3(1, 0, 0),
+            center + ivec3(1, 0, 1), center + ivec3(0, 0, 1), 1);
+
+        ivec3 sampleZ = globalBase + ivec3(1, 1, 0);
+        emitCrossingEdge(sampleZ, center, center + ivec3(1, 0, 0),
+            center + ivec3(1, 1, 0), center + ivec3(0, 1, 0), 2);
         return;
     }
 
