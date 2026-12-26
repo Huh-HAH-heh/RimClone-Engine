@@ -101,12 +101,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             pitch,
             cameraDistance,
             aspectRatio,
-            _extent.Width,
-            _extent.Height,
             _nanoVdbVoxelSizeX,
             _nanoVdbVoxelSizeY,
             _nanoVdbVoxelSizeZ,
             22f,
+            _extent.Width,
+            _extent.Height,
             0f,
             0f
         };
@@ -167,6 +167,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _nanoVdbGridCreated = gridResult == VkResult.Success;
             if (gridResult != VkResult.Success)
                 throw new InvalidOperationException($"NanoVDB device buffer allocation failed: {gridResult}.");
+            _nanoVdbGridBufferSize = gridSize;
 
             CommandBuffer[] commandBuffers = new CommandBuffer[1];
             _device.AllocateCommandBuffers(
@@ -291,18 +292,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             Buffer = _nanoVdbGridBuffer,
             Offset = ByteSize.Zero,
-            Range = ByteSize.Of(_physicalDevice.GetProperties().Limits.MaxStorageBufferRange < 0
-                ? 0
-                : 1)
+            Range = _nanoVdbGridBufferSize
         };
-        // The descriptor range is the actual uploaded grid size, not the device limit.
-        using (Stream gridStream = typeof(VulkanTerrainRenderer).Assembly.GetManifestResourceStream(
-                   "RimClone.Engine.ThirdParty.NanoVDB.PNanoVDB.h")
-               ?? throw new InvalidOperationException("Embedded PNanoVDB.h is missing."))
-        {
-            _ = gridStream;
-        }
-        bufferInfo.Range = _nanoVdbGridBufferSize;
 
         VkWriteDescriptorSet write = new()
         {
@@ -459,7 +450,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             "#define PNANOVDB_GLSL\n" +
             "#define PNANOVDB_ADDRESS_32\n" +
             "layout(set=0,binding=0,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n" +
-            "layout(push_constant) uniform NanoVdbPush { vec4 camera; vec4 viewport; vec4 volume; } pc;\n" +
+            "layout(push_constant) uniform NanoVdbPush { vec4 camera; vec4 volume; vec4 viewport; } pc;\n" +
             "layout(location=0) out vec4 outColor;\n";
         byte[] prefixBytes = Encoding.UTF8.GetBytes(prefix);
         byte[] source = new byte[prefixBytes.Length + header.Length + fragment.Length];
