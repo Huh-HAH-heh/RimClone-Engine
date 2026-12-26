@@ -66,10 +66,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
         }
-        TerrainCameraFrustum frustum = TerrainCameraFrustum.Create(
-            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
-            yaw, pitch, cameraDistance, aspectRatio);
-
         float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
         float maximumRegionDistance =
             MathF.Sqrt(2f) * TerrainWorldData.WorldHalfSizeMeters;
@@ -109,7 +105,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _frames[1].CompletedSerial,
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
         _terrainGpuDensity.RecordSurfaceVisibility(
-            _commandBuffer, frustum, curvatureCullingExpansion);
+            _commandBuffer,
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+            yaw,
+            pitch,
+            cameraDistance,
+            aspectRatio,
+            curvatureCullingExpansion);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -203,52 +205,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
-        TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
-        if (_terrainChunks.ContainsKey(markerCoordinate))
-        {
-            // Markers are independent overlay geometry. Keep horizontal section.
-            float terrainFlags = scenePushConstants[11];
-            scenePushConstants[11] = showHorizontalSlice ? 1f : 0f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainChunk(markerCoordinate, scenePushConstants, baseColor);
-
-            scenePushConstants[11] = terrainFlags;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-        }
-
-        if (showTriangleWireframe)
-        {
-            float baseFlags = scenePushConstants[11];
-
-            scenePushConstants[11] = baseFlags + 4f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(
-                _terrainWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
-
-            scenePushConstants[11] = baseFlags + 12f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(
-                _terrainWireVisiblePipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
-        }
-
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
