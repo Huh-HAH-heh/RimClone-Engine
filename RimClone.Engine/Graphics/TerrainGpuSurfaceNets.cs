@@ -10,7 +10,6 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
-using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
 
