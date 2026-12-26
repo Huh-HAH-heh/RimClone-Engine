@@ -136,7 +136,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         float pitch,
         float cameraDistance,
         float aspectRatio,
-        float curvatureExpansionMeters)
+        float planetRadiusMeters)
     {
         if (!DensityValidationPassed)
             return;
@@ -148,7 +148,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             pitch,
             cameraDistance,
             aspectRatio,
-            curvatureExpansionMeters);
+            planetRadiusMeters);
     }
 
     public int DrawSurfaceNets(
