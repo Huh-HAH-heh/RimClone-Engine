@@ -1,0 +1,90 @@
+#version 450
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+struct DrawIndexedCommand
+{
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 5) buffer IndirectBuffer
+{
+    DrawIndexedCommand drawCommands[];
+};
+layout(std430, set = 0, binding = 6) readonly buffer PageBoundsBuffer
+{
+    uvec4 minimumOrdered[16];
+    uvec4 maximumOrdered[16];
+} pageBounds;
+
+layout(push_constant) uniform CullPush
+{
+    vec4 planes[6];
+    vec4 cameraTargetAndExpansion;
+    uvec4 options;
+} pc;
+
+float decodeOrderedFloat(uint ordered)
+{
+    uint bits = (ordered & 0x80000000u) != 0u
+        ? (ordered ^ 0x80000000u)
+        : ~ordered;
+    return uintBitsToFloat(bits);
+}
+
+bool outsidePlane(vec4 plane, vec3 center, vec3 extent, float expansion)
+{
+    float radius = dot(abs(plane.xyz), extent + vec3(expansion));
+    return dot(plane.xyz, center) + plane.w + radius < 0.0;
+}
+
+void main()
+{
+    uint page = gl_GlobalInvocationID.x;
+    if (page >= pc.options.x)
+        return;
+
+    DrawIndexedCommand command = drawCommands[page];
+    uvec4 minimum = pageBounds.minimumOrdered[page];
+    uvec4 maximum = pageBounds.maximumOrdered[page];
+
+    if (command.indexCount == 0u ||
+        minimum.x == 0xffffffffu ||
+        minimum.y == 0xffffffffu ||
+        minimum.z == 0xffffffffu)
+    {
+        drawCommands[page].instanceCount = 0u;
+        return;
+    }
+
+    vec3 boundsMin = vec3(
+        decodeOrderedFloat(minimum.x),
+        decodeOrderedFloat(minimum.y),
+        decodeOrderedFloat(minimum.z));
+    vec3 boundsMax = vec3(
+        decodeOrderedFloat(maximum.x),
+        decodeOrderedFloat(maximum.y),
+        decodeOrderedFloat(maximum.z));
+
+    bool visible = true;
+    if (pc.options.y != 0u)
+    {
+        vec3 center = (boundsMin + boundsMax) * 0.5 -
+            pc.cameraTargetAndExpansion.xyz;
+        vec3 extent = max((boundsMax - boundsMin) * 0.5, vec3(0.0));
+        float expansion = max(pc.cameraTargetAndExpansion.w, 0.0);
+        for (int i = 0; i < 6; ++i)
+        {
+            if (outsidePlane(pc.planes[i], center, extent, expansion))
+            {
+                visible = false;
+                break;
+            }
+        }
+    }
+
+    drawCommands[page].instanceCount = visible ? 1u : 0u;
+}
