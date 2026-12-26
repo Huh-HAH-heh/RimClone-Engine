@@ -32,6 +32,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
     private readonly Channel<TerrainLodBuildResult> _completed;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Task[] _workers;
+    private int _workersStarted;
     private readonly int _chunkCells;
     private readonly int _queueCapacity;
     private int _pendingRequests;
@@ -42,7 +43,7 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         long SourceVersion,
         HashSet<TerrainLodDrawCommand> Commands);
 
-    public int WorkerCount => _workers.Length;
+    public int WorkerCount => Volatile.Read(ref _workersStarted) == 0 ? 0 : _workers.Length;
     public int PendingCount => Volatile.Read(ref _pendingRequests);
     public bool CanAccept => PendingCount < _queueCapacity;
 
@@ -78,8 +79,6 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
             });
 
         _workers = new Task[workerCount];
-        for (int i = 0; i < workerCount; i++)
-            _workers[i] = Task.Run(WorkerLoopAsync);
     }
 
     public void SetActiveGeneration(
@@ -100,16 +99,28 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(snapshot);
         long enqueuedTimestamp = TerrainDiagnostics.BeginStage();
         Interlocked.Increment(ref _pendingRequests);
-        if (_requests.Writer.TryWrite(new TerrainLodBuildRequest(
+        if (!_requests.Writer.TryWrite(new TerrainLodBuildRequest(
                 selectionRevision,
                 command,
                 snapshot,
                 _chunkCells,
                 enqueuedTimestamp)))
-            return true;
+        {
+            Interlocked.Decrement(ref _pendingRequests);
+            return false;
+        }
 
-        Interlocked.Decrement(ref _pendingRequests);
-        return false;
+        EnsureWorkersStarted();
+        return true;
+    }
+
+    private void EnsureWorkersStarted()
+    {
+        if (Interlocked.CompareExchange(ref _workersStarted, 1, 0) != 0)
+            return;
+
+        for (int i = 0; i < _workers.Length; i++)
+            _workers[i] = Task.Run(WorkerLoopAsync);
     }
 
     public bool TryDequeue(out TerrainLodBuildResult result) =>
@@ -241,7 +252,8 @@ internal sealed class TerrainLodMeshWorkerPool : IAsyncDisposable
         _shutdown.Cancel();
         try
         {
-            await Task.WhenAll(_workers).ConfigureAwait(false);
+            if (Volatile.Read(ref _workersStarted) != 0)
+                await Task.WhenAll(_workers).ConfigureAwait(false);
         }
         finally
         {
