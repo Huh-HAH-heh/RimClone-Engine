@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 22;
+    private const int CurrentSchemaVersion = 23;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -48,6 +48,7 @@ internal sealed class EngineSettings
     public float TerrainBrushStrength { get; set; } = 4f;
     public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
+    public int FrameRateLimit { get; set; }
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
     public DateTimeOffset EnvironmentStartUtc { get; set; } = DateTimeOffset.UtcNow;
@@ -314,6 +315,13 @@ internal sealed class EngineSettings
             SchemaVersion = 22;
         }
 
+        if (SchemaVersion < 23)
+        {
+            // Zero keeps the FIFO display-refresh cap without an additional CPU-side limit.
+            FrameRateLimit = 0;
+            SchemaVersion = 23;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -335,6 +343,7 @@ internal sealed class EngineSettings
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
         TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
+        FrameRateLimit = Math.Clamp(FrameRateLimit, 0, 1000);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);

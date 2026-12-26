@@ -37,6 +37,13 @@ The local terrain test program checks:
 
 The planner and tests are statically inspected in the committed source. They have not been executed with the local .NET 10 SDK in this environment.
 
+## Frame pacing
+
+- The swapchain remains in Vulkan FIFO present mode (VSync), which caps presentation at the monitor refresh rate.
+- `EngineSettings.FrameRateLimit` adds an optional lower ceiling: VSync-only (0), 30, 45, 60, 90, 120, 144, or 240 FPS.
+- The limiter runs after present and waits through `Glfw.WaitEventsTimeout`; window/input events wake it early and the deadline is rechecked. It does not use `Thread.Sleep`, `Task.Delay`, or a busy-spin loop.
+- A target above the monitor refresh rate cannot exceed FIFO's refresh cap.
+
 ## Still required before calling this a working rendered clipmap
 
 1. Apply committed terrain edits to newly exposed samples. The current brush queue only edits the legacy validation volume; without replay/persistent edits, moving the density ring would lose deformations.

@@ -542,6 +542,43 @@ internal sealed class SettingsPanel
         bool showFps = settings.ShowFps;
         if (ImGui.Checkbox("Показывать FPS"u8, ref showFps))
             settings.ShowFps = showFps;
+
+        string limitLabel = settings.FrameRateLimit switch
+        {
+            0 => "VSync / частота монитора",
+            30 => "30 FPS",
+            45 => "45 FPS",
+            60 => "60 FPS",
+            90 => "90 FPS",
+            120 => "120 FPS",
+            144 => "144 FPS",
+            240 => "240 FPS",
+            _ => $"{settings.FrameRateLimit} FPS"
+        };
+
+        if (ImGui.BeginCombo("Ограничение FPS"u8, limitLabel))
+        {
+            if (ImGui.Selectable("VSync / частота монитора"u8, settings.FrameRateLimit == 0))
+                settings.FrameRateLimit = 0;
+            if (ImGui.Selectable("30 FPS"u8, settings.FrameRateLimit == 30))
+                settings.FrameRateLimit = 30;
+            if (ImGui.Selectable("45 FPS"u8, settings.FrameRateLimit == 45))
+                settings.FrameRateLimit = 45;
+            if (ImGui.Selectable("60 FPS"u8, settings.FrameRateLimit == 60))
+                settings.FrameRateLimit = 60;
+            if (ImGui.Selectable("90 FPS"u8, settings.FrameRateLimit == 90))
+                settings.FrameRateLimit = 90;
+            if (ImGui.Selectable("120 FPS"u8, settings.FrameRateLimit == 120))
+                settings.FrameRateLimit = 120;
+            if (ImGui.Selectable("144 FPS"u8, settings.FrameRateLimit == 144))
+                settings.FrameRateLimit = 144;
+            if (ImGui.Selectable("240 FPS"u8, settings.FrameRateLimit == 240))
+                settings.FrameRateLimit = 240;
+            ImGui.EndCombo();
+        }
+
+        ImGui.Text("FIFO VSync остаётся верхним пределом по частоте монитора."u8);
+        ImGui.Text("Выбранный лимит ниже частоты монитора задаёт дополнительную паузу через ожидание событий GLFW."u8);
     }
 
     private static void DrawPerformance(

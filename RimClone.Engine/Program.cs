@@ -172,6 +172,27 @@ internal static class Program
         }
     }
 
+    private static void LimitFrameRate(
+        GlfwWindow window,
+        double frameStartTime,
+        int targetFramesPerSecond)
+    {
+        if (targetFramesPerSecond <= 0)
+            return;
+
+        double frameDurationSeconds = 1d / targetFramesPerSecond;
+        while (!window.ShouldClose)
+        {
+            double remaining = frameDurationSeconds - (Glfw.Time - frameStartTime);
+            if (remaining <= 0d)
+                return;
+
+            // WaitEventsTimeout yields to the OS event loop. Input/window events
+            // wake it early; the deadline is rechecked before allowing another frame.
+            Glfw.WaitEventsTimeout(remaining);
+        }
+    }
+
     private static void Run(
         GlfwWindow window,
         VulkanTerrainRenderer renderer,
@@ -341,6 +362,7 @@ internal static class Program
 
         while (!window.ShouldClose)
         {
+            double frameStartTime = Glfw.Time;
             bool cameraBlocked =
                 mainMenu.IsOpen ||
                 settingsVisible ||
@@ -436,7 +458,7 @@ internal static class Program
                     window.Size,
                     camera,
                     ref autoRotate,
-                    deltaTime > 0f ? 1.0 / deltaTime : 0.0,
+                    frameIntervalMs > 0d ? 1000d / frameIntervalMs : 0d,
                     worldScene.BaseDensityCacheStatistics,
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
@@ -488,7 +510,7 @@ internal static class Program
             settings.ShowHorizontalSlice = showHorizontalSlice;
 
             if (settings.ShowFps)
-                ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
+                ImGui.Text($"FPS: {(frameIntervalMs > 0d ? 1000d / frameIntervalMs : 0d):0}");
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
@@ -674,6 +696,8 @@ internal static class Program
                 environmentFrame,
                 guiBackend,
                 ImGui.GetDrawData());
+
+            LimitFrameRate(window, frameStartTime, settings.FrameRateLimit);
 
             if (TerrainDiagnostics.RecordFrameTiming(
                     frameIntervalMs,
