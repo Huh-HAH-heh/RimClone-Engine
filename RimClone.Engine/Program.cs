@@ -208,10 +208,7 @@ internal static class Program
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
         var cameraInputAdapter = new GlfwCameraInputAdapter();
-        long uploadedEditMarkerRevision = -1;
-        bool editMarkersVisible = false;
-        float markerUploadAccumulator = 0f;
-
+        
         TerrainDiagnostics.Camera(
             $"BINDINGS pan={settings.CameraBindings.PanButton}+{settings.CameraBindings.PanModifier} " +
             $"orbit={settings.CameraBindings.OrbitButton}+{settings.CameraBindings.OrbitModifier} " +
