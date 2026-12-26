@@ -67,7 +67,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private readonly bool[] _retiring = new bool[BlockCount];
     private readonly bool[] _clearSubmitted = new bool[BlockCount];
     private readonly bool[] _pendingRebuild = new bool[BlockCount];
-    private readonly bool[] _clearSubmitted = new bool[BlockCount];
+
 
     private int _freePageCount;
     private VkDescriptorSetLayout _descriptorSetLayout;
