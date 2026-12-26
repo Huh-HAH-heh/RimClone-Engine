@@ -127,7 +127,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     }
 
     public bool ValidationPending => _validationPending;
-    public bool DensityValidationPassed => _validationCompleted && _validationPassed;
+    public bool DensityValidationPassed =>
+        !_validationPending && _validationCompleted && _validationPassed;
     public bool BrushReadbackPending => _brushReadbackPending;
 
     public void RecordSurfaceVisibility(
@@ -567,14 +568,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
             RecordInitialGeneration(commandBuffer);
             _initialized = true;
-            return;
-        }
-
-        if (_validationPending)
-        {
-            _surfaceNets.RecordPendingRemovals(
-                commandBuffer, recordingFrameIndex, recordingFrameSerial,
-                completedFrameSerial0, completedFrameSerial1);
             return;
         }
 
