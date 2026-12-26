@@ -22,8 +22,8 @@ layout(std430, set = 0, binding = 6) readonly buffer PageBoundsBuffer
 
 layout(push_constant) uniform CullPush
 {
-    vec4 planes[6];
-    vec4 cameraTargetAndExpansion;
+    vec4 cameraTargetYaw;
+    vec4 cameraPitchDistanceAspectExpansion;
     uvec4 options;
 } pc;
 
@@ -72,13 +72,47 @@ void main()
     bool visible = true;
     if (pc.options.y != 0u)
     {
+        float yaw = pc.cameraTargetYaw.w;
+        float pitch = pc.cameraPitchDistanceAspectExpansion.x;
+        float cameraDistance = pc.cameraPitchDistanceAspectExpansion.y;
+        float aspectRatio = pc.cameraPitchDistanceAspectExpansion.z;
+        float expansion = max(pc.cameraPitchDistanceAspectExpansion.w, 0.0);
+
+        float sinYaw = sin(yaw);
+        float cosYaw = cos(yaw);
+        float sinPitch = sin(pitch);
+        float cosPitch = cos(pitch);
+
+        vec3 forward = vec3(
+            sinYaw * cosPitch,
+            -sinPitch,
+            -cosYaw * cosPitch);
+        vec3 right = vec3(cosYaw, 0.0, sinYaw);
+        vec3 up = vec3(
+            sinYaw * sinPitch,
+            cosPitch,
+            -cosYaw * sinPitch);
+
+        const float focalLength = 2.25;
+        const float frustumPadding = 0.06;
+        const float nearPlane = 0.1;
+        const float farPlane = 12000.0;
+        float horizontalSlope = aspectRatio / focalLength + frustumPadding;
+        float verticalSlope = 1.0 / focalLength + frustumPadding;
+        vec4 planes[6] = vec4[6](
+            vec4(forward, cameraDistance - nearPlane),
+            vec4(-forward, farPlane - cameraDistance),
+            vec4(right + forward * horizontalSlope, horizontalSlope * cameraDistance),
+            vec4(-right + forward * horizontalSlope, horizontalSlope * cameraDistance),
+            vec4(up + forward * verticalSlope, verticalSlope * cameraDistance),
+            vec4(-up + forward * verticalSlope, verticalSlope * cameraDistance));
+
         vec3 center = (boundsMin + boundsMax) * 0.5 -
-            pc.cameraTargetAndExpansion.xyz;
+            pc.cameraTargetYaw.xyz;
         vec3 extent = max((boundsMax - boundsMin) * 0.5, vec3(0.0));
-        float expansion = max(pc.cameraTargetAndExpansion.w, 0.0);
         for (int i = 0; i < 6; ++i)
         {
-            if (outsidePlane(pc.planes[i], center, extent, expansion))
+            if (outsidePlane(planes[i], center, extent, expansion))
             {
                 visible = false;
                 break;
