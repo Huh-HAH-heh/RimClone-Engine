@@ -645,9 +645,46 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         int spacingMeters,
         ReadOnlySpan<TerrainClipmapRegion> regions)
     {
-        foreach (TerrainClipmapRegion region in regions)
+        int scratchSet = level == 0 ? 3 : 6;
+        int copyBackSet = level == 0 ? 4 : 7;
+
+        // Apply operations in commit order across all disjoint slabs. Smooth
+        // reads neighboring cells, so every slab must finish its scratch pass
+        // before any slab copies the result back to the canonical image.
+        foreach (TerrainFastLodEdit edit in _committedClipmapEdits)
         {
-            foreach (TerrainFastLodEdit edit in _committedClipmapEdits)
+            if (edit.Mode == TerrainLodFastEditMode.Smooth)
+            {
+                bool touched = false;
+                foreach (TerrainClipmapRegion region in regions)
+                {
+                    if (!IntersectsClipmapRegion(region, spacingMeters, edit))
+                        continue;
+
+                    DispatchClipmapRegion(
+                        commandBuffer, level, spacingMeters, region,
+                        (int)edit.Mode + 1, scratchSet, edit.Stroke);
+                    touched = true;
+                }
+
+                if (!touched)
+                    continue;
+
+                BarrierForCompute(commandBuffer, _clipmapScratchImages[level]);
+                foreach (TerrainClipmapRegion region in regions)
+                {
+                    if (!IntersectsClipmapRegion(region, spacingMeters, edit))
+                        continue;
+
+                    DispatchClipmapRegion(
+                        commandBuffer, level, spacingMeters, region,
+                        mode: 7, descriptorSet: copyBackSet, stroke: default);
+                }
+                BarrierForCompute(commandBuffer, _clipmapImages[level]);
+                continue;
+            }
+
+            foreach (TerrainClipmapRegion region in regions)
             {
                 if (!IntersectsClipmapRegion(region, spacingMeters, edit))
                     continue;
