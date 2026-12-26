@@ -23,6 +23,7 @@ namespace RimClone.Engine.Terrain;
 internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 {
     private const int VolumeSize = 64;
+    private const int ClipmapVolumeSize = TerrainClipmap3D.SamplesPerAxis;
     private const int LocalSize = 4;
     private const int VoxelCount = VolumeSize * VolumeSize * VolumeSize;
     private const int ReadbackBytes = VoxelCount * sizeof(float) * 2;
@@ -165,9 +166,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 Format = format,
                 Extent = new VkExtent3D
                 {
-                    Width = VolumeSize,
-                    Height = VolumeSize,
-                    Depth = VolumeSize
+                    Width = i < 2 ? VolumeSize : ClipmapVolumeSize,
+                    Height = i < 2 ? VolumeSize : ClipmapVolumeSize,
+                    Depth = i < 2 ? VolumeSize : ClipmapVolumeSize
                 },
                 MipLevels = 1,
                 ArrayLayers = 1,
@@ -666,24 +667,24 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         _pendingClipmapEdits.Clear();
     }
 
-    private static ulong BuildAxisMask(int start, int length)
+    private static UInt128 BuildAxisMask(int start, int length)
     {
-        if (length >= TerrainClipmap3D.CellsPerAxis)
-            return ulong.MaxValue;
+        if (length >= TerrainClipmap3D.SamplesPerAxis)
+            return UInt128.MaxValue;
 
-        ulong mask = 0;
+        UInt128 mask = 0;
         for (int i = 0; i < length; i++)
-            mask |= 1UL << ((start + i) & 63);
+            mask |= (UInt128)1 << Mod65(start + i);
         return mask;
     }
 
-    private static ulong BuildPageSupportMask(int pageOffset)
+    private static UInt128 BuildPageSupportMask(int pageOffset)
     {
-        ulong mask = 0;
-        // Surface Nets needs one cell halo plus one gradient sample on each
-        // side. This is the complete physical sample support for a 32³ page.
+        UInt128 mask = 0;
+        // 64 cells use 65 samples. A 32³ page needs the cell halo plus
+        // one gradient sample on each side, including wrapped sample 64.
         for (int i = -2; i <= 34; i++)
-            mask |= 1UL << ((pageOffset + i) & 63);
+            mask |= (UInt128)1 << Mod65(pageOffset + i);
         return mask;
     }
 
@@ -710,7 +711,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         }
     }
 
-    private static int Mod64(int value) => (value % 64 + 64) % 64;
+    private static int Mod65(int value) =>
+        (value % TerrainClipmap3D.SamplesPerAxis + TerrainClipmap3D.SamplesPerAxis) %
+        TerrainClipmap3D.SamplesPerAxis;
 
     private static void MarkDirtyPagesForEdit(
         in TerrainClipmapLevelUpdate state,
@@ -735,9 +738,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
             for (int i = -2; i <= 34; i++)
             {
-                int logicalX = Mod64(Mod64(offsetX + i) - state.RingX);
-                int logicalY = Mod64(Mod64(offsetY + i) - state.RingY);
-                int logicalZ = Mod64(Mod64(offsetZ + i) - state.RingZ);
+                int logicalX = Mod65(Mod65(offsetX + i) - state.RingX);
+                int logicalY = Mod65(Mod65(offsetY + i) - state.RingY);
+                int logicalZ = Mod65(Mod65(offsetZ + i) - state.RingZ);
                 float x = WorldOrigin.X + state.OriginSampleX + logicalX * spacing;
                 float y = WorldOrigin.Y + state.OriginSampleY + logicalY * spacing;
                 float z = WorldOrigin.Z + state.OriginSampleZ + logicalZ * spacing;
@@ -763,7 +766,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         int spacing = state.SpacingMeters;
         var fullVolume = new TerrainClipmapRegion(
             state.RingX, state.RingY, state.RingZ,
-            VolumeSize, VolumeSize, VolumeSize,
+            ClipmapVolumeSize, ClipmapVolumeSize, ClipmapVolumeSize,
             state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ);
         ApplyClipmapEditToRegion(commandBuffer, level, state, fullVolume, edit);
     }
