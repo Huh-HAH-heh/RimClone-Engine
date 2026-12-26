@@ -1656,6 +1656,182 @@ Check(equinoxNoon.ElevationRadians > 1.4f &&
       equinoxNoon.Daylight > 0.9f,
     "Solar ephemeris produces high daylight and direct light near equatorial equinox noon");
 
+
+static long ValidateClipmapRegions(
+    ReadOnlySpan<TerrainClipmapRegion> regions,
+    int count,
+    int spacing,
+    TerrainClipmap3D clipmap,
+    long expectedSamples,
+    Action<bool, string> check,
+    string label)
+{
+    var occupied = new byte[TerrainClipmap3D.CellsPerAxis *
+                            TerrainClipmap3D.CellsPerAxis *
+                            TerrainClipmap3D.CellsPerAxis];
+    long visited = 0;
+    bool valid = true;
+
+    for (int r = 0; r < count; r++)
+    {
+        TerrainClipmapRegion region = regions[r];
+        valid &= region.TextureX >= 0 && region.TextureY >= 0 && region.TextureZ >= 0 &&
+                 region.SizeX > 0 && region.SizeY > 0 && region.SizeZ > 0 &&
+                 region.TextureX + region.SizeX <= TerrainClipmap3D.CellsPerAxis &&
+                 region.TextureY + region.SizeY <= TerrainClipmap3D.CellsPerAxis &&
+                 region.TextureZ + region.SizeZ <= TerrainClipmap3D.CellsPerAxis;
+
+        Vector3 expectedOrigin = new(
+            region.WorldSampleX - 2304f,
+            region.WorldSampleY,
+            region.WorldSampleZ - 2304f);
+        Vector3 mappedOrigin = clipmap.GetWorldPositionAtTexture(
+            spacing, region.TextureX, region.TextureY, region.TextureZ);
+        valid &= Vector3.DistanceSquared(expectedOrigin, mappedOrigin) < 1e-6f;
+
+        for (int z = region.TextureZ; z < region.TextureZ + region.SizeZ; z++)
+        for (int y = region.TextureY; y < region.TextureY + region.SizeY; y++)
+        for (int x = region.TextureX; x < region.TextureX + region.SizeX; x++)
+        {
+            int index = x + y * TerrainClipmap3D.CellsPerAxis +
+                z * TerrainClipmap3D.CellsPerAxis * TerrainClipmap3D.CellsPerAxis;
+            valid &= occupied[index] == 0;
+            occupied[index] = 1;
+            visited++;
+        }
+    }
+
+    valid &= visited == expectedSamples;
+    check(valid, $"{label} emits in-bounds, non-overlapping toroidal boxes covering exactly {expectedSamples} samples");
+    return visited;
+}
+
+var clipmapOrigin = new Vector3(-2304f, 0f, -2304f);
+var clipmap = new TerrainClipmap3D(clipmapOrigin);
+Span<TerrainClipmapRegion> clipmapFineRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+Span<TerrainClipmapRegion> clipmapCoarseRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+
+TerrainClipmapUpdate clipmapInitial = clipmap.Update(
+    new Vector3(0f, 40f, 0f),
+    clipmapFineRegions,
+    clipmapCoarseRegions);
+Check(clipmapInitial.Fine.SpacingMeters == 1 &&
+      clipmapInitial.Coarse.SpacingMeters == 2 &&
+      clipmapInitial.Fine.FullRefresh &&
+      clipmapInitial.Coarse.FullRefresh,
+    "3D clipmap starts with the requested 1 m and 2 m levels");
+ValidateClipmapRegions(
+    clipmapFineRegions, clipmapInitial.Fine.RegionCount, 1, clipmap,
+    64L * 64 * 64, Check, "Initial fine clipmap");
+ValidateClipmapRegions(
+    clipmapCoarseRegions, clipmapInitial.Coarse.RegionCount, 2, clipmap,
+    64L * 64 * 64, Check, "Initial coarse clipmap");
+Check(clipmapInitial.Fine.OriginSampleX % 2 == 0 &&
+      clipmapInitial.Fine.OriginSampleY % 2 == 0 &&
+      clipmapInitial.Fine.OriginSampleZ % 2 == 0 &&
+      clipmapInitial.Coarse.OriginSampleX % 2 == 0 &&
+      clipmapInitial.Coarse.OriginSampleY % 2 == 0 &&
+      clipmapInitial.Coarse.OriginSampleZ % 2 == 0,
+    "Both clipmap origins are aligned to the shared 2 m lattice");
+
+TerrainClipmapUpdate clipmapStable = clipmap.Update(
+    new Vector3(0f, 40f, 0f),
+    clipmapFineRegions,
+    clipmapCoarseRegions);
+Check(clipmapStable.Fine.RegionCount == 0 &&
+      clipmapStable.Coarse.RegionCount == 0 &&
+      clipmapStable.Fine.UpdatedSamples == 0 &&
+      clipmapStable.Coarse.UpdatedSamples == 0,
+    "A stationary camera causes no clipmap writes");
+
+Vector3 overlapBeforeShift = clipmap.GetWorldPositionAtTexture(1, 20, 20, 20);
+TerrainClipmapUpdate clipmapPositiveShift = clipmap.Update(
+    new Vector3(2f, 42f, 2f),
+    clipmapFineRegions,
+    clipmapCoarseRegions);
+Check(clipmapPositiveShift.Fine.DeltaCellsX == 2 &&
+      clipmapPositiveShift.Fine.DeltaCellsY == 2 &&
+      clipmapPositiveShift.Fine.DeltaCellsZ == 2 &&
+      clipmapPositiveShift.Coarse.DeltaCellsX == 1 &&
+      clipmapPositiveShift.Coarse.DeltaCellsY == 1 &&
+      clipmapPositiveShift.Coarse.DeltaCellsZ == 1,
+    "Diagonal camera motion advances fine and coarse rings in their own cell units");
+Check(clipmapPositiveShift.Fine.RingX == 2 &&
+      clipmapPositiveShift.Fine.RingY == 2 &&
+      clipmapPositiveShift.Fine.RingZ == 2 &&
+      clipmapPositiveShift.Coarse.RingX == 1 &&
+      clipmapPositiveShift.Coarse.RingY == 1 &&
+      clipmapPositiveShift.Coarse.RingZ == 1,
+    "Torus offsets wrap independently at 1 m and 2 m spacing");
+Check(clipmapPositiveShift.Fine.UpdatedSamples == 64L * 64 * 64 - 62L * 62 * 62 &&
+      clipmapPositiveShift.Coarse.UpdatedSamples == 64L * 64 * 64 - 63L * 63 * 63,
+    "Three-axis movement updates the exact non-overlapping exposed volume, not the full ring");
+ValidateClipmapRegions(
+    clipmapFineRegions, clipmapPositiveShift.Fine.RegionCount, 1, clipmap,
+    clipmapPositiveShift.Fine.UpdatedSamples, Check, "Fine toroidal shift");
+ValidateClipmapRegions(
+    clipmapCoarseRegions, clipmapPositiveShift.Coarse.RegionCount, 2, clipmap,
+    clipmapPositiveShift.Coarse.UpdatedSamples, Check, "Coarse toroidal shift");
+Vector3 overlapAfterShift = clipmap.GetWorldPositionAtTexture(1, 20, 20, 20);
+Check(Vector3.DistanceSquared(overlapBeforeShift, overlapAfterShift) < 1e-6f,
+    "A physical texel in the overlap retains exactly the same world-space sample after a toroidal shift");
+
+int nestedSamples = 0;
+bool nestedLatticeValid = true;
+for (int z = 0; z < TerrainClipmap3D.CellsPerAxis; z++)
+for (int y = 0; y < TerrainClipmap3D.CellsPerAxis; y++)
+for (int x = 0; x < TerrainClipmap3D.CellsPerAxis; x++)
+{
+    long sx = clipmapPositiveShift.Coarse.OriginSampleX + x * 2L;
+    long sy = clipmapPositiveShift.Coarse.OriginSampleY + y * 2L;
+    long sz = clipmapPositiveShift.Coarse.OriginSampleZ + z * 2L;
+    if (!clipmap.TryMapWorldSampleToTexture(1, sx, sy, sz, out int tx, out int ty, out int tz))
+        continue;
+
+    Vector3 fineWorld = clipmap.GetWorldPositionAtTexture(1, tx, ty, tz);
+    Vector3 coarseWorld = clipmap.GetWorldPositionAtTexture(2,
+        (x + clipmapPositiveShift.Coarse.RingX) % 64,
+        (y + clipmapPositiveShift.Coarse.RingY) % 64,
+        (z + clipmapPositiveShift.Coarse.RingZ) % 64);
+    nestedLatticeValid &= Vector3.DistanceSquared(fineWorld, coarseWorld) < 1e-6f;
+    nestedSamples++;
+}
+Check(nestedLatticeValid && nestedSamples > 0,
+    $"The overlapping 1 m and 2 m levels share {nestedSamples} exactly coincident density sample positions");
+
+TerrainClipmapUpdate clipmapNegativeShift = clipmap.Update(
+    new Vector3(0f, 40f, 0f),
+    clipmapFineRegions,
+    clipmapCoarseRegions);
+Check(clipmapNegativeShift.Fine.DeltaCellsX == -2 &&
+      clipmapNegativeShift.Coarse.DeltaCellsX == -1 &&
+      clipmapNegativeShift.Fine.RingX == 0 &&
+      clipmapNegativeShift.Coarse.RingX == 0,
+    "Negative movement reverses the toroidal mapping without leaving stale ring offsets");
+ValidateClipmapRegions(
+    clipmapFineRegions, clipmapNegativeShift.Fine.RegionCount, 1, clipmap,
+    clipmapNegativeShift.Fine.UpdatedSamples, Check, "Negative fine shift");
+ValidateClipmapRegions(
+    clipmapCoarseRegions, clipmapNegativeShift.Coarse.RegionCount, 2, clipmap,
+    clipmapNegativeShift.Coarse.UpdatedSamples, Check, "Negative coarse shift");
+
+TerrainClipmapUpdate clipmapTeleport = clipmap.Update(
+    new Vector3(256f, 296f, 256f),
+    clipmapFineRegions,
+    clipmapCoarseRegions);
+Check(clipmapTeleport.Fine.FullRefresh && clipmapTeleport.Coarse.FullRefresh &&
+      clipmapTeleport.Fine.UpdatedSamples == 64L * 64 * 64 &&
+      clipmapTeleport.Coarse.UpdatedSamples == 64L * 64 * 64,
+    "A camera jump beyond a ring extent invalidates both levels instead of trying to reuse stale samples");
+ValidateClipmapRegions(
+    clipmapFineRegions, clipmapTeleport.Fine.RegionCount, 1, clipmap,
+    64L * 64 * 64, Check, "Teleported fine clipmap");
+ValidateClipmapRegions(
+    clipmapCoarseRegions, clipmapTeleport.Coarse.RegionCount, 2, clipmap,
+    64L * 64 * 64, Check, "Teleported coarse clipmap");
+
 Console.WriteLine(
     $"PASS ALL {passed} checks; surfaceLeaves={surfaceTree.Leaves.Length}; " +
     $"caveLeaves={caveTree.Leaves.Length}; budgetFallbacks={budgetTree.Statistics.BudgetLimitedLeaves}");
