@@ -1,7 +1,7 @@
 # GPU-driven terrain implementation plan
 
 Status: phased implementation in progress  
-Target branch: `feature/gpu-driven-terrain`  
+Target branch: `feature/terrain-gpu-rework`  
 Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`  
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
 
@@ -26,12 +26,21 @@ Added in the Phase 0/1 source pass (runtime validation pending):
 - Timestamp results are consumed only after the matching slot fence signals, without the query WAIT flag or a separate readback stall. Results are aggregated into one diagnostic line per 120 samples.
 - Physical-device diagnostics now include graphics-queue timestamp support, valid timestamp bits and timestamp period.
 
-Still not implemented:
-- GPU indirect culling/submission and GPU-resident meshlet payload.
-- GPU SDF evaluation, GPU Transvoxel meshing and GPU LOD.
-- Mesh Shader path.
+GPU-driven rendering source integration added on 2026-12-26:
+- Surface Nets compute maintains a world-space AABB for every fixed GPU mesh page using ordered-float atomic min/max. No vertex/index or bounds readback is used.
+- A dedicated compute pass derives the camera frustum and planet-curvature expansion on the GPU, tests all 16 fixed page bounds, and writes visibility to each indirect command's instanceCount.
+- Graphics submits the full command array with one vkCmdDrawIndexedIndirect call. multiDrawIndirect is queried and enabled at logical-device creation; hardware without the feature or a sufficient maxDrawIndirectCount is rejected.
+- The main application loop no longer calls UpdateCameraLod, uploads CPU terrain packets, sets a CPU active-chunk draw list, or submits CPU terrain/wireframe geometry.
+- GPU culling and mesh generation share the persistent device-local vertex/index/indirect/bounds buffers. Page retirement conservatively waits for both frame-slot serials of the shared indirect pool.
+- CPU sends only camera/gameplay values and records Vulkan command buffers; it does not test or enumerate terrain pages.
 
-The CPU indexed path remains the fallback. These Phase 0/1 changes are source-integrated but have not yet been built or run on a Vulkan device; treat the phases as pending acceptance until the local build, validation-layer run and fixed-camera profile pass.
+Still not implemented or accepted:
+- Multi-material command groups: the GPU density and vertex formats do not yet contain material IDs, so the current GPU terrain has one material group.
+- GPU LOD selection and the 2:1 transition geometry between the existing 1 m / 2 m clipmaps.
+- Meshlet payload, mesh-shader path and material-aware visibility grouping.
+- Runtime acceptance of the compute shader, indirect commands, synchronization and target-device memory/performance.
+
+The CPU indexed renderer APIs remain in the repository but are dormant: the main application loop does not invoke them and there is no automatic CPU draw fallback. The source integration has not been built or run on a Vulkan device in this environment; acceptance still requires a local .NET build, ShaderC/Vulkan validation-layer run, and a fixed-camera GPU profile.
 
 Implemented on this branch before beginning the GPU backend:
 - Correct-run performance analysis: `docs/performance-analysis-2026-12-20.md`.
@@ -40,7 +49,7 @@ Implemented on this branch before beginning the GPU backend:
 - Geometry preview no longer displaces vertices independently per patch; Paint remains previewable.
 - Changed-SDF root patches plus an LOD-scaled halo are grouped for atomic publication and remain grouped until the accepted source revision is fully published.
 
-Phase 0/1 now has a source implementation as described above, but is not accepted until built and profiled on the target Vulkan device. GPU indirect submission, GPU meshlet payload/culling, GPU meshing, GPU LOD and Mesh Shader execution remain unimplemented. Keep the CPU indexed path as fallback.
+Phase 0/1 plus the GPU visibility/indirect-submission source path are integrated, but they remain unaccepted until built, validated and profiled on the target Vulkan device. The GPU path is mandatory in the main loop; unsupported multiDrawIndirect devices fail explicitly instead of switching to CPU terrain traversal.
 
 ## Fresh LOD publication correction — 2026-12-20
 
@@ -403,3 +412,12 @@ The first code changes should be limited to Phase 0 and Phase 1:
 6. Capture a baseline report before and after the frame-ring change.
 
 Do not start by porting the entire procedural terrain to GLSL. First make timing and synchronization trustworthy, then GPU-driven submission, then meshlet payload/culling, and then GPU meshing. This sequencing reduces the number of simultaneous failure sources and gives a measurable result at every step.
+
+
+## GPU-driven rendering integration — 2026-12-26
+
+The renderer's terrain visibility work is GPU-owned. Surface Nets computes per-page bounds; the culling compute shader calculates the six planes from camera constants, computes the planet-curvature expansion, and toggles the instance count in the indirect buffer. The graphics pass emits one fixed-count multi-draw indirect command for 16 pages. The culling pass does not read geometry, page lists or visibility results back to CPU.
+
+The main loop retains CPU editor/world-source operations and camera input, but does not invoke the legacy CPU LOD selector, publish CPU terrain meshes, enumerate active chunks, or decide which pages are visible. The CPU indexed-renderer implementation remains dormant for now, not an automatic fallback.
+
+Material grouping is currently one group because there is no GPU material-ID source/vertex channel yet. The 1 m / 2 m transition seam is still incomplete. No runtime acceptance is claimed until the target Vulkan device builds and passes validation/profile runs.
