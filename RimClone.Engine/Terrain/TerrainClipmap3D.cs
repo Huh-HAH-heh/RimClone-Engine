@@ -37,6 +37,8 @@ internal readonly record struct TerrainClipmapUpdate(
 
 /// <summary>
 /// CPU-side address planner for two nested 3D toroidal density clipmaps.
+/// The input position is the orbit focus / terrain target, not the elevated camera eye.
+/// This keeps the 3D window stable while orbiting and keeps its vertical range on the terrain.
 /// It emits disjoint texture-space boxes and the world-space origin of each box.
 /// Density evaluation and meshing are deliberately kept out of this class.
 /// </summary>
@@ -76,19 +78,19 @@ internal sealed class TerrainClipmap3D
     }
 
     public TerrainClipmapUpdate Update(
-        Vector3 cameraPosition,
+        Vector3 focusPosition,
         Span<TerrainClipmapRegion> fineRegions,
         Span<TerrainClipmapRegion> coarseRegions)
     {
-        if (!IsFinite(cameraPosition))
-            throw new ArgumentOutOfRangeException(nameof(cameraPosition));
+        if (!IsFinite(focusPosition))
+            throw new ArgumentOutOfRangeException(nameof(focusPosition));
         if (fineRegions.Length < RegionCapacity || coarseRegions.Length < RegionCapacity)
             throw new ArgumentException($"Each clipmap region buffer must hold at least {RegionCapacity} boxes.");
 
         TerrainClipmapLevelUpdate fine = UpdateLevel(
-            ref _fine, FineSpacingMeters, cameraPosition, fineRegions);
+            ref _fine, FineSpacingMeters, focusPosition, fineRegions);
         TerrainClipmapLevelUpdate coarse = UpdateLevel(
-            ref _coarse, CoarseSpacingMeters, cameraPosition, coarseRegions);
+            ref _coarse, CoarseSpacingMeters, focusPosition, coarseRegions);
         return new TerrainClipmapUpdate(fine, coarse);
     }
 
@@ -197,22 +199,22 @@ internal sealed class TerrainClipmap3D
     private TerrainClipmapLevelUpdate UpdateLevel(
         ref LevelState state,
         int spacingMeters,
-        Vector3 cameraPosition,
+        Vector3 focusPosition,
         Span<TerrainClipmapRegion> output)
     {
-        long cameraSampleX = FloorToLong((cameraPosition.X - _worldOrigin.X));
-        long cameraSampleY = FloorToLong((cameraPosition.Y - _worldOrigin.Y));
-        long cameraSampleZ = FloorToLong((cameraPosition.Z - _worldOrigin.Z));
+        long focusSampleX = FloorToLong((focusPosition.X - _worldOrigin.X));
+        long focusSampleY = FloorToLong((focusPosition.Y - _worldOrigin.Y));
+        long focusSampleZ = FloorToLong((focusPosition.Z - _worldOrigin.Z));
 
         // Both levels must start on the 2 m lattice. Aligning the 1 m
         // level to 1 m alone can put its outer boundary halfway through a
         // coarse cell, making a watertight 2:1 transition impossible.
         long targetOriginX = AlignDown(
-            cameraSampleX - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
+            focusSampleX - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
         long targetOriginY = AlignDown(
-            cameraSampleY - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
+            focusSampleY - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
         long targetOriginZ = AlignDown(
-            cameraSampleZ - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
+            focusSampleZ - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
 
         if (!state.Initialized)
         {

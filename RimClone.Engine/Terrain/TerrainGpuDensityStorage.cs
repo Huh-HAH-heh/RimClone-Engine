@@ -462,7 +462,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         long recordingFrameSerial,
         long completedFrameSerial0,
         long completedFrameSerial1,
-        Vector3 cameraPosition)
+        Vector3 clipmapFocusPosition)
     {
         _surfaceNets.CollectCompleted(completedFrameSerial0, completedFrameSerial1);
 
@@ -471,7 +471,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         Span<TerrainClipmapRegion> coarseRegions =
             stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
         TerrainClipmapUpdate clipmapUpdate = _clipmap.Update(
-            cameraPosition, fineRegions, coarseRegions);
+            clipmapFocusPosition, fineRegions, coarseRegions);
         Span<bool> dirtyClipmapPages = stackalloc bool[16];
         dirtyClipmapPages.Clear();
         RecordClipmapDensityUpdates(

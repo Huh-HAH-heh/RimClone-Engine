@@ -1728,6 +1728,28 @@ ValidateClipmapRegions(
 ValidateClipmapRegions(
     clipmapCoarseRegions, clipmapInitial.Coarse.RegionCount, 2, clipmap,
     65L * 65 * 65, Check, "Initial coarse clipmap");
+
+var focusAnchoredClipmap = new TerrainClipmap3D(clipmapOrigin);
+Span<TerrainClipmapRegion> focusFineRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+Span<TerrainClipmapRegion> focusCoarseRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+Vector3 orbitFocus = new(0f, 55f, 0f);
+TerrainClipmapUpdate focusInitial = focusAnchoredClipmap.Update(
+    orbitFocus, focusFineRegions, focusCoarseRegions);
+Check(focusInitial.Fine.OriginSampleY == 22 &&
+      focusInitial.Fine.OriginSampleY + 64 == 86 &&
+      focusInitial.Fine.OriginSampleY <= orbitFocus.Y &&
+      focusInitial.Fine.OriginSampleY + 64 >= orbitFocus.Y &&
+      focusInitial.Coarse.OriginSampleY <= orbitFocus.Y &&
+      focusInitial.Coarse.OriginSampleY + 128 >= orbitFocus.Y,
+    "1 m and 2 m clipmap vertical windows contain the orbit focus instead of following the elevated camera eye");
+TerrainClipmapUpdate focusOrbitOnly = focusAnchoredClipmap.Update(
+    orbitFocus, focusFineRegions, focusCoarseRegions);
+Check(focusOrbitOnly.Fine.RegionCount == 0 &&
+      focusOrbitOnly.Coarse.RegionCount == 0,
+    "Rotating the camera around a fixed terrain focus does not shift or rebuild either clipmap");
+
 Check(clipmapInitial.Fine.OriginSampleX % 2 == 0 &&
       clipmapInitial.Fine.OriginSampleY % 2 == 0 &&
       clipmapInitial.Fine.OriginSampleZ % 2 == 0 &&
