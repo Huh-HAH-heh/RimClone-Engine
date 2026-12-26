@@ -115,6 +115,7 @@ internal static class Program
                 });
 
             using var renderer = new VulkanTerrainRenderer(window);
+            renderer.LoadNanoVdbPreviewFromEnvironment();
             foreach (TerrainSurfacePacket packet in initialTerrain)
                 renderer.UploadTerrainChunk(packet);
 
