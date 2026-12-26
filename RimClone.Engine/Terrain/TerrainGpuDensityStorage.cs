@@ -79,7 +79,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private bool _brushReadbackPending;
     private bool _brushReadbackNeedsSubmit;
     private bool _clipmapImagesInitialized;
-    private bool _clipmapDataGenerated;
     private bool _disposed;
 
     private struct DensityPushConstants
@@ -97,6 +96,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         public int DestinationOffsetY;
         public int DestinationOffsetZ;
         public int DestinationOffsetPadding;
+        public int ClipmapRingX;
+        public int ClipmapRingY;
+        public int ClipmapRingZ;
+        public int ClipmapRingFlags;
     }
 
     public bool ValidationPending => _validationPending;
@@ -577,11 +580,12 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             for (int i = 0; i < update.Fine.RegionCount; i++)
                 DispatchClipmapRegion(
                     commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters,
-                    fineRegions[i], mode: 0, descriptorSet: 2, stroke: default);
+                    fineRegions[i], update.Fine.RingX, update.Fine.RingY, update.Fine.RingZ,
+                    mode: 0, descriptorSet: 2, stroke: default);
 
             BarrierForCompute(commandBuffer, _clipmapImages[0]);
             ReplayCommittedEditsIntoRegions(
-                commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters,
+                commandBuffer, 0, update.Fine,
                 fineRegions[..update.Fine.RegionCount]);
 
             TerrainDiagnostics.Gpu(
@@ -597,11 +601,12 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             for (int i = 0; i < update.Coarse.RegionCount; i++)
                 DispatchClipmapRegion(
                     commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters,
-                    coarseRegions[i], mode: 0, descriptorSet: 5, stroke: default);
+                    coarseRegions[i], update.Coarse.RingX, update.Coarse.RingY, update.Coarse.RingZ,
+                    mode: 0, descriptorSet: 5, stroke: default);
 
             BarrierForCompute(commandBuffer, _clipmapImages[1]);
             ReplayCommittedEditsIntoRegions(
-                commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters,
+                commandBuffer, 1, update.Coarse,
                 coarseRegions[..update.Coarse.RegionCount]);
 
             TerrainDiagnostics.Gpu(
@@ -619,7 +624,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             _committedClipmapEdits.Add(edit);
         }
 
-        _clipmapDataGenerated = true;
         _pendingClipmapEdits.Clear();
     }
 
@@ -634,17 +638,18 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             state.RingX, state.RingY, state.RingZ,
             VolumeSize, VolumeSize, VolumeSize,
             state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ);
-        ApplyClipmapEditToRegion(commandBuffer, level, spacing, fullVolume, edit);
+        ApplyClipmapEditToRegion(commandBuffer, level, state, fullVolume, edit);
     }
 
     private void ReplayCommittedEditsIntoRegions(
         CommandBuffer commandBuffer,
         int level,
-        int spacingMeters,
+        in TerrainClipmapLevelUpdate state,
         ReadOnlySpan<TerrainClipmapRegion> regions)
     {
         int scratchSet = level == 0 ? 3 : 6;
         int copyBackSet = level == 0 ? 4 : 7;
+        int spacingMeters = state.SpacingMeters;
 
         // Apply operations in commit order across all disjoint slabs. Smooth
         // reads neighboring cells, so every slab must finish its scratch pass
@@ -661,6 +666,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
                     DispatchClipmapRegion(
                         commandBuffer, level, spacingMeters, region,
+                        state.RingX, state.RingY, state.RingZ,
                         (int)edit.Mode + 1, scratchSet, edit.Stroke);
                     touched = true;
                 }
@@ -676,6 +682,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
                     DispatchClipmapRegion(
                         commandBuffer, level, spacingMeters, region,
+                        state.RingX, state.RingY, state.RingZ,
                         mode: 7, descriptorSet: copyBackSet, stroke: default);
                 }
                 BarrierForCompute(commandBuffer, _clipmapImages[level]);
@@ -688,7 +695,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                     continue;
 
                 ApplyClipmapEditToRegion(
-                    commandBuffer, level, spacingMeters, region, edit);
+                    commandBuffer, level, state, region, edit);
             }
         }
     }
@@ -717,7 +724,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private void ApplyClipmapEditToRegion(
         CommandBuffer commandBuffer,
         int level,
-        int spacingMeters,
+        in TerrainClipmapLevelUpdate state,
         in TerrainClipmapRegion region,
         in TerrainFastLodEdit edit)
     {
@@ -725,21 +732,25 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         int scratchSet = level == 0 ? 3 : 6;
         int copyBackSet = level == 0 ? 4 : 7;
         int shaderMode = (int)edit.Mode + 1;
+        int spacingMeters = state.SpacingMeters;
 
         if (edit.Mode == TerrainLodFastEditMode.Smooth)
         {
             DispatchClipmapRegion(
                 commandBuffer, level, spacingMeters, region,
+                state.RingX, state.RingY, state.RingZ,
                 shaderMode, scratchSet, edit.Stroke);
             BarrierForCompute(commandBuffer, _clipmapScratchImages[level]);
             DispatchClipmapRegion(
                 commandBuffer, level, spacingMeters, region,
+                state.RingX, state.RingY, state.RingZ,
                 mode: 7, descriptorSet: copyBackSet, stroke: default);
         }
         else
         {
             DispatchClipmapRegion(
                 commandBuffer, level, spacingMeters, region,
+                state.RingX, state.RingY, state.RingZ,
                 shaderMode, canonicalSet, edit.Stroke);
         }
 
@@ -751,6 +762,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         int level,
         int spacingMeters,
         in TerrainClipmapRegion region,
+        int ringX,
+        int ringY,
+        int ringZ,
         int mode,
         int descriptorSet,
         in TerrainBrushStroke stroke)
@@ -775,7 +789,11 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             DestinationOffsetX = region.TextureX,
             DestinationOffsetY = region.TextureY,
             DestinationOffsetZ = region.TextureZ,
-            DestinationOffsetPadding = 1
+            DestinationOffsetPadding = 0,
+            ClipmapRingX = ringX,
+            ClipmapRingY = ringY,
+            ClipmapRingZ = ringZ,
+            ClipmapRingFlags = 1
         };
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
