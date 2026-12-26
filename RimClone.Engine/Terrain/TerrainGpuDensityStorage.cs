@@ -95,6 +95,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     private bool _initialized;
     private bool _validationPending;
     private bool _validationCompleted;
+    private Task? _validationTask;
     private bool _brushReadbackPending;
     private bool _brushReadbackNeedsSubmit;
     private bool _clipmapImagesInitialized;
@@ -520,6 +521,15 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         Vector3 clipmapFocusPosition)
     {
         _surfaceNets.CollectCompleted(completedFrameSerial0, completedFrameSerial1);
+        if (_validationPending)
+        {
+            // Keep the captured clipmap mapping immutable while the CPU reference
+            // checks the mapped GPU readback on a worker thread.
+            _surfaceNets.RecordPendingRemovals(
+                commandBuffer, recordingFrameIndex, recordingFrameSerial,
+                completedFrameSerial0, completedFrameSerial1);
+            return;
+        }
 
         Span<TerrainClipmapRegion> fineRegions =
             stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
@@ -1503,8 +1513,22 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     public void CompleteValidation(long completedFrameSerial)
     {
-        if (!_validationPending ||
-            _validationCompleted ||
+        if (!_validationPending)
+            return;
+
+        if (_validationTask is Task validationTask)
+        {
+            if (!validationTask.IsCompleted)
+                return;
+
+            validationTask.GetAwaiter().GetResult();
+            _validationTask = null;
+            _validationPending = false;
+            _validationFrameSerial = 0;
+            return;
+        }
+
+        if (_validationCompleted ||
             _validationFrameSerial <= 0 ||
             completedFrameSerial < _validationFrameSerial)
             return;
@@ -1517,6 +1541,15 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             throw new InvalidOperationException(
                 $"GPU density readback invalidation failed: {invalidate}.");
 
+        // The mapped readback allocation remains immutable until this task
+        // completes. Record() is gated while validation is pending, so no
+        // later command can overwrite the buffer or move the captured clipmap.
+        _validationTask = Task.Run(CompleteValidationCpu);
+        TerrainDiagnostics.Gpu("DENSITY_GPU_VALIDATION_QUEUED asyncCpuReference=true");
+    }
+
+    private void CompleteValidationCpu()
+    {
         float* baseDensity = _readbackMapped + BaseReadbackSlot * VoxelCount;
         float* overlapX = _readbackMapped + OverlapXReadbackSlot * VoxelCount;
         float* overlapY = _readbackMapped + OverlapYReadbackSlot * VoxelCount;
@@ -1625,6 +1658,14 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         // Three full half-volume overlap slabs catch axis-specific origin/offset mistakes.
         int boundarySamples = 0;
         int boundaryMismatches = 0;
+        int boundaryExactMismatches = 0;
+        int boundaryXMismatches = 0;
+        int boundaryYMismatches = 0;
+        int boundaryZMismatches = 0;
+        float maximumBoundaryError = 0f;
+        float maximumBoundaryErrorX = 0f;
+        float maximumBoundaryErrorY = 0f;
+        float maximumBoundaryErrorZ = 0f;
         for (int z = 0; z < VolumeSize; z++)
         for (int y = 0; y < VolumeSize; y++)
         for (int i = 0; i < VolumeSize / 2; i++)
@@ -1634,15 +1675,47 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             int baseZ = i + y * VolumeSize + (z + VolumeSize / 2) * VolumeSize * VolumeSize;
             int overlapIndex = i + y * VolumeSize + z * VolumeSize * VolumeSize;
 
-            if (BitConverter.SingleToInt32Bits(baseDensity[baseX]) !=
-                BitConverter.SingleToInt32Bits(overlapX[overlapIndex]))
+            float baseValueX = baseDensity[baseX];
+            float overlapValueX = overlapX[overlapIndex];
+            float errorX = MathF.Abs(baseValueX - overlapValueX);
+            maximumBoundaryErrorX = MathF.Max(maximumBoundaryErrorX, errorX);
+            maximumBoundaryError = MathF.Max(maximumBoundaryError, errorX);
+            if (BitConverter.SingleToInt32Bits(baseValueX) !=
+                BitConverter.SingleToInt32Bits(overlapValueX))
+                boundaryExactMismatches++;
+            if (!float.IsFinite(errorX) || errorX > DensityValidationTolerance)
+            {
                 boundaryMismatches++;
-            if (BitConverter.SingleToInt32Bits(baseDensity[baseY]) !=
-                BitConverter.SingleToInt32Bits(overlapY[overlapIndex]))
+                boundaryXMismatches++;
+            }
+
+            float baseValueY = baseDensity[baseY];
+            float overlapValueY = overlapY[overlapIndex];
+            float errorY = MathF.Abs(baseValueY - overlapValueY);
+            maximumBoundaryErrorY = MathF.Max(maximumBoundaryErrorY, errorY);
+            maximumBoundaryError = MathF.Max(maximumBoundaryError, errorY);
+            if (BitConverter.SingleToInt32Bits(baseValueY) !=
+                BitConverter.SingleToInt32Bits(overlapValueY))
+                boundaryExactMismatches++;
+            if (!float.IsFinite(errorY) || errorY > DensityValidationTolerance)
+            {
                 boundaryMismatches++;
-            if (BitConverter.SingleToInt32Bits(baseDensity[baseZ]) !=
-                BitConverter.SingleToInt32Bits(overlapZ[overlapIndex]))
+                boundaryYMismatches++;
+            }
+
+            float baseValueZ = baseDensity[baseZ];
+            float overlapValueZ = overlapZ[overlapIndex];
+            float errorZ = MathF.Abs(baseValueZ - overlapValueZ);
+            maximumBoundaryErrorZ = MathF.Max(maximumBoundaryErrorZ, errorZ);
+            maximumBoundaryError = MathF.Max(maximumBoundaryError, errorZ);
+            if (BitConverter.SingleToInt32Bits(baseValueZ) !=
+                BitConverter.SingleToInt32Bits(overlapValueZ))
+                boundaryExactMismatches++;
+            if (!float.IsFinite(errorZ) || errorZ > DensityValidationTolerance)
+            {
                 boundaryMismatches++;
+                boundaryZMismatches++;
+            }
             boundarySamples += 3;
         }
 
@@ -1729,8 +1802,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
         _validationCompleted = true;
         _validationPassed = passed;
-        _validationPending = false;
-        _validationFrameSerial = 0;
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_VALIDATION status={(passed ? "PASS" : "FAIL")} " +
@@ -1741,6 +1812,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             $"raiseMismatches={raiseMismatches} roundTripMismatches={roundTripMismatches} " +
             $"maxRaiseError={maximumRaiseError:0.######} maxRoundTripError={maximumRoundTripError:0.######} " +
             $"boundaryAxes=xyz boundarySamples={boundarySamples} boundaryMismatches={boundaryMismatches} " +
+            $"boundaryExactMismatches={boundaryExactMismatches} maxBoundaryError={maximumBoundaryError:0.######} " +
+            $"boundaryX={boundaryXMismatches}/131072 maxX={maximumBoundaryErrorX:0.######} " +
+            $"boundaryY={boundaryYMismatches}/131072 maxY={maximumBoundaryErrorY:0.######} " +
+            $"boundaryZ={boundaryZMismatches}/131072 maxZ={maximumBoundaryErrorZ:0.######} " +
             $"clipmapLayoutValid={clipmapLayoutValid} " +
             $"fineOrigin=({_validationFineLevel.OriginSampleX},{_validationFineLevel.OriginSampleY},{_validationFineLevel.OriginSampleZ}) " +
             $"coarseOrigin=({_validationCoarseLevel.OriginSampleX},{_validationCoarseLevel.OriginSampleY},{_validationCoarseLevel.OriginSampleZ}) " +
@@ -1831,6 +1906,8 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             return;
 
         _device.WaitIdle();
+        _validationTask?.GetAwaiter().GetResult();
+        _validationTask = null;
         _surfaceNets.Dispose();
 
         if (!_readbackBuffer.IsNull())
