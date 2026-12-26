@@ -1440,9 +1440,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         ImageOffset = new VkOffset3D { X = 0, Y = 0, Z = 0 },
         ImageExtent = new VkExtent3D
         {
-            Width = (uint)imageSize,
-            Height = (uint)imageSize,
-            Depth = (uint)imageSize
+            Width = imageSize,
+            Height = imageSize,
+            Depth = imageSize
         }
     };
 
