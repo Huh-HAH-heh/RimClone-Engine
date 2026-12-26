@@ -1736,6 +1736,29 @@ Check(clipmapInitial.Fine.OriginSampleX % 2 == 0 &&
       clipmapInitial.Coarse.OriginSampleZ % 2 == 0,
     "Both clipmap origins are aligned to the shared 2 m lattice");
 
+var oddAlignedClipmap = new TerrainClipmap3D(clipmapOrigin);
+Span<TerrainClipmapRegion> oddFineRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+Span<TerrainClipmapRegion> oddCoarseRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+TerrainClipmapUpdate oddAlignedInitial = oddAlignedClipmap.Update(
+    new Vector3(1f, 41f, 1f), oddFineRegions, oddCoarseRegions);
+Check(oddAlignedInitial.Fine.OriginSampleX % 2 == 0 &&
+      oddAlignedInitial.Fine.OriginSampleY % 2 == 0 &&
+      oddAlignedInitial.Fine.OriginSampleZ % 2 == 0 &&
+      oddAlignedInitial.Fine.OriginSampleX - oddAlignedInitial.Coarse.OriginSampleX == 32 &&
+      oddAlignedInitial.Fine.OriginSampleY - oddAlignedInitial.Coarse.OriginSampleY == 32 &&
+      oddAlignedInitial.Fine.OriginSampleZ - oddAlignedInitial.Coarse.OriginSampleZ == 32,
+    "Odd camera coordinates still produce a 1 m clipmap exactly nested on the 2 m lattice");
+TerrainClipmapUpdate oddAlignedShift = oddAlignedClipmap.Update(
+    new Vector3(2f, 42f, 2f), oddFineRegions, oddCoarseRegions);
+Check(oddAlignedShift.Fine.DeltaCellsX == 2 &&
+      oddAlignedShift.Coarse.DeltaCellsX == 1 &&
+      oddAlignedShift.Fine.OriginSampleX - oddAlignedShift.Coarse.OriginSampleX == 32 &&
+      oddAlignedShift.Fine.OriginSampleY - oddAlignedShift.Coarse.OriginSampleY == 32 &&
+      oddAlignedShift.Fine.OriginSampleZ - oddAlignedShift.Coarse.OriginSampleZ == 32,
+    "Crossing an odd-to-even camera sample boundary moves both levels without breaking their 32 m nesting");
+
 TerrainClipmapUpdate clipmapStable = clipmap.Update(
     new Vector3(0f, 40f, 0f),
     clipmapFineRegions,
