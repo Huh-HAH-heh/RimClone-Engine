@@ -579,7 +579,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             for (int i = 0; i < update.Fine.RegionCount; i++)
                 DispatchClipmapRegion(
                     commandBuffer, 0, TerrainClipmap3D.FineSpacingMeters,
-                    fineRegions[i], mode: 0, descriptorSet: 2, default);
+                    fineRegions[i], mode: 0, descriptorSet: 2, stroke: default);
 
             BarrierForCompute(commandBuffer, _clipmapImages[0]);
             ReplayCommittedEditsIntoRegions(
@@ -599,7 +599,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             for (int i = 0; i < update.Coarse.RegionCount; i++)
                 DispatchClipmapRegion(
                     commandBuffer, 1, TerrainClipmap3D.CoarseSpacingMeters,
-                    coarseRegions[i], mode: 0, descriptorSet: 5, default);
+                    coarseRegions[i], mode: 0, descriptorSet: 5, stroke: default);
 
             BarrierForCompute(commandBuffer, _clipmapImages[1]);
             ReplayCommittedEditsIntoRegions(
@@ -692,7 +692,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             BarrierForCompute(commandBuffer, _clipmapScratchImages[level]);
             DispatchClipmapRegion(
                 commandBuffer, level, spacingMeters, region,
-                mode: 7, descriptorSet: copyBackSet, default);
+                mode: 7, descriptorSet: copyBackSet, stroke: default);
         }
         else
         {
