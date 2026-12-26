@@ -185,7 +185,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
-        int terrainDrawCalls = _terrainGpuDensity.DrawSurfaceNets(
+        _ = _terrainGpuDensity.DrawSurfaceNets(
             _commandBuffer, _terrainPipeline, _frameIndex, _recordingFrameSerial);
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.TerrainCommandRecord,
