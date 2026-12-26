@@ -1815,11 +1815,15 @@ for (int x = 0; x < TerrainClipmap3D.SamplesPerAxis; x++)
     if (!clipmap.TryMapWorldSampleToTexture(1, sx, sy, sz, out int tx, out int ty, out int tz))
         continue;
 
+    if (!clipmap.TryMapWorldSampleToTexture(
+            2, sx, sy, sz, out int coarseX, out int coarseY, out int coarseZ))
+    {
+        nestedLatticeValid = false;
+        continue;
+    }
+
     Vector3 fineWorld = clipmap.GetWorldPositionAtTexture(1, tx, ty, tz);
-    Vector3 coarseWorld = clipmap.GetWorldPositionAtTexture(2,
-        (x + clipmapPositiveShift.Coarse.RingX) % TerrainClipmap3D.SamplesPerAxis,
-        (y + clipmapPositiveShift.Coarse.RingY) % TerrainClipmap3D.SamplesPerAxis,
-        (z + clipmapPositiveShift.Coarse.RingZ) % TerrainClipmap3D.SamplesPerAxis);
+    Vector3 coarseWorld = clipmap.GetWorldPositionAtTexture(2, coarseX, coarseY, coarseZ);
     nestedLatticeValid &= Vector3.DistanceSquared(fineWorld, coarseWorld) < 1e-6f;
     nestedSamples++;
 }
