@@ -526,7 +526,7 @@ internal static class Program
             if (showHorizontalSlice)
                 ImGui.Text(
                     $"SDF clipping | Y={settings.HorizontalSliceHeightMeters:0.0} м | " +
-                    $"поверхность: {worldScene.SurfaceTriangleCount:N0} треугольников");
+                    "GPU geometry count readback: disabled");
 
             bool previousSectionView = showHorizontalSlice;
             float sectionHeight = settings.HorizontalSliceHeightMeters;
@@ -535,7 +535,7 @@ internal static class Program
                 ref sectionPanelVisible,
                 ref showHorizontalSlice,
                 ref sectionHeight,
-                worldScene.SurfaceTriangleCount);
+                0);
             settings.HorizontalSliceHeightMeters = sectionHeight;
 
             if (previousSectionView != showHorizontalSlice)
