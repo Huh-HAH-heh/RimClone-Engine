@@ -1007,7 +1007,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             catch (Exception exception)
             {
                 RemoveFastLodEdit(_activeBrushEdit.Id);
-                PublishFastLodEdits();
+                if (!skipCpuLod)
+                    PublishFastLodEdits();
                 TerrainDiagnostics.Editor(
                     $"FAST_LOD_EDIT_FAILED id={_activeBrushEdit.Id} " +
                     $"brush={_activeBrushEdit.Brush.Name} error={exception.Message}");
@@ -1025,7 +1026,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 else if (result.ChangedBounds.IsEmpty)
                 {
                     RemoveFastLodEdit(result.Id);
-                    PublishFastLodEdits();
+                    if (!skipCpuLod)
+                        PublishFastLodEdits();
                     TerrainDiagnostics.Editor(
                         $"FAST_LOD_EDIT_NO_CHANGE id={result.Id} brush={_activeBrushEdit.Brush.Name}");
                 }
