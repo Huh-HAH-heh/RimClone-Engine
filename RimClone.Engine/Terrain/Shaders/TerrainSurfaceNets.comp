@@ -81,6 +81,11 @@ ivec3 logicalToPhysicalSample(ivec3 logicalCoordinate)
 
 float densityAtLogical(ivec3 logicalCoordinate)
 {
+    if (pc.clipmapRing.w == 0)
+    {
+        ivec3 coordinate = clamp(logicalCoordinate, ivec3(0), imageSize(densityImage) - ivec3(1));
+        return imageLoad(densityImage, coordinate).r;
+    }
     ivec3 physicalCoordinate = logicalToPhysicalSample(logicalCoordinate);
     return imageLoad(densityImage, physicalCoordinate).r;
 }
