@@ -23,7 +23,7 @@ layout(std430, set = 0, binding = 6) readonly buffer PageBoundsBuffer
 layout(push_constant) uniform CullPush
 {
     vec4 cameraTargetYaw;
-    vec4 cameraPitchDistanceAspectExpansion;
+    vec4 cameraPitchDistanceAspectPlanetRadius;
     uvec4 options;
 } pc;
 
@@ -73,10 +73,25 @@ void main()
     if (pc.options.y != 0u)
     {
         float yaw = pc.cameraTargetYaw.w;
-        float pitch = pc.cameraPitchDistanceAspectExpansion.x;
-        float cameraDistance = pc.cameraPitchDistanceAspectExpansion.y;
-        float aspectRatio = pc.cameraPitchDistanceAspectExpansion.z;
-        float expansion = max(pc.cameraPitchDistanceAspectExpansion.w, 0.0);
+        float pitch = pc.cameraPitchDistanceAspectPlanetRadius.x;
+        float cameraDistance = pc.cameraPitchDistanceAspectPlanetRadius.y;
+        float aspectRatio = pc.cameraPitchDistanceAspectPlanetRadius.z;
+        float planetRadius = max(pc.cameraPitchDistanceAspectPlanetRadius.w, 1.0);
+
+        const float worldHalfSize = 2304.0;
+        const float worldHeight = 100.0;
+        float maximumRegionDistance = 1.4142135623730951 * worldHalfSize;
+        float curvatureAngle = maximumRegionDistance / planetRadius;
+        float halfCurvatureSine = sin(curvatureAngle * 0.5);
+        float curvatureSag = 2.0 * planetRadius *
+            halfCurvatureSine * halfCurvatureSine;
+        float horizontalCompression = max(
+            0.0,
+            maximumRegionDistance - planetRadius * sin(curvatureAngle));
+        float altitudeDrift = worldHeight * maximumRegionDistance / planetRadius;
+        float expansion = max(
+            0.0,
+            curvatureSag + horizontalCompression + altitudeDrift + 0.1);
 
         float sinYaw = sin(yaw);
         float cosYaw = cos(yaw);
