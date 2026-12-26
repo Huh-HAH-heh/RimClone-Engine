@@ -48,17 +48,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
-        long retiredDrainStarted = TerrainDiagnostics.BeginStage();
-        DrainRetiredTerrainChunks();
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.RetiredBufferDrain,
-            retiredDrainStarted);
-
-        long previewDrainStarted = TerrainDiagnostics.BeginStage();
-        DrainFastLodPreviewPreparation();
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.PreviewQueueDrain,
-            previewDrainStarted);
         _frameFenceWaitTicks += fenceWaitTicks;
         _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
         if (++_frameFenceWaitFrames >= 120)
@@ -95,10 +84,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float curvatureCullingExpansion =
             MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
 
-        if (showTriangleWireframe)
-            EnsureTerrainWireBuffers(
-                useDetailedSurface, frustum, _terrainFrustumCulling,
-                curvatureCullingExpansion);
         _device.AcquireNextImageKHR(
             _swapchain,
             -1,
@@ -123,6 +108,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _frames[0].CompletedSerial,
             _frames[1].CompletedSerial,
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
+        _terrainGpuDensity.RecordSurfaceVisibility(
+            _commandBuffer, frustum, curvatureCullingExpansion);
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -195,78 +182,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _commandBuffer.Draw(3, 1, 0, 0);
         WriteGpuTimestamp(frame, GpuTimestampSkyEnd, VkPipelineStageFlags.BottomOfPipeBit);
 
-        // The active set is a complete full-world LOD cover. Frustum culling
-        // affects draw submission only; it never evicts source or mesh residency.
+        // No CPU active-chunk list, per-page culling or direct indexed terrain draws.
+        // Compute filtered the fixed GPU command array before entering the render pass.
         scenePushConstants[11] =
             (showHorizontalSlice ? 1f : 0f) +
             (brushPreview.W > 0f ? 16f : 0f);
         _commandBuffer.PushConstants(
             _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            VkShaderStageFlags.VertexBit | VkShaderFlags.VertexBit,
             0,
             MemoryMarshal.AsBytes(scenePushConstants));
 
-        // Only active LOD nodes inside the camera frustum submit draw calls.
-        // Frustum culling never removes their CPU or GPU residency.
         WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
-        int terrainDrawCalls = 0;
-        int visibleTerrainChunks = 0;
-        Vector3 baseColor = new(terrainColor.X, terrainColor.Y, terrainColor.Z);
-
-        if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
-        {
-            foreach (TerrainChunkCoord coordinate in activeChunks)
-            {
-                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
-                    continue;
-
-                terrainDrawCalls += DrawTerrainChunk(
-                    coordinate, scenePushConstants, baseColor);
-                visibleTerrainChunks++;
-            }
-        }
-        else
-        {
-            foreach (KeyValuePair<TerrainChunkCoord, GpuChunk> pair in _terrainChunks)
-            {
-                TerrainChunkCoord coordinate = pair.Key;
-                GpuChunk chunk = pair.Value;
-                if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
-                    continue;
-
-                terrainDrawCalls += DrawTerrainChunk(
-                    coordinate, scenePushConstants, baseColor);
-                visibleTerrainChunks++;
-            }
-        }
-
-        scenePushConstants[8] = baseColor.X;
-        scenePushConstants[9] = baseColor.Y;
-        scenePushConstants[10] = baseColor.Z;
-        _commandBuffer.PushConstants(
-            _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            0,
-            MemoryMarshal.AsBytes(scenePushConstants));
-        terrainDrawCalls += _terrainGpuDensity.DrawSurfaceNets(
+        int terrainDrawCalls = _terrainGpuDensity.DrawSurfaceNets(
             _commandBuffer, _terrainPipeline, _frameIndex, _recordingFrameSerial);
-
-        double terrainCommandMs =
-            Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.TerrainCommandRecord,
             terrainCommandsStarted);
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
-        if (terrainCommandMs >= 2d)
-        {
-            TerrainDiagnostics.Gpu(
-                $"TERRAIN_COMMAND_RECORD draws={terrainDrawCalls} " +
-                $"visibleChunks={visibleTerrainChunks} residentChunks={_terrainChunks.Count} " +
-                $"culling={_terrainFrustumCulling} elapsed={terrainCommandMs:0.###}ms");
-        }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
         TerrainChunkCoord markerCoordinate = TerrainEditMarkerBuilder.ChunkCoordinate;
