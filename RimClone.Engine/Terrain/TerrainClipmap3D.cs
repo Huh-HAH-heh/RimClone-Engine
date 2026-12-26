@@ -214,9 +214,9 @@ internal sealed class TerrainClipmap3D
         state.OriginSampleZ = targetOriginZ;
 
         bool fullRefresh =
-            Math.Abs((long)deltaX) >= SamplesPerAxis ||
-            Math.Abs((long)deltaY) >= SamplesPerAxis ||
-            Math.Abs((long)deltaZ) >= SamplesPerAxis;
+            Math.Abs((long)deltaX) >= CellsPerAxis ||
+            Math.Abs((long)deltaY) >= CellsPerAxis ||
+            Math.Abs((long)deltaZ) >= CellsPerAxis;
 
         int regionCount;
         if (fullRefresh)
@@ -237,7 +237,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaX, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], start, length, 0, CellsPerAxis, 0, CellsPerAxis,
+                    output[regionCount..], start, length, 0, SamplesPerAxis, 0, SamplesPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
@@ -246,7 +246,7 @@ internal sealed class TerrainClipmap3D
             {
                 GetExposed(deltaY, out int start, out int length);
                 regionCount += AddBox(
-                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, CellsPerAxis,
+                    output[regionCount..], overlapX, overlapSizeX, start, length, 0, SamplesPerAxis,
                     state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                     spacingMeters, state.RingX, state.RingY, state.RingZ);
             }
