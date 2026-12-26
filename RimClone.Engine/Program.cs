@@ -105,7 +105,6 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
             using var worldScene = new TerrainWorldScene(settings.TerrainLodWorkerCount);
-            _ = worldScene.BuildInitial();
 
             using var window = Glfw.CreateWindow(
                 new GlfwWindow.CreateInfo
