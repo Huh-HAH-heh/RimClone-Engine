@@ -34,6 +34,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly TerrainGpuDensityStorage _terrainGpuDensity;
 
     private readonly VkSwapchainKHR _swapchain;
+    private readonly VkPresentModeKHR _presentMode;
     private readonly VkFormat _colorFormat;
     private readonly VkExtent2D _extent;
     private readonly VkImage[] _swapchainImages;
@@ -333,7 +334,29 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
 
-        int imageCount = Math.Max(capabilities.MinImageCount, 2);
+        int presentModeCount = _physicalDevice.GetSurfacePresentModesKHR_Count(_surface);
+        Span<VkPresentModeKHR> availablePresentModes =
+            stackalloc VkPresentModeKHR[presentModeCount];
+        _physicalDevice.GetSurfacePresentModesKHR_Write(_surface, availablePresentModes);
+
+        bool supportsMailbox = false;
+        foreach (VkPresentModeKHR mode in availablePresentModes)
+        {
+            if (mode == VkPresentModeKHR.MailboxKHR)
+            {
+                supportsMailbox = true;
+                break;
+            }
+        }
+
+        bool mailboxCanUseThreeImages =
+            capabilities.MaxImageCount == 0 || capabilities.MaxImageCount >= 3;
+        _presentMode = supportsMailbox && mailboxCanUseThreeImages
+            ? VkPresentModeKHR.MailboxKHR
+            : VkPresentModeKHR.FifoKHR;
+
+        int desiredImageCount = _presentMode == VkPresentModeKHR.MailboxKHR ? 3 : 2;
+        int imageCount = Math.Max(capabilities.MinImageCount, desiredImageCount);
         if (capabilities.MaxImageCount > 0)
             imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
         MinImageCount = imageCount;
@@ -380,10 +403,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 ImageSharingMode = VkSharingMode.Exclusive,
                 PreTransform = capabilities.CurrentTransform,
                 CompositeAlpha = compositeAlpha,
-                PresentMode = VkPresentModeKHR.FifoKHR,
+                PresentMode = _presentMode,
                 Clipped = true
             },
             null);
+
+        TerrainDiagnostics.Gpu(
+            $"SWAPCHAIN_READY presentMode={_presentMode} images={imageCount} " +
+            $"mailboxSupported={supportsMailbox} maxImageCount={capabilities.MaxImageCount}");
 
         _swapchainImages = new VkImage[_device.GetSwapchainImagesKHR_Count(_swapchain)];
         _device.GetSwapchainImagesKHR_Write(_swapchain, _swapchainImages);
