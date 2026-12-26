@@ -24,6 +24,7 @@ layout(push_constant) uniform CullPush
 {
     vec4 cameraTargetYaw;
     vec4 cameraPitchDistanceAspectPlanetRadius;
+    vec4 terrainWorldDimensions;
     uvec4 options;
 } pc;
 
@@ -78,8 +79,8 @@ void main()
         float aspectRatio = pc.cameraPitchDistanceAspectPlanetRadius.z;
         float planetRadius = max(pc.cameraPitchDistanceAspectPlanetRadius.w, 1.0);
 
-        const float worldHalfSize = 2304.0;
-        const float worldHeight = 100.0;
+        float worldHalfSize = max(pc.terrainWorldDimensions.x, 1.0);
+        float worldHeight = max(pc.terrainWorldDimensions.y, 0.0);
         float maximumRegionDistance = 1.4142135623730951 * worldHalfSize;
         float curvatureAngle = maximumRegionDistance / planetRadius;
         float halfCurvatureSine = sin(curvatureAngle * 0.5);
