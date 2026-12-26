@@ -19,6 +19,30 @@ layout(push_constant) uniform DensityPush
 
 float lerp1(float a, float b, float t) { return a + (b - a) * t; }
 
+ivec3 wrap64(ivec3 value)
+{
+    return ((value % 64) + 64) % 64;
+}
+
+ivec3 physicalToLogicalSample(ivec3 physical)
+{
+    ivec3 logical;
+    logical.x = physical.x == 64 ? 64 : wrap64(ivec3(physical.x - pc.clipmapRing.x, 0, 0)).x;
+    logical.y = physical.y == 64 ? 64 : wrap64(ivec3(physical.y - pc.clipmapRing.y, 0, 0)).x;
+    logical.z = physical.z == 64 ? 64 : wrap64(ivec3(physical.z - pc.clipmapRing.z, 0, 0)).x;
+    return logical;
+}
+
+ivec3 logicalToPhysicalSample(ivec3 logical)
+{
+    logical = clamp(logical, ivec3(0), ivec3(64));
+    ivec3 physical;
+    physical.x = logical.x == 64 ? 64 : wrap64(ivec3(logical.x + pc.clipmapRing.x, 0, 0)).x;
+    physical.y = logical.y == 64 ? 64 : wrap64(ivec3(logical.y + pc.clipmapRing.y, 0, 0)).x;
+    physical.z = logical.z == 64 ? 64 : wrap64(ivec3(logical.z + pc.clipmapRing.z, 0, 0)).x;
+    return physical;
+}
+
 float smooth01(float edge0, float edge1, float value)
 {
     float t = clamp((value - edge0) / (edge1 - edge0), 0.0, 1.0);
@@ -370,7 +394,7 @@ void main()
     if (any(greaterThanEqual(p, size))) return;
 
     ivec3 extent = imageSize(destinationDensity);
-    ivec3 destination = (p + pc.destinationOffset.xyz) % extent;
+    ivec3 destination = p + pc.destinationOffset.xyz;
     vec3 worldPosition = pc.sampleOriginStep.xyz + vec3(p) * pc.sampleOriginStep.w;
     int mode = pc.modeSize.x;
 
@@ -413,33 +437,26 @@ void main()
         }
         else if (mode == 5)
         {
-            ivec3 maxP = extent - ivec3(1);
-            ivec3 xm = destination + ivec3(-1, 0, 0);
-            ivec3 xp = destination + ivec3( 1, 0, 0);
-            ivec3 ym = destination + ivec3(0, -1, 0);
-            ivec3 yp = destination + ivec3(0,  1, 0);
-            ivec3 zm = destination + ivec3(0, 0, -1);
-            ivec3 zp = destination + ivec3(0, 0,  1);
+            ivec3 xm, xp, ym, yp, zm, zp;
             if (pc.clipmapRing.w != 0)
             {
-                // Wrap physical texture coordinates, but clamp at the logical
-                // world-window edge. Opposite sides of a clipmap are not neighbors.
-                ivec3 logical = (destination - pc.clipmapRing.xyz + extent) % extent;
-                xm = logical.x == 0 ? destination : (xm + extent) % extent;
-                xp = logical.x == extent.x - 1 ? destination : (xp + extent) % extent;
-                ym = logical.y == 0 ? destination : (ym + extent) % extent;
-                yp = logical.y == extent.y - 1 ? destination : (yp + extent) % extent;
-                zm = logical.z == 0 ? destination : (zm + extent) % extent;
-                zp = logical.z == extent.z - 1 ? destination : (zp + extent) % extent;
+                ivec3 logical = physicalToLogicalSample(destination);
+                xm = logicalToPhysicalSample(logical - ivec3(1, 0, 0));
+                xp = logicalToPhysicalSample(logical + ivec3(1, 0, 0));
+                ym = logicalToPhysicalSample(logical - ivec3(0, 1, 0));
+                yp = logicalToPhysicalSample(logical + ivec3(0, 1, 0));
+                zm = logicalToPhysicalSample(logical - ivec3(0, 0, 1));
+                zp = logicalToPhysicalSample(logical + ivec3(0, 0, 1));
             }
             else
             {
-                xm = clamp(xm, ivec3(0), maxP);
-                xp = clamp(xp, ivec3(0), maxP);
-                ym = clamp(ym, ivec3(0), maxP);
-                yp = clamp(yp, ivec3(0), maxP);
-                zm = clamp(zm, ivec3(0), maxP);
-                zp = clamp(zp, ivec3(0), maxP);
+                ivec3 maxP = extent - ivec3(1);
+                xm = clamp(destination + ivec3(-1, 0, 0), ivec3(0), maxP);
+                xp = clamp(destination + ivec3( 1, 0, 0), ivec3(0), maxP);
+                ym = clamp(destination + ivec3(0, -1, 0), ivec3(0), maxP);
+                yp = clamp(destination + ivec3(0,  1, 0), ivec3(0), maxP);
+                zm = clamp(destination + ivec3(0, 0, -1), ivec3(0), maxP);
+                zp = clamp(destination + ivec3(0, 0,  1), ivec3(0), maxP);
             }
             float average =
                 imageLoad(sourceDensity, xm).r +
