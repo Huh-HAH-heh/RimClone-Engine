@@ -46,6 +46,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
     private readonly DeviceEx _device;
     private readonly VmaAllocator _allocator;
+    private readonly int _maxIndirectBatchSize;
     private readonly VkImageView[] _densityViews = new VkImageView[4];
     private readonly VkBuffer[] _buffers = new VkBuffer[BufferCount];
     private readonly VmaAllocation[] _allocations = new VmaAllocation[BufferCount];
@@ -115,9 +116,14 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         VkImageView densityView0,
         VkImageView densityView1,
         VkImageView clipmapView0,
-        VkImageView clipmapView1)
+        VkImageView clipmapView1,
+        uint maxDrawIndirectCount,
+        bool multiDrawIndirectEnabled)
     {
         _device = device;
+        _maxIndirectBatchSize = multiDrawIndirectEnabled
+            ? (int)Math.Clamp(maxDrawIndirectCount, 1u, (uint)DrawCommandCount)
+            : 1;
         _allocator = allocator;
         _densityViews[0] = densityView0;
         _densityViews[1] = densityView1;
@@ -162,6 +168,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             $"scratchBytes={_bufferSizes[CellMapSlot] + _bufferSizes[CounterSlot]} " +
             $"indirectBytes={_bufferSizes[IndirectSlot]} totalBytes={poolBytes} " +
             $"budgetBytes={MaximumPoolBytes} growth=disabled " +
+            $"indirectBatchSize={_maxIndirectBatchSize} multiDrawIndirect={multiDrawIndirectEnabled} " +
             "devicePreferred=true geometryReadback=false");
     }
 
@@ -900,19 +907,30 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, terrainPipeline);
         commandBuffer.BindVertexBuffers(0, [_buffers[VertexSlot]], [new ByteSize64(0)]);
         commandBuffer.BindIndexBuffer(_buffers[IndexSlot], ByteSize.Zero, VkIndexType.UInt32);
-        commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
-            commandBuffer.Handle,
-            _buffers[IndirectSlot],
-            new ByteSize64(0),
-            DrawCommandCount,
-            IndirectCommandBytes);
+        int submittedDrawCalls = 0;
+        for (int firstCommand = 0;
+             firstCommand < DrawCommandCount;
+             firstCommand += _maxIndirectBatchSize)
+        {
+            int drawCount = Math.Min(
+                _maxIndirectBatchSize,
+                DrawCommandCount - firstCommand);
+            long commandOffset = (long)firstCommand * IndirectCommandBytes;
+            commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
+                commandBuffer.Handle,
+                _buffers[IndirectSlot],
+                new ByteSize64(commandOffset),
+                drawCount,
+                IndirectCommandBytes);
+            submittedDrawCalls++;
+        }
 
         if (frameIndex == 0)
             _poolLastUsedSerial0 = Math.Max(_poolLastUsedSerial0, recordingFrameSerial);
         else
             _poolLastUsedSerial1 = Math.Max(_poolLastUsedSerial1, recordingFrameSerial);
 
-        return 1;
+        return submittedDrawCalls;
     }
 
     public void RecordPendingRebuilds(CommandBuffer commandBuffer)
