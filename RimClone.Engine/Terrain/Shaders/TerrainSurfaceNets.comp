@@ -34,7 +34,7 @@ layout(push_constant) uniform SurfacePush
 const int CELL_COUNT = 32;
 const int HALO_COUNT = 34;
 const uint MAX_VERTICES_PER_PAGE = 39304u;
-const uint MAX_INDICES_PER_PAGE = 553536u;
+const uint MAX_INDICES_PER_PAGE = 589824u;
 const ivec3 CORNERS[8] = ivec3[8](
     ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
     ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));

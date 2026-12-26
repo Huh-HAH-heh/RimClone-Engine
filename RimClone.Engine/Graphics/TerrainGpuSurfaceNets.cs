@@ -26,7 +26,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private const int HaloCellsPerAxis = CellsPerAxis + 2;
     private const int HaloCellCountSquared = HaloCellsPerAxis * HaloCellsPerAxis;
     private const int HaloCellCountCubed = HaloCellCountSquared * HaloCellsPerAxis;
-    private const int MaximumQuadsPerPage = 3 * CellsPerAxis * (CellsPerAxis - 1) * (CellsPerAxis - 1);
+    private const int MaximumQuadsPerPage = 3 * CellsPerAxis * CellsPerAxis * CellsPerAxis;
     private const int MaximumIndicesPerPage = MaximumQuadsPerPage * 6;
     private const int VertexStride = 6 * sizeof(float);
     private const int CounterBytes = 2 * sizeof(uint);
