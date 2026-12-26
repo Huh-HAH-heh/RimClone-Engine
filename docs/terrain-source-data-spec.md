@@ -4,6 +4,8 @@ Status: architecture requirements for the renderer rewrite
 Target branch: `feature/terrain-gpu-rework`  
 Scope: authoritative representation of deformable 3D terrain and shape data. This document is independent of any renderer or meshing algorithm.
 
+Related implementation design: [GPU source pages, residency and adaptive quality](terrain-gpu-page-format-and-residency.md).
+
 ## 1. Core requirement
 
 The source data describes the actual 3D world, not a heightmap, render mesh, list of chunks, or pre-generated vertices. It must represent arbitrary volumetric solids and empty space and must be the common origin for:

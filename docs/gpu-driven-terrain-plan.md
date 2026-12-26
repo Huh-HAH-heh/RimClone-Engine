@@ -6,6 +6,7 @@ Base: `main` at `97710ea45aff88b7a97e7f4e875c3e33172188fc`
 Scope: move the expensive terrain preparation, visibility selection and draw submission to the GPU while minimizing CPU↔GPU synchronization and transfers. Preserve the CPU world model and a working non-mesh-shader fallback.
 
 Source-data requirements are specified independently in [terrain-source-data-spec.md](terrain-source-data-spec.md). The source format is authoritative; render geometry and physics representations are derived caches.
+GPU page format, upload, residency and eviction decisions: [terrain-gpu-page-format-and-residency.md](terrain-gpu-page-format-and-residency.md).
 
 ## Current execution status — 2026-12-26
 
