@@ -61,10 +61,15 @@ The planner and tests are statically inspected in source; they have not been exe
 
 ## Frame pacing
 
-- The swapchain remains in Vulkan FIFO present mode (VSync), which caps presentation at the monitor refresh rate.
-- `EngineSettings.FrameRateLimit` adds an optional lower ceiling: VSync-only (0), 30, 45, 60, 90, 120, 144, or 240 FPS.
-- The limiter runs after present and waits through `Glfw.WaitEventsTimeout`; window/input events wake it early and the deadline is rechecked. It does not use `Thread.Sleep`, `Task.Delay`, or a busy-spin loop.
-- A target above the monitor refresh rate cannot exceed FIFO's refresh cap.
+- The swapchain prefers Vulkan MAILBOX when the surface supports it and permits at least three images; otherwise it falls back to FIFO. The selected mode and image count are logged as SWAPCHAIN_READY.
+- Existing settings migrate to a 60 FPS software cap. The display settings page can change the cap or set 0 for no software limit.
+- The limiter runs after present and waits through Glfw.WaitEventsTimeout; window/input events wake it early and the deadline is rechecked. It does not use Thread.Sleep, Task.Delay, or a busy-spin loop.
+- MAILBOX avoids FIFO's queueing behavior when a frame misses a refresh interval, but it cannot guarantee 60 FPS when CPU/GPU work exceeds the 16.67 ms budget. Acquire, submit and present timing are recorded separately.
+
+## Current GPU LOD coverage
+
+- The implemented GPU clipmap currently has only two 64-cell levels: 1 m (64 m extent) and 2 m (128 m extent). This is local-detail coverage, not world-scale LOD for the 4.6 km world.
+- The 2:1 transition geometry at the 1 m / 2 m boundary is still missing. Do not add farther 4 m+ rings until that seam is implemented and validated; otherwise the renderer risks visible cracks or overlapping surfaces.
 
 ## Still required before calling this a working rendered clipmap
 
