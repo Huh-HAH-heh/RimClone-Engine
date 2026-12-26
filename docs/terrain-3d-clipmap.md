@@ -37,7 +37,7 @@ Before Surface Nets geometry is allowed to draw, the completed frame fence gates
 - known lower, middle and upper cave-interior probes;
 - an independent GPU Raise snapshot and the subsequent Lower round-trip;
 - bit-identical overlapping density samples for volumes shifted on X, Y and Z;
-- sampled values from both real clipmap storage images against the CPU reference;
+- every texel in both real 65³ clipmap storage images against the CPU reference (2 × 65³ comparisons);
 - exact equality between fine and coarse values on their shared 2 m lattice.
 
 The shader hash explicitly reproduces the signed 32-bit arithmetic-shift behavior of the CPU noise hash; unsigned logical shifts produced different noise values for negative hash bit patterns. The readback copies density only for this startup validation. No geometry arrays are copied back. Surface Nets drawing remains disabled until all checks pass; a failed check emits DENSITY_GPU_VALIDATION status=FAIL and DENSITY_GPU_NOT_READY.
