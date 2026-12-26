@@ -425,7 +425,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private struct CullPushConstants
     {
         public Vector4 CameraTargetYaw;
-        public Vector4 CameraPitchDistanceAspectExpansion;
+        public Vector4 CameraPitchDistanceAspectPlanetRadius;
         public uint PageCount;
         public uint CullEnabled;
         public uint Padding0;
@@ -812,7 +812,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         float pitch,
         float cameraDistance,
         float aspectRatio,
-        float curvatureExpansionMeters)
+        float planetRadiusMeters)
     {
         if (!_built)
             return;
@@ -825,15 +825,15 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             cameraDistance > 0f &&
             float.IsFinite(aspectRatio) &&
             aspectRatio > 0f &&
-            float.IsFinite(curvatureExpansionMeters) &&
-            curvatureExpansionMeters >= 0f;
+            float.IsFinite(planetRadiusMeters) &&
+            planetRadiusMeters > 0f;
 
         CullPushConstants constants = new()
         {
             CameraTargetYaw = new Vector4(cameraTarget, yaw),
-            CameraPitchDistanceAspectExpansion = new Vector4(
+            CameraPitchDistanceAspectPlanetRadius = new Vector4(
                 pitch, cameraDistance, aspectRatio,
-                cullingEnabled ? curvatureExpansionMeters : 0f),
+                cullingEnabled ? planetRadiusMeters : 1f),
             PageCount = (uint)BlockCount,
             CullEnabled = cullingEnabled ? 1u : 0u
         };
