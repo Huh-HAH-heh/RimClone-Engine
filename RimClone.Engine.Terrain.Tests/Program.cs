@@ -1817,6 +1817,26 @@ ValidateClipmapRegions(
     clipmapCoarseRegions, clipmapNegativeShift.Coarse.RegionCount, 2, clipmap,
     clipmapNegativeShift.Coarse.UpdatedSamples, Check, "Negative coarse shift");
 
+var wrapClipmap = new TerrainClipmap3D(clipmapOrigin);
+Span<TerrainClipmapRegion> wrapFineRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+Span<TerrainClipmapRegion> wrapCoarseRegions =
+    stackalloc TerrainClipmapRegion[TerrainClipmap3D.RegionCapacity];
+_ = wrapClipmap.Update(new Vector3(0f, 40f, 0f), wrapFineRegions, wrapCoarseRegions);
+TerrainClipmapUpdate nearWrap = wrapClipmap.Update(
+    new Vector3(62f, 40f, 0f), wrapFineRegions, wrapCoarseRegions);
+TerrainClipmapUpdate acrossWrap = wrapClipmap.Update(
+    new Vector3(66f, 40f, 0f), wrapFineRegions, wrapCoarseRegions);
+Check(nearWrap.Fine.RingX == 62 &&
+      acrossWrap.Fine.RingX == 2 &&
+      acrossWrap.Fine.RegionCount > 1,
+    "A positive toroidal wrap splits the newly exposed fine slab at the physical texture boundary");
+ValidateClipmapRegions(
+    wrapFineRegions, acrossWrap.Fine.RegionCount, 1, wrapClipmap,
+    acrossWrap.Fine.UpdatedSamples, Check, "Wrapped fine clipmap");
+Check(acrossWrap.Fine.UpdatedSamples == 4L * 64 * 64,
+    "A wrap across the end of the ring refreshes only the four newly exposed sample planes");
+
 TerrainClipmapUpdate clipmapTeleport = clipmap.Update(
     new Vector3(256f, 296f, 256f),
     clipmapFineRegions,
