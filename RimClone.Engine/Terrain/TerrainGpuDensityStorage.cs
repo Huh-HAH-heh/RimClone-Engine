@@ -89,8 +89,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     public int DrawSurfaceNets(
         CommandBuffer commandBuffer,
         VkPipeline terrainPipeline,
+        int frameIndex,
         long recordingFrameSerial) =>
-        _surfaceNets.DrawIndirect(commandBuffer, terrainPipeline, recordingFrameSerial);
+        _surfaceNets.DrawIndirect(
+            commandBuffer, terrainPipeline, frameIndex, recordingFrameSerial);
 
     public TerrainGpuDensityStorage(
         DeviceEx device,
