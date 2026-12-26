@@ -121,8 +121,13 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         bool multiDrawIndirectEnabled)
     {
         _device = device;
+        // VkPhysicalDeviceLimits::maxDrawIndirectCount is uint32_t. The
+        // binding exposes it as int, so UINT32_MAX appears as -1.
+        // Treat negative values as larger than our fixed 16-command array.
         _maxIndirectBatchSize = multiDrawIndirectEnabled
-            ? Math.Clamp(maxDrawIndirectCount, 1, DrawCommandCount)
+            ? maxDrawIndirectCount <= 0
+                ? DrawCommandCount
+                : Math.Min(maxDrawIndirectCount, DrawCommandCount)
             : 1;
         _allocator = allocator;
         _densityViews[0] = densityView0;
@@ -168,7 +173,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             $"scratchBytes={_bufferSizes[CellMapSlot] + _bufferSizes[CounterSlot]} " +
             $"indirectBytes={_bufferSizes[IndirectSlot]} totalBytes={poolBytes} " +
             $"budgetBytes={MaximumPoolBytes} growth=disabled " +
-            $"indirectBatchSize={_maxIndirectBatchSize} multiDrawIndirect={multiDrawIndirectEnabled} " +
+            $"maxDrawIndirectCountRaw={maxDrawIndirectCount} indirectBatchSize={_maxIndirectBatchSize} " +
+            $"multiDrawIndirect={multiDrawIndirectEnabled} " +
             "devicePreferred=true geometryReadback=false");
     }
 
