@@ -29,12 +29,13 @@ layout(push_constant) uniform SurfacePush
     ivec4 modeCellPage;
     ivec4 blockOffset;
     vec4 sampleOriginSpacing;
+    ivec4 clipmapRing;
 } pc;
 
 const int CELL_COUNT = 32;
 const int HALO_COUNT = 34;
 const uint MAX_VERTICES_PER_PAGE = 39304u;
-const uint MAX_INDICES_PER_PAGE = 589824u;
+const uint MAX_INDICES_PER_PAGE = 262140u;
 const ivec3 CORNERS[8] = ivec3[8](
     ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
     ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));
@@ -50,10 +51,9 @@ int cellLinearIndex(ivec3 cell)
 
 ivec3 coreCellDimensions()
 {
-    return ivec3(
-        pc.blockOffset.x == 0 ? CELL_COUNT : CELL_COUNT - 1,
-        pc.blockOffset.y == 0 ? CELL_COUNT : CELL_COUNT - 1,
-        pc.blockOffset.z == 0 ? CELL_COUNT : CELL_COUNT - 1);
+    // Pages are fixed 32-cell physical tiles. One logical boundary cell is
+    // omitted after toroidal mapping, not by shrinking the high-side pages.
+    return ivec3(CELL_COUNT);
 }
 
 ivec3 haloCellDimensions()
@@ -61,10 +61,29 @@ ivec3 haloCellDimensions()
     return coreCellDimensions() + ivec3(2);
 }
 
+ivec3 wrapCoordinate(ivec3 coordinate, ivec3 extent)
+{
+    return ((coordinate % extent) + extent) % extent;
+}
+
 float densityAt(ivec3 coordinate)
 {
-    coordinate = clamp(coordinate, ivec3(0), imageSize(densityImage) - ivec3(1));
+    ivec3 extent = imageSize(densityImage);
+    if (pc.clipmapRing.w != 0)
+        coordinate = wrapCoordinate(coordinate, extent);
+    else
+        coordinate = clamp(coordinate, ivec3(0), extent - ivec3(1));
     return imageLoad(densityImage, coordinate).r;
+}
+
+float densityAtLogical(ivec3 logicalCoordinate)
+{
+    ivec3 extent = imageSize(densityImage);
+    logicalCoordinate = clamp(logicalCoordinate, ivec3(0), extent - ivec3(1));
+    ivec3 physicalCoordinate = logicalCoordinate;
+    if (pc.clipmapRing.w != 0)
+        physicalCoordinate = (logicalCoordinate + pc.clipmapRing.xyz) % extent;
+    return imageLoad(densityImage, physicalCoordinate).r;
 }
 
 int readCellVertex(ivec3 cell)
@@ -159,9 +178,21 @@ void main()
         cellVertex[cellIndex] = -1;
 
         ivec3 globalCell = offset + gid - ivec3(1);
-        if (any(lessThan(globalCell, ivec3(0))) ||
-            any(greaterThanEqual(globalCell, ivec3(63))))
+        ivec3 physicalCell = globalCell;
+        ivec3 logicalCell = globalCell;
+        if (pc.clipmapRing.w != 0)
+        {
+            ivec3 extent = imageSize(densityImage);
+            physicalCell = wrapCoordinate(globalCell, extent);
+            logicalCell = wrapCoordinate(physicalCell - pc.clipmapRing.xyz, extent);
+            if (any(greaterThanEqual(logicalCell, extent - ivec3(1))))
+                return;
+        }
+        else if (any(lessThan(globalCell, ivec3(0))) ||
+                 any(greaterThanEqual(globalCell, ivec3(63))))
+        {
             return;
+        }
 
         float values[8];
         int insideCount = 0;
@@ -190,12 +221,16 @@ void main()
         if (crossingCount == 0)
             return;
 
-        vec3 texturePosition = vec3(globalCell) + average / float(crossingCount);
-        ivec3 nearestSample = ivec3(floor(texturePosition + vec3(0.5)));
+        vec3 localPosition = average / float(crossingCount);
+        vec3 texturePosition = vec3(logicalCell) + localPosition;
+        ivec3 nearestLogicalSample = ivec3(floor(texturePosition + vec3(0.5)));
         vec3 gradient = vec3(
-            densityAt(nearestSample + ivec3(1, 0, 0)) - densityAt(nearestSample - ivec3(1, 0, 0)),
-            densityAt(nearestSample + ivec3(0, 1, 0)) - densityAt(nearestSample - ivec3(0, 1, 0)),
-            densityAt(nearestSample + ivec3(0, 0, 1)) - densityAt(nearestSample - ivec3(0, 0, 1)));
+            densityAtLogical(nearestLogicalSample + ivec3(1, 0, 0)) -
+                densityAtLogical(nearestLogicalSample - ivec3(1, 0, 0)),
+            densityAtLogical(nearestLogicalSample + ivec3(0, 1, 0)) -
+                densityAtLogical(nearestLogicalSample - ivec3(0, 1, 0)),
+            densityAtLogical(nearestLogicalSample + ivec3(0, 0, 1)) -
+                densityAtLogical(nearestLogicalSample - ivec3(0, 0, 1)));
         vec3 normal = length(gradient) > 0.000001 ? normalize(-gradient) : vec3(0.0, 1.0, 0.0);
         vec3 worldPosition = pc.sampleOriginSpacing.xyz +
             texturePosition * pc.sampleOriginSpacing.w;
