@@ -237,6 +237,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
         }
 
+        scenePushConstants[8] = baseColor.X;
+        scenePushConstants[9] = baseColor.Y;
+        scenePushConstants[10] = baseColor.Z;
+        _commandBuffer.PushConstants(
+            _terrainPipelineLayout,
+            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+            0,
+            MemoryMarshal.AsBytes(scenePushConstants));
+        if (_terrainGpuDensity.DrawSurfaceNets(_commandBuffer, _terrainPipeline))
+            terrainDrawCalls++;
+
         double terrainCommandMs =
             Stopwatch.GetElapsedTime(terrainCommandsStarted).TotalMilliseconds;
         TerrainDiagnostics.RecordStage(

@@ -11,6 +11,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -40,6 +41,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     private readonly DeviceEx _device;
     private readonly VmaAllocator _allocator;
+    private readonly TerrainGpuSurfaceNets _surfaceNets;
 
     private readonly VkImage[] _images = new VkImage[2];
     private readonly VmaAllocation[] _imageAllocations = new VmaAllocation[2];
@@ -84,6 +86,9 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
     public bool ValidationPending => _validationPending;
     public bool BrushReadbackPending => _brushReadbackPending;
 
+    public bool DrawSurfaceNets(CommandBuffer commandBuffer, VkPipeline terrainPipeline) =>
+        _surfaceNets.DrawIndirect(commandBuffer, terrainPipeline);
+
     public TerrainGpuDensityStorage(
         DeviceEx device,
         PhysicalDevice physicalDevice,
@@ -105,6 +110,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         CreateDescriptors();
         CreateComputePipeline();
         CreateReadbackBuffer();
+        _surfaceNets = new TerrainGpuSurfaceNets(_device, _allocator, _views[0], _views[1]);
 
         TerrainDiagnostics.Gpu(
             $"DENSITY_GPU_READY volume={VolumeSize}x{VolumeSize}x{VolumeSize} " +
@@ -408,6 +414,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             RecordReadback(commandBuffer);
             _brushReadbackPending = true;
             _brushReadbackNeedsSubmit = true;
+            _surfaceNets.RecordBuild(commandBuffer, _activeImage);
         }
     }
 
@@ -529,6 +536,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         // Restore the persistent working volume after the write/read smoke test.
         Dispatch(commandBuffer, 0, 0, FirstSampleOrigin, default);
         BarrierForCompute(commandBuffer, _images[0]);
+        _surfaceNets.RecordBuild(commandBuffer, 0);
 
         _activeImage = 0;
         _validationPending = true;
@@ -920,6 +928,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             return;
 
         _device.WaitIdle();
+        _surfaceNets.Dispose();
 
         if (!_readbackBuffer.IsNull())
             _allocator.DestroyBuffer(_readbackBuffer, _readbackAllocation);

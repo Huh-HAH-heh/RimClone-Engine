@@ -16,6 +16,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Terrain/Shaders/TerrainDensity.comp"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainDensity.comp" />
+    <EmbeddedResource Include="Terrain/Shaders/TerrainSurfaceNets.comp"
+                      LogicalName="RimClone.Engine.Terrain.Shaders.TerrainSurfaceNets.comp" />
   </ItemGroup>
 
   <ItemGroup>
