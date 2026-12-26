@@ -1788,8 +1788,10 @@ Check(clipmapPositiveShift.Fine.RingX == 2 &&
       clipmapPositiveShift.Coarse.RingY == 1 &&
       clipmapPositiveShift.Coarse.RingZ == 1,
     "Torus offsets wrap independently at 1 m and 2 m spacing");
-Check(clipmapPositiveShift.Fine.UpdatedSamples == 65L * 65 * 65 - 63L * 63 * 63 &&
-      clipmapPositiveShift.Coarse.UpdatedSamples == 65L * 65 * 65 - 64L * 64 * 64,
+Check(clipmapPositiveShift.Fine.UpdatedSamples ==
+          (64L * 64 * 64 - 62L * 62 * 62) + (65L * 65 + 64L * 65 + 64L * 64) &&
+      clipmapPositiveShift.Coarse.UpdatedSamples ==
+          (64L * 64 * 64 - 63L * 63 * 63) + (65L * 65 + 64L * 65 + 64L * 64),
     "Three-axis movement updates the exact non-overlapping exposed volume, not the full ring");
 ValidateClipmapRegions(
     clipmapFineRegions, clipmapPositiveShift.Fine.RegionCount, 1, clipmap,
@@ -1851,13 +1853,13 @@ TerrainClipmapUpdate nearWrap = wrapClipmap.Update(
 TerrainClipmapUpdate acrossWrap = wrapClipmap.Update(
     new Vector3(66f, 40f, 0f), wrapFineRegions, wrapCoarseRegions);
 Check(nearWrap.Fine.RingX == 62 &&
-      acrossWrap.Fine.RingX == 1 &&
+      acrossWrap.Fine.RingX == 2 &&
       acrossWrap.Fine.RegionCount > 1,
     "A positive toroidal wrap splits the newly exposed fine slab at the physical texture boundary");
 ValidateClipmapRegions(
     wrapFineRegions, acrossWrap.Fine.RegionCount, 1, wrapClipmap,
     acrossWrap.Fine.UpdatedSamples, Check, "Wrapped fine clipmap");
-Check(acrossWrap.Fine.UpdatedSamples == 4L * 65 * 65,
+Check(acrossWrap.Fine.UpdatedSamples == 4L * 64 * 64 + 65L * 65,
     "A wrap across the end of the ring refreshes only the four newly exposed sample planes");
 
 TerrainClipmapUpdate clipmapTeleport = clipmap.Update(
