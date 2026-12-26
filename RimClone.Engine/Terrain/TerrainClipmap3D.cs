@@ -43,6 +43,7 @@ internal readonly record struct TerrainClipmapUpdate(
 internal sealed class TerrainClipmap3D
 {
     public const int CellsPerAxis = 64;
+    public const int SamplesPerAxis = CellsPerAxis + 1;
     public const int RegionCapacity = 24;
     public const int FineSpacingMeters = 1;
     public const int CoarseSpacingMeters = 2;
@@ -97,18 +98,18 @@ internal sealed class TerrainClipmap3D
         int textureY,
         int textureZ)
     {
-        if ((uint)textureX >= CellsPerAxis ||
-            (uint)textureY >= CellsPerAxis ||
-            (uint)textureZ >= CellsPerAxis)
+        if ((uint)textureX >= SamplesPerAxis ||
+            (uint)textureY >= SamplesPerAxis ||
+            (uint)textureZ >= SamplesPerAxis)
             throw new ArgumentOutOfRangeException(nameof(textureX));
 
         LevelState state = GetState(spacingMeters);
         if (!state.Initialized)
             throw new InvalidOperationException("Clipmap level has not been initialized.");
 
-        long logicalX = Mod(textureX - state.RingX, CellsPerAxis);
-        long logicalY = Mod(textureY - state.RingY, CellsPerAxis);
-        long logicalZ = Mod(textureZ - state.RingZ, CellsPerAxis);
+        long logicalX = Mod(textureX - state.RingX, SamplesPerAxis);
+        long logicalY = Mod(textureY - state.RingY, SamplesPerAxis);
+        long logicalZ = Mod(textureZ - state.RingZ, SamplesPerAxis);
 
         return _worldOrigin + new Vector3(
             (float)(state.OriginSampleX + logicalX * spacingMeters),
@@ -146,17 +147,17 @@ internal sealed class TerrainClipmap3D
         long logicalX = dx / spacingMeters;
         long logicalY = dy / spacingMeters;
         long logicalZ = dz / spacingMeters;
-        if ((ulong)logicalX >= CellsPerAxis ||
-            (ulong)logicalY >= CellsPerAxis ||
-            (ulong)logicalZ >= CellsPerAxis)
+        if ((ulong)logicalX >= SamplesPerAxis ||
+            (ulong)logicalY >= SamplesPerAxis ||
+            (ulong)logicalZ >= SamplesPerAxis)
         {
             textureX = textureY = textureZ = 0;
             return false;
         }
 
-        textureX = Mod(logicalX + state.RingX, CellsPerAxis);
-        textureY = Mod(logicalY + state.RingY, CellsPerAxis);
-        textureZ = Mod(logicalZ + state.RingZ, CellsPerAxis);
+        textureX = Mod(logicalX + state.RingX, SamplesPerAxis);
+        textureY = Mod(logicalY + state.RingY, SamplesPerAxis);
+        textureZ = Mod(logicalZ + state.RingZ, SamplesPerAxis);
         return true;
     }
 
@@ -189,7 +190,7 @@ internal sealed class TerrainClipmap3D
             state.RingX = state.RingY = state.RingZ = 0;
 
             int count = AddBox(
-                output, 0, CellsPerAxis, 0, CellsPerAxis, 0, CellsPerAxis,
+                output, 0, SamplesPerAxis, 0, SamplesPerAxis, 0, SamplesPerAxis,
                 state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                 spacingMeters, state.RingX, state.RingY, state.RingZ);
             return Snapshot(state, spacingMeters, 0, 0, 0, count, SumSamples(output, count), fullRefresh: true);
@@ -205,23 +206,23 @@ internal sealed class TerrainClipmap3D
         if (deltaX == 0 && deltaY == 0 && deltaZ == 0)
             return Snapshot(state, spacingMeters, 0, 0, 0, 0, 0, fullRefresh: false);
 
-        state.RingX = Mod(state.RingX + deltaX, CellsPerAxis);
-        state.RingY = Mod(state.RingY + deltaY, CellsPerAxis);
-        state.RingZ = Mod(state.RingZ + deltaZ, CellsPerAxis);
+        state.RingX = Mod(state.RingX + deltaX, SamplesPerAxis);
+        state.RingY = Mod(state.RingY + deltaY, SamplesPerAxis);
+        state.RingZ = Mod(state.RingZ + deltaZ, SamplesPerAxis);
         state.OriginSampleX = targetOriginX;
         state.OriginSampleY = targetOriginY;
         state.OriginSampleZ = targetOriginZ;
 
         bool fullRefresh =
-            Math.Abs((long)deltaX) >= CellsPerAxis ||
-            Math.Abs((long)deltaY) >= CellsPerAxis ||
-            Math.Abs((long)deltaZ) >= CellsPerAxis;
+            Math.Abs((long)deltaX) >= SamplesPerAxis ||
+            Math.Abs((long)deltaY) >= SamplesPerAxis ||
+            Math.Abs((long)deltaZ) >= SamplesPerAxis;
 
         int regionCount;
         if (fullRefresh)
         {
             regionCount = AddBox(
-                output, 0, CellsPerAxis, 0, CellsPerAxis, 0, CellsPerAxis,
+                output, 0, SamplesPerAxis, 0, SamplesPerAxis, 0, SamplesPerAxis,
                 state.OriginSampleX, state.OriginSampleY, state.OriginSampleZ,
                 spacingMeters, state.RingX, state.RingY, state.RingZ);
         }
@@ -343,11 +344,11 @@ internal sealed class TerrainClipmap3D
     {
         if (length <= 0)
             return 0;
-        if (logicalStart < 0 || length > CellsPerAxis || logicalStart + length > CellsPerAxis)
+        if (logicalStart < 0 || length > SamplesPerAxis || logicalStart + length > SamplesPerAxis)
             throw new ArgumentOutOfRangeException(nameof(length));
 
-        int textureStart = Mod(logicalStart + ringOffset, CellsPerAxis);
-        int firstLength = Math.Min(length, CellsPerAxis - textureStart);
+        int textureStart = Mod(logicalStart + ringOffset, SamplesPerAxis);
+        int firstLength = Math.Min(length, SamplesPerAxis - textureStart);
         output[0] = new AxisSegment(textureStart, logicalStart, firstLength);
         if (firstLength == length)
             return 1;
@@ -363,7 +364,7 @@ internal sealed class TerrainClipmap3D
     {
         if (delta > 0)
         {
-            start = CellsPerAxis - delta;
+            start = SamplesPerAxis - delta;
             length = delta;
         }
         else
@@ -378,17 +379,17 @@ internal sealed class TerrainClipmap3D
         if (delta > 0)
         {
             start = 0;
-            length = CellsPerAxis - delta;
+            length = SamplesPerAxis - delta;
         }
         else if (delta < 0)
         {
             start = -delta;
-            length = CellsPerAxis + delta;
+            length = SamplesPerAxis + delta;
         }
         else
         {
             start = 0;
-            length = CellsPerAxis;
+            length = SamplesPerAxis;
         }
     }
 
