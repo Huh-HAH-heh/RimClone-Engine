@@ -915,7 +915,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             int drawCount = Math.Min(
                 _maxIndirectBatchSize,
                 DrawCommandCount - firstCommand);
-            long commandOffset = (long)firstCommand * IndirectCommandBytes;
+            uint commandOffset = checked((uint)firstCommand * (uint)IndirectCommandBytes);
             commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
                 commandBuffer.Handle,
                 _buffers[IndirectSlot],
