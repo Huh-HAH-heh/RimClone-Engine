@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 using Brutal;
 using Brutal.Memory;
@@ -92,7 +93,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         _allocator = allocator;
 
         VkFormat format = physicalDevice.FindSupportedFormat(
-            [VkFormat.R32Sfloat],
+            [(VkFormat)100],
             VkImageTiling.Optimal,
             VkFormatFeatureFlags.StorageImageBit | VkFormatFeatureFlags.TransferSrcBit);
 
@@ -169,7 +170,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     private void CreateDescriptors()
     {
-        Span<VkDescriptorSetLayoutBinding> bindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        VkDescriptorSetLayoutBinding* bindings = stackalloc VkDescriptorSetLayoutBinding[2];
         bindings[0] = new VkDescriptorSetLayoutBinding
         {
             Binding = 0,
@@ -189,7 +190,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             new VkDescriptorSetLayoutCreateInfo
             {
                 BindingCount = bindings.Length,
-                Bindings = bindings.AsPointer()
+                Bindings = bindings
             },
             null);
 
@@ -262,7 +263,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
 
     private void CreateComputePipeline()
     {
-        Span<VkDescriptorSetLayout> layouts = stackalloc VkDescriptorSetLayout[1];
+        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[1];
         layouts[0] = _descriptorSetLayout;
 
         VkPushConstantRange pushRange = new()
@@ -276,7 +277,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             new VkPipelineLayoutCreateInfo
             {
                 SetLayoutCount = 1,
-                SetLayouts = layouts.AsPointer(),
+                SetLayouts = layouts,
                 PushConstantRangeCount = 1,
                 PushConstantRanges = &pushRange
             },
@@ -618,7 +619,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
             _pipelineLayout,
             VkShaderStageFlags.ComputeBit,
             0,
-            constants);
+            MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref constants, 1)));
         commandBuffer.Dispatch(
             VolumeSize / LocalSize,
             VolumeSize / LocalSize,
