@@ -1,6 +1,6 @@
 # 3D terrain clipmap - first two levels
 
-Status: **camera-driven GPU density residency is being introduced; geometric rendering and transition stitching remain incomplete**.
+Status: **1 m / 2 m GPU density residency and regular Surface Nets pages are wired; 2:1 transition geometry and runtime validation remain incomplete**.
 
 ## Fixed first-stage layout
 
@@ -49,9 +49,9 @@ The planner and tests are statically inspected in the committed source. They hav
 ## Still required before calling this a working rendered clipmap
 
 1. Persist the runtime edit log in the world-save format and compact old edits without changing their result.
-2. Give mesh cells stable toroidal identities and update only mesh cells affected by changed density boxes. The existing Surface Nets pool remains eight fixed 32³ pages.
-3. Build and draw separate 1 m and 2 m geometry from the clipmap density images.
-4. Implement and validate the 2:1 transition surface between the 1 m and 2 m levels (Transvoxel or an equivalent transition-cell path). Shared sample positions alone do **not** prove triangle stitching.
-5. Run ShaderC compilation and Vulkan validation-layer tests on the user's runtime GPU.
+1. Persist the runtime edit log in the world-save format and compact old edits without changing their result.
+2. Implement and validate the six 2:1 transition faces between the 1 m and 2 m levels (Transvoxel or an equivalent transition-cell path). Shared sample positions alone do **not** prove triangle stitching.
+3. Add explicit mesh-index overflow detection for the fixed 262,140-index page cap.
+4. Run ShaderC compilation and Vulkan validation-layer tests on the user's runtime GPU.
 
 Do not add 4 m / 8 m levels until two-level data persistence, mesh updates, and transition seams are verified.
