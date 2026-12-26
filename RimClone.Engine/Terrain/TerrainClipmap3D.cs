@@ -170,9 +170,15 @@ internal sealed class TerrainClipmap3D
         long cameraSampleY = FloorToLong((cameraPosition.Y - _worldOrigin.Y));
         long cameraSampleZ = FloorToLong((cameraPosition.Z - _worldOrigin.Z));
 
-        long targetOriginX = AlignDown(cameraSampleX - CellsPerAxis / 2L * spacingMeters, spacingMeters);
-        long targetOriginY = AlignDown(cameraSampleY - CellsPerAxis / 2L * spacingMeters, spacingMeters);
-        long targetOriginZ = AlignDown(cameraSampleZ - CellsPerAxis / 2L * spacingMeters, spacingMeters);
+        // Both levels must start on the 2 m lattice. Aligning the 1 m
+        // level to 1 m alone can put its outer boundary halfway through a
+        // coarse cell, making a watertight 2:1 transition impossible.
+        long targetOriginX = AlignDown(
+            cameraSampleX - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
+        long targetOriginY = AlignDown(
+            cameraSampleY - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
+        long targetOriginZ = AlignDown(
+            cameraSampleZ - CellsPerAxis / 2L * spacingMeters, CoarseSpacingMeters);
 
         if (!state.Initialized)
         {
