@@ -197,20 +197,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 continue;
 
             VkPhysicalDeviceProperties properties = candidate.GetProperties();
-            bool supportsMeshShaderFeature = false;
-            if (candidate.SupportsExtension("VK_EXT_mesh_shader"u8))
+            bool hasMeshShaderExtension =
+                candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
+            VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
+            VkPhysicalDeviceFeatures2 featureQuery = new()
             {
-                VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
-                VkPhysicalDeviceFeatures2 featureQuery = new()
-                {
-                    Next = &meshFeatures
-                };
-                candidate.GetFeatures2(ref featureQuery);
-                supportsMeshShaderFeature = meshFeatures.MeshShader;
-            }
-
-            VkPhysicalDeviceFeatures2 featureQuery = new();
+                Next = hasMeshShaderExtension ? &meshFeatures : null
+            };
             candidate.GetFeatures2(ref featureQuery);
+
+            bool supportsMeshShaderFeature =
+                hasMeshShaderExtension && meshFeatures.MeshShader;
             bool supportsShaderFloat64 = featureQuery.Features.ShaderFloat64;
 
             bool supportsIndirectCount =
