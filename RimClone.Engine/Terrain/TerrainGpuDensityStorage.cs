@@ -189,7 +189,7 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         _descriptorSetLayout = _device.CreateDescriptorSetLayout(
             new VkDescriptorSetLayoutCreateInfo
             {
-                BindingCount = bindings.Length,
+                BindingCount = 2,
                 Bindings = bindings
             },
             null);
