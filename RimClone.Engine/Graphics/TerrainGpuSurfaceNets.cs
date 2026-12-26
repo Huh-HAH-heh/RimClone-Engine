@@ -416,7 +416,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     public void RecordBuild(CommandBuffer commandBuffer, int densityImageIndex, int blockId) =>
         RecordBuild(
             commandBuffer, densityImageIndex, blockId,
-            SampleOriginSpacing, 0, 0, 0, toroidal: false);
+            SampleOriginSpacing, 0, 0, 0, toroidal: false, clipmapLevel: -1);
 
     public void RecordClipmapBuild(
         CommandBuffer commandBuffer,
@@ -434,7 +434,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         RecordBuild(
             commandBuffer, 2 + level, level * 8 + blockId,
-            sampleOriginSpacing, ringX, ringY, ringZ, toroidal: true);
+            sampleOriginSpacing, ringX, ringY, ringZ, toroidal: true, clipmapLevel: level);
     }
 
     private void RecordBuild(
@@ -445,7 +445,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         int ringX,
         int ringY,
         int ringZ,
-        bool toroidal)
+        bool toroidal,
+        int clipmapLevel)
     {
         if ((uint)densityImageIndex >= 4u)
             throw new ArgumentOutOfRangeException(nameof(densityImageIndex));
@@ -455,7 +456,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         _pendingDensityImage[blockId] = densityImageIndex;
         _pendingSampleOriginSpacing[blockId] = sampleOriginSpacing;
         _pendingClipmapRing[blockId] = new Vector4(
-            ringX, ringY, ringZ, toroidal ? 1f : 0f);
+            ringX, ringY, ringZ, toroidal ? clipmapLevel + 1 : 0f);
 
         int page = _blockToPage[blockId];
         if (page >= 0)
@@ -487,23 +488,23 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         BarrierBeforeRebuild(commandBuffer);
         Dispatch(
             commandBuffer, densityImageIndex, 0, page, blockId,
-            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
+            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, clipmapLevel);
         BarrierForCompute(commandBuffer);
         Dispatch(
             commandBuffer, densityImageIndex, 1, page, blockId,
             (HaloCellsPerAxis + 3) / 4,
             (HaloCellsPerAxis + 3) / 4,
             (HaloCellsPerAxis + 3) / 4,
-            sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
+            sampleOriginSpacing, ringX, ringY, ringZ, clipmapLevel);
         BarrierForCompute(commandBuffer);
         Dispatch(
             commandBuffer, densityImageIndex, 2, page, blockId,
             CellsPerAxis / 4, CellsPerAxis / 4, CellsPerAxis / 4,
-            sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
+            sampleOriginSpacing, ringX, ringY, ringZ, clipmapLevel);
         BarrierForCompute(commandBuffer);
         Dispatch(
             commandBuffer, densityImageIndex, 3, page, blockId,
-            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, toroidal);
+            1, 1, 1, sampleOriginSpacing, ringX, ringY, ringZ, clipmapLevel);
         BarrierForGraphics(commandBuffer);
 
         _built = true;
@@ -599,7 +600,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 (int)_pendingClipmapRing[blockId].X,
                 (int)_pendingClipmapRing[blockId].Y,
                 (int)_pendingClipmapRing[blockId].Z,
-                _pendingClipmapRing[blockId].W != 0f);
+                _pendingClipmapRing[blockId].W > 0f
+                    ? (int)_pendingClipmapRing[blockId].W - 1
+                    : -1);
             BarrierForGraphics(commandBuffer);
 
             _clearSubmitted[page] = true;
@@ -626,7 +629,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         int ringX,
         int ringY,
         int ringZ,
-        bool toroidal)
+        int clipmapLevel)
     {
         int localBlockId = blockId & 7;
         SurfacePushConstants constants = new()
@@ -641,7 +644,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             RingX = ringX,
             RingY = ringY,
             RingZ = ringZ,
-            Toroidal = toroidal ? 1 : 0
+            Toroidal = clipmapLevel + 1
         };
         commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _computePipeline);
         commandBuffer.BindDescriptorSets(
@@ -768,7 +771,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 (int)ring.X,
                 (int)ring.Y,
                 (int)ring.Z,
-                ring.W != 0f);
+                ring.W != 0f,
+                ring.W > 0f ? (int)ring.W - 1 : -1);
         }
     }
 
