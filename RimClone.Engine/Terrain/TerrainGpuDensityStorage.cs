@@ -1317,6 +1317,10 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
                 _device.DestroyImageView(_clipmapViews[i], null);
             if (!_clipmapImages[i].IsNull())
                 _allocator.DestroyImage(_clipmapImages[i], _clipmapImageAllocations[i]);
+            if (!_clipmapScratchViews[i].IsNull())
+                _device.DestroyImageView(_clipmapScratchViews[i], null);
+            if (!_clipmapScratchImages[i].IsNull())
+                _allocator.DestroyImage(_clipmapScratchImages[i], _clipmapScratchAllocations[i]);
         }
 
         _disposed = true;
