@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Numerics;
 using Brutal.ImGuiApi;
 using Brutal.ImGuiApi.Backends;
@@ -42,8 +41,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             fenceStarted);
 
         frame.CompletedSerial = frame.SubmittedSerial;
-        _terrainGpuDensity.CompleteValidation(frame.CompletedSerial);
-        _terrainGpuDensity.CompleteBrushReadback(frame.CompletedSerial);
         ReadGpuTimestampResults(frame);
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
@@ -66,8 +63,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"FRAME_FENCE_STALL elapsed={fenceWaitTicks * 1000d / Stopwatch.Frequency:0.###}ms");
         }
-        float planetRadius = MathF.Max(environment.RegionFrame.RadiusMeters, 1f);
-
         long acquireStarted = Stopwatch.GetTimestamp();
         _device.AcquireNextImageKHR(
             _swapchain,
@@ -89,21 +84,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
-        _terrainGpuDensity.Record(
-            _commandBuffer,
-            _frameIndex,
-            _recordingFrameSerial,
-            _frames[0].CompletedSerial,
-            _frames[1].CompletedSerial,
-            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
-        _terrainGpuDensity.RecordSurfaceVisibility(
-            _commandBuffer,
-            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
-            yaw,
-            pitch,
-            cameraDistance,
-            aspectRatio,
-            planetRadius);
+        // World rendering is intentionally disabled for the renderer rewrite:
+        // no density dispatch, visibility compute, mesh generation or terrain draw.
 
         VkClearValue* clearValues = stackalloc VkClearValue[2];
         clearValues[0] = new VkClearColorValue
@@ -127,73 +109,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
-        Span<float> scenePushConstants = stackalloc float[32]
-        {
-            yaw,
-            pitch,
-            cameraDistance,
-            aspectRatio,
-            cameraTarget.X,
-            cameraTarget.Y,
-            cameraTarget.Z,
-            sectionHeightMeters,
-            terrainColor.X,
-            terrainColor.Y,
-            terrainColor.Z,
-            (showHorizontalSlice ? 1f : 0f) +
-                (brushPreview.W > 0f ? 16f : 0f),
-            detailBounds.X,
-            detailBounds.Y,
-            detailBounds.Z,
-            detailBounds.W,
-            detailYBounds.X,
-            detailYBounds.Y,
-            environment.RegionFrame.RadiusMeters,
-            0f,
-            brushPreview.X,
-            brushPreview.Y,
-            brushPreview.Z,
-            brushPreview.W,
-            environment.Sun.DirectionToSun.X,
-            environment.Sun.DirectionToSun.Y,
-            environment.Sun.DirectionToSun.Z,
-            environment.Sun.DirectIntensity,
-            environment.Sun.Color.X,
-            environment.Sun.Color.Y,
-            environment.Sun.Color.Z,
-            environment.Sun.Daylight
-        };
-
-        _commandBuffer.PushConstants(
-            _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            0,
-            MemoryMarshal.AsBytes(scenePushConstants));
-
-        // Draw the sky using the same world-space sun state used by terrain lighting.
+        // Keep the existing timestamp columns meaningful: the world stages now
+        // contain no GPU work and therefore measure only the adjacent timestamp writes.
         WriteGpuTimestamp(frame, GpuTimestampSkyStart, VkPipelineStageFlags.BottomOfPipeBit);
-        _commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _skyPipeline);
-        _commandBuffer.Draw(3, 1, 0, 0);
         WriteGpuTimestamp(frame, GpuTimestampSkyEnd, VkPipelineStageFlags.BottomOfPipeBit);
-
-        // No CPU active-chunk list, per-page culling or direct indexed terrain draws.
-        // Compute filtered the fixed GPU command array before entering the render pass.
-        scenePushConstants[11] =
-            (showHorizontalSlice ? 1f : 0f) +
-            (brushPreview.W > 0f ? 16f : 0f);
-        _commandBuffer.PushConstants(
-            _terrainPipelineLayout,
-            VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-            0,
-            MemoryMarshal.AsBytes(scenePushConstants));
-
         WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
-        long terrainCommandsStarted = Stopwatch.GetTimestamp();
-        _ = _terrainGpuDensity.DrawSurfaceNets(
-            _commandBuffer, _terrainPipeline, _frameIndex, _recordingFrameSerial);
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.TerrainCommandRecord,
-            terrainCommandsStarted);
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
@@ -218,8 +138,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainProfileStage.QueueSubmit,
             submitStarted);
         frame.SubmittedSerial = _recordingFrameSerial;
-        _terrainGpuDensity.MarkValidationSubmitted(_recordingFrameSerial);
-        _terrainGpuDensity.MarkBrushReadbackSubmitted(_recordingFrameSerial);
 
         int presentIndex = imageIndex;
         VkSwapchainKHR swapchain = _swapchain;

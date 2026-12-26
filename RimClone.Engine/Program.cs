@@ -133,13 +133,12 @@ internal static class Program
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
-                "surface=GPU 3D clipmap | visibility=GPU compute | submission=multi-draw-indirect " +
-                "CPU-terrain-draw-path=disabled");
+                "world-rendering=DISABLED | frame=clear+ImGui | terrain-compute=DISABLED");
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | GPU clipmap=1m/2m | " +
-                "GPU culling + multi-draw indirect | CPU terrain draw path disabled");
+                $"world={TerrainWorldData.WorldSizeMeters}m | " +
+                "3D world rendering disabled for renderer rewrite | ImGui enabled");
 
             try
             {

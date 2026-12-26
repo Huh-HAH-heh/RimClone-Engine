@@ -31,7 +31,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly DeviceEx _device;
     private readonly Queue _graphicsQueue;
     private readonly VmaAllocator _allocator;
-    private readonly TerrainGpuDensityStorage _terrainGpuDensity;
+    private readonly TerrainGpuDensityStorage? _terrainGpuDensity;
 
     private readonly VkSwapchainKHR _swapchain;
     private readonly VkPresentModeKHR _presentMode;
@@ -173,7 +173,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
         bool selectedMultiDrawIndirect = false;
-        int selectedMaxDrawIndirectCount = 1;
         var deviceRejections = new List<string>();
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
@@ -260,7 +259,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedMeshShaderFeature = supportsMeshShaderFeature;
             selectedIndirectCountExtension = supportsIndirectCount;
             selectedMultiDrawIndirect = supportsMultiDrawIndirect;
-            selectedMaxDrawIndirectCount = maxDrawIndirectCount;
         }
 
         if (selectedDevice is null)
@@ -483,9 +481,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
         InitializeGpuTimestampQueries();
-        _terrainGpuDensity = new TerrainGpuDensityStorage(
-            _device, _physicalDevice, _allocator,
-            selectedMaxDrawIndirectCount, selectedMultiDrawIndirect);
+
+        // The entire world-rendering path is offline while the renderer is rewritten.
+        // Do not allocate density images, readback buffers, Surface-Nets pages or compute pipelines.
+        _terrainGpuDensity = null;
+        TerrainDiagnostics.Gpu(
+            "WORLD_RENDERING_DISABLED mode=clear+imgui " +
+            "terrainCompute=false surfaceNets=false sceneDraw=false");
     }
 
 }

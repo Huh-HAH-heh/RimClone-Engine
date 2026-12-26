@@ -442,3 +442,16 @@ The renderer's terrain visibility work is GPU-owned. Surface Nets computes per-p
 The main loop retains CPU editor/world-source operations and camera input, but does not invoke the legacy CPU LOD selector, publish CPU terrain meshes, enumerate active chunks, or decide which pages are visible. The CPU indexed-renderer implementation remains dormant for now, not an automatic fallback.
 
 Material grouping is currently one group because there is no GPU material-ID source/vertex channel yet. The 1 m / 2 m transition seam is still incomplete. No runtime acceptance is claimed until the target Vulkan device builds and passes validation/profile runs.
+
+
+## Renderer reset — 2026-12-26
+
+The runtime world-rendering path has been deliberately disabled on
+`feature/terrain-gpu-rework` before the rewrite. The Vulkan shell still acquires
+and presents swapchain images, clears color/depth, and renders ImGui so the
+window, menus and diagnostics remain usable. It does **not** dispatch terrain
+density or visibility compute, build Surface-Nets pages, submit sky/terrain
+draws, or allocate `TerrainGpuDensityStorage` and its large GPU resources.
+Existing terrain source/edit and camera/UI code remains in place; it is not a
+rendering fallback. Startup logs emit `WORLD_RENDERING_DISABLED` and no longer
+claim that the GPU clipmap renderer is active.
