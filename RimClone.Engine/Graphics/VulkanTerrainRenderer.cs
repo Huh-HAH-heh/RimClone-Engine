@@ -172,7 +172,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
         bool selectedMultiDrawIndirect = false;
-        uint selectedMaxDrawIndirectCount = 1;
+        int selectedMaxDrawIndirectCount = 1;
         var deviceRejections = new List<string>();
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
@@ -217,7 +217,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             candidate.GetFeatures2(ref featureQuery);
 
             bool supportsMultiDrawIndirect = featureQuery.Features.MultiDrawIndirect;
-            uint maxDrawIndirectCount = properties.Limits.MaxDrawIndirectCount;
+            int maxDrawIndirectCount = properties.Limits.MaxDrawIndirectCount;
             if (maxDrawIndirectCount == 0)
             {
                 deviceRejections.Add(
