@@ -408,12 +408,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             },
             null);
 
-        TerrainDiagnostics.Gpu(
-            $"SWAPCHAIN_READY presentMode={_presentMode} images={imageCount} " +
-            $"mailboxSupported={supportsMailbox} maxImageCount={capabilities.MaxImageCount}");
-
         _swapchainImages = new VkImage[_device.GetSwapchainImagesKHR_Count(_swapchain)];
         _device.GetSwapchainImagesKHR_Write(_swapchain, _swapchainImages);
+        TerrainDiagnostics.Gpu(
+            $"SWAPCHAIN_READY presentMode={_presentMode} images={_swapchainImages.Length} " +
+            $"requestedImages={imageCount} mailboxSupported={supportsMailbox} " +
+            $"maxImageCount={capabilities.MaxImageCount}");
 
         VkImageSubresourceRange colorRange = new()
         {
