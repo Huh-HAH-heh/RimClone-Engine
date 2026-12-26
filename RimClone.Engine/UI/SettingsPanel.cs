@@ -228,7 +228,13 @@ internal sealed class SettingsPanel
         ImGui.Text("Изменения применяются после перезапуска."u8);
         ImGui.Separator();
         ImGui.Text("Режим окна: оконный"u8);
-        ImGui.Text("VSync: FIFO"u8);
+        ImGui.Text("Presentation: Mailbox when supported, otherwise FIFO"u8);
+        int frameRateLimit = settings.FrameRateLimit;
+        if (ImGui.SliderInt("Ограничение FPS"u8, ref frameRateLimit, 0, 240))
+            settings.FrameRateLimit = frameRateLimit;
+        ImGui.Text(frameRateLimit == 0
+            ? "Ограничение отключено; используется режим презентации Vulkan."
+            : $"Целевая частота: {frameRateLimit} FPS");
         ImGui.Text("MSAA: 1x"u8);
     }
 
