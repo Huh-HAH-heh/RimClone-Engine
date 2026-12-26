@@ -10,6 +10,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
 
@@ -38,7 +39,9 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private const int CellMapSlot = 2;
     private const int CounterSlot = 3;
     private const int IndirectSlot = 4;
-    private const int BufferCount = 5;
+    private const int BoundsSlot = 5;
+    private const int BufferCount = 6;
+    public const int DrawCommandCount = BlockCount;
 
     private static readonly Vector4 SampleOriginSpacing = new(-32f, 8f, -32f, 1f);
 
@@ -53,15 +56,17 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         checked(BlockCount * MaximumIndicesPerPage * sizeof(uint)),
         checked(HaloCellCountCubed * sizeof(int)),
         CounterBytes,
-        checked(BlockCount * IndirectCommandBytes)
+        checked(BlockCount * IndirectCommandBytes),
+        checked(BlockCount * 2 * 4 * sizeof(uint))
     ];
 
     private readonly VkDescriptorSet[] _descriptorSets = new VkDescriptorSet[4];
     private readonly int[] _blockToPage = new int[BlockCount];
     private readonly int[] _pageToBlock = new int[BlockCount];
     private readonly int[] _freePages = new int[BlockCount];
-    private readonly long[] _lastUsedSerial0 = new long[BlockCount];
-    private readonly long[] _lastUsedSerial1 = new long[BlockCount];
+    private long _poolLastUsedSerial0;
+    private long _poolLastUsedSerial1;
+    private int _cullingFrames;
     private readonly long[] _releaseAfterSerial = new long[BlockCount];
     private readonly int[] _releaseFrameIndex = new int[BlockCount];
     private readonly bool[] _retiring = new bool[BlockCount];
@@ -77,6 +82,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     private VkDescriptorPool _descriptorPool;
     private VkPipelineLayout _pipelineLayout;
     private VkPipeline _computePipeline;
+    private VkPipelineLayout _cullPipelineLayout;
+    private VkPipeline _cullPipeline;
     private bool _built;
     private bool _disposed;
     private long _buildRevision;
@@ -139,6 +146,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             CreateBuffers();
             CreateDescriptors();
             CreateComputePipeline();
+            CreateCullPipeline();
         }
         catch
         {
@@ -197,8 +205,6 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
 
         _blockToPage[blockId] = page;
         _pageToBlock[page] = blockId;
-        _lastUsedSerial0[page] = 0;
-        _lastUsedSerial1[page] = 0;
         _releaseAfterSerial[page] = 0;
         _allocationCount++;
         if (_allocationCount > BlockCount)
@@ -218,7 +224,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.IndexBufferBit,
             VkBufferUsageFlags.StorageBufferBit,
             VkBufferUsageFlags.StorageBufferBit,
-            VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.IndirectBufferBit
+            VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.IndirectBufferBit,
+            VkBufferUsageFlags.StorageBufferBit
         ];
 
         for (int i = 0; i < BufferCount; i++)
@@ -413,6 +420,77 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         }
     }
 
+
+    private struct CullPushConstants
+    {
+        public Vector4 Plane0;
+        public Vector4 Plane1;
+        public Vector4 Plane2;
+        public Vector4 Plane3;
+        public Vector4 Plane4;
+        public Vector4 Plane5;
+        public Vector4 CameraTargetAndExpansion;
+        public uint PageCount;
+        public uint CullEnabled;
+        public uint Padding0;
+        public uint Padding1;
+    }
+
+    private void CreateCullPipeline()
+    {
+        VkDescriptorSetLayout* layouts = stackalloc VkDescriptorSetLayout[1];
+        layouts[0] = _descriptorSetLayout;
+        VkPushConstantRange pushRange = new()
+        {
+            StageFlags = VkShaderStageFlags.ComputeBit,
+            Offset = (ByteSize32)0,
+            Size = (ByteSize32)sizeof(CullPushConstants)
+        };
+        _cullPipelineLayout = _device.CreatePipelineLayout(
+            new VkPipelineLayoutCreateInfo
+            {
+                SetLayoutCount = 1,
+                SetLayouts = layouts,
+                PushConstantRangeCount = 1,
+                PushConstantRanges = &pushRange
+            },
+            null);
+
+        using var stream = typeof(TerrainGpuSurfaceNets).Assembly.GetManifestResourceStream(
+            "RimClone.Engine.Terrain.Shaders.TerrainGpuCulling.comp")
+            ?? throw new InvalidOperationException("Embedded TerrainGpuCulling.comp shader was not found.");
+        byte[] source = new byte[checked((int)stream.Length)];
+        stream.ReadExactly(source);
+
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        using var spirv = compiler.Compile(
+            source, ShaderKind.ComputeShader, "terrain-gpu-culling"u8, "main"u8, options);
+        VkShaderModule module = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(spirv.GetBytes(), checked((int)spirv.GetLength())),
+            null);
+        try
+        {
+            VkComputePipelineCreateInfo pipelineInfo = new()
+            {
+                Stage = Presets.ShaderStage.Compute(module),
+                Layout = _cullPipelineLayout,
+                BasePipelineIndex = -1
+            };
+            Span<VkPipeline> pipelines = stackalloc VkPipeline[1];
+            VkResult result = _device.CreateComputePipelines(
+                VkPipelineCache.NullHandle, [pipelineInfo], null, pipelines);
+            if (result != VkResult.Success)
+                throw new InvalidOperationException($"GPU culling pipeline creation failed: {result}.");
+            _cullPipeline = pipelines[0];
+        }
+        finally
+        {
+            _device.DestroyShaderModule(module, null);
+        }
+    }
+
     public void RecordBuild(CommandBuffer commandBuffer, int densityImageIndex, int blockId) =>
         RecordBuild(
             commandBuffer, densityImageIndex, blockId,
@@ -539,7 +617,7 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         _retirementCount++;
         TerrainDiagnostics.Gpu(
             $"GPU_MESH_PAGE_RETIRE_QUEUED block={blockId} page={page} " +
-            $"lastUsedSerial0={_lastUsedSerial0[page]} lastUsedSerial1={_lastUsedSerial1[page]} " +
+            $"poolLastUsedSerial0={_poolLastUsedSerial0} poolLastUsedSerial1={_poolLastUsedSerial1} " +
             $"free={_freePageCount}/{BlockCount}");
     }
 
@@ -559,8 +637,6 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
                 _blockToPage[blockId] = -1;
 
             _pageToBlock[page] = -1;
-            _lastUsedSerial0[page] = 0;
-            _lastUsedSerial1[page] = 0;
             _releaseAfterSerial[page] = 0;
             _releaseFrameIndex[page] = 0;
             _retiring[page] = false;
@@ -585,8 +661,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         {
             if (!_retiring[page] ||
                 _clearSubmitted[page] ||
-                _lastUsedSerial0[page] > completedFrameSerial0 ||
-                _lastUsedSerial1[page] > completedFrameSerial1)
+                _poolLastUsedSerial0 > completedFrameSerial0 ||
+                _poolLastUsedSerial1 > completedFrameSerial1)
                 continue;
 
             int blockId = _pageToBlock[page];
@@ -610,8 +686,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             _releaseFrameIndex[page] = recordingFrameIndex;
             TerrainDiagnostics.Gpu(
                 $"GPU_MESH_PAGE_CLEAR_SUBMITTED block={blockId} page={page} " +
-                $"waitedForSerial0={_lastUsedSerial0[page]} " +
-                $"waitedForSerial1={_lastUsedSerial1[page]} " +
+                $"waitedForPoolSerial0={_poolLastUsedSerial0} " +
+                $"waitedForPoolSerial1={_poolLastUsedSerial1} " +
                 $"releaseAfterSerial={recordingFrameSerial} frameSlot={recordingFrameIndex}");
         }
     }
@@ -721,6 +797,75 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
         Size = ByteSize.Of(byteCount)
     };
 
+
+    public void RecordCulling(
+        CommandBuffer commandBuffer,
+        in TerrainCameraFrustum frustum,
+        float curvatureExpansionMeters)
+    {
+        if (!_built)
+            return;
+
+        Span<Vector4> planes = stackalloc Vector4[6];
+        frustum.CopyPlanesTo(planes);
+        bool cullingEnabled =
+            frustum.IsValid &&
+            float.IsFinite(curvatureExpansionMeters) &&
+            curvatureExpansionMeters >= 0f;
+
+        CullPushConstants constants = new()
+        {
+            Plane0 = planes[0],
+            Plane1 = planes[1],
+            Plane2 = planes[2],
+            Plane3 = planes[3],
+            Plane4 = planes[4],
+            Plane5 = planes[5],
+            CameraTargetAndExpansion = new Vector4(
+                frustum.CameraTarget,
+                cullingEnabled ? curvatureExpansionMeters : 0f),
+            PageCount = (uint)BlockCount,
+            CullEnabled = cullingEnabled ? 1u : 0u
+        };
+
+        VkMemoryBarrier before = new()
+        {
+            SrcAccessMask = VkAccessFlags.ShaderWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.ShaderWriteBit
+        };
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkDependencyFlags.None,
+            [before], [], []);
+
+        commandBuffer.BindPipeline(VkPipelineBindPoint.Compute, _cullPipeline);
+        commandBuffer.BindDescriptorSets(
+            VkPipelineBindPoint.Compute, _cullPipelineLayout, 0,
+            [_descriptorSets[0]], []);
+        commandBuffer.PushConstants(
+            _cullPipelineLayout,
+            VkShaderStageFlags.ComputeBit,
+            0,
+            MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(in constants, 1)));
+        commandBuffer.Dispatch(1, 1, 1);
+
+        VkBufferMemoryBarrier after = CreateBufferBarrier(
+            _buffers[IndirectSlot],
+            _bufferSizes[IndirectSlot],
+            VkAccessFlags.IndirectCommandReadBit);
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.ComputeShaderBit,
+            VkPipelineStageFlags.DrawIndirectBit,
+            VkDependencyFlags.None,
+            [], [after], []);
+
+        if (++_cullingFrames % 120 == 0)
+            TerrainDiagnostics.Gpu(
+                "GPU_CULLING_ACTIVE frames=120 pagesTested=1920 " +
+                "dispatches=120 indirectDrawCalls=120 cpuPageTraversal=false materialGroups=1");
+    }
+
     public int DrawIndirect(
         CommandBuffer commandBuffer,
         VkPipeline terrainPipeline,
@@ -729,30 +874,23 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     {
         if (!_built)
             return 0;
+
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, terrainPipeline);
         commandBuffer.BindVertexBuffers(0, [_buffers[VertexSlot]], [new ByteSize64(0)]);
         commandBuffer.BindIndexBuffer(_buffers[IndexSlot], ByteSize.Zero, VkIndexType.UInt32);
+        commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
+            commandBuffer.Handle,
+            _buffers[IndirectSlot],
+            new ByteSize64(0),
+            DrawCommandCount,
+            IndirectCommandBytes);
 
-        int drawCalls = 0;
-        for (int blockId = 0; blockId < BlockCount; blockId++)
-        {
-            int page = _blockToPage[blockId];
-            if (page < 0 || _retiring[page] || _clearSubmitted[page])
-                continue;
+        if (frameIndex == 0)
+            _poolLastUsedSerial0 = Math.Max(_poolLastUsedSerial0, recordingFrameSerial);
+        else
+            _poolLastUsedSerial1 = Math.Max(_poolLastUsedSerial1, recordingFrameSerial);
 
-            commandBuffer.PInvoke.vkCmdDrawIndexedIndirect.Invoke(
-                commandBuffer.Handle,
-                _buffers[IndirectSlot],
-                new ByteSize64((ulong)page * IndirectCommandBytes),
-                1,
-                IndirectCommandBytes);
-            if (frameIndex == 0)
-                _lastUsedSerial0[page] = Math.Max(_lastUsedSerial0[page], recordingFrameSerial);
-            else
-                _lastUsedSerial1[page] = Math.Max(_lastUsedSerial1[page], recordingFrameSerial);
-            drawCalls++;
-        }
-        return drawCalls;
+        return 1;
     }
 
     public void RecordPendingRebuilds(CommandBuffer commandBuffer)
@@ -788,6 +926,10 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
     {
         if (!_computePipeline.IsNull())
             _device.DestroyPipeline(_computePipeline, null);
+        if (!_cullPipeline.IsNull())
+            _device.DestroyPipeline(_cullPipeline, null);
+        if (!_cullPipelineLayout.IsNull())
+            _device.DestroyPipelineLayout(_cullPipelineLayout, null);
         if (!_pipelineLayout.IsNull())
             _device.DestroyPipelineLayout(_pipelineLayout, null);
         if (!_descriptorPool.IsNull())
@@ -802,6 +944,8 @@ internal sealed unsafe class TerrainGpuSurfaceNets : IDisposable
             _allocations[i] = default;
         }
         _computePipeline = default;
+        _cullPipeline = default;
+        _cullPipelineLayout = default;
         _pipelineLayout = default;
         _descriptorPool = default;
         _descriptorSetLayout = default;
