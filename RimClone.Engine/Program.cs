@@ -105,7 +105,7 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
             using var worldScene = new TerrainWorldScene(settings.TerrainLodWorkerCount);
-            TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
+            _ = worldScene.BuildInitial();
 
             using var window = Glfw.CreateWindow(
                 new GlfwWindow.CreateInfo
@@ -115,8 +115,6 @@ internal static class Program
                 });
 
             using var renderer = new VulkanTerrainRenderer(window);
-            foreach (TerrainSurfacePacket packet in initialTerrain)
-                renderer.UploadTerrainChunk(packet);
 
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
             using var guiBackend = new VulkanBackend(
@@ -136,13 +134,13 @@ internal static class Program
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
-                $"surface=uniform-source-step-{worldScene.ActiveMeshStepMeters:0.00}m " +
-                $"initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
+                "surface=GPU 3D clipmap | visibility=GPU compute | submission=multi-draw-indirect " +
+                "CPU-terrain-draw-path=disabled");
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
-                $"world={TerrainWorldData.WorldSizeMeters}m | source={TerrainGrid.SampleSpacingMeters:0.00}m | " +
-                $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
+                $"world={TerrainWorldData.WorldSizeMeters}m | GPU clipmap=1m/2m | " +
+                "GPU culling + multi-draw indirect | CPU terrain draw path disabled");
 
             try
             {
@@ -522,17 +520,11 @@ internal static class Program
             if (ImGui.Button("Редактор"u8))
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
-            TerrainLodSelectionStatistics lodStats = worldScene.LodStatistics;
             ImGui.Text(
-                $"LOD: 1м {lodStats.Lod0:N0} | 2м {lodStats.Lod1:N0} | " +
-                $"4м {lodStats.Lod2:N0} | 8м {lodStats.Lod3:N0} | " +
-                $"топология {lodStats.TopologySplitNodes:N0} | " +
-                $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
-                $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
-                $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
-                $"в работе {worldScene.LodInFlightCount:N0} | " +
-                $"выбор LOD bg: {worldScene.LodSelectionMilliseconds:0.0}мс / {worldScene.LodSelectionWorkerRuns}" +
-                (worldScene.IsBuildingDetail ? " | подготовка..." : string.Empty));
+                "GPU visibility: compute frustum culling | 16 GPU page commands | " +
+                "one multi-draw indirect submission | CPU chunk traversal OFF");
+            ImGui.Text(
+                "GPU geometry readback: OFF | current terrain material groups: 1");
 
             if (showHorizontalSlice)
                 ImGui.Text(
@@ -596,65 +588,16 @@ internal static class Program
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
-                camera.State.Target,
-                cameraYaw: camera.State.Yaw,
-                cameraPitch: camera.State.Pitch,
-                cameraDistance: camera.State.Distance,
-                viewportHeight: Math.Max(1, window.Size.Y),
-                targetErrorPixels: settings.TerrainLodTargetErrorPixels,
-                maximumLod: settings.TerrainLodMaximumLevel,
-                maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
-                captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
-            double lodUpdateMs =
-                System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
-            renderer.SetFastLodEdits(
-                worldScene.FastLodEdits,
-                worldScene.FastLodEditRevision);
+            worldScene.UpdateGpuEdits();
             TerrainFastLodEdit[] committedDensityEdits =
                 worldScene.DrainCommittedGpuDensityEdits();
             if (committedDensityEdits.Length > 0)
                 renderer.QueueGpuDensityEdits(committedDensityEdits);
 
-            // Stage replacements first. The previous active cover stays resident
-            // until every replacement buffer has been created successfully.
-            long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            foreach (TerrainSurfacePacket packet in detailChanges.Updated)
-                renderer.UploadTerrainChunk(packet);
-            renderer.RemoveTerrainChunks(detailChanges.Removed);
-            double lodUploadMs =
-                System.Diagnostics.Stopwatch.GetElapsedTime(lodUploadStarted).TotalMilliseconds;
-            renderer.SetTerrainDrawList(
-                worldScene.ActiveLodChunks,
-                settings.TerrainFrustumCulling);
-
-            markerUploadAccumulator += deltaTime;
-            bool markerUploadDue = !terrainEditor.IsPainting || markerUploadAccumulator >= 0.25f;
-            if (settings.ShowTerrainEditMarkers && markerUploadDue)
-            {
-                TerrainSurfacePacket? markerPacket = worldScene.EditMarkerPacket;
-                if (markerPacket is not null &&
-                    (!editMarkersVisible ||
-                     uploadedEditMarkerRevision != markerPacket.SourceVersion))
-                {
-                    renderer.UploadTerrainChunk(markerPacket);
-                    uploadedEditMarkerRevision = markerPacket.SourceVersion;
-                    editMarkersVisible = true;
-                    markerUploadAccumulator = 0f;
-
-                    TerrainDiagnostics.Editor(
-                        $"MARKERS_UPLOADED revision={markerPacket.SourceVersion} " +
-                        $"markers={worldScene.RecentEditMarkerCount} triangles={markerPacket.TriangleCount}");
-                }
-            }
-
-            if (!settings.ShowTerrainEditMarkers && editMarkersVisible)
-            {
-                renderer.RemoveTerrainChunk(TerrainEditMarkerBuilder.ChunkCoordinate);
-                editMarkersVisible = false;
-                TerrainDiagnostics.Editor("MARKERS_HIDDEN");
-            }
+            // CPU LOD selection, chunk enumeration and indexed mesh uploads are
+            // intentionally not scheduled in the GPU-driven terrain path.
+            const double lodUpdateMs = 0d;
+            const double lodUploadMs = 0d;
 
             environment.SetRegionFrame(PlanetRegionFrame.Create(
                 settings.PlanetRadiusMeters,
