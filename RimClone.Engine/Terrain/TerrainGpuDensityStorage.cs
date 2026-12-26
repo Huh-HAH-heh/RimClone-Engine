@@ -718,10 +718,6 @@ internal sealed unsafe class TerrainGpuDensityStorage : IDisposable
         }
     }
 
-    private static int Mod65(int value) =>
-        (value % TerrainClipmap3D.SamplesPerAxis + TerrainClipmap3D.SamplesPerAxis) %
-        TerrainClipmap3D.SamplesPerAxis;
-
     private static void MarkDirtyPagesForEdit(
         in TerrainClipmapLevelUpdate state,
         int pageBase,
