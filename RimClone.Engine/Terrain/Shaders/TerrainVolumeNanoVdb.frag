@@ -74,3 +74,20 @@ float sampleDistance(vec3 worldPosition)
         fraction.y);
     return mix(z0, z1, fraction.z);
 }
+
+void sampleDistanceAndGradient(
+    vec3 worldPosition,
+    out float distance,
+    out vec3 gradient)
+{
+    const float normalStep = 1.0;
+    distance = sampleDistance(worldPosition);
+    gradient = vec3(
+        sampleDistance(worldPosition + vec3(normalStep, 0.0, 0.0)) -
+            sampleDistance(worldPosition - vec3(normalStep, 0.0, 0.0)),
+        sampleDistance(worldPosition + vec3(0.0, normalStep, 0.0)) -
+            sampleDistance(worldPosition - vec3(0.0, normalStep, 0.0)),
+        sampleDistance(worldPosition + vec3(0.0, 0.0, normalStep)) -
+            sampleDistance(worldPosition - vec3(0.0, 0.0, normalStep))) /
+        (2.0 * normalStep);
+}

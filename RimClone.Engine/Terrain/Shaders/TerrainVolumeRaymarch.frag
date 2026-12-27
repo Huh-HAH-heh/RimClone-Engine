@@ -1,5 +1,9 @@
 void initVolumeSampler();
 float sampleDistance(vec3 worldPosition);
+void sampleDistanceAndGradient(
+    vec3 worldPosition,
+    out float distance,
+    out vec3 gradient);
 uint sampleMaterial(vec3 worldPosition);
 
 bool intersectVolumeBounds(
@@ -165,13 +169,9 @@ void main()
     }
     else
     {
-        vec3 gradient = vec3(
-            sampleDistance(hitPosition + vec3(1.0, 0.0, 0.0)) -
-                sampleDistance(hitPosition - vec3(1.0, 0.0, 0.0)),
-            sampleDistance(hitPosition + vec3(0.0, 1.0, 0.0)) -
-                sampleDistance(hitPosition - vec3(0.0, 1.0, 0.0)),
-            sampleDistance(hitPosition + vec3(0.0, 0.0, 1.0)) -
-                sampleDistance(hitPosition - vec3(0.0, 0.0, 1.0)));
+        float interpolatedDistance;
+        vec3 gradient;
+        sampleDistanceAndGradient(hitPosition, interpolatedDistance, gradient);
         float gradientLengthSquared = dot(gradient, gradient);
         normal = gradientLengthSquared > 1e-8
             ? normalize(gradient)

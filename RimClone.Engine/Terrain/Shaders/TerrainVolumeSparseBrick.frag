@@ -55,6 +55,48 @@ float sampleDistance(vec3 worldPosition)
     return mix(z0, z1, fraction.z);
 }
 
+// Exact derivative of the same trilinear interpolation used by sampleDistance.
+// The sample spacing is one metre in all axes, so derivatives are in world units.
+void sampleDistanceAndGradient(
+    vec3 worldPosition,
+    out float distance,
+    out vec3 gradient)
+{
+    vec3 localPosition = worldPosition - pc.boundsMin.xyz;
+    ivec3 base = ivec3(floor(localPosition));
+    vec3 fraction = fract(localPosition);
+
+    float v000 = sparseValueAt(base + ivec3(0, 0, 0));
+    float v100 = sparseValueAt(base + ivec3(1, 0, 0));
+    float v010 = sparseValueAt(base + ivec3(0, 1, 0));
+    float v110 = sparseValueAt(base + ivec3(1, 1, 0));
+    float v001 = sparseValueAt(base + ivec3(0, 0, 1));
+    float v101 = sparseValueAt(base + ivec3(1, 0, 1));
+    float v011 = sparseValueAt(base + ivec3(0, 1, 1));
+    float v111 = sparseValueAt(base + ivec3(1, 1, 1));
+
+    float z0 = mix(
+        mix(v000, v100, fraction.x),
+        mix(v010, v110, fraction.x),
+        fraction.y);
+    float z1 = mix(
+        mix(v001, v101, fraction.x),
+        mix(v011, v111, fraction.x),
+        fraction.y);
+
+    distance = mix(z0, z1, fraction.z);
+
+    float dx0 = mix(v100 - v000, v110 - v010, fraction.y);
+    float dx1 = mix(v101 - v001, v111 - v011, fraction.y);
+    float dy0 = mix(v010 - v000, v110 - v100, fraction.x);
+    float dy1 = mix(v011 - v001, v111 - v101, fraction.x);
+
+    gradient = vec3(
+        mix(dx0, dx1, fraction.z),
+        mix(dy0, dy1, fraction.z),
+        z1 - z0);
+}
+
 uint sampleMaterial(vec3 worldPosition)
 {
     ivec3 samplePosition = ivec3(round(worldPosition - pc.boundsMin.xyz));
