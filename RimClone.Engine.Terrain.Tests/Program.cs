@@ -140,7 +140,7 @@ Check(sparseVolumeShader.StartsWith("#version 450", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("float(quantized) * (1.0 / 256.0)", StringComparison.Ordinal) &&
       !sparseVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal),
     "Sparse Brick shader composition includes the packed Q8 page-table backend without NanoVDB dependencies");
-Check(nanoVolumeShader.StartsWith("#version 450\\n#extension GL_ARB_gpu_shader_fp64 : require", StringComparison.Ordinal) &&
+Check(nanoVolumeShader.StartsWith("#version 450\n#extension GL_ARB_gpu_shader_fp64 : require", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("pnanovdb_grid_world_to_indexf", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("BenchAttributeBuffer", StringComparison.Ordinal),
@@ -157,8 +157,8 @@ Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", String
       nanoVolumeShader.Contains("float v111 = nanoValueAt", StringComparison.Ordinal),
     "Both volume backends use eight-corner trilinear interpolation of the same Q8 SDF samples");
 
-Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\\n        return -8.0", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("if (coordinate.y < 0)\\n        return -8.0", StringComparison.Ordinal),
+Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("if (coordinate.y < 0)\n        return -8.0", StringComparison.Ordinal),
     "Both volume backends preserve main's solid lower half-space boundary");
 
 byte[] syntheticNanoHeader = new byte[672];
