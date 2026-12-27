@@ -187,6 +187,97 @@ internal sealed class TerrainVolumeBenchSnapshot
             source.Version);
     }
 
+    public bool ContainsWorldPosition(Vector3 position) =>
+        position.X >= BoundsMin.X && position.X <= BoundsMax.X &&
+        position.Y >= BoundsMin.Y && position.Y <= BoundsMax.Y &&
+        position.Z >= BoundsMin.Z && position.Z <= BoundsMax.Z;
+
+    /// <summary>
+    /// Rebuilds only 8^3 pages touched by an edit. The immutable source snapshot
+    /// is captured after the edit commit, so worker sampling never reads live blocks.
+    /// </summary>
+    public static TerrainVolumePagePatchBatch BuildPagePatches(
+        TerrainLodSelectionSnapshot source,
+        TerrainVolumeBenchSnapshot active,
+        in TerrainSampleBounds changedBounds)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(active);
+        if (changedBounds.IsEmpty)
+            return TerrainVolumePagePatchBatch.Empty(source.Version);
+
+        int minX = Math.Clamp(changedBounds.MinX - 1, 0, source.WidthSamples - 1);
+        int minY = Math.Clamp(changedBounds.MinY - 1, 0, source.HeightSamples - 1);
+        int minZ = Math.Clamp(changedBounds.MinZ - 1, 0, source.DepthSamples - 1);
+        int maxX = Math.Clamp(changedBounds.MaxX + 1, 0, source.WidthSamples - 1);
+        int maxY = Math.Clamp(changedBounds.MaxY + 1, 0, source.HeightSamples - 1);
+        int maxZ = Math.Clamp(changedBounds.MaxZ + 1, 0, source.DepthSamples - 1);
+
+        int minPageX = Math.Max(0, minX / BrickSize - StartTileX);
+        int minPageY = Math.Max(0, minY / BrickSize);
+        int minPageZ = Math.Max(0, minZ / BrickSize - StartTileZ);
+        int maxPageX = Math.Min(PageCountX - 1, maxX / BrickSize - StartTileX);
+        int maxPageY = Math.Min(PageCountY - 1, maxY / BrickSize);
+        int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - StartTileZ);
+
+        var pages = new List<int>(
+            Math.Max(1,
+                (maxPageX - minPageX + 1) *
+                (maxPageY - minPageY + 1) *
+                (maxPageZ - minPageZ + 1)));
+
+        for (int z = minPageZ; z <= maxPageZ; z++)
+        for (int y = minPageY; y <= maxPageY; y++)
+        for (int x = minPageX; x <= maxPageX; x++)
+        {
+            uint page = active.PageTable[PageTableIndex(x, y, z)];
+            if (page == uint.MaxValue)
+                continue;
+            pages.Add(checked((int)page));
+        }
+
+        if (pages.Count == 0)
+            return TerrainVolumePagePatchBatch.Empty(source.Version);
+
+        int sampleCount = checked(pages.Count * ValuesPerBrick);
+        var distances = new short[sampleCount];
+        var attributes = new uint[sampleCount];
+
+        for (int patch = 0; patch < pages.Count; patch++)
+        {
+            int pageIndex = pages[patch];
+            TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
+            int startX = (StartTileX + tile.X) * BrickSize;
+            int startY = tile.Y * BrickSize;
+            int startZ = (StartTileZ + tile.Z) * BrickSize;
+            int destination = patch * ValuesPerBrick;
+
+            for (int z = 0; z < BrickSize; z++)
+            for (int y = 0; y < BrickSize; y++)
+            for (int x = 0; x < BrickSize; x++)
+            {
+                int globalX = startX + x;
+                int globalY = startY + y;
+                int globalZ = startZ + z;
+                float density = source.GetDensity(globalX, globalY, globalZ);
+                int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
+                distances[destination + localIndex] =
+                    EncodeSignedDistanceFromMainDensity(density);
+                ushort material = source.GetMaterialId(
+                    globalX, globalY, globalZ, knownSolid: density > 0f);
+                ushort flags = source.GetFlags(globalX, globalY, globalZ);
+                attributes[destination + localIndex] =
+                    material | ((uint)flags << 16);
+            }
+        }
+
+        return new TerrainVolumePagePatchBatch(
+            source.Version,
+            pages.ToArray(),
+            distances,
+            attributes);
+    }
+
     public void WriteNanoVdbInput(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -278,6 +369,18 @@ internal sealed class TerrainVolumeBenchSnapshot
 }
 
 internal readonly record struct TerrainVolumeBenchTile(int X, int Y, int Z);
+
+internal readonly record struct TerrainVolumePagePatchBatch(
+    long SourceVersion,
+    int[] PageIndices,
+    short[] SignedDistanceQ8,
+    uint[] MaterialFlags)
+{
+    public static TerrainVolumePagePatchBatch Empty(long sourceVersion) =>
+        new(sourceVersion, [], [], []);
+
+    public int PageCount => PageIndices.Length;
+}
 
 internal enum TerrainVolumeBenchMode
 {
