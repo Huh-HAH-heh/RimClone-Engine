@@ -139,7 +139,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!_shaderFloat64Supported)
         {
             _benchNanoStatus = "Unavailable: shaderFloat64 is not supported";
-            return;
+            throw new NotSupportedException(_benchNanoStatus);
         }
         if (_benchNanoVdbPipelineCreated)
             return;
