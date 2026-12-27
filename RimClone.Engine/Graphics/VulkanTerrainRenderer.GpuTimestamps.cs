@@ -2,6 +2,7 @@ using Brutal;
 using Brutal.VulkanApi;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
 
