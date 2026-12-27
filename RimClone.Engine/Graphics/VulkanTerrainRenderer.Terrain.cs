@@ -467,6 +467,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _terrainChunks.Clear();
         DrainRetiredTerrainChunks(int.MaxValue);
+        if (_retiredTerrainChunks.Count != 0)
+        {
+            TerrainDiagnostics.Gpu(
+                $"LEGACY_MESH_RESIDENCY_RELEASE_INCOMPLETE reason={reason} " +
+                $"active={_terrainChunks.Count} retired={_retiredTerrainChunks.Count}");
+            throw new InvalidOperationException(
+                $"Could not release all legacy terrain buffers before switching renderer: " +
+                $"{_retiredTerrainChunks.Count} retired chunks remain after device idle.");
+        }
+
         _activeTerrainChunks = null;
 
         _gpuVertexCount = 0;
