@@ -862,5 +862,19 @@ internal static class Program
                     renderer.GpuStatistics);
             }
         }
+
+        // The snapshot worker reads the world cache. Finish it before Main disposes
+        // TerrainWorldScene; likewise, don't orphan the optional converter process.
+        if (volumeBench is not null)
+        {
+            try { volumeBench.BuildTask.GetAwaiter().GetResult(); }
+            catch { /* The build error is already surfaced while the window is open. */ }
+
+            if (volumeBench.NanoConverterTask is Task<int> converterTask)
+            {
+                try { converterTask.GetAwaiter().GetResult(); }
+                catch { /* The converter failure is already surfaced in the benchmark UI. */ }
+            }
+        }
     }
 }
