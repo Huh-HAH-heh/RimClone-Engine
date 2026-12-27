@@ -990,7 +990,6 @@ internal static class Program
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
                 brushPreview,
-                settings.ShowTerrainEditMarkers ? worldScene.RecentEditMarkerCount : 0,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 environmentFrame,
