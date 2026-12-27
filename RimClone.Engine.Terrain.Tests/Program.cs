@@ -19,6 +19,12 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+Check(TerrainVolumeBenchSnapshot.IncludeSolidInteriorPages(
+          (1UL << 4) | (1UL << 7), tileCountY: 13) ==
+      TerrainVerticalTileMask.Full(8) &&
+      TerrainVolumeBenchSnapshot.IncludeSolidInteriorPages(0UL, tileCountY: 13) == 0UL,
+    "SparseBrick residency includes every solid interior page below the highest surface or cave page");
+
 Check(TerrainVolumeBenchSnapshot.PageTableLength ==
       TerrainVolumeBenchSnapshot.PageCountX *
       TerrainVolumeBenchSnapshot.PageCountY *
@@ -134,6 +140,27 @@ finally
 {
     File.Delete(benchmarkInputPath);
 }
+
+bool unallocatedEditPageRejected = false;
+try
+{
+    int outsidePageX = TerrainVolumeBenchSnapshot.StartTileX * TerrainVolumeBenchSnapshot.BrickSize;
+    int outsidePageZ = TerrainVolumeBenchSnapshot.StartTileZ * TerrainVolumeBenchSnapshot.BrickSize;
+    TerrainVolumeBenchSnapshot.BuildPagePatches(
+        benchmarkSource,
+        benchmarkSnapshot,
+        [new TerrainSampleBounds(
+            outsidePageX, 0, outsidePageZ,
+            outsidePageX + 1, 1, outsidePageZ + 1)]);
+}
+catch (InvalidOperationException exception) when (
+    exception.Message.Contains("unallocated pages", StringComparison.Ordinal))
+{
+    unallocatedEditPageRejected = true;
+}
+
+Check(unallocatedEditPageRejected,
+    "SparseBrick refuses to report a brush-page patch as successful when its destination pages are not resident");
 
 long releasedBuildPayloadBytes = benchmarkSnapshot.ReleaseCpuBuildPayload();
 Check(releasedBuildPayloadBytes ==

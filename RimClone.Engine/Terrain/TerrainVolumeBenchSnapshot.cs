@@ -101,7 +101,9 @@ internal sealed class TerrainVolumeBenchSnapshot
                 TerrainVerticalTileSelection selection =
                     world.GetProceduralVerticalTileSelection(tileX, tileZ, tileCountY);
 
-                ulong mask = selection.TileMask | world.GetEditedVerticalTileMask(tileX, tileZ);
+                ulong mask = IncludeSolidInteriorPages(
+                    selection.TileMask | world.GetEditedVerticalTileMask(tileX, tileZ),
+                    tileCountY);
                 while (mask != 0UL)
                 {
                     int tileY = BitOperations.TrailingZeroCount(mask);
@@ -235,6 +237,7 @@ internal sealed class TerrainVolumeBenchSnapshot
         // Separate brush bounds avoid turning distant strokes into one enormous
         // rectangular upload/re-sampling area. Each physical page is rebuilt once.
         var dirtyPages = new HashSet<int>();
+        var missingPages = new HashSet<int>();
         foreach (TerrainSampleBounds bounds in changedBounds)
         {
             if (bounds.IsEmpty)
@@ -266,8 +269,15 @@ internal sealed class TerrainVolumeBenchSnapshot
                 uint page = active.PageTable[PageTableIndex(x, y, z)];
                 if (page != uint.MaxValue)
                     dirtyPages.Add(checked((int)page));
+                else
+                    missingPages.Add(EncodePage(x, y, z));
             }
         }
+
+        if (missingPages.Count > 0)
+            throw new InvalidOperationException(
+                $"SparseBrick edit touches {missingPages.Count} unallocated pages. " +
+                "The GPU page table must be expanded before this edit can be committed.");
 
         if (dirtyPages.Count == 0)
             return TerrainVolumePagePatchBatch.Empty(source.Version);
@@ -382,6 +392,22 @@ internal sealed class TerrainVolumeBenchSnapshot
             throw new ArgumentOutOfRangeException(nameof(z));
 
         return checked((z * PageCountY + y) * PageCountX + x);
+    }
+
+    /// <summary>
+    /// SparseBrick treats an absent page as air. Keep every page below the
+    /// highest surface/cave page resident, otherwise the lower half of a solid
+    /// terrain column is silently converted into air in the GPU field.
+    /// </summary>
+    internal static ulong IncludeSolidInteriorPages(ulong selectedMask, int tileCountY)
+    {
+        if (selectedMask == 0UL || tileCountY <= 0)
+            return selectedMask;
+
+        int highestSelectedY = BitOperations.Log2(selectedMask);
+        ulong solidInterior = TerrainVerticalTileMask.Full(
+            Math.Min(tileCountY, highestSelectedY + 1));
+        return selectedMask | solidInterior;
     }
 
     private static void AddPageHalo(HashSet<int> pages, int x, int y, int z)
