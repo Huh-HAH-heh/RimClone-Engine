@@ -53,16 +53,16 @@ internal sealed class TerrainVolumeBenchRuntime
         if (_converterStarted || !BuildTask.IsCompletedSuccessfully)
             return;
 
-        _converterStarted = true;
         ConverterPath = FindNanoConverter();
         if (ConverterPath is null)
         {
             Volatile.Write(
                 ref _status,
-                $"Sparse backend ready. NanoVDB converter not built; see tools/nanovdb-terrain-builder.");
+                "Sparse backend ready. Build tools/nanovdb-terrain-builder to enable NanoVDB.");
             return;
         }
 
+        _converterStarted = true;
         string executable = ConverterPath;
         string input = InputPath;
         string output = NanoGridPath;
