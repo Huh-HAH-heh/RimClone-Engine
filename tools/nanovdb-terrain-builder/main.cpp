@@ -95,7 +95,7 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
         ExpectedBrickSize * ExpectedBrickSize;
     const std::uint64_t expectedPayload =
         static_cast<std::uint64_t>(header.pageCount) *
-        (3ull * sizeof(std::int32_t) + valuesPerPage * sizeof(float));
+        (3ull * sizeof(std::int32_t) + valuesPerPage * sizeof(std::int16_t));
     if (expectedPayload > MaximumInputBytes)
         throw std::runtime_error("Terrain snapshot exceeds the 512 MiB input safety limit.");
 
@@ -114,7 +114,7 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
             header.worldOriginZ));
 
     auto accessor = source.getAccessor();
-    float values[ExpectedBrickSize * ExpectedBrickSize * ExpectedBrickSize];
+    std::int16_t quantizedValues[ExpectedBrickSize * ExpectedBrickSize * ExpectedBrickSize];
 
     for (std::int32_t page = 0; page < header.pageCount; ++page)
     {
@@ -128,7 +128,7 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
             localZ < 0 || localZ >= header.pageCountZ)
             throw std::runtime_error("Terrain page coordinate is outside the page table.");
 
-        ReadExact(input, values, sizeof(values));
+        ReadExact(input, quantizedValues, sizeof(quantizedValues));
 
         const int baseX = (header.startTileX + localX) * ExpectedBrickSize;
         const int baseY = tileY * ExpectedBrickSize;
@@ -139,7 +139,7 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
         for (int y = 0; y < ExpectedBrickSize; ++y)
         for (int x = 0; x < ExpectedBrickSize; ++x)
         {
-            const float value = values[valueIndex++];
+            const float value = static_cast<float>(quantizedValues[valueIndex++]) * (1.0f / 256.0f);
             if (!std::isfinite(value))
                 throw std::runtime_error("Terrain snapshot contains a non-finite SDF sample.");
 
