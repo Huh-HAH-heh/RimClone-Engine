@@ -121,7 +121,7 @@ internal sealed class TerrainEditorPanel
             else if (buildingDetail)
                 ImGui.Text("Обновление локальных тайлов..."u8);
             else if (painting && hasSurfaceHit && !hitInsideDetail)
-                ImGui.Text("Кисть вышла за границу детального окна. Отпустите ЛКМ, чтобы переместить окно."u8);
+                ImGui.Text("Кисть вышла за границу текущего Sparse Brick окна. Переместите камеру внутрь резидентной области."u8);
             else
                 ImGui.Text(editorStatus);
 
