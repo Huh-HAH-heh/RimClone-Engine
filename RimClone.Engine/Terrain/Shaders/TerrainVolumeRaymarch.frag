@@ -208,6 +208,16 @@ void main()
     float fresnel = pow(1.0 - max(dot(normal, viewDirection), 0.0), 3.0);
     vec3 color = materialColor * lighting + vec3(0.10, 0.15, 0.20) * fresnel;
 
+    // This replaces triangle wireframe with diagnostics native to a continuous SDF.
+    if (pc.section.z > 0.5)
+    {
+        bool frontFacing = dot(normal, viewDirection) > 0.0;
+        vec3 normalColor = normal * 0.5 + 0.5;
+        color = pc.section.z > 1.5 && !frontFacing
+            ? vec3(1.0, 0.28, 0.16)
+            : normalColor;
+    }
+
     // Recent edits use a small persistent SSBO: center/radius, bounds min, bounds max.
     int markerCount = clamp(int(pc.section.w + 0.5), 0, 12);
     for (int markerIndex = 0; markerIndex < markerCount; ++markerIndex)
@@ -234,7 +244,7 @@ void main()
     }
 
     // The current brush footprint remains independent from committed edit history.
-    if (pc.section.z > 0.5 && pc.brush.w > 0.0)
+    if (pc.brush.w > 0.0)
     {
         vec3 brushDelta = hitPosition - pc.brush.xyz;
         float planeDistance = dot(brushDelta, normal);
