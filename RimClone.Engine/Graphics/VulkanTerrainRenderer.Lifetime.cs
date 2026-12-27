@@ -23,6 +23,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _fastLodPreviewOutputs = null;
 
         _device.WaitIdle();
+        DestroyTerrainVolumeBenchResources();
+
         foreach (FrameContext frame in _frames)
             frame.CompletedSerial = long.MaxValue;
         DestroyGpuTimestampQueries();
