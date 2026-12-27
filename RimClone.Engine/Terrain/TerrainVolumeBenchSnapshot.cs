@@ -1,0 +1,254 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace RimClone.Engine.Terrain;
+
+/// <summary>
+/// One immutable benchmark snapshot shared by the Vulkan Sparse Brick and NanoVDB
+/// render paths. The source remains the actual TerrainWorldData revision from main.
+/// One page matches the engine's existing 8 m render tile and NanoVDB's 8^3 leaf.
+/// </summary>
+internal sealed class TerrainVolumeBenchSnapshot
+{
+    public const int BrickSize = 8;
+    public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters;
+    public const float DistanceBandMeters = 8f;
+
+    public const int RegionSizeMeters = 1_024;
+    public const float RegionHalfSizeMeters = RegionSizeMeters * 0.5f;
+    public const int PageCountX = RegionSizeMeters / BrickSize;
+    public const int PageCountY = (int)(TerrainWorldData.WorldHeightMeters / BrickSize) + 1;
+    public const int PageCountZ = RegionSizeMeters / BrickSize;
+    public const int StartTileX =
+        (int)((TerrainWorldData.WorldHalfSizeMeters - RegionHalfSizeMeters) / BrickSize);
+    public const int StartTileZ = StartTileX;
+
+    public const int ValuesPerBrick = BrickSize * BrickSize * BrickSize;
+    public const int AttributesPerBrick = ValuesPerBrick;
+
+    public TerrainVolumeBenchTile[] Tiles { get; }
+    public uint[] PageTable { get; }
+    public float[] SignedDistance { get; }
+    public uint[] MaterialFlags { get; }
+    public long SourceVersion { get; }
+    public Vector3 BoundsMin { get; }
+    public Vector3 BoundsMax { get; }
+    public long CpuPayloadBytes =>
+        (long)PageTable.Length * sizeof(uint) +
+        (long)SignedDistance.Length * sizeof(float) +
+        (long)MaterialFlags.Length * sizeof(uint);
+
+    private TerrainVolumeBenchSnapshot(
+        TerrainVolumeBenchTile[] tiles,
+        uint[] pageTable,
+        float[] signedDistance,
+        uint[] materialFlags,
+        long sourceVersion)
+    {
+        Tiles = tiles;
+        PageTable = pageTable;
+        SignedDistance = signedDistance;
+        MaterialFlags = materialFlags;
+        SourceVersion = sourceVersion;
+        BoundsMin = new Vector3(-RegionHalfSizeMeters, 0f, -RegionHalfSizeMeters);
+        BoundsMax = new Vector3(RegionHalfSizeMeters, TerrainWorldData.WorldHeightMeters, RegionHalfSizeMeters);
+    }
+
+    public static TerrainVolumeBenchTile[] SelectPages(TerrainWorldData world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+
+        int tileCountY = PageCountY;
+        var selected = new HashSet<int>(PageCountX * PageCountZ * 2);
+
+        for (int localZ = 0; localZ < PageCountZ; localZ++)
+        {
+            int tileZ = StartTileZ + localZ;
+            for (int localX = 0; localX < PageCountX; localX++)
+            {
+                int tileX = StartTileX + localX;
+                TerrainVerticalTileSelection selection =
+                    world.GetProceduralVerticalTileSelection(tileX, tileZ, tileCountY);
+
+                ulong mask = selection.TileMask | world.GetEditedVerticalTileMask(tileX, tileZ);
+                while (mask != 0UL)
+                {
+                    int tileY = BitOperations.TrailingZeroCount(mask);
+                    mask &= mask - 1UL;
+                    AddPageHalo(selected, localX, tileY, localZ);
+                }
+            }
+        }
+
+        // The extra horizontal page ring is a sampling halo. It ensures that
+        // trilinear reads and finite-difference normals do not fall back to the
+        // background value at a neighbouring tile boundary.
+        var basePages = selected.ToArray();
+        foreach (int encoded in basePages)
+        {
+            DecodePage(encoded, out int x, out int y, out int z);
+            for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int nx = x + dx;
+                int nz = z + dz;
+                if ((uint)nx >= PageCountX || (uint)nz >= PageCountZ)
+                    continue;
+                selected.Add(EncodePage(nx, y, nz));
+            }
+        }
+
+        int[] ordered = selected.ToArray();
+        Array.Sort(ordered);
+        var result = new TerrainVolumeBenchTile[ordered.Length];
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            DecodePage(ordered[i], out int x, out int y, out int z);
+            result[i] = new TerrainVolumeBenchTile(x, y, z);
+        }
+
+        return result;
+    }
+
+    public static TerrainVolumeBenchSnapshot Build(
+        TerrainLodSelectionSnapshot source,
+        TerrainVolumeBenchTile[] selectedPages,
+        int maxDegreeOfParallelism = 0)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(selectedPages);
+
+        int pageTableLength = checked(PageCountX * PageCountY * PageCountZ);
+        var pageTable = new uint[pageTableLength];
+        Array.Fill(pageTable, uint.MaxValue);
+
+        int sampleCount = checked(selectedPages.Length * ValuesPerBrick);
+        var values = new float[sampleCount];
+        var attributes = new uint[sampleCount];
+
+        for (int page = 0; page < selectedPages.Length; page++)
+        {
+            TerrainVolumeBenchTile tile = selectedPages[page];
+            int tableIndex = PageTableIndex(tile.X, tile.Y, tile.Z);
+            pageTable[tableIndex] = checked((uint)page);
+        }
+
+        var options = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = maxDegreeOfParallelism > 0
+                ? maxDegreeOfParallelism
+                : Math.Max(1, Environment.ProcessorCount - 1)
+        };
+
+        Parallel.For(0, selectedPages.Length, options, page =>
+        {
+            TerrainVolumeBenchTile tile = selectedPages[page];
+            int startX = (StartTileX + tile.X) * BrickSize;
+            int startY = tile.Y * BrickSize;
+            int startZ = (StartTileZ + tile.Z) * BrickSize;
+            int destination = page * ValuesPerBrick;
+
+            for (int z = 0; z < BrickSize; z++)
+            for (int y = 0; y < BrickSize; y++)
+            for (int x = 0; x < BrickSize; x++)
+            {
+                int globalX = startX + x;
+                int globalY = startY + y;
+                int globalZ = startZ + z;
+                float sourceDensity = source.GetDensity(globalX, globalY, globalZ);
+                int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
+                int index = destination + localIndex;
+
+                // NanoVDB LevelSet uses negative values inside and positive
+                // values outside. main's density uses the opposite convention.
+                values[index] = Math.Clamp(-sourceDensity, -DistanceBandMeters, DistanceBandMeters);
+
+                ushort material = source.GetMaterialId(
+                    globalX, globalY, globalZ, knownSolid: sourceDensity > 0f);
+                ushort flags = source.GetFlags(globalX, globalY, globalZ);
+                attributes[index] = material | ((uint)flags << 16);
+            }
+        });
+
+        return new TerrainVolumeBenchSnapshot(
+            (TerrainVolumeBenchTile[])selectedPages.Clone(),
+            pageTable,
+            values,
+            attributes,
+            source.Version);
+    }
+
+    public void WriteNanoVdbInput(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        using var stream = new FileStream(
+            path,
+            FileMode.Create,
+            FileAccess.Write,
+            FileShare.None,
+            1 << 20,
+            FileOptions.SequentialScan);
+        using var writer = new BinaryWriter(stream);
+
+        writer.Write(0x31564C52u); // RCLV1
+        writer.Write(1);
+        writer.Write(BrickSize);
+        writer.Write(StartTileX);
+        writer.Write(StartTileZ);
+        writer.Write(PageCountX);
+        writer.Write(PageCountY);
+        writer.Write(PageCountZ);
+        writer.Write(Tiles.Length);
+        writer.Write(-TerrainWorldData.WorldHalfSizeMeters);
+        writer.Write(0f);
+        writer.Write(-TerrainWorldData.WorldHalfSizeMeters);
+        writer.Write(VoxelSizeMeters);
+        writer.Write(DistanceBandMeters);
+
+        for (int page = 0; page < Tiles.Length; page++)
+        {
+            TerrainVolumeBenchTile tile = Tiles[page];
+            writer.Write(tile.X);
+            writer.Write(tile.Y);
+            writer.Write(tile.Z);
+
+            ReadOnlySpan<float> pageValues = SignedDistance.AsSpan(
+                page * ValuesPerBrick, ValuesPerBrick);
+            writer.Write(MemoryMarshal.AsBytes(pageValues));
+        }
+    }
+
+    public static int PageTableIndex(int x, int y, int z) =>
+        (z * PageCountY + y) * PageCountX + x;
+
+    private static void AddPageHalo(HashSet<int> pages, int x, int y, int z)
+    {
+        if ((uint)x >= PageCountX || (uint)y >= PageCountY || (uint)z >= PageCountZ)
+            return;
+        pages.Add(EncodePage(x, y, z));
+    }
+
+    private static int EncodePage(int x, int y, int z) =>
+        (z * PageCountY + y) * PageCountX + x;
+
+    private static void DecodePage(int encoded, out int x, out int y, out int z)
+    {
+        x = encoded % PageCountX;
+        int yz = encoded / PageCountX;
+        y = yz % PageCountY;
+        z = yz / PageCountY;
+    }
+}
+
+internal readonly record struct TerrainVolumeBenchTile(int X, int Y, int Z);
+
+internal enum TerrainVolumeBenchMode
+{
+    MainMesh,
+    SparseBrick,
+    NanoVdb
+}
