@@ -652,6 +652,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 cameraTarget,
         float sectionHeightMeters,
         bool showHorizontalSlice,
+        bool showSurfaceNormals,
+        bool highlightBackfaces,
         Vector4 brushPreview,
         Vector3 terrainColor,
         Vector3 sunDirection,
@@ -685,7 +687,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, 0f,
             _extent.Width, _extent.Height, terrainColor.X, terrainColor.Y,
             sectionHeightMeters, showHorizontalSlice ? 1f : 0f,
-            brushPreview.W > 0f ? 1f : 0f, Math.Clamp(editMarkerCount, 0, TerrainEditMarkerCapacity),
+            showSurfaceNormals ? (highlightBackfaces ? 2f : 1f) : 0f,
+            Math.Clamp(editMarkerCount, 0, TerrainEditMarkerCapacity),
             brushPreview.X, brushPreview.Y, brushPreview.Z, brushPreview.W,
             sunDirection.X, sunDirection.Y, sunDirection.Z, sunIntensity
         };
