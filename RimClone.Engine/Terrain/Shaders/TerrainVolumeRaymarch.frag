@@ -52,10 +52,13 @@ vec3 skyColor(vec3 rayDirection)
 {
     float daylight = clamp(pc.sun.w, 0.0, 1.0);
     float sky = smoothstep(-0.25, 0.8, rayDirection.y);
-    vec3 nightZenith = vec3(0.006, 0.010, 0.018);
-    vec3 nightHorizon = vec3(0.025, 0.042, 0.068);
-    vec3 dayZenith = vec3(0.10, 0.20, 0.31);
-    vec3 dayHorizon = vec3(0.42, 0.49, 0.55);
+    vec3 configuredBackground = clamp(
+        vec3(pc.boundsMin.w, pc.boundsMax.w, pc.section.w),
+        vec3(0.0), vec3(1.0));
+    vec3 nightZenith = configuredBackground * 0.48;
+    vec3 nightHorizon = configuredBackground * 0.82;
+    vec3 dayZenith = mix(configuredBackground, vec3(0.10, 0.20, 0.31), 0.45);
+    vec3 dayHorizon = mix(configuredBackground, vec3(0.42, 0.49, 0.55), 0.55);
     return mix(
         mix(nightHorizon, nightZenith, sky),
         mix(dayHorizon, dayZenith, sky),
@@ -220,10 +223,10 @@ void main()
 
 #ifndef PNANOVDB_GLSL
     // Recent edits use a small persistent SSBO: center/radius, bounds min, bounds max.
-    int markerCount = clamp(int(pc.section.w + 0.5), 0, 12);
+    int markerCount = clamp(int(terrainEditMarkers[0].x + 0.5), 0, 12);
     for (int markerIndex = 0; markerIndex < markerCount; ++markerIndex)
     {
-        int markerBase = markerIndex * 3;
+        int markerBase = 1 + markerIndex * 3;
         vec4 marker = terrainEditMarkers[markerBase];
         vec3 markerDelta = hitPosition - marker.xyz;
         float markerPlaneDistance = abs(dot(markerDelta, normal));
