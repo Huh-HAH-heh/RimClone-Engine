@@ -538,21 +538,22 @@ internal sealed class SettingsPanel
         ImGui.Text($"Доступные шаги поверхности: {lodSteps} м");
 
         ImGui.Separator();
-        bool showTriangles = settings.ShowTriangleWireframe;
-        if (ImGui.Checkbox("Показывать треугольную сетку"u8, ref showTriangles))
-            settings.ShowTriangleWireframe = showTriangles;
-        if (showTriangles)
+        bool showNormals = settings.ShowTriangleWireframe;
+        if (ImGui.Checkbox("Диагностика нормалей SDF"u8, ref showNormals))
+            settings.ShowTriangleWireframe = showNormals;
+        if (showNormals)
         {
-            bool showHiddenEdges = settings.ShowHiddenTriangleEdges;
-            if (ImGui.Checkbox("Показывать скрытые / тыльные рёбра"u8, ref showHiddenEdges))
-                settings.ShowHiddenTriangleEdges = showHiddenEdges;
+            bool showBackfaces = settings.ShowHiddenTriangleEdges;
+            if (ImGui.Checkbox("Подсвечивать тыльные поверхности"u8, ref showBackfaces))
+                settings.ShowHiddenTriangleEdges = showBackfaces;
 
-            if (showHiddenEdges)
-                ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
-            ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Голубой — видимые рёбра");
+            ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Цвет нормали показывает направление SDF.");
+            if (showBackfaces)
+                ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — тыльная сторона относительно камеры.");
         }
-        ImGui.Text("Сетка использует готовые треугольники; скрытые рёбра — отдельный дорогой диагностический проход."u8);
-        ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
+        ImGui.Text("В Sparse Brick нет треугольной сетки: поверхность восстанавливается raymarch из SDF."u8);
+        ImGui.Text("Диагностика нормалей заменяет прежнюю wireframe-визуализацию."u8);
+        ImGui.Text("Срез — GPU clipping того же SDF, без перестройки поверхности."u8);
     }
 
     private static void DrawPlanet(EngineSettings settings)
