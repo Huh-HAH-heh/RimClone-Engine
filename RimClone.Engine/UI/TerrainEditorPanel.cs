@@ -21,7 +21,7 @@ internal sealed class TerrainEditorPanel
         bool canEdit,
         bool buildingDetail,
         bool buildingOverview,
-        int fastLodEditCount,
+        int pendingGpuEditCount,
         bool synchronizingEdits)
     {
         if (!settings.ShowTerrainEditor)
@@ -49,7 +49,7 @@ internal sealed class TerrainEditorPanel
                 settings.ShowTerrainEditMarkers = showMarkers;
 
             ImGui.Text($"Последних областей: {recentMarkerCount}");
-            ImGui.Text($"Временных LOD-правок: {fastLodEditCount}");
+            ImGui.Text($"Ожидающих обновления SDF/GPU: {pendingGpuEditCount}");
             ImGui.Text(synchronizingEdits
                 ? "Согласование с исходным SDF: выполняется"
                 : "Согласование с исходным SDF: завершено");
@@ -136,10 +136,10 @@ internal sealed class TerrainEditorPanel
                 ImGui.Text("Под курсором нет доступной поверхности."u8);
 
             ImGui.Text("Одиночный клик создаёт один мазок; удержание продолжает рисовать."u8);
-            ImGui.Text("До клика зелёным выделяется поверхность внутри сферы кисти; светлый контур показывает её границу."u8);
-            ImGui.Text("Маркеры истории: рамка — изменённый объём, метка — центр прошлого мазка."u8);
-            ImGui.Text("Кисть сначала меняет видимые LOD-пакеты; исходный SDF обновляется в фоне."u8);
-            ImGui.Text("После публикации согласованной геометрии временная правка автоматически снимается."u8);
+            ImGui.Text("Кольцо курсора показывает радиус активной кисти прямо на GPU-поверхности."u8);
+            ImGui.Text("История: кольца показывают центры последних мазков, голубой контур — изменённые объёмы."u8);
+            ImGui.Text("Raise / Lower / Carve / Fill / Smooth / Flatten / Paint используют тот же исходный SDF."u8);
+            ImGui.Text("CPU-воркер фиксирует операцию, затем в GPU копируются только изменённые 8³ страницы."u8);
             ImGui.Text("F4 — показать или скрыть редактор."u8);
         }
 
