@@ -248,13 +248,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void RecordPendingSparsePageUploads(FrameContext frame)
     {
-        if (_pendingSparsePageUploads.Count == 0)
+        if (_pendingSparsePageUploads.Count == 0 &&
+            _pendingSparseMarkerUploads.Count == 0)
             return;
 
         int uploadCount = 0;
         int uploadedPages = 0;
+        bool uploadMarkers = _pendingSparseMarkerUploads.Count > 0;
 
-        VkBufferMemoryBarrier* destinationReadBarriers = stackalloc VkBufferMemoryBarrier[2];
+        VkBufferMemoryBarrier* destinationReadBarriers = stackalloc VkBufferMemoryBarrier[3];
         destinationReadBarriers[0] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.ShaderReadBit,
@@ -275,12 +277,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchAttributesSize
         };
+        int destinationBarrierCount = 2;
+        if (uploadMarkers)
+        {
+            destinationReadBarriers[2] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.ShaderReadBit,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = _benchNanoVdbBuffer,
+                Offset = ByteSize.Zero,
+                Size = _benchNanoVdbSize
+            };
+            destinationBarrierCount++;
+        }
         _commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.FragmentShaderBit,
             VkPipelineStageFlags.TransferBit,
             VkDependencyFlags.None,
             [],
-            new ReadOnlySpan<VkBufferMemoryBarrier>(destinationReadBarriers, 2),
+            new ReadOnlySpan<VkBufferMemoryBarrier>(destinationReadBarriers, destinationBarrierCount),
             []);
 
         VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
@@ -328,7 +345,39 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             uploadedPages += upload.PageCount;
         }
 
-        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[2];
+        int uploadedMarkers = 0;
+        while (_pendingSparseMarkerUploads.Count > 0)
+        {
+            PendingSparseMarkerUpload marker = _pendingSparseMarkerUploads.Dequeue();
+            VkBufferMemoryBarrier hostBarrier = new()
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = marker.Staging,
+                Offset = ByteSize.Zero,
+                Size = _benchNanoVdbSize
+            };
+            _commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.HostBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                [hostBarrier],
+                []);
+            VkBufferCopy markerCopy = new()
+            {
+                SrcOffset = ByteSize.Zero,
+                DstOffset = ByteSize.Zero,
+                Size = _benchNanoVdbSize
+            };
+            _commandBuffer.CopyBuffer(marker.Staging, _benchNanoVdbBuffer, [markerCopy]);
+            frame.PendingSparseMarkerUploads.Add(marker);
+            uploadedMarkers++;
+        }
+
+        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[3];
         barriers[0] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.TransferWriteBit,
@@ -349,16 +398,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchAttributesSize
         };
+        int shaderBarrierCount = 2;
+        if (uploadedMarkers > 0)
+        {
+            barriers[2] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = _benchNanoVdbBuffer,
+                Offset = ByteSize.Zero,
+                Size = _benchNanoVdbSize
+            };
+            shaderBarrierCount++;
+        }
         _commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.TransferBit,
             VkPipelineStageFlags.FragmentShaderBit,
             VkDependencyFlags.None,
             [],
-            new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, 2),
+            new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, shaderBarrierCount),
             []);
 
         TerrainDiagnostics.Bench(
-            $"SPARSE_EDIT_UPLOAD_RECORDED batches={uploadCount} pages={uploadedPages}");
+            $"SPARSE_EDIT_UPLOAD_RECORDED batches={uploadCount} pages={uploadedPages} markers={uploadedMarkers}");
     }
 
     private void ReleaseCompletedSparsePageUploads(FrameContext frame)
@@ -369,6 +433,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
         }
         frame.PendingSparseUploads.Clear();
+
+        foreach (PendingSparseMarkerUpload marker in frame.PendingSparseMarkerUploads)
+            _allocator.DestroyBuffer(marker.Staging, marker.Allocation);
+        frame.PendingSparseMarkerUploads.Clear();
     }
 
     /// <summary>
@@ -443,11 +511,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 "material-flags");
             _benchAttributesCreated = true;
 
-            uint[] emptyGrid = [0u];
+            uint[] emptyGrid = new uint[TerrainEditMarkerBytes / sizeof(uint)];
             _benchNanoVdbBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(emptyGrid.AsSpan()),
                 out _benchNanoVdbAllocation,
-                "nanovdb-placeholder");
+                "sparse-edit-markers");
             _benchNanoVdbCreated = true;
 
             _benchBoundsMin = snapshot.BoundsMin;
@@ -455,7 +523,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchSourceVersion = snapshot.SourceVersion;
             _benchPageCount = snapshot.Tiles.Length;
             _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
-            _benchNanoVdbBytes = sizeof(uint);
+            _benchNanoVdbBytes = TerrainEditMarkerBytes;
 
             long descriptorStarted = Stopwatch.GetTimestamp();
             TerrainDiagnostics.Bench("SPARSE_DESCRIPTOR_CREATE_BEGIN");
@@ -1140,6 +1208,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
             _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
         }
+
+        while (_pendingSparseMarkerUploads.TryDequeue(out PendingSparseMarkerUpload marker))
+            _allocator.DestroyBuffer(marker.Staging, marker.Allocation);
     }
 
     private void DestroyTerrainVolumeBenchResources()
@@ -1208,6 +1279,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchPageTableSize = ByteSize.Of(pageTableBytes);
         _benchDistanceSize = ByteSize.Of(distanceBytes);
         _benchAttributesSize = ByteSize.Of(attributeBytes);
-        _benchNanoVdbSize = ByteSize.Of(sizeof(uint));
+        _benchNanoVdbSize = ByteSize.Of(TerrainEditMarkerBytes);
     }
 }
