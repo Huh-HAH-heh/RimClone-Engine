@@ -123,6 +123,8 @@ internal sealed class SettingsPanel
         bool volumeBenchRequested,
         bool sparseReady,
         bool nanoReady,
+        string nanoBackendStatus,
+        bool shaderFloat64Supported,
         string volumeBenchStatus,
         string volumeBenchError,
         out TerrainVolumeBenchAction volumeBenchAction)
@@ -192,6 +194,8 @@ internal sealed class SettingsPanel
                             volumeBenchRequested,
                             sparseReady,
                             nanoReady,
+                            nanoBackendStatus,
+                            shaderFloat64Supported,
                             volumeBenchStatus,
                             volumeBenchError);
                         break;
@@ -215,6 +219,8 @@ internal sealed class SettingsPanel
         bool buildRequested,
         bool sparseReady,
         bool nanoReady,
+        string nanoStatus,
+        bool shaderFloat64Supported,
         string status,
         string error)
     {
@@ -245,15 +251,16 @@ internal sealed class SettingsPanel
 
         ImGui.Separator();
         ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не подготовлен")}");
-        ImGui.Text($"NanoVDB: {(nanoReady ? "готов" : "ожидает конвертации или сборки")}");
+        ImGui.Text($"NanoVDB: {(nanoReady ? "готов" : nanoStatus)}");
+        ImGui.Text($"GPU shaderFloat64: {(shaderFloat64Supported ? "поддерживается" : "не поддерживается")}");
         ImGui.Text($"Подготовка: {status}");
         if (!string.IsNullOrWhiteSpace(error))
             ImGui.Text($"Ошибка: {error}");
 
         ImGui.Separator();
         ImGui.Text("Оба volume-подхода используют один снимок исходного SDF.");
-        ImGui.Text("Для NanoVDB сначала выберите этот режим: снимок и конвертер запустятся автоматически.");
-        ImGui.Text("Когда NanoVDB получит статус «готов», выберите NanoVDB повторно.");
+        ImGui.Text("Выбор NanoVDB запускает снимок и конвертер; режим включится автоматически после готовности.");
+        ImGui.Text("Если конвертер не найден, соберите tools/nanovdb-terrain-builder и перезапустите приложение.");
         ImGui.Text("Редактирование мира при активном снимке приостановлено."u8);
         return TerrainVolumeBenchAction.None;
     }
