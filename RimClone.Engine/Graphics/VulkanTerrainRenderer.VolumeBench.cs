@@ -663,8 +663,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 terrainColor,
         Vector3 backgroundColor,
         Vector3 sunDirection,
-        float sunIntensity,
-        int editMarkerCount)
+        float sunIntensity)
     {
         VkPipeline pipeline;
         if (mode == TerrainVolumeBenchMode.SparseBrick && TerrainBenchSparseReady)
