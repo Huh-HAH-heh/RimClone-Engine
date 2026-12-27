@@ -52,6 +52,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private Vector3 _benchBoundsMax;
     private long _benchSourceVersion = -1;
     private long _benchGpuBytes;
+    private int _benchPageCount;
     private long _benchNanoVdbBytes;
     private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
 
@@ -101,18 +102,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             out VmaAllocation distanceAllocation);
         VkBuffer attributeStaging = default;
         VmaAllocation attributeAllocation = default;
+        bool attributeStagingCreated = false;
         try
         {
             attributeStaging = CreateSparseUpdateStagingBuffer(
                 MemoryMarshal.AsBytes(batch.MaterialFlags.AsSpan()),
                 out attributeAllocation);
+            attributeStagingCreated = true;
 
             var distanceCopies = new VkBufferCopy[batch.PageCount];
             var attributeCopies = new VkBufferCopy[batch.PageCount];
             for (int i = 0; i < batch.PageCount; i++)
             {
                 int page = batch.PageIndices[i];
-                if ((uint)page >= (uint)TerrainVolumeBenchSnapshot.PageTableLength)
+                if ((uint)page >= (uint)_benchPageCount)
                     throw new ArgumentOutOfRangeException(nameof(batch), "Sparse page index is outside the active page table.");
 
                 distanceCopies[i] = new VkBufferCopy
@@ -148,7 +151,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         catch
         {
             _allocator.DestroyBuffer(distanceStaging, distanceAllocation);
-            if (attributeStaging.Handle != 0)
+            if (attributeStagingCreated)
                 _allocator.DestroyBuffer(attributeStaging, attributeAllocation);
             throw;
         }
@@ -333,6 +336,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMin = snapshot.BoundsMin;
             _benchBoundsMax = snapshot.BoundsMax;
             _benchSourceVersion = snapshot.SourceVersion;
+            _benchPageCount = snapshot.Tiles.Length;
             _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
             _benchNanoVdbBytes = sizeof(uint);
 
@@ -998,6 +1002,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return bytes;
     }
 
+    private void ReleaseAllSparsePageUploads()
+    {
+        foreach (FrameContext frame in _frames)
+            ReleaseCompletedSparsePageUploads(frame);
+
+        while (_pendingSparsePageUploads.TryDequeue(out PendingSparsePageUpload upload))
+        {
+            _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
+            _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
+        }
+    }
+
     private void DestroyTerrainVolumeBenchResources()
     {
         if (_benchNanoVdbPipelineCreated)
@@ -1053,6 +1069,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchNanoVdbBuffer = default;
         _benchDescriptorSet = default;
         _benchSourceVersion = -1;
+        _benchPageCount = 0;
         _benchGpuBytes = 0;
         _benchNanoVdbBytes = 0;
         _benchStorageReady = false;
