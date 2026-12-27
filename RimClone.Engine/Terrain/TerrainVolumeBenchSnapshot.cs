@@ -39,6 +39,8 @@ internal sealed class TerrainVolumeBenchSnapshot
     public long SourceVersion { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
+    public int StartTileXForSnapshot { get; }
+    public int StartTileZForSnapshot { get; }
     public long CpuPayloadBytes =>
         (long)PageTable.Length * sizeof(uint) +
         (long)SignedDistanceQ8.Length * sizeof(short) +
@@ -49,8 +51,12 @@ internal sealed class TerrainVolumeBenchSnapshot
         uint[] pageTable,
         short[] signedDistanceQ8,
         uint[] materialFlags,
-        long sourceVersion)
+        long sourceVersion,
+        int startTileX = StartTileX,
+        int startTileZ = StartTileZ)
     {
+        StartTileXForSnapshot = startTileX;
+        StartTileZForSnapshot = startTileZ;
         Tiles = tiles;
         PageTable = pageTable;
         SignedDistanceQ8 = signedDistanceQ8;
@@ -222,12 +228,12 @@ internal sealed class TerrainVolumeBenchSnapshot
             int maxY = Math.Clamp(bounds.MaxY + 1, 0, source.HeightSamples - 1);
             int maxZ = Math.Clamp(bounds.MaxZ + 1, 0, source.DepthSamples - 1);
 
-            int minPageX = Math.Max(0, minX / BrickSize - active.StartTileX);
+            int minPageX = Math.Max(0, minX / BrickSize - active.StartTileXForSnapshot);
             int minPageY = Math.Max(0, minY / BrickSize);
-            int minPageZ = Math.Max(0, minZ / BrickSize - active.StartTileZ);
-            int maxPageX = Math.Min(PageCountX - 1, maxX / BrickSize - active.StartTileX);
+            int minPageZ = Math.Max(0, minZ / BrickSize - active.StartTileZForSnapshot);
+            int maxPageX = Math.Min(PageCountX - 1, maxX / BrickSize - active.StartTileXForSnapshot);
             int maxPageY = Math.Min(PageCountY - 1, maxY / BrickSize);
-            int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - active.StartTileZ);
+            int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - active.StartTileZForSnapshot);
 
             if (minPageX > maxPageX ||
                 minPageY > maxPageY ||
@@ -257,9 +263,9 @@ internal sealed class TerrainVolumeBenchSnapshot
         {
             int pageIndex = pages[patch];
             TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
-            int startX = (active.StartTileX + tile.X) * BrickSize;
+            int startX = (active.StartTileXForSnapshot + tile.X) * BrickSize;
             int startY = tile.Y * BrickSize;
-            int startZ = (active.StartTileZ + tile.Z) * BrickSize;
+            int startZ = (active.StartTileZForSnapshot + tile.Z) * BrickSize;
             int destination = patch * ValuesPerBrick;
 
             for (int z = 0; z < BrickSize; z++)
