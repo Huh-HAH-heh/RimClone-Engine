@@ -333,8 +333,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
                 new Vector3(backgroundColor.X, backgroundColor.Y, backgroundColor.Z),
                 environment.Sun.DirectionToSun,
-                environment.Sun.DirectIntensity,
-                editMarkerCount);
+                environment.Sun.DirectIntensity);
             WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.TerrainCommandRecord,
