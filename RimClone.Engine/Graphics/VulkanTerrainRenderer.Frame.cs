@@ -97,7 +97,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float curvatureCullingExpansion =
             MathF.Max(0f, curvatureSag + horizontalCompression + altitudeDrift + 0.1f);
 
-        if (showTriangleWireframe)
+        if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh && showTriangleWireframe)
             EnsureTerrainWireBuffers(
                 useDetailedSurface, frustum, _terrainFrustumCulling,
                 curvatureCullingExpansion);
@@ -305,6 +305,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
         else
         {
+            WriteGpuTimestamp(frame, GpuTimestampSkyStart, VkPipelineStageFlags.BottomOfPipeBit);
+            WriteGpuTimestamp(frame, GpuTimestampSkyEnd, VkPipelineStageFlags.BottomOfPipeBit);
+            WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
+
             long volumeStarted = Stopwatch.GetTimestamp();
             WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
             bool volumeDrawn = DrawTerrainVolumeBench(
@@ -321,6 +325,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 volumeStarted);
             if (!volumeDrawn)
                 TerrainDiagnostics.Gpu($"VOLUME_BENCH_BACKEND_NOT_READY mode={volumeBenchMode}");
+
+            WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
         }
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
