@@ -958,6 +958,7 @@ internal static class Program
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
                 brushPreview,
+                settings.TerrainBrushMaterialId,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 environmentFrame,
