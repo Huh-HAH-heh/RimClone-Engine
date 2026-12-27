@@ -154,7 +154,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Цвета окружения"u8, Section.Colors);
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
-                DrawSectionButton("Активный рендерер"u8, Section.VolumeBench);
+                DrawSectionButton("Sparse Brick renderer"u8, Section.VolumeBench);
             }
             ImGui.EndChild();
 
@@ -224,20 +224,25 @@ internal sealed class SettingsPanel
         string status,
         string error)
     {
-        ImGui.Text("ЕДИНЫЙ РАБОЧИЙ РЕНДЕРЕР"u8);
+        ImGui.Text("SPARSE BRICK — ОСНОВНОЙ РЕНДЕРЕР"u8);
+        ImGui.Separator();
+        ImGui.Text("Vulkan fullscreen raymarch читает исходный signed-distance field из постоянных 8³ GPU-bricks."u8);
+        ImGui.Text("Камера, горизонтальное сечение, все типы кистей, материалы и флаги используют тот же источник SDF."u8);
+        ImGui.Text("После commit кисти перезаписываются только затронутые страницы; полный SSBO не загружается заново.");
         ImGui.Separator();
 
-        ImGui.Text("BRUTAL + Vulkan — постоянные vertex/index buffers, камера-driven LOD и Transvoxel-переходы."u8);
-        ImGui.Text("Этот backend используется для поверхности, сечений, материалов, кистей и triangle diagnostics."u8);
-        ImGui.Text("Камера, LOD и редактирование работают в одном MainMesh-проходе; отдельные volume-эксперименты не запускаются."u8);
-
-        if (currentMode != TerrainVolumeBenchMode.MainMesh)
-            return TerrainVolumeBenchAction.MainMesh;
+        ImGui.Text($"Режим: {currentMode}");
+        ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не готов")}");
+        ImGui.Text($"Подготовка: {status}");
+        if (!string.IsNullOrWhiteSpace(error))
+            ImGui.TextColored(new float4(1f, 0.28f, 0.18f, 1f), $"Ошибка: {error}");
 
         ImGui.Separator();
-        ImGui.Text("Активен: MainMesh / Vulkan indexed rasterization."u8);
-        ImGui.Text("GPU-буферы чанков сохраняются между кадрами; неизменённая геометрия не загружается повторно."u8);
-        return TerrainVolumeBenchAction.None;
+        ImGui.Text("NanoVDB отключён: текущая рабочая ветка использует Sparse Brick.");
+        ImGui.Text("Редактор активен после завершения первого снимка; рабочее окно GPU-страниц ограничено отображаемым диапазоном.");
+        return currentMode == TerrainVolumeBenchMode.SparseBrick
+            ? TerrainVolumeBenchAction.None
+            : TerrainVolumeBenchAction.SparseBrick;
     }
 
     private static void DrawDisplay(
