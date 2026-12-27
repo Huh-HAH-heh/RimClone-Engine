@@ -41,8 +41,8 @@ backends. A one-page halo is selected in all three axes for interpolation and
 finite-difference normals at brick boundaries.
 
 The capture is immutable. Editing is paused while the volume snapshot is prepared
-and while either volume backend is selected. Select **Main Mesh** in Settings →
-Renderer Stands to return to the existing mesh renderer. Re-capture after terrain
+and while either volume backend is selected. Select **Main Mesh** in Настройки →
+Стенды рендеринга to return to the existing mesh renderer. Re-capture after terrain
 edits by starting a fresh application run.
 
 ## Build the NanoVDB converter
