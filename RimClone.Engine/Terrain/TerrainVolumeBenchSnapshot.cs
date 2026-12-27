@@ -31,26 +31,26 @@ internal sealed class TerrainVolumeBenchSnapshot
 
     public TerrainVolumeBenchTile[] Tiles { get; }
     public uint[] PageTable { get; }
-    public float[] SignedDistance { get; }
+    public short[] SignedDistanceQ8 { get; }
     public uint[] MaterialFlags { get; }
     public long SourceVersion { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
     public long CpuPayloadBytes =>
         (long)PageTable.Length * sizeof(uint) +
-        (long)SignedDistance.Length * sizeof(float) +
+        (long)SignedDistanceQ8.Length * sizeof(short) +
         (long)MaterialFlags.Length * sizeof(uint);
 
     private TerrainVolumeBenchSnapshot(
         TerrainVolumeBenchTile[] tiles,
         uint[] pageTable,
-        float[] signedDistance,
+        short[] signedDistanceQ8,
         uint[] materialFlags,
         long sourceVersion)
     {
         Tiles = tiles;
         PageTable = pageTable;
-        SignedDistance = signedDistance;
+        SignedDistanceQ8 = signedDistanceQ8;
         MaterialFlags = materialFlags;
         SourceVersion = sourceVersion;
         BoundsMin = new Vector3(-RegionHalfWidthMeters, 0f, -RegionHalfDepthMeters);
@@ -126,7 +126,7 @@ internal sealed class TerrainVolumeBenchSnapshot
         Array.Fill(pageTable, uint.MaxValue);
 
         int sampleCount = checked(selectedPages.Length * ValuesPerBrick);
-        var values = new float[sampleCount];
+        var values = new short[sampleCount];
         var attributes = new uint[sampleCount];
 
         for (int page = 0; page < selectedPages.Length; page++)
@@ -164,7 +164,11 @@ internal sealed class TerrainVolumeBenchSnapshot
 
                 // NanoVDB LevelSet uses negative values inside and positive
                 // values outside. main's density uses the opposite convention.
-                values[index] = Math.Clamp(-sourceDensity, -DistanceBandMeters, DistanceBandMeters);
+                float signedDistance = Math.Clamp(
+                    -sourceDensity,
+                    -DistanceBandMeters,
+                    DistanceBandMeters);
+                values[index] = TerrainWorldData.QuantizeDensity(signedDistance);
 
                 ushort material = source.GetMaterialId(
                     globalX, globalY, globalZ, knownSolid: sourceDensity > 0f);
@@ -219,7 +223,7 @@ internal sealed class TerrainVolumeBenchSnapshot
             writer.Write(tile.Y);
             writer.Write(tile.Z);
 
-            ReadOnlySpan<float> pageValues = SignedDistance.AsSpan(
+            ReadOnlySpan<short> pageValues = SignedDistanceQ8.AsSpan(
                 page * ValuesPerBrick, ValuesPerBrick);
             writer.Write(MemoryMarshal.AsBytes(pageValues));
         }
