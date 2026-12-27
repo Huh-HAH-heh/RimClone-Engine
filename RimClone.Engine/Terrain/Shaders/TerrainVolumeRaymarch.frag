@@ -221,7 +221,7 @@ void main()
             : normalColor;
     }
 
-#ifndef PNANOVDB_GLSL
+#ifndef TERRAIN_USE_NANOVDB
     // Recent edits use a small persistent SSBO: center/radius, bounds min, bounds max.
     int markerCount = clamp(int(terrainEditMarkers[0].x + 0.5), 0, 12);
     for (int markerIndex = 0; markerIndex < markerCount; ++markerIndex)
