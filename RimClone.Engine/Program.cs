@@ -361,8 +361,11 @@ internal static class Program
                 volumeBenchRequested = false;
                 terrainEditorInput.Reset();
                 settings.ShowTerrainEditor = false;
+                TerrainDiagnostics.Bench(
+                    $"REQUEST_ACCEPTED editPainting={terrainEditor.IsPainting} " +
+                    $"synchronizing={worldScene.IsSynchronizingEdits} previousBackend={volumeBenchMode}");
                 volumeBench = new TerrainVolumeBenchRuntime(worldScene.WorldForRaycast);
-                TerrainDiagnostics.Engine("VOLUME_BENCH_SNAPSHOT_BUILD_STARTED");
+                TerrainDiagnostics.Bench("SNAPSHOT_BUILD_STARTED");
             }
 
             if (volumeBench is not null)
@@ -371,6 +374,7 @@ internal static class Program
                 {
                     volumeBenchError = volumeBench.BuildTask.Exception?.GetBaseException().Message
                         ?? "Volume snapshot build failed.";
+                    TerrainDiagnostics.Bench($"SNAPSHOT_TASK_FAULTED error={volumeBench.BuildTask.Exception}");
                     volumeBench = null;
                     volumeSnapshot = null;
                     volumeBenchStorageInitialized = false;
@@ -392,6 +396,7 @@ internal static class Program
                         {
                             volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
                             volumeBenchAutoSelectWhenReady = false;
+                            TerrainDiagnostics.Bench("MODE_AUTO_SELECTED backend=SparseBrick reason=snapshot-and-pipeline-ready");
                             camera.Target = camera.Target with
                             {
                                 Yaw = -0.65f,
@@ -400,15 +405,16 @@ internal static class Program
                                 Distance = 820f
                             };
                         }
-                        TerrainDiagnostics.Engine(
-                            $"VOLUME_BENCH_SPARSE_READY pages={volumeSnapshot.Tiles.Length} " +
+                        TerrainDiagnostics.Bench(
+                            $"SPARSE_BACKEND_READY pages={volumeSnapshot.Tiles.Length:N0} " +
                             $"sourceVersion={volumeSnapshot.SourceVersion} " +
-                            $"payload={volumeSnapshot.CpuPayloadBytes}");
+                            $"cpuBytes={volumeSnapshot.CpuPayloadBytes:N0} " +
+                            $"gpuBytes={renderer.TerrainBenchGpuBytes:N0}");
                     }
                     catch (Exception exception)
                     {
                         volumeBenchError = exception.Message;
-                        TerrainDiagnostics.Engine($"VOLUME_BENCH_STORAGE_FAILED error={exception}");
+                        TerrainDiagnostics.Bench($"SPARSE_BACKEND_INIT_FAILED error={exception}");
                     }
                 }
 
@@ -433,15 +439,17 @@ internal static class Program
                                     Target = new Vector3(0f, 49f, 0f),
                                     Distance = 820f
                                 };
-                                TerrainDiagnostics.Engine("VOLUME_BENCH_MODE nanovdb auto");
+                                TerrainDiagnostics.Bench("MODE_AUTO_SELECTED backend=NanoVDB reason=converter-upload-and-pipeline-ready");
                             }
-                            TerrainDiagnostics.Engine("VOLUME_BENCH_NANOVDB_READY");
+                            TerrainDiagnostics.Bench(
+                                $"NANOVDB_BACKEND_READY gpuBytes={renderer.TerrainBenchGpuBytes:N0} " +
+                                $"sourceVersion={renderer.TerrainBenchSourceVersion} status={renderer.TerrainBenchNanoStatus}");
                         }
                         catch (Exception exception)
                         {
                             nanoGridUploadAttempted = true;
                             volumeBenchError = exception.Message;
-                            TerrainDiagnostics.Engine($"VOLUME_BENCH_NANOVDB_UPLOAD_FAILED error={exception}");
+                            TerrainDiagnostics.Bench($"NANOVDB_BACKEND_UPLOAD_FAILED error={exception}");
                         }
                     }
                     else if (volumeBench.NanoConverterTask is { IsFaulted: true } failedConverter)
@@ -449,6 +457,8 @@ internal static class Program
                         nanoGridUploadAttempted = true;
                         volumeBenchError = failedConverter.Exception?.GetBaseException().Message
                             ?? "NanoVDB converter failed.";
+                        TerrainDiagnostics.Bench(
+                            $"NANOVDB_CONVERTER_TASK_FAULTED error={failedConverter.Exception}");
                     }
                 }
             }
@@ -579,7 +589,7 @@ internal static class Program
                         volumeBenchRequested = false;
                         volumeBenchAutoSelectWhenReady = false;
                         volumeBenchNanoAutoSelectWhenReady = false;
-                        TerrainDiagnostics.Engine("VOLUME_BENCH_MODE main-mesh");
+                        TerrainDiagnostics.Bench("BACKEND_SELECTED backend=MainMesh ready=true");
                         break;
 
                     case TerrainVolumeBenchAction.SparseBrick:
@@ -589,18 +599,19 @@ internal static class Program
                         {
                             volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
                             volumeBenchAutoSelectWhenReady = false;
-                            TerrainDiagnostics.Engine("VOLUME_BENCH_MODE sparse-brick");
+                            TerrainDiagnostics.Bench("BACKEND_SELECTED backend=SparseBrick ready=true");
                         }
                         else if (volumeBench is not null)
                         {
                             volumeBenchStorageAttempted = false;
                             volumeBenchAutoSelectWhenReady = true;
+                            TerrainDiagnostics.Bench("BACKEND_PENDING backend=SparseBrick reason=snapshot-exists-storage-init-retry");
                         }
                         else
                         {
                             volumeBenchRequested = true;
                             volumeBenchAutoSelectWhenReady = true;
-                            TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED");
+                            TerrainDiagnostics.Bench("BACKEND_REQUESTED backend=SparseBrick");
                         }
                         break;
 
@@ -611,13 +622,16 @@ internal static class Program
                         {
                             volumeBenchNanoAutoSelectWhenReady = false;
                             volumeBenchError =
-                                "Выбранный Vulkan GPU не поддерживает shaderFloat64, необходимый текущему PNanoVDB GLSL."; 
+                                "Выбранный Vulkan GPU не поддерживает shaderFloat64, необходимый текущему PNanoVDB GLSL.";
+                            TerrainDiagnostics.Bench(
+                                $"BACKEND_REJECTED backend=NanoVDB reason=shaderFloat64-unsupported " +
+                                $"deviceSupportsFloat64={renderer.TerrainBenchShaderFloat64Supported}");
                         }
                         else if (renderer.TerrainBenchNanoReady)
                         {
                             volumeBenchMode = TerrainVolumeBenchMode.NanoVdb;
                             volumeBenchNanoAutoSelectWhenReady = false;
-                            TerrainDiagnostics.Engine("VOLUME_BENCH_MODE nanovdb");
+                            TerrainDiagnostics.Bench("BACKEND_SELECTED backend=NanoVDB ready=true");
                         }
                         else
                         {
@@ -625,11 +639,13 @@ internal static class Program
                             if (volumeBench is null)
                             {
                                 volumeBenchRequested = true;
-                                TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED_FOR_NANOVDB");
+                                TerrainDiagnostics.Bench("BACKEND_REQUESTED backend=NanoVDB prerequisite=shared-snapshot-and-converter");
                             }
                             else
                             {
-                                TerrainDiagnostics.Engine("VOLUME_BENCH_NANOVDB_PENDING");
+                                TerrainDiagnostics.Bench(
+                                    $"BACKEND_PENDING backend=NanoVDB sparseReady={renderer.TerrainBenchSparseReady} " +
+                                    $"nanoReady={renderer.TerrainBenchNanoReady} status={volumeBench.Status}");
                             }
                         }
                         break;
