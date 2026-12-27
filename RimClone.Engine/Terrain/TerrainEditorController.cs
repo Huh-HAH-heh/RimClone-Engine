@@ -31,6 +31,7 @@ internal sealed class TerrainEditorController
     private ushort _lastMaterial;
     private bool? _lastLoggedHit;
     private string? _lastBlockReason;
+    private TerrainVolumeBenchSnapshot? _activeVolume;
 
     public Vector3 HitPosition { get; private set; }
     public Vector3 HitNormal { get; private set; }
@@ -52,8 +53,10 @@ internal sealed class TerrainEditorController
         float deltaTime,
         bool enabled,
         bool showHorizontalSlice,
-        float sectionHeightMeters)
+        float sectionHeightMeters,
+        TerrainVolumeBenchSnapshot? activeVolume)
     {
+        _activeVolume = activeVolume;
         bool primaryPressed = input.ConsumePrimaryPress();
         IsPainting = enabled && input.PrimaryDown;
 
@@ -214,6 +217,7 @@ internal sealed class TerrainEditorController
                     "overview-build" => "Ожидание перестройки обзорной поверхности...",
                     "detail-build" => "Ожидание построения детальных тайлов...",
                     "outside-detail-volume" => "Перемещение локальной области под курсор...",
+                    "outside-sparse-volume" => "Под курсором область вне загруженного Sparse Brick окна.",
                     _ => blockReason
                 };
                 _strokeAccumulator = 0f;
@@ -271,6 +275,9 @@ internal sealed class TerrainEditorController
             return "overview-build";
         if (!scene.UseDetailedSurface)
             return "detail-build";
+        if (_activeVolume is TerrainVolumeBenchSnapshot volume &&
+            !volume.ContainsWorldPosition(HitPosition))
+            return "outside-sparse-volume";
         if (!scene.ContainsDetailPosition(HitPosition))
             return "outside-detail-volume";
         return null;
