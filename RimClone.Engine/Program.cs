@@ -933,7 +933,7 @@ internal static class Program
                         sparsePatchBounds.Add(edit.ChangedBounds);
 
                     TerrainLodSelectionSnapshot source =
-                        worldScene.WorldForRaycast.CaptureLodSelectionSnapshot();
+                        worldScene.WorldForRaycast.CaptureDensitySnapshot();
                     TerrainVolumeBenchSnapshot activeSnapshot = volumeSnapshot;
                     TerrainSampleBounds[] patchBounds = sparsePatchBounds.ToArray();
                     sparsePagePatchTask = Task.Run(

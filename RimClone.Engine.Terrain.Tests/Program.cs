@@ -94,7 +94,7 @@ Check(nonFiniteDensityRejected,
     "Terrain volume conversion rejects NaN source density instead of writing corrupt GPU samples");
 
 var benchmarkWorld = TerrainWorldData.CreateDefault();
-TerrainLodSelectionSnapshot benchmarkSource = benchmarkWorld.CaptureLodSelectionSnapshot();
+TerrainDensitySnapshot benchmarkSource = benchmarkWorld.CaptureDensitySnapshot();
 var benchmarkSurfacePage = new TerrainVolumeBenchTile(
     TerrainVolumeBenchSnapshot.PageCountX / 2,
     8,

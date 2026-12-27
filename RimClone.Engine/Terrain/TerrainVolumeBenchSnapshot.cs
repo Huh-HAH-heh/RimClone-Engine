@@ -148,7 +148,7 @@ internal sealed class TerrainVolumeBenchSnapshot
     }
 
     public static TerrainVolumeBenchSnapshot Build(
-        TerrainLodSelectionSnapshot source,
+        TerrainDensitySnapshot source,
         TerrainVolumeBenchTile[] selectedPages,
         int maxDegreeOfParallelism = 0)
     {
@@ -306,7 +306,7 @@ internal sealed class TerrainVolumeBenchSnapshot
     /// is captured after the edit commit, so worker sampling never reads live blocks.
     /// </summary>
     public static TerrainVolumePagePatchBatch BuildPagePatches(
-        TerrainLodSelectionSnapshot source,
+        TerrainDensitySnapshot source,
         TerrainVolumeBenchSnapshot active,
         TerrainSampleBounds[] changedBounds)
     {
