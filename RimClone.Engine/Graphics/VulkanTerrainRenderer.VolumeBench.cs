@@ -62,6 +62,28 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     public long TerrainBenchSourceVersion => _benchSourceVersion;
     public string TerrainBenchNanoStatus => _benchNanoStatus;
 
+    /// <summary>
+    /// Releases optional volume-benchmark resources when the user returns to MainMesh.
+    /// This is a one-shot mode transition, not part of the frame loop.
+    /// </summary>
+    public void ReleaseTerrainVolumeBenchStorage()
+    {
+        if (!_benchStorageReady &&
+            !_benchPageTableCreated &&
+            !_benchDistanceCreated &&
+            !_benchAttributesCreated &&
+            !_benchNanoVdbCreated &&
+            !_benchSparsePipelineCreated &&
+            !_benchNanoVdbPipelineCreated)
+            return;
+
+        long started = Stopwatch.GetTimestamp();
+        _device.WaitIdle();
+        DestroyTerrainVolumeBenchResources();
+        TerrainDiagnostics.Bench(
+            $"VOLUME_BACKEND_RELEASED elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+    }
+
     public void InitializeTerrainVolumeBenchStorage(TerrainVolumeBenchSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
