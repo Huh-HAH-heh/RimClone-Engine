@@ -294,6 +294,7 @@ internal static class TerrainDiagnostics
     public static void World(string message) => Write("WORLD", message);
     public static void Meshing(string message) => Write("MESH", message);
     public static void Gpu(string message) => Write("GPU", message);
+    public static void Bench(string message) => Write("BENCH", message);
     public static void Camera(string message) => Write("CAMERA", message);
 
     /// <summary>
