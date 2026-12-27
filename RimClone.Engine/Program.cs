@@ -314,45 +314,6 @@ internal static class Program
                 if (!settings.ShowTerrainEditor)
                     terrainEditorInput.Reset();
             }
-            else if (key == GlfwKey.F5)
-            {
-                volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
-                volumeBenchRequested = false;
-                volumeBenchAutoSelectWhenReady = false;
-                TerrainDiagnostics.Engine("VOLUME_BENCH_MODE main-mesh");
-            }
-            else if (key == GlfwKey.F6)
-            {
-                volumeBenchError = string.Empty;
-                if (renderer.TerrainBenchSparseReady)
-                {
-                    volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
-                    TerrainDiagnostics.Engine("VOLUME_BENCH_MODE sparse-brick");
-                }
-                else if (volumeBench is not null)
-                {
-                    volumeBenchStorageAttempted = false;
-                    volumeBenchAutoSelectWhenReady = true;
-                }
-                else
-                {
-                    volumeBenchRequested = true;
-                    volumeBenchAutoSelectWhenReady = true;
-                    TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED");
-                }
-            }
-            else if (key == GlfwKey.F7)
-            {
-                if (renderer.TerrainBenchNanoReady)
-                {
-                    volumeBenchMode = TerrainVolumeBenchMode.NanoVdb;
-                    TerrainDiagnostics.Engine("VOLUME_BENCH_MODE nanovdb");
-                }
-                else
-                {
-                    volumeBenchError = renderer.TerrainBenchNanoStatus;
-                }
-            }
         };
 
         window.OnMouseButton += (_, button, action, _) =>
@@ -584,7 +545,68 @@ internal static class Program
                     worldScene.LodWorkerCount,
                     worldScene.LodBuildError,
                     supportedResolutions,
-                    settings);
+                    settings,
+                    volumeBenchMode,
+                    volumeBenchRequested,
+                    renderer.TerrainBenchSparseReady,
+                    renderer.TerrainBenchNanoReady,
+                    volumeBench?.Status ?? "Снимок стенда не создан",
+                    volumeBenchError,
+                    out TerrainVolumeBenchAction volumeBenchAction);
+
+                switch (volumeBenchAction)
+                {
+                    case TerrainVolumeBenchAction.MainMesh:
+                        volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
+                        volumeBenchRequested = false;
+                        volumeBenchAutoSelectWhenReady = false;
+                        TerrainDiagnostics.Engine("VOLUME_BENCH_MODE main-mesh");
+                        break;
+
+                    case TerrainVolumeBenchAction.SparseBrick:
+                        volumeBenchError = string.Empty;
+                        if (renderer.TerrainBenchSparseReady)
+                        {
+                            volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
+                            volumeBenchAutoSelectWhenReady = false;
+                            TerrainDiagnostics.Engine("VOLUME_BENCH_MODE sparse-brick");
+                        }
+                        else if (volumeBench is not null)
+                        {
+                            volumeBenchStorageAttempted = false;
+                            volumeBenchAutoSelectWhenReady = true;
+                        }
+                        else
+                        {
+                            volumeBenchRequested = true;
+                            volumeBenchAutoSelectWhenReady = true;
+                            TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED");
+                        }
+                        break;
+
+                    case TerrainVolumeBenchAction.NanoVdb:
+                        volumeBenchError = string.Empty;
+                        if (renderer.TerrainBenchNanoReady)
+                        {
+                            volumeBenchMode = TerrainVolumeBenchMode.NanoVdb;
+                            volumeBenchAutoSelectWhenReady = false;
+                            TerrainDiagnostics.Engine("VOLUME_BENCH_MODE nanovdb");
+                        }
+                        else
+                        {
+                            volumeBenchAutoSelectWhenReady = false;
+                            if (volumeBench is null)
+                            {
+                                volumeBenchRequested = true;
+                                TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED_FOR_NANOVDB");
+                            }
+                            else
+                            {
+                                volumeBenchError = volumeBench.Status;
+                            }
+                        }
+                        break;
+                }
 
                 if (previousView != settings.ShowHorizontalSlice)
                 {
@@ -628,7 +650,7 @@ internal static class Program
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
             ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
-            ImGui.Text("Стенд: F5 — Mesh main | F6 — Sparse Brick | F7 — NanoVDB");
+            ImGui.Text("Режим рендеринга: Настройки → Стенды рендеринга");
             if (volumeBench is not null)
                 ImGui.Text($"Volume benchmark: {volumeBench.Status}");
             else if (volumeBenchRequested)
