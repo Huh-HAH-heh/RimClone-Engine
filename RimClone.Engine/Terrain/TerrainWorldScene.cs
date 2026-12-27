@@ -71,7 +71,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private long _nextTileGeneration;
 
     private readonly LinkedList<TerrainPendingBrushEdit> _pendingBrushEdits = new();
-    private readonly Queue<TerrainCommittedEdit> _committedEdits = new();
+    private readonly ConcurrentQueue<TerrainCommittedEdit> _committedEdits = new();
     private readonly List<TerrainFastLodEdit> _fastLodEdits = new(64);
     private readonly List<long> _fastLodRetireIds = new(16);
     private TerrainFastLodEdit[] _fastLodEditsSnapshot = [];
