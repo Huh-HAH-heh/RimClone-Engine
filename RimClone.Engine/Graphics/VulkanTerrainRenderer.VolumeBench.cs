@@ -656,7 +656,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 terrainColor,
         Vector3 sunDirection,
         float sunIntensity,
-        ushort brushMaterialId)
+        int editMarkerCount)
     {
         VkPipeline pipeline;
         if (mode == TerrainVolumeBenchMode.SparseBrick && TerrainBenchSparseReady)
@@ -685,7 +685,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, 0f,
             _extent.Width, _extent.Height, terrainColor.X, terrainColor.Y,
             sectionHeightMeters, showHorizontalSlice ? 1f : 0f,
-            brushPreview.W > 0f ? 1f : 0f, brushMaterialId,
+            brushPreview.W > 0f ? 1f : 0f, Math.Clamp(editMarkerCount, 0, TerrainEditMarkerCapacity),
             brushPreview.X, brushPreview.Y, brushPreview.Z, brushPreview.W,
             sunDirection.X, sunDirection.Y, sunDirection.Z, sunIntensity
         };
@@ -1137,10 +1137,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
-        byte[] backendDeclaration = nanoVdb
-            ? Encoding.UTF8.GetBytes(
-                "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n")
-            : [];
+        byte[] backendDeclaration = Encoding.UTF8.GetBytes(nanoVdb
+            ? "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
+            : "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n");
 
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
             "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; vec4 section; vec4 brush; vec4 sun; } pc;\n" +
