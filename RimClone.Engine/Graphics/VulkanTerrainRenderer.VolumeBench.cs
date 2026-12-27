@@ -157,8 +157,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 bytes,
                 out VmaAllocation replacementAllocation);
 
-            if (_benchNanoVdbCreated)
-                _allocator.DestroyBuffer(_benchNanoVdbBuffer, _benchNanoVdbAllocation);
+            VkBuffer previousBuffer = _benchNanoVdbBuffer;
+            VmaAllocation previousAllocation = _benchNanoVdbAllocation;
+            bool destroyPrevious = _benchNanoVdbCreated;
 
             _benchNanoVdbBuffer = replacement;
             _benchNanoVdbAllocation = replacementAllocation;
@@ -166,6 +167,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchNanoVdbBytes = bytes.Length;
             _benchNanoVdbSize = ByteSize.Of(bytes.Length);
             UpdateTerrainBenchNanoDescriptor();
+
+            if (destroyPrevious)
+                _allocator.DestroyBuffer(previousBuffer, previousAllocation);
             _benchNanoVdbPipeline = CreateTerrainVolumePipeline(
                 BuildTerrainVolumeFragmentShader(nanoVdb: true),
                 "terrain-nanovdb"u8);
