@@ -86,6 +86,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         public long SubmittedSerial { get; set; }
         public long CompletedSerial { get; set; }
         public TerrainVolumeBenchMode SubmittedVolumeBenchMode { get; set; }
+        public List<PendingSparsePageUpload> PendingSparseUploads { get; } = new(4);
 
         public FrameContext(
             CommandBuffer commandBuffer,
