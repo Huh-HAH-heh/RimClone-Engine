@@ -73,6 +73,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int distanceBytes = checked(snapshot.SignedDistance.Length * sizeof(float));
             int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
             int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
 
             if (pageTableBytes > maxStorageBufferRange ||
                 distanceBytes > maxStorageBufferRange ||
@@ -163,6 +164,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchNanoVdbAllocation = replacementAllocation;
             _benchNanoVdbCreated = true;
             _benchNanoVdbBytes = bytes.Length;
+            _benchNanoVdbSize = ByteSize.Of(bytes.Length);
             UpdateTerrainBenchNanoDescriptor();
             _benchNanoVdbPipeline = CreateTerrainVolumePipeline(
                 BuildTerrainVolumeFragmentShader(nanoVdb: true),
@@ -194,14 +196,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float aspectRatio,
         Vector3 cameraTarget)
     {
-        VkPipeline pipeline = mode switch
-        {
-            TerrainVolumeBenchMode.SparseBrick when TerrainBenchSparseReady => _benchSparsePipeline,
-            TerrainVolumeBenchMode.NanoVdb when TerrainBenchNanoReady => _benchNanoVdbPipeline,
-            _ => default
-        };
-
-        if (pipeline.Handle == 0)
+        VkPipeline pipeline;
+        if (mode == TerrainVolumeBenchMode.SparseBrick && TerrainBenchSparseReady)
+            pipeline = _benchSparsePipeline;
+        else if (mode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)
+            pipeline = _benchNanoVdbPipeline;
+        else
             return false;
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
@@ -454,46 +454,48 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void UpdateTerrainBenchDescriptors()
     {
-        Span<VkDescriptorBufferInfo> infos = stackalloc VkDescriptorBufferInfo[4];
+        VkDescriptorBufferInfo* infos = stackalloc VkDescriptorBufferInfo[4];
         infos[0] = new VkDescriptorBufferInfo
         {
             Buffer = _benchPageTableBuffer,
             Offset = ByteSize.Zero,
-            Range = GetBenchBufferSize(_benchPageTableBuffer)
+            Range = _benchPageTableSize
         };
         infos[1] = new VkDescriptorBufferInfo
         {
             Buffer = _benchDistanceBuffer,
             Offset = ByteSize.Zero,
-            Range = GetBenchBufferSize(_benchDistanceBuffer)
+            Range = _benchDistanceSize
         };
         infos[2] = new VkDescriptorBufferInfo
         {
             Buffer = _benchAttributesBuffer,
             Offset = ByteSize.Zero,
-            Range = GetBenchBufferSize(_benchAttributesBuffer)
+            Range = _benchAttributesSize
         };
         infos[3] = new VkDescriptorBufferInfo
         {
             Buffer = _benchNanoVdbBuffer,
             Offset = ByteSize.Zero,
-            Range = GetBenchBufferSize(_benchNanoVdbBuffer)
+            Range = _benchNanoVdbSize
         };
 
-        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[4];
+        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[4];
         for (uint i = 0; i < 4; i++)
         {
-            writes[(int)i] = new VkWriteDescriptorSet
+            writes[i] = new VkWriteDescriptorSet
             {
                 DstSet = _benchDescriptorSet,
                 DstBinding = i,
                 DescriptorCount = 1,
                 DescriptorType = VkDescriptorType.StorageBuffer,
-                BufferInfo = (VkDescriptorBufferInfo*)Unsafe.AsPointer(ref infos[(int)i])
+                BufferInfo = &infos[i]
             };
         }
 
-        _device.UpdateDescriptorSets(writes, []);
+        _device.UpdateDescriptorSets(
+            new ReadOnlySpan<VkWriteDescriptorSet>(writes, 4),
+            []);
     }
 
     private void UpdateTerrainBenchNanoDescriptor()
@@ -502,7 +504,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             Buffer = _benchNanoVdbBuffer,
             Offset = ByteSize.Zero,
-            Range = GetBenchBufferSize(_benchNanoVdbBuffer)
+            Range = _benchNanoVdbSize
         };
         VkWriteDescriptorSet write = new()
         {
@@ -515,19 +517,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _device.UpdateDescriptorSets([write], []);
     }
 
-    private ByteSize GetBenchBufferSize(VkBuffer buffer)
-    {
-        if (buffer == _benchPageTableBuffer)
-            return ByteSize.Of((long)TerrainVolumeBenchSnapshot.PageCountX *
-                TerrainVolumeBenchSnapshot.PageCountY *
-                TerrainVolumeBenchSnapshot.PageCountZ * sizeof(uint));
-        if (buffer == _benchDistanceBuffer)
-            return _benchDistanceSize;
-        if (buffer == _benchAttributesBuffer)
-            return _benchAttributesSize;
-        return _benchNanoVdbSize;
-    }
-
+    private ByteSize _benchPageTableSize;
     private ByteSize _benchDistanceSize;
     private ByteSize _benchAttributesSize;
     private ByteSize _benchNanoVdbSize;
@@ -638,15 +628,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
     {
+        byte[] nanoPrelude = nanoVdb
+            ? Encoding.UTF8.GetBytes(
+                "#extension GL_ARB_gpu_shader_fp64 : require\n" +
+                "#define PNANOVDB_GLSL\n" +
+                "#define PNANOVDB_ADDRESS_32\n")
+            : [];
         byte[] pageTableDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
         byte[] backendDeclaration = Encoding.UTF8.GetBytes(nanoVdb
-            ? "#extension GL_ARB_gpu_shader_fp64 : require\n" +
-              "#define PNANOVDB_GLSL\n" +
-              "#define PNANOVDB_ADDRESS_32\n" +
-              "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
+            ? "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
             : "layout(set=0,binding=1,std430) readonly buffer BenchDistanceBuffer { float benchDistance[]; };\n");
 
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
@@ -665,6 +658,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         byte[] versionBytes = Encoding.UTF8.GetBytes(version);
         int length = checked(
             versionBytes.Length +
+            nanoPrelude.Length +
             pageTableDeclaration.Length +
             attributeDeclaration.Length +
             backendDeclaration.Length +
@@ -676,6 +670,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int offset = 0;
 
         Append(versionBytes);
+        Append(nanoPrelude);
         Append(pageTableDeclaration);
         Append(attributeDeclaration);
         Append(backendDeclaration);
@@ -761,10 +756,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchStorageReady = false;
     }
 
-    private void SetTerrainBenchBufferSizes(int distanceBytes, int attributeBytes, int nanoVdbBytes = sizeof(uint))
+    private void SetTerrainBenchBufferSizes(int pageTableBytes, int distanceBytes, int attributeBytes)
     {
+        _benchPageTableSize = ByteSize.Of(pageTableBytes);
         _benchDistanceSize = ByteSize.Of(distanceBytes);
         _benchAttributesSize = ByteSize.Of(attributeBytes);
-        _benchNanoVdbSize = ByteSize.Of(nanoVdbBytes);
+        _benchNanoVdbSize = ByteSize.Of(sizeof(uint));
     }
 }
