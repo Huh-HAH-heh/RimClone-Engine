@@ -42,8 +42,11 @@ internal sealed class TerrainVolumeBenchSnapshot
     public int StartTileXForSnapshot { get; }
     public int StartTileZForSnapshot { get; }
     public long CpuPayloadBytes =>
+        CpuMetadataBytes + CpuBuildPayloadBytes;
+
+    public long CpuMetadataBytes =>
         (long)PageTable.Length * sizeof(uint) +
-        CpuBuildPayloadBytes;
+        (long)Tiles.Length * sizeof(int) * 3;
 
     public long CpuBuildPayloadBytes =>
         (long)SignedDistanceQ8.Length * sizeof(short) +

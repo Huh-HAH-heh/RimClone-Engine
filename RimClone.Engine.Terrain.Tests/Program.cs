@@ -144,7 +144,8 @@ Check(releasedBuildPayloadBytes ==
       benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTableLength &&
       benchmarkSnapshot.Tiles.Length == 2 &&
       benchmarkSnapshot.CpuPayloadBytes ==
-          (long)benchmarkSnapshot.PageTable.Length * sizeof(uint),
+          (long)benchmarkSnapshot.PageTable.Length * sizeof(uint) +
+          (long)benchmarkSnapshot.Tiles.Length * sizeof(int) * 3,
     "Sparse snapshot releases large CPU SDF/material arrays while retaining page metadata for incremental edits");
 
 string sparseVolumeShader = Encoding.UTF8.GetString(
