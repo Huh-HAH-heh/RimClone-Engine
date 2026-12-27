@@ -108,8 +108,6 @@ internal sealed class SettingsPanel
         double framesPerSecond,
         TerrainBaseDensityCacheStatistics densityCacheStats,
         TerrainStorageStatistics storageStats,
-        TerrainMeshStatistics meshStats,
-        TerrainGpuStatistics gpuStats,
         ScreenResolution[] supportedResolutions,
         EngineSettings settings,
         TerrainVolumeBenchMode volumeBenchMode,
@@ -177,7 +175,7 @@ internal sealed class SettingsPanel
                         break;
                     case Section.Performance:
                         DrawPerformance(
-                            framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats);
+                            framesPerSecond, densityCacheStats, storageStats);
                         break;
                     case Section.VolumeBench:
                         volumeBenchAction = DrawVolumeBench(
@@ -572,9 +570,7 @@ internal sealed class SettingsPanel
     private static void DrawPerformance(
         double fps,
         TerrainBaseDensityCacheStatistics densityCache,
-        TerrainStorageStatistics storage,
-        TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh)
+        TerrainStorageStatistics storage)
     {
         ImGui.Text($"FPS: {fps:0}");
         ImGui.Separator();
@@ -599,7 +595,6 @@ internal sealed class SettingsPanel
 
         ImGui.Separator();
         ImGui.Text("GPU RENDER PATH"u8);
-        ImGui.Text("Mesh LOD: выключен | Transvoxel: выключен | mesh workers: 0");
         ImGui.Text("Активный backend: SparseBrick SDF raymarch.");
         ImGui.Text($"GPU brick: {TerrainVolumeBenchSnapshot.BrickSize}³ samples | источник: {TerrainGrid.SampleSpacingMeters:0.00} м");
         ImGui.Text("Разрешение SDF не меняется по расстоянию до камеры.");
@@ -614,23 +609,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Всего payload изменённых каналов: {FormatBytes(storage.EditedPayloadBytes)}");
         ImGui.Text("Оценка без накладных расходов NativeList, словарей и объектов GC."u8);
 
-        ImGui.Separator();
-        ImGui.Text("CPU: ГЕОМЕТРИЯ И КЭШ"u8);
-        ImGui.Text($"Пакеты геометрии мира: {cpuMesh.PacketCount}");
-        ImGui.Text($"Вершины: {cpuMesh.Vertices:N0} | треугольники: {cpuMesh.Triangles:N0}");
-        ImGui.Text($"Геометрия в CPU-кэше: {FormatBytes(cpuMesh.CpuBytes)}");
 
-        ImGui.Separator();
-        ImGui.Text("GPU: VRAM / VMA"u8);
-        ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
-        ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
-        ImGui.Text($"Vertex payload: {FormatBytes(gpuMesh.VertexBytes)} | index payload: {FormatBytes(gpuMesh.IndexBytes)}");
-        ImGui.Text($"Общий payload GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes + gpuMesh.IndexBytes)}");
-        ImGui.Text($"Компактные CPU-индексы для wireframe: {FormatBytes(gpuMesh.CpuIndexBytes)}");
-        ImGui.Text("GPU-вершина хранит позицию и нормаль; материал выбирается по диапазону индексов."u8);
-        ImGui.Text("Используется u16 для узлов до 65 536 вершин, иначе u32."u8);
-        ImGui.Text("Wireframe использует тот же vertex buffer и отдельный индексный список рёбер."u8);
-        ImGui.Text("Учитываются resident vertex и index buffers; служебные расходы Vulkan не включены."u8);
     }
 
     private static string FormatBytes(long bytes)

@@ -38,8 +38,6 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public bool IsSynchronizingEdits =>
         _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0;
 
-    // Retained as UI compatibility data: SparseBrick has no CPU mesh packets.
-    public TerrainMeshStatistics MeshStatistics => default;
     public float ActiveMeshStepMeters => TerrainGrid.SampleSpacingMeters;
 
     public long EditMarkerRevision => _editMarkerRevision;
