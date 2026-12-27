@@ -236,6 +236,9 @@ internal sealed class SettingsPanel
         ImGui.Text($"Подготовка: {status}");
         if (!string.IsNullOrWhiteSpace(error))
             ImGui.TextColored(new float4(1f, 0.28f, 0.18f, 1f), $"Ошибка: {error}");
+        if (!sparseReady && !buildRequested &&
+            ImGui.Button("Повторить подготовку Sparse Brick"u8))
+            return TerrainVolumeBenchAction.SparseBrick;
 
         ImGui.Separator();
         ImGui.Text("NanoVDB отключён: текущая рабочая ветка использует Sparse Brick.");
