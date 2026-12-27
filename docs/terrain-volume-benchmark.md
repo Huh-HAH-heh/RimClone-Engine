@@ -6,12 +6,12 @@ baseline and can be selected at any time.
 
 ## Backends
 
-- **Main mesh (F5):** the existing CPU-driven camera LOD, Transvoxel mesh build,
+- **Main mesh:** the existing CPU-driven camera LOD, Transvoxel mesh build,
   persistent VMA mesh buffers and triangle rasterization from `main`.
-- **Sparse Brick (F6):** a Vulkan-only read path using the same 1 m signed-distance
+- **Sparse Brick:** a Vulkan-only read path using the same 1 m signed-distance
   samples stored in 8³ bricks, a direct page table and material/flag sidecar. The
   fullscreen fragment shader ray-marches the sparse page-table representation.
-- **NanoVDB (F7):** the same source samples and page set converted to one raw,
+- **NanoVDB:** the same source samples and page set converted to one raw,
   uncompressed Float LevelSet grid. Vulkan fragment shaders use the official
   PNanoVDB accessors to sample it. The material/flag sidecar stays identical to
   Sparse Brick so that only the SDF representation and its addressing differ.
@@ -41,8 +41,9 @@ backends. A one-page halo is selected in all three axes for interpolation and
 finite-difference normals at brick boundaries.
 
 The capture is immutable. Editing is paused while the volume snapshot is prepared
-and while either volume backend is selected. Press F5 to return to the existing
-mesh renderer. Re-capture after terrain edits by starting a fresh application run.
+and while either volume backend is selected. Select **Main Mesh** in Settings →
+Renderer Stands to return to the existing mesh renderer. Re-capture after terrain
+edits by starting a fresh application run.
 
 ## Build the NanoVDB converter
 
@@ -80,9 +81,11 @@ dotnet run --project .\RimClone.Engine
 No environment variables or pre-generated files are required.
 
 1. Launch normally. The existing main mesh renderer remains active.
-2. Press **F6** to capture the current landscape revision and initialize the Sparse Brick backend. The capture and conversion are performed off the frame loop; the existing mesh remains visible during preparation.
-3. Press **F7** after the NanoVDB conversion and upload are complete.
-4. Press **F5** to return to the existing main mesh renderer.
+2. Open **Settings → Стенды рендеринга** and select **Sparse Brick**. This captures the current landscape revision and initializes the backend. The capture and conversion are performed off the frame loop; the existing mesh remains visible during preparation.
+3. To prepare NanoVDB directly, select **NanoVDB** in the same section. If a snapshot has not yet been created, it is captured and the converter starts automatically. Wait until the UI reports that NanoVDB is ready, then select **NanoVDB** again to activate it.
+4. Select **Main Mesh** in that section to return to the existing mesh renderer.
+
+The renderer backend selector is available only in the Settings window; F5/F6/F7 are not used for benchmark switching.
 
 Keep the camera at the same position while comparing modes. The volume renderer uses a 1 m field, the same bounds and camera parameters. Main's mesh LOD remains the control case.
 
