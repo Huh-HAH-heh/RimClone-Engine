@@ -431,7 +431,10 @@ internal static class Program
                     }
                 }
 
-                if (volumeBenchStorageInitialized && !nanoGridUploadAttempted)
+                if (volumeBenchStorageInitialized &&
+                    !nanoGridUploadAttempted &&
+                    (volumeBenchMode == TerrainVolumeBenchMode.NanoVdb ||
+                     volumeBenchNanoAutoSelectWhenReady))
                 {
                     volumeBench.StartNanoConverter();
                     if (volumeBench.TryGetNanoGrid(out string nanoGridPath))
