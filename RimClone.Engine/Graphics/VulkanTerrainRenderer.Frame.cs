@@ -28,6 +28,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector4 detailBounds,
         Vector2 detailYBounds,
         Vector4 brushPreview,
+        ushort brushMaterialId,
         float3 terrainColor,
         float4 backgroundColor,
         EnvironmentFrameState environment,
@@ -324,7 +325,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 pitch,
                 cameraDistance,
                 aspectRatio,
-                new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
+                new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+                sectionHeightMeters,
+                showHorizontalSlice,
+                brushPreview,
+                new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
+                environment.Sun.DirectionToSun,
+                environment.Sun.DirectIntensity,
+                brushMaterialId);
             WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.TerrainCommandRecord,
