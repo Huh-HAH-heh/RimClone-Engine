@@ -62,6 +62,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly Queue<RetiredTerrainChunk> _retiredTerrainChunks = new();
     private TerrainChunkCoord[]? _activeTerrainChunks;
     private bool _terrainFrustumCulling = true;
+    private int _activeDrawListDuplicateKeyCount;
+    private int _activeDrawListDuplicateNodeCount;
+    private int _activeDrawListAncestorOverlapCount;
+    private int _activeDrawListMissingGpuCount;
+    private int _activeDrawListUndecodableCount;
+    private int _activeDrawListLod0;
+    private int _activeDrawListLod1;
+    private int _activeDrawListLod2;
+    private int _activeDrawListLod3;
     private long _gpuVertexCount;
     private long _gpuTriangleCount;
     private long _gpuVertexBytes;
@@ -129,10 +138,93 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             // snapshot. In-flight batches from the old coverage are rejected.
             _fastLodDrawListGeneration++;
             _fastLodPreparedRevision = -1;
+            AnalyzeActiveDrawList(activeChunks);
         }
 
         // Also picks up same-key mesh replacements uploaded earlier this frame.
         StartFastLodPreviewPreparation();
+    }
+
+    private void AnalyzeActiveDrawList(TerrainChunkCoord[]? activeChunks)
+    {
+        _activeDrawListDuplicateKeyCount = 0;
+        _activeDrawListDuplicateNodeCount = 0;
+        _activeDrawListAncestorOverlapCount = 0;
+        _activeDrawListMissingGpuCount = 0;
+        _activeDrawListUndecodableCount = 0;
+        _activeDrawListLod0 = 0;
+        _activeDrawListLod1 = 0;
+        _activeDrawListLod2 = 0;
+        _activeDrawListLod3 = 0;
+
+        if (activeChunks is null)
+        {
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_DRAW_LIST generation={_fastLodDrawListGeneration} " +
+                $"path=resident-fallback resident={_terrainChunks.Count}");
+            return;
+        }
+
+        var uniqueKeys = new HashSet<TerrainChunkCoord>(activeChunks.Length);
+        var uniqueNodes = new HashSet<TerrainLodNodeKey>(activeChunks.Length);
+        var nodes = new List<TerrainLodNodeKey>(activeChunks.Length);
+
+        foreach (TerrainChunkCoord key in activeChunks)
+        {
+            if (!uniqueKeys.Add(key))
+                _activeDrawListDuplicateKeyCount++;
+
+            if (!_terrainChunks.ContainsKey(key))
+                _activeDrawListMissingGpuCount++;
+
+            if (!TerrainLodPacketAdapter.TryDecodeRendererKey(
+                    key, out TerrainLodDrawCommand command))
+            {
+                _activeDrawListUndecodableCount++;
+                continue;
+            }
+
+            switch (command.Node.Lod)
+            {
+                case 0: _activeDrawListLod0++; break;
+                case 1: _activeDrawListLod1++; break;
+                case 2: _activeDrawListLod2++; break;
+                case 3: _activeDrawListLod3++; break;
+            }
+
+            if (!uniqueNodes.Add(command.Node))
+            {
+                _activeDrawListDuplicateNodeCount++;
+                continue;
+            }
+
+            nodes.Add(command.Node);
+        }
+
+        foreach (TerrainLodNodeKey node in nodes)
+        {
+            TerrainLodNodeKey ancestor = node;
+            for (int parentLod = node.Lod + 1; parentLod <= 3; parentLod++)
+            {
+                ancestor = ancestor.Parent;
+                if (!uniqueNodes.Contains(ancestor))
+                    continue;
+
+                _activeDrawListAncestorOverlapCount++;
+                break;
+            }
+        }
+
+        TerrainDiagnostics.Gpu(
+            $"TERRAIN_DRAW_LIST generation={_fastLodDrawListGeneration} " +
+            $"active={activeChunks.Length} uniqueKeys={uniqueKeys.Count} " +
+            $"duplicateKeys={_activeDrawListDuplicateKeyCount} " +
+            $"uniqueNodes={uniqueNodes.Count} duplicateNodes={_activeDrawListDuplicateNodeCount} " +
+            $"parentChildOverlap={_activeDrawListAncestorOverlapCount} " +
+            $"gpuMissing={_activeDrawListMissingGpuCount} undecodable={_activeDrawListUndecodableCount} " +
+            $"lod0={_activeDrawListLod0} lod1={_activeDrawListLod1} " +
+            $"lod2={_activeDrawListLod2} lod3={_activeDrawListLod3} " +
+            $"resident={_terrainChunks.Count}");
     }
 
     public VulkanTerrainRenderer(GlfwWindow window)
