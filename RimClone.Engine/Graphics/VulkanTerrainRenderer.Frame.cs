@@ -404,6 +404,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"mainMeshChunks={mainMeshChunkDraws} mainMeshIndexDrawCalls={mainMeshIndexDrawCalls} " +
                 $"mainMeshTriangles={mainMeshTriangles} markerIndexDrawCalls={markerIndexDrawCalls} " +
                 $"wireframePasses={wireframePassCount} " +
+                $"volumeNormalDebug={showTriangleWireframe} volumeBackfaceDebug={showHiddenTriangleEdges} " +
                 $"legacyResidentChunks={_terrainChunks.Count} " +
                 $"legacyActiveChunks={_activeTerrainChunks?.Length ?? -1} " +
                 $"volumeStorageReady={(volumeBenchMode == TerrainVolumeBenchMode.SparseBrick
