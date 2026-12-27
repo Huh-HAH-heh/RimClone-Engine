@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -67,6 +68,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_benchStorageReady)
             return;
 
+        long totalStarted = Stopwatch.GetTimestamp();
+        TerrainDiagnostics.Bench(
+            $"SPARSE_INIT_BEGIN sourceVersion={snapshot.SourceVersion} pages={snapshot.Tiles.Length:N0}");
+
         try
         {
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
@@ -77,6 +82,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             uint maxStorageBufferRange = unchecked(
                 (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
             SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
+            TerrainDiagnostics.Bench(
+                $"SPARSE_SSBO_LIMIT maxRange={maxStorageBufferRange:N0} " +
+                $"pageTableBytes={pageTableBytes:N0} distanceBytes={distanceBytes:N0} " +
+                $"attributeBytes={attributeBytes:N0}");
 
             if (checked((uint)pageTableBytes) > maxStorageBufferRange ||
                 checked((uint)distanceBytes) > maxStorageBufferRange ||
@@ -86,23 +95,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             _benchPageTableBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.PageTable.AsSpan()),
-                out _benchPageTableAllocation);
+                out _benchPageTableAllocation,
+                "page-table");
             _benchPageTableCreated = true;
 
             _benchDistanceBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.SignedDistanceQ8.AsSpan()),
-                out _benchDistanceAllocation);
+                out _benchDistanceAllocation,
+                "signed-distance-q8");
             _benchDistanceCreated = true;
 
             _benchAttributesBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.MaterialFlags.AsSpan()),
-                out _benchAttributesAllocation);
+                out _benchAttributesAllocation,
+                "material-flags");
             _benchAttributesCreated = true;
 
             uint[] emptyGrid = [0u];
             _benchNanoVdbBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(emptyGrid.AsSpan()),
-                out _benchNanoVdbAllocation);
+                out _benchNanoVdbAllocation,
+                "nanovdb-placeholder");
             _benchNanoVdbCreated = true;
 
             _benchBoundsMin = snapshot.BoundsMin;
@@ -111,7 +124,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
             _benchNanoVdbBytes = sizeof(uint);
 
+            long descriptorStarted = Stopwatch.GetTimestamp();
+            TerrainDiagnostics.Bench("SPARSE_DESCRIPTOR_CREATE_BEGIN");
             CreateTerrainBenchDescriptors();
+            TerrainDiagnostics.Bench(
+                $"SPARSE_DESCRIPTOR_CREATE_DONE elapsedMs={Stopwatch.GetElapsedTime(descriptorStarted).TotalMilliseconds:0.###}");
+
             _benchSparsePipeline = CreateTerrainVolumePipeline(
                 BuildTerrainVolumeFragmentShader(nanoVdb: false),
                 "terrain-sparse-brick"u8);
@@ -122,14 +140,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 ? "Waiting for raw NanoVDB grid"
                 : "Unavailable: Vulkan shaderFloat64 is not supported by the selected GPU";
 
+            double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
+            TerrainDiagnostics.Bench(
+                $"SPARSE_INIT_READY sourceVersion={_benchSourceVersion} pages={snapshot.Tiles.Length:N0} " +
+                $"gpuBytes={_benchGpuBytes:N0} totalMs={totalMs:0.###} " +
+                $"bounds={_benchBoundsMin}..{_benchBoundsMax}");
             TerrainDiagnostics.Gpu(
                 $"VOLUME_BENCH_STORAGE_READY sourceVersion={_benchSourceVersion} " +
                 $"pages={snapshot.Tiles.Length} pageTableBytes={pageTableBytes} " +
                 $"distanceBytes={distanceBytes} attributeBytes={attributeBytes} " +
                 $"gpuBytes={_benchGpuBytes} region={_benchBoundsMin}..{_benchBoundsMax}");
         }
-        catch
+        catch (Exception exception)
         {
+            TerrainDiagnostics.Bench(
+                $"SPARSE_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds:0.###} " +
+                $"error={exception}");
             DestroyTerrainVolumeBenchResources();
             throw;
         }
@@ -147,10 +173,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_benchNanoVdbPipelineCreated)
             return;
 
+        long totalStarted = Stopwatch.GetTimestamp();
+        TerrainDiagnostics.Bench($"NANOVDB_GPU_INIT_BEGIN path={rawGridPath}");
         try
         {
+            long phaseStarted = Stopwatch.GetTimestamp();
             byte[] bytes = File.ReadAllBytes(rawGridPath);
+            double fileReadMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+            phaseStarted = Stopwatch.GetTimestamp();
             NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
+            double validationMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+            TerrainDiagnostics.Bench(
+                $"NANOVDB_GRID_VALIDATED bytes={bytes.Length:N0} gridBytes={info.GridBytes:N0} " +
+                $"fileReadMs={fileReadMs:0.###} validationMs={validationMs:0.###} " +
+                $"voxel={info.VoxelSizeX:0.###}m bounds={info.BoundsMin}..{info.BoundsMax}");
             uint maxStorageBufferRange = unchecked(
                 (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
             if (checked((uint)bytes.Length) > maxStorageBufferRange)
@@ -158,9 +194,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     $"NanoVDB grid is {bytes.Length:N0} bytes; " +
                     $"maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
 
+            TerrainDiagnostics.Bench(
+                $"NANOVDB_SSBO_LIMIT maxRange={maxStorageBufferRange:N0} gridBytes={bytes.Length:N0}");
             VkBuffer replacement = UploadStorageBuffer(
                 bytes,
-                out VmaAllocation replacementAllocation);
+                out VmaAllocation replacementAllocation,
+                "nanovdb-grid");
 
             VkBuffer previousBuffer = _benchNanoVdbBuffer;
             VmaAllocation previousAllocation = _benchNanoVdbAllocation;
@@ -183,6 +222,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"Ready: {info.GridBytes:N0} bytes, voxel={info.VoxelSizeX:0.###}m, " +
                 $"active bounds={info.BoundsMin}..{info.BoundsMax}";
 
+            TerrainDiagnostics.Bench(
+                $"NANOVDB_GPU_INIT_READY gridBytes={info.GridBytes:N0} gpuBytes={_benchNanoVdbBytes:N0} " +
+                $"sourceVersion={_benchSourceVersion} totalMs={Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds:0.###}");
             TerrainDiagnostics.Gpu(
                 $"VOLUME_BENCH_NANOVDB_READY bytes={info.GridBytes} " +
                 $"voxel=({info.VoxelSizeX:0.###},{info.VoxelSizeY:0.###},{info.VoxelSizeZ:0.###}) " +
@@ -191,6 +233,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         catch (Exception exception)
         {
             _benchNanoStatus = $"Failed: {exception.Message}";
+            TerrainDiagnostics.Bench(
+                $"NANOVDB_GPU_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds:0.###} " +
+                $"error={exception}");
             TerrainDiagnostics.Gpu($"VOLUME_BENCH_NANOVDB_FAILED error={exception}");
             throw;
         }
@@ -244,10 +289,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private VkBuffer UploadStorageBuffer(
         ReadOnlySpan<byte> data,
-        out VmaAllocation destinationAllocation)
+        out VmaAllocation destinationAllocation,
+        string bufferName)
     {
         if (data.IsEmpty)
             throw new ArgumentException("Storage buffer payload cannot be empty.", nameof(data));
+
+        long started = Stopwatch.GetTimestamp();
+        TerrainDiagnostics.Bench(
+            $"GPU_BUFFER_UPLOAD_BEGIN backend=volume buffer={bufferName} bytes={data.Length:N0}");
 
         ByteSize size = ByteSize.Of(data.Length);
         VkBuffer stagingBuffer = default;
@@ -369,11 +419,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             fenceCreated = true;
             _graphicsQueue.Submit([], [], [upload], [], fence);
             _device.WaitForFence(fence, -1);
+            TerrainDiagnostics.Bench(
+                $"GPU_BUFFER_UPLOAD_READY backend=volume buffer={bufferName} bytes={data.Length:N0} " +
+                $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
 
             return destinationBuffer;
         }
-        catch
+        catch (Exception exception)
         {
+            TerrainDiagnostics.Bench(
+                $"GPU_BUFFER_UPLOAD_FAILED backend=volume buffer={bufferName} bytes={data.Length:N0} " +
+                $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} error={exception}");
             if (destinationCreated)
             {
                 _allocator.DestroyBuffer(destinationBuffer, destinationAllocation);
@@ -533,6 +589,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private VkPipeline CreateTerrainVolumePipeline(ReadOnlySpan<byte> fragmentSource, ReadOnlySpan<byte> name)
     {
+        long started = Stopwatch.GetTimestamp();
+        string pipelineName = Encoding.UTF8.GetString(name);
+        TerrainDiagnostics.Bench($"PIPELINE_CREATE_BEGIN name={pipelineName} shaderBytes={fragmentSource.Length:N0}");
         using var compiler = ShaderC.CreateCompiler();
         using var options = ShaderC.CreateCompilerOptions();
 
@@ -624,7 +683,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 FrontFace = VkFrontFace.Clockwise
             });
 
-        return _device.CreateGraphicsPipeline(
+        VkPipeline pipeline = _device.CreateGraphicsPipeline(
             VkPipelineCache.NullHandle,
             new VkGraphicsPipelineCreateInfo
             {
@@ -642,6 +701,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Subpass = 0
             },
             null);
+        TerrainDiagnostics.Bench(
+            $"PIPELINE_CREATE_READY name={pipelineName} elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        return pipeline;
     }
 
     internal static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
