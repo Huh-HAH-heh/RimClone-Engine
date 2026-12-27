@@ -1,0 +1,3 @@
+# Generated terrain volume benchmark data
+/bench-data/
+/out/nanovdb-terrain-builder/
