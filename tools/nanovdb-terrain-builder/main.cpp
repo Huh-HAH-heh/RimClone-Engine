@@ -2,6 +2,7 @@
 #include <nanovdb/tools/CreateNanoGrid.h>
 
 #include <cstdint>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -160,7 +161,7 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
         grid->gridType() != nanovdb::GridType::Float)
         throw std::runtime_error("NanoVDB output is not a Float LevelSet.");
     const std::uint64_t gridBytes = grid->gridSize();
-    if (gridBytes < sizeof(nanovdb::GridData) || gridBytes > std::numeric_limits<std::uint32_t>::max())
+    if (gridBytes < 672ull || gridBytes > std::numeric_limits<std::uint32_t>::max())
         throw std::runtime_error("NanoVDB raw grid size is outside the Vulkan 32-bit range.");
 
     std::ofstream output(outputPath, std::ios::binary | std::ios::trunc);
