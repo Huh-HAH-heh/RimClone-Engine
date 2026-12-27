@@ -162,8 +162,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
 
         double samples = sampleCount;
-        TerrainDiagnostics.Gpu(
-            $"GPU_TIMESTAMP_WINDOW backend={frame.SubmittedVolumeBenchMode} frames={sampleCount} " +
+        string backendName = frame.SubmittedVolumeBenchMode == TerrainVolumeBenchMode.NanoVdb
+            ? "NanoVDB"
+            : frame.SubmittedVolumeBenchMode.ToString();
+        TerrainDiagnostics.Bench(
+            $"GPU_TIMESTAMP_WINDOW backend={backendName} frames={sampleCount} " +
             $"avgFrame={_gpuFrameMilliseconds[modeIndex] / samples:0.###}ms " +
             $"sky={_gpuSkyMilliseconds[modeIndex] / samples:0.###}ms " +
             $"terrain={_gpuTerrainMilliseconds[modeIndex] / samples:0.###}ms " +
