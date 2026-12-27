@@ -94,12 +94,20 @@ Keep the camera at the same position while comparing modes. The volume renderer 
 The UI shows source revision, selected page count, CPU snapshot bytes, GPU buffer bytes,
 FP64 availability and NanoVDB converter/upload status.
 
-The diagnostic log includes:
+The run logs are written under `RimClone.Engine/logs/<run-id>/`. The `events.log`
+contains a dedicated `[BENCH]` stream for each stand lifecycle. It records:
 
-- `VOLUME_BENCH_SNAPSHOT_BUILD_STARTED`
-- `VOLUME_BENCH_STORAGE_READY`
-- `VOLUME_BENCH_NANOVDB_READY`
-- `GPU_TIMESTAMP_WINDOW` (GPU frame, terrain and GUI timings)
+- backend selections, pending requests and automatic switches;
+- page selection, source snapshot capture, SDF construction and serialization timings;
+- exact SSBO sizes, device storage-buffer limit and each staging/GPU upload duration;
+- descriptor and graphics-pipeline creation timings, including failures;
+- NanoVDB converter path, process start/exit code, duration, output size and stderr;
+- per-backend `FRAME_WINDOW` CPU/frame-interval summaries and GPU
+  `GPU_TIMESTAMP_WINDOW` summaries tagged with `MainMesh`, `SparseBrick` or `NanoVDB`.
+
+The existing `[GPU]` events and `performance.csv` remain available for the general
+engine/LOD profile. Benchmark logging is event-based and aggregates frame timings
+once per second; it does not write a log line every frame.
 - `GPU_DEVICE_SELECTED` (selected Vulkan device and optional shaderFloat64 support)
 
 ## Regression tests
