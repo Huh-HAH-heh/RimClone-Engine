@@ -105,8 +105,6 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
             using var worldScene = new TerrainWorldScene();
-            TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
-
             using var window = Glfw.CreateWindow(
                 new GlfwWindow.CreateInfo
                 {
@@ -115,11 +113,8 @@ internal static class Program
                 });
 
             using var renderer = new VulkanTerrainRenderer(window);
-            foreach (TerrainSurfacePacket packet in initialTerrain)
-                renderer.UploadTerrainChunk(packet);
-            renderer.ReleaseLegacyTerrainMeshResidency("SparseBrick primary startup");
             TerrainDiagnostics.Engine(
-                $"STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshPackets={initialTerrain.Length} " +
+                $"STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0 " +
                 $"legacyGpuChunks={renderer.TerrainChunkCount}");
 
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
@@ -140,13 +135,12 @@ internal static class Program
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
-                $"surface=uniform-source-step-{worldScene.ActiveMeshStepMeters:0.00}m " +
-                $"initialTriangles={initialTerrain.Sum(packet => packet.TriangleCount)}");
+                $"sourceStep={worldScene.ActiveMeshStepMeters:0.00}m renderPath=SparseBrick");
 
             Console.WriteLine(
                 $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
                 $"world={TerrainWorldData.WorldSizeMeters}m | source={TerrainGrid.SampleSpacingMeters:0.00}m | " +
-                $"surfaceTriangles={initialTerrain.Sum(packet => packet.TriangleCount):N0}");
+                $"renderPath=SparseBrick SDF raymarch");
 
             try
             {
