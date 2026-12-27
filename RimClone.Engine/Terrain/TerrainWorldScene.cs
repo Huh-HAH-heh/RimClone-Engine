@@ -233,8 +233,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public TerrainSurfacePacket[] BuildInitial() => [];
 
     /// <summary>
-    /// Builds camera-selected LOD coverage asynchronously. Complete root volumes
-    /// are published independently, while unfinished roots retain their prior cover.
+    /// Legacy mesh-LOD entry point. The SparseBrick runtime deliberately has no
+    /// mesh selector or Transvoxel workers, so this path cannot be entered.
     /// </summary>
     public TerrainSurfaceChangeSet UpdateCameraLod(
         Vector3 cameraTarget,
@@ -247,20 +247,18 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         int maxNodesPerFrame,
         double captureBudgetMs)
     {
-        throw new InvalidOperationException(
-            "Camera mesh LOD is disabled. Use the SparseBrick SDF raymarch path.");
-
+        _ = LodCoordinator;
         ProcessPendingBrushEdits();
-        _lodCoordinator.SetMaximumLod(maximumLod);
+        LodCoordinator.SetMaximumLod(maximumLod);
         _lastMaximumLod = maximumLod;
 
         if (!_lodBootstrapCompleted &&
-            (_appliedLodRevision >= 0 || _lodCoordinator.IsReady))
+            (_appliedLodRevision >= 0 || LodCoordinator.IsReady))
         {
             _lodBootstrapCompleted = true;
             TerrainDiagnostics.Meshing(
-                $"LOD_BOOTSTRAP_HANDOFF sourceVersion={_lodCoordinator.SelectedSourceVersion} " +
-                $"ready={_lodCoordinator.IsReady} desired={_lodCoordinator.DesiredChunkCount}");
+                $"LOD_BOOTSTRAP_HANDOFF sourceVersion={LodCoordinator.SelectedSourceVersion} " +
+                $"ready={LodCoordinator.IsReady} desired={LodCoordinator.DesiredChunkCount}");
         }
 
         bool bootstrap = !_lodBootstrapCompleted;
@@ -273,7 +271,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             2f * MathF.Atan(1f / 2.25f),
             selectionErrorPixels);
 
-        _lodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
+        LodCoordinator.UpdateSelection(_world, lodCamera, coarseBootstrap: bootstrap);
 
         // Do not invalidate root tokens at stroke time: before the background
         // selector applies the new source version, a frame could mark old cached
@@ -281,15 +279,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         // the matching source snapshot and invalidated affected packet-cache entries.
         bool editSourceApplied =
             !_pendingLodRootInvalidationBounds.IsEmpty &&
-            _lodCoordinator.SelectedSourceVersion == _world.Version;
+            LodCoordinator.SelectedSourceVersion == _world.Version;
         if (editSourceApplied)
         {
             InvalidateRootCoverageForBounds(_pendingLodRootInvalidationBounds);
             _pendingLodRootInvalidationBounds = TerrainSampleBounds.Empty;
         }
 
-        long revision = _lodCoordinator.SelectionRevision;
-        int packetGeneration = _lodCoordinator.PacketGeneration;
+        long revision = LodCoordinator.SelectionRevision;
+        int packetGeneration = LodCoordinator.PacketGeneration;
         var removed = new List<TerrainChunkCoord>();
 
         if (_lodValidityRevision != revision)
@@ -299,8 +297,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             foreach (TerrainChunkCoord activeKey in _activeLodChunks)
                 _lodValidKeys.Add(activeKey);
 
-            foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
-                if (_lodCoordinator.TryGetCachedGeometry(
+            foreach (TerrainLodDrawCommand command in LodCoordinator.Commands)
+                if (LodCoordinator.TryGetCachedGeometry(
                         command, out TerrainLodCachedGeometry cached) &&
                     cached.HasSurface)
                     _lodValidKeys.Add(cached.RendererKey);
@@ -330,13 +328,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             _atomicPublicationGroupingRevision = revision;
         }
 
-        _lodCoordinator.EnqueueSnapshotBatch(
+        LodCoordinator.EnqueueSnapshotBatch(
             _world,
             Math.Clamp(maxNodesPerFrame, 1, 64),
             Math.Clamp(captureBudgetMs, 0.1d, 8.0d));
 
         var updated = new List<TerrainSurfacePacket>(MaxLodGpuUploadsPerFrame);
-        _lodCoordinator.DrainCompleted(
+        LodCoordinator.DrainCompleted(
             _world,
             (packet, rendererKey) =>
             {
@@ -352,12 +350,12 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 MaxLodGpuUploadsPerFrame));
 
         bool coverageChanged =
-            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            LodCoordinator.SelectedSourceVersion == _world.Version &&
             ApplyReadyRootCoverage(
                 revision, packetGeneration, maximumLod, removed);
 
         if (_pendingAtomicPublicationBounds.Count > 0 &&
-            _lodCoordinator.SelectedSourceVersion == _world.Version &&
+            LodCoordinator.SelectedSourceVersion == _world.Version &&
             _atomicPublicationGroupingRevision == revision &&
             AreAtomicEditRootsApplied(revision, packetGeneration, maximumLod))
         {
@@ -391,7 +389,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
         _lodCommandsByRoot.Clear();
 
-        foreach (TerrainLodDrawCommand command in _lodCoordinator.Commands)
+        foreach (TerrainLodDrawCommand command in LodCoordinator.Commands)
         {
             TerrainLodRootKey root = TerrainLodPacketAdapter.GetRootKey(
                 command.Node, maximumLod);
@@ -666,7 +664,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         // publication would overlap the old coarse node with its new children.
         if (hasTooCoarseActiveKey)
         {
-            if (!_lodCoordinator.IsReady)
+            if (!LodCoordinator.IsReady)
                 return false;
 
             foreach (TerrainChunkCoord oldKey in _activeLodChunks)
@@ -685,7 +683,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             {
                 foreach (TerrainLodDrawCommand command in commands)
                 {
-                    if (!_lodCoordinator.TryGetCachedGeometry(
+                    if (!LodCoordinator.TryGetCachedGeometry(
                             command, out TerrainLodCachedGeometry geometry) ||
                         !geometry.HasSurface)
                         continue;
@@ -735,7 +733,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             {
                 foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
                 {
-                    if (_lodCoordinator.TryGetCachedGeometry(command, out _))
+                    if (LodCoordinator.TryGetCachedGeometry(command, out _))
                         continue;
 
                     ready = false;
@@ -753,7 +751,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             foreach (TerrainLodRootKey root in roots)
             foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
             {
-                if (_lodCoordinator.TryGetCachedGeometry(
+                if (LodCoordinator.TryGetCachedGeometry(
                         command, out TerrainLodCachedGeometry geometry) &&
                     geometry.HasSurface)
                     _rootDesiredKeys.Add(geometry.RendererKey);
@@ -822,7 +820,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             foreach (TerrainLodRootKey root in roots)
             foreach (TerrainLodDrawCommand command in _lodCommandsByRoot[root])
             {
-                if (!_lodCoordinator.TryGetCachedGeometry(
+                if (!LodCoordinator.TryGetCachedGeometry(
                         command, out TerrainLodCachedGeometry geometry) ||
                     !geometry.HasSurface)
                     continue;
@@ -1056,7 +1054,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                             _pendingLodRootInvalidationBounds, result.ChangedBounds);
                         _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
                         _atomicPublicationGroupingRevision = long.MinValue;
-                        _lodCoordinator.InvalidateBounds(
+                        LodCoordinator.InvalidateBounds(
                             result.ChangedBounds, committedVersion, _lodActiveHashes);
                     }
 
@@ -1151,8 +1149,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             }
 
             if (ready &&
-                (foundRoot || _lodCoordinator.IsReady) &&
-                _lodCoordinator.IsBoundsReadyAtSourceVersion(
+                (foundRoot || LodCoordinator.IsReady) &&
+                LodCoordinator.IsBoundsReadyAtSourceVersion(
                     bounds, edit.CommittedSourceVersion))
                 _fastLodRetireIds.Add(edit.Id);
         }
