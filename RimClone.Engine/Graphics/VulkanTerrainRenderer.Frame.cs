@@ -49,6 +49,30 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
+        if (_lastReportedTerrainRenderMode != (int)volumeBenchMode)
+        {
+            _lastReportedTerrainRenderMode = (int)volumeBenchMode;
+            bool volumeRoute = volumeBenchMode != TerrainVolumeBenchMode.MainMesh;
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_RENDER_ROUTE backend={volumeBenchMode} " +
+                $"route={(volumeRoute ? "volume-raymarch" : "legacy-mesh")} " +
+                $"legacyMeshDrawCalls={(volumeRoute ? 0 : -1)} " +
+                $"legacyResidentChunks={_terrainChunks.Count} " +
+                $"legacyActiveChunks={_activeTerrainChunks?.Length ?? 0} " +
+                $"volumePipelineReady={(volumeBenchMode == TerrainVolumeBenchMode.SparseBrick
+                    ? TerrainBenchSparseReady
+                    : volumeBenchMode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)}");
+        }
+
+        if (volumeBenchMode != TerrainVolumeBenchMode.MainMesh &&
+            (_terrainChunks.Count != 0 || _activeTerrainChunks is not null))
+        {
+            throw new InvalidOperationException(
+                $"Volume backend {volumeBenchMode} rejected stale MainMesh residency: " +
+                $"chunks={_terrainChunks.Count}, activeDrawList={_activeTerrainChunks?.Length ?? 0}. " +
+                "ReleaseLegacyTerrainMeshResidency must run before volume rendering.");
+        }
+
         if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
         {
             long retiredDrainStarted = TerrainDiagnostics.BeginStage();

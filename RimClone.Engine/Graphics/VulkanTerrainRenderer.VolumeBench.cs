@@ -65,6 +65,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
     private readonly Queue<PendingSparseMarkerUpload> _pendingSparseMarkerUploads = new();
+    private int _lastLoggedVolumeBackend = int.MinValue;
+    private int _lastLoggedVolumeDebugFlags = -1;
 
     private readonly record struct PendingSparseMarkerUpload(
         VkBuffer Staging,
@@ -672,6 +674,25 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             pipeline = _benchNanoVdbPipeline;
         else
             return false;
+
+        if (_lastLoggedVolumeBackend != (int)mode)
+        {
+            _lastLoggedVolumeBackend = (int)mode;
+            TerrainDiagnostics.Gpu(
+                $"VOLUME_PIPELINE_ACTIVE backend={mode} " +
+                $"pipeline={(mode == TerrainVolumeBenchMode.SparseBrick ? "SparseBrick-SSBO" : "NanoVDB")} " +
+                "draw=fullscreen-triangle vertices=3 legacyMeshDrawCalls=0");
+        }
+
+        int debugFlags = (showSurfaceNormals ? 1 : 0) | (highlightBackfaces ? 2 : 0);
+        if (_lastLoggedVolumeDebugFlags != debugFlags)
+        {
+            _lastLoggedVolumeDebugFlags = debugFlags;
+            TerrainDiagnostics.Gpu(
+                $"VOLUME_DEBUG_STATE backend={mode} sdfNormals={showSurfaceNormals} " +
+                $"backfaceHighlight={highlightBackfaces} " +
+                $"normalSource={(mode == TerrainVolumeBenchMode.SparseBrick ? "analytic-trilinear" : "central-difference")}");
+        }
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
 

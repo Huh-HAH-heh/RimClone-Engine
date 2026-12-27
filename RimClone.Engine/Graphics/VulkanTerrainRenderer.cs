@@ -71,6 +71,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private long _frameFenceWaitTicks;
     private long _frameFenceWaitMaxTicks;
     private int _frameFenceWaitFrames;
+    private int _lastReportedTerrainRenderMode = int.MinValue;
     private bool _disposed;
 
     private sealed class FrameContext

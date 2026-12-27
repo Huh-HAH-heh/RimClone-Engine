@@ -433,6 +433,55 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
     }
 
+    public void ReleaseLegacyTerrainMeshResidency(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+        int activeBefore = _terrainChunks.Count;
+        int retiredBefore = _retiredTerrainChunks.Count;
+        if (activeBefore == 0 && retiredBefore == 0)
+        {
+            _activeTerrainChunks = null;
+            _gpuVertexCount = 0;
+            _gpuTriangleCount = 0;
+            _gpuVertexBytes = 0;
+            _gpuIndexBytes = 0;
+            _gpuCpuIndexBytes = 0;
+            TerrainDiagnostics.Gpu(
+                $"LEGACY_MESH_RESIDENCY_CLEAN reason={reason} active=0 retired=0");
+            return;
+        }
+
+        // Backend transition only. Never wait for the whole device in the frame loop.
+        _device.WaitIdle();
+        foreach (FrameContext frame in _frames)
+            frame.CompletedSerial = frame.SubmittedSerial;
+
+        foreach (GpuChunk chunk in _terrainChunks.Values)
+        {
+            _allocator.DestroyBuffer(chunk.Buffer, chunk.Allocation);
+            _allocator.DestroyBuffer(chunk.IndexBuffer, chunk.IndexAllocation);
+            if (chunk.HasWireBuffer)
+                _allocator.DestroyBuffer(chunk.WireIndexBuffer, chunk.WireIndexAllocation);
+        }
+
+        _terrainChunks.Clear();
+        DrainRetiredTerrainChunks(int.MaxValue);
+        _activeTerrainChunks = null;
+
+        _gpuVertexCount = 0;
+        _gpuTriangleCount = 0;
+        _gpuVertexBytes = 0;
+        _gpuIndexBytes = 0;
+        _gpuCpuIndexBytes = 0;
+
+        TerrainDiagnostics.Gpu(
+            $"LEGACY_MESH_RESIDENCY_RELEASED reason={reason} " +
+            $"activeBefore={activeBefore} retiredBefore={retiredBefore} " +
+            $"activeAfter={_terrainChunks.Count} retiredAfter={_retiredTerrainChunks.Count} " +
+            "vertexBytes=0 indexBytes=0 drawList=null");
+    }
+
     private void RetireTerrainChunk(GpuChunk chunk)
     {
         _retiredTerrainChunks.Enqueue(
