@@ -344,6 +344,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             [_commandBuffer],
             [signalSemaphore],
             frame.Fence);
+        frame.SubmittedVolumeBenchMode = volumeBenchMode;
         frame.SubmittedSerial = _recordingFrameSerial;
 
         int presentIndex = imageIndex;
