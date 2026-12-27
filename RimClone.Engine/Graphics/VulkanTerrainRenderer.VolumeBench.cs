@@ -1,0 +1,770 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+using Brutal;
+using Brutal.Memory;
+using Brutal.ShaderCApi;
+using Brutal.Strings;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
+
+using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
+
+namespace RimClone.Engine.Graphics;
+
+internal sealed unsafe partial class VulkanTerrainRenderer
+{
+    private VkBuffer _benchPageTableBuffer;
+    private VmaAllocation _benchPageTableAllocation;
+    private bool _benchPageTableCreated;
+
+    private VkBuffer _benchDistanceBuffer;
+    private VmaAllocation _benchDistanceAllocation;
+    private bool _benchDistanceCreated;
+
+    private VkBuffer _benchAttributesBuffer;
+    private VmaAllocation _benchAttributesAllocation;
+    private bool _benchAttributesCreated;
+
+    private VkBuffer _benchNanoVdbBuffer;
+    private VmaAllocation _benchNanoVdbAllocation;
+    private bool _benchNanoVdbCreated;
+
+    private VkDescriptorSetLayout _benchDescriptorSetLayout;
+    private VkDescriptorPool _benchDescriptorPool;
+    private VkDescriptorSet _benchDescriptorSet;
+    private VkPipelineLayout _benchPipelineLayout;
+    private VkPipeline _benchSparsePipeline;
+    private VkPipeline _benchNanoVdbPipeline;
+
+    private bool _benchDescriptorSetLayoutCreated;
+    private bool _benchDescriptorPoolCreated;
+    private bool _benchPipelineLayoutCreated;
+    private bool _benchSparsePipelineCreated;
+    private bool _benchNanoVdbPipelineCreated;
+    private bool _benchStorageReady;
+
+    private Vector3 _benchBoundsMin;
+    private Vector3 _benchBoundsMax;
+    private long _benchSourceVersion = -1;
+    private long _benchGpuBytes;
+    private long _benchNanoVdbBytes;
+    private string _benchNanoStatus = "NanoVDB data not prepared";
+
+    public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
+    public bool TerrainBenchNanoReady => _benchStorageReady && _benchNanoVdbPipelineCreated;
+    public bool TerrainBenchShaderFloat64Supported => _shaderFloat64Supported;
+    public long TerrainBenchGpuBytes => _benchGpuBytes + _benchNanoVdbBytes;
+    public long TerrainBenchSourceVersion => _benchSourceVersion;
+    public string TerrainBenchNanoStatus => _benchNanoStatus;
+
+    public void InitializeTerrainVolumeBenchStorage(TerrainVolumeBenchSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (_benchStorageReady)
+            return;
+
+        try
+        {
+            int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
+            int distanceBytes = checked(snapshot.SignedDistance.Length * sizeof(float));
+            int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
+            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+
+            if (pageTableBytes > maxStorageBufferRange ||
+                distanceBytes > maxStorageBufferRange ||
+                attributeBytes > maxStorageBufferRange)
+                throw new NotSupportedException(
+                    $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange}.");
+
+            _benchPageTableBuffer = UploadStorageBuffer(
+                MemoryMarshal.AsBytes(snapshot.PageTable.AsSpan()),
+                out _benchPageTableAllocation);
+            _benchPageTableCreated = true;
+
+            _benchDistanceBuffer = UploadStorageBuffer(
+                MemoryMarshal.AsBytes(snapshot.SignedDistance.AsSpan()),
+                out _benchDistanceAllocation);
+            _benchDistanceCreated = true;
+
+            _benchAttributesBuffer = UploadStorageBuffer(
+                MemoryMarshal.AsBytes(snapshot.MaterialFlags.AsSpan()),
+                out _benchAttributesAllocation);
+            _benchAttributesCreated = true;
+
+            uint[] emptyGrid = [0u];
+            _benchNanoVdbBuffer = UploadStorageBuffer(
+                MemoryMarshal.AsBytes(emptyGrid.AsSpan()),
+                out _benchNanoVdbAllocation);
+            _benchNanoVdbCreated = true;
+
+            _benchBoundsMin = snapshot.BoundsMin;
+            _benchBoundsMax = snapshot.BoundsMax;
+            _benchSourceVersion = snapshot.SourceVersion;
+            _benchGpuBytes =
+                pageTableBytes + distanceBytes + attributeBytes + sizeof(uint);
+
+            CreateTerrainBenchDescriptors();
+            _benchSparsePipeline = CreateTerrainVolumePipeline(
+                BuildTerrainVolumeFragmentShader(nanoVdb: false),
+                "terrain-sparse-brick"u8);
+            _benchSparsePipelineCreated = true;
+            _benchStorageReady = true;
+
+            _benchNanoStatus = _shaderFloat64Supported
+                ? "Waiting for raw NanoVDB grid"
+                : "Unavailable: Vulkan shaderFloat64 is not supported by the selected GPU";
+
+            TerrainDiagnostics.Gpu(
+                $"VOLUME_BENCH_STORAGE_READY sourceVersion={_benchSourceVersion} " +
+                $"pages={snapshot.Tiles.Length} pageTableBytes={pageTableBytes} " +
+                $"distanceBytes={distanceBytes} attributeBytes={attributeBytes} " +
+                $"gpuBytes={_benchGpuBytes} region={_benchBoundsMin}..{_benchBoundsMax}");
+        }
+        catch
+        {
+            DestroyTerrainVolumeBenchResources();
+            throw;
+        }
+    }
+
+    public void InitializeTerrainVolumeBenchNanoVdb(string rawGridPath)
+    {
+        if (!_benchStorageReady)
+            throw new InvalidOperationException("Sparse volume benchmark storage is not initialized.");
+        if (!_shaderFloat64Supported)
+        {
+            _benchNanoStatus = "Unavailable: shaderFloat64 is not supported";
+            return;
+        }
+        if (_benchNanoVdbPipelineCreated)
+            return;
+
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(rawGridPath);
+            NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
+            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            if (bytes.Length > maxStorageBufferRange)
+                throw new NotSupportedException(
+                    $"NanoVDB grid is {bytes.Length} bytes; maxStorageBufferRange={maxStorageBufferRange}.");
+
+            VkBuffer replacement = UploadStorageBuffer(
+                bytes,
+                out VmaAllocation replacementAllocation);
+
+            if (_benchNanoVdbCreated)
+                _allocator.DestroyBuffer(_benchNanoVdbBuffer, _benchNanoVdbAllocation);
+
+            _benchNanoVdbBuffer = replacement;
+            _benchNanoVdbAllocation = replacementAllocation;
+            _benchNanoVdbCreated = true;
+            _benchNanoVdbBytes = bytes.Length;
+            UpdateTerrainBenchNanoDescriptor();
+            _benchNanoVdbPipeline = CreateTerrainVolumePipeline(
+                BuildTerrainVolumeFragmentShader(nanoVdb: true),
+                "terrain-nanovdb"u8);
+            _benchNanoVdbPipelineCreated = true;
+            _benchNanoStatus =
+                $"Ready: {info.GridBytes:N0} bytes, voxel={info.VoxelSizeX:0.###}m, " +
+                $"active bounds={info.BoundsMin}..{info.BoundsMax}";
+
+            TerrainDiagnostics.Gpu(
+                $"VOLUME_BENCH_NANOVDB_READY bytes={info.GridBytes} " +
+                $"voxel=({info.VoxelSizeX:0.###},{info.VoxelSizeY:0.###},{info.VoxelSizeZ:0.###}) " +
+                $"bounds={info.BoundsMin}..{info.BoundsMax} sourceVersion={_benchSourceVersion}");
+        }
+        catch (Exception exception)
+        {
+            _benchNanoStatus = $"Failed: {exception.Message}";
+            TerrainDiagnostics.Gpu($"VOLUME_BENCH_NANOVDB_FAILED error={exception}");
+            throw;
+        }
+    }
+
+    public bool DrawTerrainVolumeBench(
+        CommandBuffer commandBuffer,
+        TerrainVolumeBenchMode mode,
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float aspectRatio,
+        Vector3 cameraTarget)
+    {
+        VkPipeline pipeline = mode switch
+        {
+            TerrainVolumeBenchMode.SparseBrick when TerrainBenchSparseReady => _benchSparsePipeline,
+            TerrainVolumeBenchMode.NanoVdb when TerrainBenchNanoReady => _benchNanoVdbPipeline,
+            _ => default
+        };
+
+        if (pipeline.Handle == 0)
+            return false;
+
+        commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
+
+        Span<VkDescriptorSet> descriptorSets = stackalloc VkDescriptorSet[1];
+        descriptorSets[0] = _benchDescriptorSet;
+        commandBuffer.BindDescriptorSets(
+            VkPipelineBindPoint.Graphics,
+            _benchPipelineLayout,
+            0,
+            descriptorSets,
+            []);
+
+        Span<float> pushConstants = stackalloc float[20]
+        {
+            yaw, pitch, cameraDistance, aspectRatio,
+            cameraTarget.X, cameraTarget.Y, cameraTarget.Z, 0f,
+            _benchBoundsMin.X, _benchBoundsMin.Y, _benchBoundsMin.Z, 0f,
+            _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, 0f,
+            _extent.Width, _extent.Height, 0f, 0f
+        };
+
+        commandBuffer.PushConstants(
+            _benchPipelineLayout,
+            VkShaderStageFlags.FragmentBit,
+            0,
+            MemoryMarshal.AsBytes(pushConstants));
+        commandBuffer.Draw(3, 1, 0, 0);
+        return true;
+    }
+
+    private VkBuffer UploadStorageBuffer(
+        ReadOnlySpan<byte> data,
+        out VmaAllocation destinationAllocation)
+    {
+        if (data.IsEmpty)
+            throw new ArgumentException("Storage buffer payload cannot be empty.", nameof(data));
+
+        ByteSize size = ByteSize.Of(data.Length);
+        VkBuffer stagingBuffer = default;
+        VmaAllocation stagingAllocation = default;
+        VkBuffer destinationBuffer = default;
+        destinationAllocation = default;
+        bool stagingCreated = false;
+        bool destinationCreated = false;
+        VkFence fence = default;
+        bool fenceCreated = false;
+
+        try
+        {
+            VkResult stagingResult = _allocator.CreateBuffer(
+                new VkBufferCreateInfo
+                {
+                    Size = size,
+                    Usage = VkBufferUsageFlags.TransferSrcBit,
+                    SharingMode = VkSharingMode.Exclusive
+                },
+                new VmaAllocationCreateInfo
+                {
+                    Usage = VmaMemoryUsage.Auto,
+                    Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                            VmaAllocationCreateFlags.MappedBit
+                },
+                out stagingBuffer,
+                out stagingAllocation,
+                out VmaAllocationInfo stagingInfo);
+            stagingCreated = stagingResult == VkResult.Success;
+            if (stagingResult != VkResult.Success || stagingInfo.PMappedData == null)
+                throw new InvalidOperationException(
+                    $"Terrain benchmark staging allocation failed: {stagingResult}.");
+
+            data.CopyTo(new Span<byte>((void*)stagingInfo.PMappedData, data.Length));
+            _allocator.FlushAllocation(stagingAllocation, ByteSize.Zero, size);
+
+            VkResult destinationResult = _allocator.CreateBuffer(
+                new VkBufferCreateInfo
+                {
+                    Size = size,
+                    Usage = VkBufferUsageFlags.TransferDstBit |
+                            VkBufferUsageFlags.StorageBufferBit,
+                    SharingMode = VkSharingMode.Exclusive
+                },
+                new VmaAllocationCreateInfo
+                {
+                    Usage = VmaMemoryUsage.Auto
+                },
+                out destinationBuffer,
+                out destinationAllocation,
+                out _);
+            destinationCreated = destinationResult == VkResult.Success;
+            if (destinationResult != VkResult.Success)
+                throw new InvalidOperationException(
+                    $"Terrain benchmark device storage allocation failed: {destinationResult}.");
+
+            CommandBuffer[] commandBuffers = new CommandBuffer[1];
+            _device.AllocateCommandBuffers(
+                new VkCommandBufferAllocateInfo
+                {
+                    CommandPool = _commandPool,
+                    Level = VkCommandBufferLevel.Primary
+                },
+                commandBuffers);
+
+            CommandBuffer upload = commandBuffers[0];
+            upload.Begin(new VkCommandBufferBeginInfo
+            {
+                Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
+            });
+
+            VkBufferMemoryBarrier hostBarrier = new()
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = stagingBuffer,
+                Offset = ByteSize.Zero,
+                Size = size
+            };
+            upload.PipelineBarrier(
+                VkPipelineStageFlags.HostBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                [hostBarrier],
+                []);
+
+            VkBufferCopy copy = new()
+            {
+                SrcOffset = ByteSize.Zero,
+                DstOffset = ByteSize.Zero,
+                Size = size
+            };
+            upload.CopyBuffer(stagingBuffer, destinationBuffer, [copy]);
+
+            VkBufferMemoryBarrier shaderBarrier = new()
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = destinationBuffer,
+                Offset = ByteSize.Zero,
+                Size = size
+            };
+            upload.PipelineBarrier(
+                VkPipelineStageFlags.TransferBit,
+                VkPipelineStageFlags.FragmentShaderBit,
+                VkDependencyFlags.None,
+                [],
+                [shaderBarrier],
+                []);
+            upload.End();
+
+            fence = _device.CreateFence(VkFenceCreateFlags.None, null);
+            fenceCreated = true;
+            _graphicsQueue.Submit([], [], [upload], [], fence);
+            _device.WaitForFence(fence, -1);
+
+            return destinationBuffer;
+        }
+        catch
+        {
+            if (destinationCreated)
+            {
+                _allocator.DestroyBuffer(destinationBuffer, destinationAllocation);
+                destinationAllocation = default;
+            }
+            throw;
+        }
+        finally
+        {
+            if (fenceCreated)
+                _device.DestroyFence(fence, null);
+            if (stagingCreated)
+                _allocator.DestroyBuffer(stagingBuffer, stagingAllocation);
+        }
+    }
+
+    private void CreateTerrainBenchDescriptors()
+    {
+        VkDescriptorSetLayoutBinding* bindings =
+            stackalloc VkDescriptorSetLayoutBinding[4];
+        for (uint i = 0; i < 4; i++)
+        {
+            bindings[i] = new VkDescriptorSetLayoutBinding
+            {
+                Binding = i,
+                DescriptorType = VkDescriptorType.StorageBuffer,
+                DescriptorCount = 1,
+                StageFlags = VkShaderStageFlags.FragmentBit
+            };
+        }
+
+        _benchDescriptorSetLayout = _device.CreateDescriptorSetLayout(
+            new VkDescriptorSetLayoutCreateInfo
+            {
+                BindingCount = 4,
+                Bindings = bindings
+            },
+            null);
+        _benchDescriptorSetLayoutCreated = true;
+
+        VkDescriptorPoolSize poolSize = new()
+        {
+            Type = VkDescriptorType.StorageBuffer,
+            DescriptorCount = 4
+        };
+        _benchDescriptorPool = _device.CreateDescriptorPool(
+            new VkDescriptorPoolCreateInfo
+            {
+                MaxSets = 1,
+                PoolSizeCount = 1,
+                PoolSizes = &poolSize
+            },
+            null);
+        _benchDescriptorPoolCreated = true;
+
+        VkDescriptorSetLayout layout = _benchDescriptorSetLayout;
+        VkDescriptorSet[] sets = new VkDescriptorSet[1];
+        _device.AllocateDescriptorSets(
+            new VkDescriptorSetAllocateInfo
+            {
+                DescriptorPool = _benchDescriptorPool,
+                DescriptorSetCount = 1,
+                SetLayouts = &layout
+            },
+            sets);
+        _benchDescriptorSet = sets[0];
+
+        UpdateTerrainBenchDescriptors();
+        VkPushConstantRange pushRange = new()
+        {
+            StageFlags = VkShaderStageFlags.FragmentBit,
+            Offset = (ByteSize32)0,
+            Size = (ByteSize32)(sizeof(float) * 20)
+        };
+        VkDescriptorSetLayout pipelineSetLayout = _benchDescriptorSetLayout;
+        _benchPipelineLayout = _device.CreatePipelineLayout(
+            new VkPipelineLayoutCreateInfo
+            {
+                SetLayoutCount = 1,
+                SetLayouts = &pipelineSetLayout,
+                PushConstantRangeCount = 1,
+                PushConstantRanges = &pushRange
+            },
+            null);
+        _benchPipelineLayoutCreated = true;
+    }
+
+    private void UpdateTerrainBenchDescriptors()
+    {
+        Span<VkDescriptorBufferInfo> infos = stackalloc VkDescriptorBufferInfo[4];
+        infos[0] = new VkDescriptorBufferInfo
+        {
+            Buffer = _benchPageTableBuffer,
+            Offset = ByteSize.Zero,
+            Range = GetBenchBufferSize(_benchPageTableBuffer)
+        };
+        infos[1] = new VkDescriptorBufferInfo
+        {
+            Buffer = _benchDistanceBuffer,
+            Offset = ByteSize.Zero,
+            Range = GetBenchBufferSize(_benchDistanceBuffer)
+        };
+        infos[2] = new VkDescriptorBufferInfo
+        {
+            Buffer = _benchAttributesBuffer,
+            Offset = ByteSize.Zero,
+            Range = GetBenchBufferSize(_benchAttributesBuffer)
+        };
+        infos[3] = new VkDescriptorBufferInfo
+        {
+            Buffer = _benchNanoVdbBuffer,
+            Offset = ByteSize.Zero,
+            Range = GetBenchBufferSize(_benchNanoVdbBuffer)
+        };
+
+        Span<VkWriteDescriptorSet> writes = stackalloc VkWriteDescriptorSet[4];
+        for (uint i = 0; i < 4; i++)
+        {
+            writes[(int)i] = new VkWriteDescriptorSet
+            {
+                DstSet = _benchDescriptorSet,
+                DstBinding = i,
+                DescriptorCount = 1,
+                DescriptorType = VkDescriptorType.StorageBuffer,
+                BufferInfo = (VkDescriptorBufferInfo*)Unsafe.AsPointer(ref infos[(int)i])
+            };
+        }
+
+        _device.UpdateDescriptorSets(writes, []);
+    }
+
+    private void UpdateTerrainBenchNanoDescriptor()
+    {
+        VkDescriptorBufferInfo info = new()
+        {
+            Buffer = _benchNanoVdbBuffer,
+            Offset = ByteSize.Zero,
+            Range = GetBenchBufferSize(_benchNanoVdbBuffer)
+        };
+        VkWriteDescriptorSet write = new()
+        {
+            DstSet = _benchDescriptorSet,
+            DstBinding = 3,
+            DescriptorCount = 1,
+            DescriptorType = VkDescriptorType.StorageBuffer,
+            BufferInfo = &info
+        };
+        _device.UpdateDescriptorSets([write], []);
+    }
+
+    private ByteSize GetBenchBufferSize(VkBuffer buffer)
+    {
+        if (buffer == _benchPageTableBuffer)
+            return ByteSize.Of((long)TerrainVolumeBenchSnapshot.PageCountX *
+                TerrainVolumeBenchSnapshot.PageCountY *
+                TerrainVolumeBenchSnapshot.PageCountZ * sizeof(uint));
+        if (buffer == _benchDistanceBuffer)
+            return _benchDistanceSize;
+        if (buffer == _benchAttributesBuffer)
+            return _benchAttributesSize;
+        return _benchNanoVdbSize;
+    }
+
+    private ByteSize _benchDistanceSize;
+    private ByteSize _benchAttributesSize;
+    private ByteSize _benchNanoVdbSize;
+
+    private VkPipeline CreateTerrainVolumePipeline(ReadOnlySpan<byte> fragmentSource, ReadOnlySpan<byte> name)
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+
+        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
+        {
+            using var spirv = compiler.Compile(
+                source,
+                kind,
+                name,
+                "main"u8,
+                options);
+            return ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(spirv.GetBytes(), checked((int)spirv.GetLength())),
+                null);
+        }
+
+        using var shaderStages = new ShaderStages(
+            _device,
+            [
+                Presets.ShaderStage.Vertex(CompileShader(
+                    """
+                    #version 450
+                    void main()
+                    {
+                        vec2 p = vec2(
+                            float((gl_VertexIndex << 1) & 2),
+                            float(gl_VertexIndex & 2));
+                        gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+                    }
+                    """u8,
+                    ShaderKind.VertexShader)),
+                Presets.ShaderStage.Fragment(
+                    CompileShader(fragmentSource, ShaderKind.FragmentShader))
+            ],
+            null);
+
+        VkPipelineVertexInputStateCreateInfo vertexInput = new();
+        VkViewport viewport = new()
+        {
+            Width = _extent.Width,
+            Height = _extent.Height,
+            MinDepth = 0f,
+            MaxDepth = 1f
+        };
+        VkRect2D scissor = new(_extent);
+        VkPipelineViewportStateCreateInfo viewportState = new()
+        {
+            ViewportCount = 1,
+            Viewports = &viewport,
+            ScissorCount = 1,
+            Scissors = &scissor
+        };
+        VkPipelineDepthStencilStateCreateInfo depthState = new()
+        {
+            DepthTestEnable = false,
+            DepthWriteEnable = false,
+            DepthBoundsTestEnable = false,
+            StencilTestEnable = false
+        };
+        VkPipelineColorBlendAttachmentState blendAttachment = new()
+        {
+            BlendEnable = false,
+            ColorWriteMask =
+                VkColorComponentFlags.RBit |
+                VkColorComponentFlags.GBit |
+                VkColorComponentFlags.BBit |
+                VkColorComponentFlags.ABit
+        };
+        VkPipelineColorBlendStateCreateInfo blendState = new()
+        {
+            AttachmentCount = 1,
+            Attachments = &blendAttachment
+        };
+        using var rasterization = new PtrOwner<VkPipelineRasterizationStateCreateInfo>(
+            new VkPipelineRasterizationStateCreateInfo
+            {
+                CullMode = VkCullModeFlags.None,
+                LineWidth = 1f,
+                FrontFace = VkFrontFace.Clockwise
+            });
+
+        return _device.CreateGraphicsPipeline(
+            VkPipelineCache.NullHandle,
+            new VkGraphicsPipelineCreateInfo
+            {
+                StageCount = shaderStages.Count,
+                Stages = shaderStages,
+                VertexInputState = &vertexInput,
+                InputAssemblyState = Presets.InputAssembly.TriangleList,
+                ViewportState = &viewportState,
+                RasterizationState = rasterization,
+                MultisampleState = Presets.Multisample.None,
+                DepthStencilState = &depthState,
+                ColorBlendState = &blendState,
+                Layout = _benchPipelineLayout,
+                RenderPass = _renderPass,
+                Subpass = 0
+            },
+            null);
+    }
+
+    private static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
+    {
+        byte[] pageTableDeclaration = Encoding.UTF8.GetBytes(
+            "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
+        byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
+            "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
+        byte[] backendDeclaration = Encoding.UTF8.GetBytes(nanoVdb
+            ? "#extension GL_ARB_gpu_shader_fp64 : require\n" +
+              "#define PNANOVDB_GLSL\n" +
+              "#define PNANOVDB_ADDRESS_32\n" +
+              "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
+            : "layout(set=0,binding=1,std430) readonly buffer BenchDistanceBuffer { float benchDistance[]; };\n");
+
+        byte[] pushDeclaration = Encoding.UTF8.GetBytes(
+            "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; } pc;\n" +
+            "layout(location=0) out vec4 outColor;\n");
+
+        byte[] header = nanoVdb
+            ? ReadEmbeddedResource("RimClone.Engine.ThirdParty.NanoVDB.PNanoVDB.h")
+            : [];
+        byte[] backend = ReadEmbeddedResource(nanoVdb
+            ? "RimClone.Engine.Terrain.Shaders.TerrainVolumeNanoVdb.frag"
+            : "RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag");
+        byte[] common = ReadEmbeddedResource("RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag");
+
+        const string version = "#version 450\n";
+        byte[] versionBytes = Encoding.UTF8.GetBytes(version);
+        int length = checked(
+            versionBytes.Length +
+            pageTableDeclaration.Length +
+            attributeDeclaration.Length +
+            backendDeclaration.Length +
+            pushDeclaration.Length +
+            header.Length +
+            backend.Length +
+            common.Length);
+        byte[] result = new byte[length];
+        int offset = 0;
+
+        Append(versionBytes);
+        Append(pageTableDeclaration);
+        Append(attributeDeclaration);
+        Append(backendDeclaration);
+        Append(pushDeclaration);
+        Append(header);
+        Append(backend);
+        Append(common);
+        return result;
+
+        void Append(byte[] bytes)
+        {
+            bytes.CopyTo(result, offset);
+            offset += bytes.Length;
+        }
+    }
+
+    private static byte[] ReadEmbeddedResource(string name)
+    {
+        using Stream stream = typeof(VulkanTerrainRenderer).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"Embedded resource '{name}' was not found.");
+        byte[] bytes = new byte[checked((int)stream.Length)];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private void DestroyTerrainVolumeBenchResources()
+    {
+        if (_benchNanoVdbPipelineCreated)
+        {
+            _device.DestroyPipeline(_benchNanoVdbPipeline, null);
+            _benchNanoVdbPipelineCreated = false;
+        }
+        if (_benchSparsePipelineCreated)
+        {
+            _device.DestroyPipeline(_benchSparsePipeline, null);
+            _benchSparsePipelineCreated = false;
+        }
+        if (_benchPipelineLayoutCreated)
+        {
+            _device.DestroyPipelineLayout(_benchPipelineLayout, null);
+            _benchPipelineLayoutCreated = false;
+        }
+        if (_benchDescriptorPoolCreated)
+        {
+            _device.DestroyDescriptorPool(_benchDescriptorPool, null);
+            _benchDescriptorPoolCreated = false;
+        }
+        if (_benchDescriptorSetLayoutCreated)
+        {
+            _device.DestroyDescriptorSetLayout(_benchDescriptorSetLayout, null);
+            _benchDescriptorSetLayoutCreated = false;
+        }
+
+        if (_benchNanoVdbCreated)
+        {
+            _allocator.DestroyBuffer(_benchNanoVdbBuffer, _benchNanoVdbAllocation);
+            _benchNanoVdbCreated = false;
+        }
+        if (_benchAttributesCreated)
+        {
+            _allocator.DestroyBuffer(_benchAttributesBuffer, _benchAttributesAllocation);
+            _benchAttributesCreated = false;
+        }
+        if (_benchDistanceCreated)
+        {
+            _allocator.DestroyBuffer(_benchDistanceBuffer, _benchDistanceAllocation);
+            _benchDistanceCreated = false;
+        }
+        if (_benchPageTableCreated)
+        {
+            _allocator.DestroyBuffer(_benchPageTableBuffer, _benchPageTableAllocation);
+            _benchPageTableCreated = false;
+        }
+
+        _benchPageTableBuffer = default;
+        _benchDistanceBuffer = default;
+        _benchAttributesBuffer = default;
+        _benchNanoVdbBuffer = default;
+        _benchDescriptorSet = default;
+        _benchSourceVersion = -1;
+        _benchGpuBytes = 0;
+        _benchNanoVdbBytes = 0;
+        _benchStorageReady = false;
+    }
+
+    private void SetTerrainBenchBufferSizes(int distanceBytes, int attributeBytes, int nanoVdbBytes = sizeof(uint))
+    {
+        _benchDistanceSize = ByteSize.Of(distanceBytes);
+        _benchAttributesSize = ByteSize.Of(attributeBytes);
+        _benchNanoVdbSize = ByteSize.Of(nanoVdbBytes);
+    }
+}
