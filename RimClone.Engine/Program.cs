@@ -930,7 +930,7 @@ internal static class Program
                     while (sparseCommittedEdits.TryDequeue(out TerrainCommittedEdit edit))
                         sparsePatchBounds.Add(edit.ChangedBounds);
 
-                    TerrainLodSelectionSnapshot source =
+                    TerrainDensitySnapshot source =
                         worldScene.WorldForRaycast.CaptureDensitySnapshot();
                     TerrainVolumeBenchSnapshot activeSnapshot = volumeSnapshot;
                     TerrainSampleBounds[] patchBounds = sparsePatchBounds.ToArray();

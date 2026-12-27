@@ -64,7 +64,7 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"elapsedMs={pageSelectionMs:0.###}");
 
                 phaseStarted = Stopwatch.GetTimestamp();
-                TerrainLodSelectionSnapshot source = world.CaptureLodSelectionSnapshot();
+                TerrainDensitySnapshot source = world.CaptureDensitySnapshot();
                 double sourceCaptureMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
                 Volatile.Write(
                     ref _status,
