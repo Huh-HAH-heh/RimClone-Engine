@@ -414,6 +414,14 @@ internal static class Program
                                 volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
                                 volumeBenchAutoSelectWhenReady = false;
                                 TerrainDiagnostics.Bench("MODE_AUTO_SELECTED backend=SparseBrick reason=snapshot-and-pipeline-ready");
+                                camera.MinTarget = new Vector3(
+                                    volumeSnapshot.BoundsMin.X,
+                                    -50f,
+                                    volumeSnapshot.BoundsMin.Z);
+                                camera.MaxTarget = new Vector3(
+                                    volumeSnapshot.BoundsMax.X,
+                                    TerrainWorldData.WorldHeightMeters,
+                                    volumeSnapshot.BoundsMax.Z);
                                 camera.Target = camera.Target with
                                 {
                                     Yaw = -0.65f,
@@ -453,6 +461,14 @@ internal static class Program
                             {
                                 volumeBenchMode = TerrainVolumeBenchMode.NanoVdb;
                                 volumeBenchNanoAutoSelectWhenReady = false;
+                                camera.MinTarget = new Vector3(
+                                    volumeSnapshot.BoundsMin.X,
+                                    -50f,
+                                    volumeSnapshot.BoundsMin.Z);
+                                camera.MaxTarget = new Vector3(
+                                    volumeSnapshot.BoundsMax.X,
+                                    TerrainWorldData.WorldHeightMeters,
+                                    volumeSnapshot.BoundsMax.Z);
                                 camera.Target = camera.Target with
                                 {
                                     Yaw = -0.65f,
