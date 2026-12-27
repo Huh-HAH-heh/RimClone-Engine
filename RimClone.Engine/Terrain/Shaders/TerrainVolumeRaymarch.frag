@@ -146,15 +146,13 @@ void main()
         ? normalize(gradient)
         : normalize(-rayDirection);
 
-    uint materialId = sampleMaterial(hitPosition) & 0xffffu;
-    uint flags = sampleMaterial(hitPosition) >> 16;
+    uint materialFlags = sampleMaterial(hitPosition);
+    uint materialId = materialFlags & 0xffffu;
     vec3 baseColor = materialId == 3u
         ? vec3(0.73, 0.78, 0.83)
         : materialId == 2u
             ? vec3(0.42, 0.31, 0.20)
             : vec3(0.34, 0.38, 0.41);
-    if ((flags & 1u) != 0u)
-        baseColor *= vec3(0.78, 0.86, 0.92);
 
     vec3 lightDirection = normalize(vec3(-0.45, 0.82, 0.36));
     float diffuse = max(dot(normal, lightDirection), 0.0);
