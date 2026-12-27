@@ -24,6 +24,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool showHorizontalSlice,
         bool useDetailedSurface,
         bool showTriangleWireframe,
+        bool showHiddenTriangleEdges,
         Vector4 detailBounds,
         Vector2 detailYBounds,
         Vector4 brushPreview,
@@ -280,15 +281,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             float baseFlags = scenePushConstants[11];
 
-            scenePushConstants[11] = baseFlags + 4f;
-            _commandBuffer.PushConstants(
-                _terrainPipelineLayout,
-                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
-                0,
-                MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainWireframeDetails(
-                _terrainWireHiddenPipeline, useDetailedSurface,
-                frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+            if (showHiddenTriangleEdges)
+            {
+                scenePushConstants[11] = baseFlags + 4f;
+                _commandBuffer.PushConstants(
+                    _terrainPipelineLayout,
+                    VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                    0,
+                    MemoryMarshal.AsBytes(scenePushConstants));
+                DrawTerrainWireframeDetails(
+                    _terrainWireHiddenPipeline, useDetailedSurface,
+                    frustum, _terrainFrustumCulling, curvatureCullingExpansion);
+            }
 
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
