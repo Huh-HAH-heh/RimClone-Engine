@@ -579,6 +579,7 @@ internal static class TerrainDiagnostics
         if (channel is null)
             return;
 
+        FlushBenchFrameWindow(Stopwatch.GetTimestamp());
         Engine("RUN_END");
         channel.Writer.TryComplete();
         _writerTask?.GetAwaiter().GetResult();
