@@ -40,10 +40,13 @@ Material ID and flags are packed into the same sidecar buffer for both volume
 backends. A one-page halo is selected in all three axes for interpolation and
 finite-difference normals at brick boundaries.
 
-The capture is immutable. Editing is paused while the volume snapshot is prepared
-and while either volume backend is selected. Select **Main Mesh** in Настройки →
-Стенды рендеринга to return to the existing mesh renderer. Re-capture after terrain
-edits by starting a fresh application run.
+The capture is immutable. Editing is paused while its page list and source
+snapshot are being captured and while either volume backend is selected. The normal
+camera and Main Mesh LOD continue to update whenever Main Mesh is the active backend.
+Selecting **Main Mesh** in Настройки → Стенды рендеринга releases the optional volume
+GPU resources, discards the old immutable snapshot after any active converter finishes,
+and restores terrain editing. Selecting a volume backend again captures a fresh source
+revision, so edits made after returning to Main Mesh are included.
 
 ## Build the NanoVDB converter
 
@@ -83,7 +86,9 @@ No environment variables or pre-generated files are required.
 1. Launch normally. The existing main mesh renderer remains active.
 2. Open **Settings → Стенды рендеринга** and select **Sparse Brick**. This captures the current landscape revision and initializes the backend. The capture and conversion are performed off the frame loop; the existing mesh remains visible during preparation.
 3. Select **NanoVDB** in the same section. If a snapshot has not yet been created, it is captured and the converter starts automatically. The renderer switches to NanoVDB as soon as conversion, upload and pipeline creation finish.
-4. Select **Main Mesh** in that section to return to the existing mesh renderer.
+4. Select **Main Mesh** in that section to return to the existing mesh renderer. This
+   releases Sparse Brick/NanoVDB GPU allocations and restores camera-driven LOD and
+   terrain editing once any in-flight converter process has finished.
 
 The renderer backend selector is available only in the Settings window; F5/F6/F7 are not used for benchmark switching.
 
@@ -103,7 +108,9 @@ contains a dedicated `[BENCH]` stream for each stand lifecycle. It records:
 - descriptor and graphics-pipeline creation timings, including failures;
 - NanoVDB converter path, process start/exit code, duration, output size and stderr;
 - per-backend `FRAME_WINDOW` CPU/frame-interval summaries and GPU
-  `GPU_TIMESTAMP_WINDOW` summaries tagged with `MainMesh`, `SparseBrick` or `NanoVDB`.
+  `GPU_TIMESTAMP_WINDOW` summaries tagged with `MainMesh`, `SparseBrick` or `NanoVDB`;
+- deferred snapshot preparation in Main Mesh mode, snapshot disposal on return to editing,
+  and one-shot GPU resource release when leaving a volume backend.
 
 The existing `[GPU]` events and `performance.csv` remain available for the general
 engine/LOD profile. Benchmark logging is event-based and aggregates frame timings
