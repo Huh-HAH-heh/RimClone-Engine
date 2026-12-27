@@ -978,7 +978,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     }
 
     /// <summary>Advances CPU source edits for the Sparse Brick renderer without building mesh LOD.</summary>
-    public void ProcessSparseEdits() => ProcessPendingBrushEdits();
+    public void ProcessSparseEdits() => ProcessPendingBrushEdits(updateMeshLod: false);
 
     public bool TryDequeueCommittedEdit(out TerrainCommittedEdit edit)
     {
@@ -988,7 +988,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         return false;
     }
 
-    private void ProcessPendingBrushEdits()
+    private void ProcessPendingBrushEdits(bool updateMeshLod = true)
     {
         if (_pendingBrushBuild is { IsCompleted: true } completed)
         {
@@ -1044,13 +1044,16 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                         result.ChangedBounds,
                         committedVersion));
 
-                    InvalidateVisibleTiles(result.ChangedBounds);
-                    _pendingLodRootInvalidationBounds = MergeSampleBounds(
-                        _pendingLodRootInvalidationBounds, result.ChangedBounds);
-                    _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
-                    _atomicPublicationGroupingRevision = long.MinValue;
-                    _lodCoordinator.InvalidateBounds(
-                        result.ChangedBounds, committedVersion, _lodActiveHashes);
+                    if (updateMeshLod)
+                    {
+                        InvalidateVisibleTiles(result.ChangedBounds);
+                        _pendingLodRootInvalidationBounds = MergeSampleBounds(
+                            _pendingLodRootInvalidationBounds, result.ChangedBounds);
+                        _pendingAtomicPublicationBounds.Add(result.ChangedBounds);
+                        _atomicPublicationGroupingRevision = long.MinValue;
+                        _lodCoordinator.InvalidateBounds(
+                            result.ChangedBounds, committedVersion, _lodActiveHashes);
+                    }
 
                     _recentEditMarkers.Add(new TerrainEditMarker(
                         _activeBrushEdit.Stroke.Center,
