@@ -151,6 +151,16 @@ Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++st
       nanoVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
     "Both volume backends use the same ray-march budget and hit refinement");
 
+Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("vec3 fraction = fract(indexPosition)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("float v111 = nanoValueAt", StringComparison.Ordinal),
+    "Both volume backends use eight-corner trilinear interpolation of the same Q8 SDF samples");
+
+Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\\n        return -8.0", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("if (coordinate.y < 0)\\n        return -8.0", StringComparison.Ordinal),
+    "Both volume backends preserve main's solid lower half-space boundary");
+
 byte[] syntheticNanoHeader = new byte[672];
 BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader, 0x314244566F6E614Eul);
 BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(8), 1u);
