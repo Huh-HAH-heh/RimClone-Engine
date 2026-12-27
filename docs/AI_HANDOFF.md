@@ -1,9 +1,21 @@
 # RimClone-Engine — AI handoff
 
-**Актуально на:** 2026-12-20  
+**Актуально на:** 2026-12-27  
 **Репозиторий:** `Huh-HAH-heh/RimClone-Engine`  
-**Рабочая ветка:** `feature/gpu-driven-terrain`  
+**Рабочая ветка текущей диагностики рендеринга:** `sandbox/main-clone`  
+**GPU-driven migration branch:** `feature/gpu-driven-terrain` (отдельная ветка, не переключать автоматически).  
 **Правило Git:** продолжать в выбранной ветке; не создавать и не переключать ветки без прямой просьбы.
+
+## Текущий разбор рендеринга — 2026-12-27
+
+- В `sandbox/main-clone` обычный startup вызывает `TerrainWorldScene.BuildInitial()`, который возвращает пустой массив, затем освобождает legacy mesh residency.
+- Стандартный `volumeBenchMode` — `SparseBrick`. `VulkanTerrainRenderer.RenderFrame` разделяет `MainMesh` и volume backend взаимоисключающими ветками. Volume backend запрещает кадр, если остались legacy GPU chunks / retired chunks / active draw list.
+- SparseBrick создаёт одно полноэкранное `Draw(3)`; поверхность не является triangle mesh и не использует активный LOD draw-list. В текущем `Program.cs` отсутствуют вызовы `UpdateCameraLod()` и `SetTerrainDrawList()`.
+- В `TerrainVolumeRaymarch.frag` MaterialId 0 отображается серым цветом. Отсутствующая SparseBrick page возвращает положительную плотность (air). Поэтому серый цвет может быть связан с material attributes, а полосы/пустоты требуют проверки SDF page coverage и raymarch/gradient sampling; LOD overlap пока не подтверждён.
+- Добавлена диагностика `VOLUME_SNAPSHOT_INTEGRITY`: неверные page-table mappings, mixed-sign pages без соседних страниц, число solid samples и доля solid samples с MaterialId 0.
+- Добавлена диагностика `TERRAIN_FRAME_ROUTE`: фактический backend, число fullscreen volume draws, legacy indexed chunk/index draws, triangles, marker draws и wireframe passes.
+- Коммиты диагностики: `a8efbdab` и `4e2bd114` в `sandbox/main-clone`.
+- Build и запуск на реальном Vulkan-устройстве не выполнены; диагностические результаты ещё нужно получить из пользовательского запуска.
 
 ## Последний разбор пустых участков — 2026-12-20
 
