@@ -55,12 +55,202 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _benchNanoVdbBytes;
     private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
 
+    private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
+
+    private readonly record struct PendingSparsePageUpload(
+        VkBuffer DistanceStaging,
+        VmaAllocation DistanceAllocation,
+        VkBuffer AttributeStaging,
+        VmaAllocation AttributeAllocation,
+        VkBufferCopy[] DistanceCopies,
+        VkBufferCopy[] AttributeCopies,
+        int PageCount,
+        long SourceVersion);
+
     public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
     public bool TerrainBenchNanoReady => _benchStorageReady && _benchNanoVdbPipelineCreated;
     public bool TerrainBenchShaderFloat64Supported => _shaderFloat64Supported;
     public long TerrainBenchGpuBytes => _benchGpuBytes + _benchNanoVdbBytes;
     public long TerrainBenchSourceVersion => _benchSourceVersion;
     public string TerrainBenchNanoStatus => _benchNanoStatus;
+
+    /// <summary>
+    /// Queues changed 8^3 pages for transfer into the persistent Sparse Brick SSBOs.
+    /// Staging allocations survive until the frame fence for the copy has completed.
+    /// </summary>
+    public void QueueTerrainVolumePageUpdates(TerrainVolumePagePatchBatch batch)
+    {
+        if (!_benchStorageReady)
+            throw new InvalidOperationException("Sparse Brick storage is not initialized.");
+        if (batch.PageCount == 0)
+            return;
+        if (batch.SourceVersion <= _benchSourceVersion)
+            return;
+
+        int expectedSamples = checked(batch.PageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick);
+        if (batch.SignedDistanceQ8.Length != expectedSamples ||
+            batch.MaterialFlags.Length != expectedSamples)
+            throw new ArgumentException("Sparse page patch payload has an invalid sample count.", nameof(batch));
+
+        const int samplesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick;
+        int distanceBytesPerPage = checked(samplesPerPage * sizeof(short));
+        int attributeBytesPerPage = checked(samplesPerPage * sizeof(uint));
+
+        VkBuffer distanceStaging = CreateSparseUpdateStagingBuffer(
+            MemoryMarshal.AsBytes(batch.SignedDistanceQ8.AsSpan()),
+            out VmaAllocation distanceAllocation);
+        VkBuffer attributeStaging = default;
+        VmaAllocation attributeAllocation = default;
+        try
+        {
+            attributeStaging = CreateSparseUpdateStagingBuffer(
+                MemoryMarshal.AsBytes(batch.MaterialFlags.AsSpan()),
+                out attributeAllocation);
+
+            var distanceCopies = new VkBufferCopy[batch.PageCount];
+            var attributeCopies = new VkBufferCopy[batch.PageCount];
+            for (int i = 0; i < batch.PageCount; i++)
+            {
+                int page = batch.PageIndices[i];
+                if ((uint)page >= (uint)TerrainVolumeBenchSnapshot.PageTableLength)
+                    throw new ArgumentOutOfRangeException(nameof(batch), "Sparse page index is outside the active page table.");
+
+                distanceCopies[i] = new VkBufferCopy
+                {
+                    SrcOffset = ByteSize.Of(checked(i * distanceBytesPerPage)),
+                    DstOffset = ByteSize.Of(checked(page * distanceBytesPerPage)),
+                    Size = ByteSize.Of(distanceBytesPerPage)
+                };
+                attributeCopies[i] = new VkBufferCopy
+                {
+                    SrcOffset = ByteSize.Of(checked(i * attributeBytesPerPage)),
+                    DstOffset = ByteSize.Of(checked(page * attributeBytesPerPage)),
+                    Size = ByteSize.Of(attributeBytesPerPage)
+                };
+            }
+
+            _pendingSparsePageUploads.Enqueue(new PendingSparsePageUpload(
+                distanceStaging,
+                distanceAllocation,
+                attributeStaging,
+                attributeAllocation,
+                distanceCopies,
+                attributeCopies,
+                batch.PageCount,
+                batch.SourceVersion));
+            _benchSourceVersion = batch.SourceVersion;
+
+            TerrainDiagnostics.Bench(
+                $"SPARSE_EDIT_UPLOAD_QUEUED version={batch.SourceVersion} pages={batch.PageCount} " +
+                $"distanceBytes={batch.SignedDistanceQ8.Length * sizeof(short):N0} " +
+                $"attributeBytes={batch.MaterialFlags.Length * sizeof(uint):N0}");
+        }
+        catch
+        {
+            _allocator.DestroyBuffer(distanceStaging, distanceAllocation);
+            if (attributeStaging.Handle != 0)
+                _allocator.DestroyBuffer(attributeStaging, attributeAllocation);
+            throw;
+        }
+    }
+
+    private VkBuffer CreateSparseUpdateStagingBuffer(
+        ReadOnlySpan<byte> data,
+        out VmaAllocation allocation)
+    {
+        if (data.IsEmpty)
+            throw new ArgumentException("Sparse update payload cannot be empty.", nameof(data));
+
+        ByteSize size = ByteSize.Of(data.Length);
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = size,
+                Usage = VkBufferUsageFlags.TransferSrcBit,
+                SharingMode = VkSharingMode.Exclusive
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                        VmaAllocationCreateFlags.MappedBit
+            },
+            out VkBuffer buffer,
+            out allocation,
+            out VmaAllocationInfo info);
+
+        if (result != VkResult.Success || info.PMappedData == null)
+            throw new InvalidOperationException($"Sparse page staging allocation failed: {result}.");
+
+        data.CopyTo(new Span<byte>((void*)info.PMappedData, data.Length));
+        _allocator.FlushAllocation(allocation, ByteSize.Zero, size);
+        return buffer;
+    }
+
+    private void RecordPendingSparsePageUploads(FrameContext frame)
+    {
+        if (_pendingSparsePageUploads.Count == 0)
+            return;
+
+        int uploadCount = 0;
+        int uploadedPages = 0;
+        while (_pendingSparsePageUploads.TryDequeue(out PendingSparsePageUpload upload))
+        {
+            _commandBuffer.CopyBuffer(
+                upload.DistanceStaging,
+                _benchDistanceBuffer,
+                upload.DistanceCopies);
+            _commandBuffer.CopyBuffer(
+                upload.AttributeStaging,
+                _benchAttributesBuffer,
+                upload.AttributeCopies);
+            frame.PendingSparseUploads.Add(upload);
+            uploadCount++;
+            uploadedPages += upload.PageCount;
+        }
+
+        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[2];
+        barriers[0] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _benchDistanceBuffer,
+            Offset = ByteSize.Zero,
+            Size = _benchDistanceSize
+        };
+        barriers[1] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.TransferWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _benchAttributesBuffer,
+            Offset = ByteSize.Zero,
+            Size = _benchAttributesSize
+        };
+        _commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.TransferBit,
+            VkPipelineStageFlags.FragmentShaderBit,
+            VkDependencyFlags.None,
+            [],
+            new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, 2),
+            []);
+
+        TerrainDiagnostics.Bench(
+            $"SPARSE_EDIT_UPLOAD_RECORDED batches={uploadCount} pages={uploadedPages}");
+    }
+
+    private void ReleaseCompletedSparsePageUploads(FrameContext frame)
+    {
+        foreach (PendingSparsePageUpload upload in frame.PendingSparseUploads)
+        {
+            _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
+            _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
+        }
+        frame.PendingSparseUploads.Clear();
+    }
 
     /// <summary>
     /// Releases optional volume-benchmark resources when the user returns to MainMesh.
