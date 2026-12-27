@@ -220,6 +220,11 @@ internal sealed class TerrainVolumeBenchSnapshot
         int maxPageY = Math.Min(PageCountY - 1, maxY / BrickSize);
         int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - StartTileZ);
 
+        if (minPageX > maxPageX ||
+            minPageY > maxPageY ||
+            minPageZ > maxPageZ)
+            return TerrainVolumePagePatchBatch.Empty(source.Version);
+
         var pages = new List<int>(
             Math.Max(1,
                 (maxPageX - minPageX + 1) *
