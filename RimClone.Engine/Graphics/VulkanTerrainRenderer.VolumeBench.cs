@@ -52,7 +52,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _benchSourceVersion = -1;
     private long _benchGpuBytes;
     private long _benchNanoVdbBytes;
-    private string _benchNanoStatus = "NanoVDB data not prepared";
+    private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
 
     public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
     public bool TerrainBenchNanoReady => _benchStorageReady && _benchNanoVdbPipelineCreated;
