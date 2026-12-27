@@ -117,6 +117,15 @@ internal static class TerrainDiagnostics
     private static long _lastQueueWarning;
     private static long _lastMemoryWarning;
 
+    private static bool _benchFrameWindowActive;
+    private static TerrainVolumeBenchMode _benchFrameBackend;
+    private static long _benchFrameStarted;
+    private static long _benchFrameCount;
+    private static double _benchFrameIntervalSum;
+    private static double _benchFrameIntervalMax;
+    private static double _benchRenderCpuSum;
+    private static double _benchRenderCpuMax;
+
     private static long _frameCount;
     private static double _frameSum;
     private static double _frameMax;
@@ -296,6 +305,72 @@ internal static class TerrainDiagnostics
     public static void Gpu(string message) => Write("GPU", message);
     public static void Bench(string message) => Write("BENCH", message);
     public static void Camera(string message) => Write("CAMERA", message);
+
+    /// <summary>
+    /// Aggregates benchmark frame timings on the render thread and emits one
+    /// compact event per backend window. No per-frame strings or disk I/O.
+    /// </summary>
+    public static void RecordBenchFrame(
+        TerrainVolumeBenchMode backend,
+        double frameIntervalMs,
+        double renderCpuMs)
+    {
+        if (Volatile.Read(ref _channel) is null)
+            return;
+
+        long now = Stopwatch.GetTimestamp();
+        if (_benchFrameWindowActive && _benchFrameBackend != backend)
+            FlushBenchFrameWindow(now);
+
+        if (!_benchFrameWindowActive)
+        {
+            _benchFrameWindowActive = true;
+            _benchFrameBackend = backend;
+            _benchFrameStarted = now;
+            _benchFrameCount = 0;
+            _benchFrameIntervalSum = 0d;
+            _benchFrameIntervalMax = 0d;
+            _benchRenderCpuSum = 0d;
+            _benchRenderCpuMax = 0d;
+        }
+
+        frameIntervalMs = Math.Max(0d, frameIntervalMs);
+        renderCpuMs = Math.Max(0d, renderCpuMs);
+        _benchFrameCount++;
+        _benchFrameIntervalSum += frameIntervalMs;
+        _benchFrameIntervalMax = Math.Max(_benchFrameIntervalMax, frameIntervalMs);
+        _benchRenderCpuSum += renderCpuMs;
+        _benchRenderCpuMax = Math.Max(_benchRenderCpuMax, renderCpuMs);
+
+        if (now - _benchFrameStarted >= Stopwatch.Frequency)
+            FlushBenchFrameWindow(now);
+    }
+
+    private static void FlushBenchFrameWindow(long now)
+    {
+        if (!_benchFrameWindowActive || _benchFrameCount == 0)
+        {
+            _benchFrameWindowActive = false;
+            return;
+        }
+
+        double elapsedMs = Math.Max(0d, (now - _benchFrameStarted) * MillisecondsPerStopwatchTick);
+        double averageFrameMs = _benchFrameIntervalSum / _benchFrameCount;
+        Bench(
+            $"FRAME_WINDOW backend={_benchFrameBackend} samples={_benchFrameCount} " +
+            $"elapsedMs={elapsedMs:0.###} avgFrameIntervalMs={averageFrameMs:0.###} " +
+            $"fps={(averageFrameMs > 0d ? 1000d / averageFrameMs : 0d):0.###} " +
+            $"maxFrameIntervalMs={_benchFrameIntervalMax:0.###} " +
+            $"avgRenderCpuMs={_benchRenderCpuSum / _benchFrameCount:0.###} " +
+            $"maxRenderCpuMs={_benchRenderCpuMax:0.###}");
+
+        _benchFrameWindowActive = false;
+        _benchFrameCount = 0;
+        _benchFrameIntervalSum = 0d;
+        _benchFrameIntervalMax = 0d;
+        _benchRenderCpuSum = 0d;
+        _benchRenderCpuMax = 0d;
+    }
 
     /// <summary>
     /// Writes a rare crash-localization checkpoint directly to disk.
@@ -589,6 +664,14 @@ internal static class TerrainDiagnostics
         _lastUploadWarning = 0;
         _lastQueueWarning = 0;
         _lastMemoryWarning = 0;
+        _benchFrameWindowActive = false;
+        _benchFrameBackend = TerrainVolumeBenchMode.MainMesh;
+        _benchFrameStarted = 0;
+        _benchFrameCount = 0;
+        _benchFrameIntervalSum = 0d;
+        _benchFrameIntervalMax = 0d;
+        _benchRenderCpuSum = 0d;
+        _benchRenderCpuMax = 0d;
         _frameCount = 0;
         _frameSum = 0d;
         _frameMax = 0d;
