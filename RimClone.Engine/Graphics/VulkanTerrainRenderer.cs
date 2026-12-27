@@ -85,6 +85,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         public VkQueryPool TimestampPool { get; set; }
         public long SubmittedSerial { get; set; }
         public long CompletedSerial { get; set; }
+        public TerrainVolumeBenchMode SubmittedVolumeBenchMode { get; set; }
 
         public FrameContext(
             CommandBuffer commandBuffer,
