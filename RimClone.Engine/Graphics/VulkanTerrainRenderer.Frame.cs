@@ -28,7 +28,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector4 detailBounds,
         Vector2 detailYBounds,
         Vector4 brushPreview,
-        int editMarkerCount,
         float3 terrainColor,
         float4 backgroundColor,
         EnvironmentFrameState environment,
@@ -332,6 +331,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 showHiddenTriangleEdges,
                 brushPreview,
                 new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
+                new Vector3(backgroundColor.X, backgroundColor.Y, backgroundColor.Z),
                 environment.Sun.DirectionToSun,
                 environment.Sun.DirectIntensity,
                 editMarkerCount);
