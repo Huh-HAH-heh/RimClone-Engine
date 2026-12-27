@@ -638,9 +638,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
-        byte[] backendDeclaration = Encoding.UTF8.GetBytes(nanoVdb
-            ? "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
-            : "layout(set=0,binding=1,std430) readonly buffer BenchDistanceBuffer { float benchDistance[]; };\n");
+        byte[] backendDeclaration = nanoVdb
+            ? Encoding.UTF8.GetBytes(
+                "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n")
+            : [];
 
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
             "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; } pc;\n" +
