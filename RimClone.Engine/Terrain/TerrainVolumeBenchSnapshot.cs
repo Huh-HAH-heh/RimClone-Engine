@@ -28,6 +28,9 @@ internal sealed class TerrainVolumeBenchSnapshot
 
     public const int ValuesPerBrick = BrickSize * BrickSize * BrickSize;
     public const int AttributesPerBrick = ValuesPerBrick;
+    public const int PageTableLength = PageCountX * PageCountY * PageCountZ;
+    public const int InputHeaderBytes = 56;
+    public const uint InputMagic = 0x31564C52u; // RCLV1
 
     public TerrainVolumeBenchTile[] Tiles { get; }
     public uint[] PageTable { get; }
@@ -124,7 +127,7 @@ internal sealed class TerrainVolumeBenchSnapshot
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(selectedPages);
 
-        int pageTableLength = checked(PageCountX * PageCountY * PageCountZ);
+        int pageTableLength = PageTableLength;
         var pageTable = new uint[pageTableLength];
         Array.Fill(pageTable, uint.MaxValue);
 
@@ -167,11 +170,7 @@ internal sealed class TerrainVolumeBenchSnapshot
 
                 // NanoVDB LevelSet uses negative values inside and positive
                 // values outside. main's density uses the opposite convention.
-                float signedDistance = Math.Clamp(
-                    -sourceDensity,
-                    -DistanceBandMeters,
-                    DistanceBandMeters);
-                values[index] = TerrainWorldData.QuantizeDensity(signedDistance);
+                values[index] = EncodeSignedDistanceFromMainDensity(sourceDensity);
 
                 ushort material = source.GetMaterialId(
                     globalX, globalY, globalZ, knownSolid: sourceDensity > 0f);
@@ -204,7 +203,7 @@ internal sealed class TerrainVolumeBenchSnapshot
             FileOptions.SequentialScan);
         using var writer = new BinaryWriter(stream);
 
-        writer.Write(0x31564C52u); // RCLV1
+        writer.Write(InputMagic);
         writer.Write(1);
         writer.Write(BrickSize);
         writer.Write(StartTileX);
@@ -232,8 +231,32 @@ internal sealed class TerrainVolumeBenchSnapshot
         }
     }
 
-    public static int PageTableIndex(int x, int y, int z) =>
-        (z * PageCountY + y) * PageCountX + x;
+    public static short EncodeSignedDistanceFromMainDensity(float mainDensity)
+    {
+        if (!float.IsFinite(mainDensity))
+            throw new ArgumentOutOfRangeException(nameof(mainDensity));
+
+        float signedDistance = Math.Clamp(
+            -mainDensity,
+            -DistanceBandMeters,
+            DistanceBandMeters);
+        return TerrainWorldData.QuantizeDensity(signedDistance);
+    }
+
+    public static float DecodeSignedDistance(short quantized) =>
+        quantized / (float)TerrainGrid.DensityQuantization;
+
+    public static int PageTableIndex(int x, int y, int z)
+    {
+        if ((uint)x >= PageCountX)
+            throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= PageCountY)
+            throw new ArgumentOutOfRangeException(nameof(y));
+        if ((uint)z >= PageCountZ)
+            throw new ArgumentOutOfRangeException(nameof(z));
+
+        return checked((z * PageCountY + y) * PageCountX + x);
+    }
 
     private static void AddPageHalo(HashSet<int> pages, int x, int y, int z)
     {
