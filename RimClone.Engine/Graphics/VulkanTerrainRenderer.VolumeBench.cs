@@ -647,6 +647,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 "#define PNANOVDB_GLSL\n" +
                 "#define PNANOVDB_ADDRESS_32\n")
             : [];
+        byte[] dimensionDefinitions = Encoding.UTF8.GetBytes(
+            $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}\n" +
+            $"#define BENCH_PAGE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY}\n" +
+            $"#define BENCH_PAGE_COUNT_Z {TerrainVolumeBenchSnapshot.PageCountZ}\n" +
+            $"#define BENCH_SAMPLE_COUNT_X {TerrainVolumeBenchSnapshot.RegionWidthMeters}\n" +
+            $"#define BENCH_SAMPLE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY * TerrainVolumeBenchSnapshot.BrickSize}\n" +
+            $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.RegionDepthMeters}\n");
         byte[] pageTableDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
@@ -673,6 +680,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int length = checked(
             versionBytes.Length +
             nanoPrelude.Length +
+            dimensionDefinitions.Length +
             pageTableDeclaration.Length +
             attributeDeclaration.Length +
             backendDeclaration.Length +
@@ -685,6 +693,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         Append(versionBytes);
         Append(nanoPrelude);
+        Append(dimensionDefinitions);
         Append(pageTableDeclaration);
         Append(attributeDeclaration);
         Append(backendDeclaration);
