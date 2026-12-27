@@ -36,13 +36,37 @@ void initVolumeSampler()
     pnanovdb_readaccessor_init(nanoAccessor, root);
 }
 
-float sampleDistance(vec3 worldPosition)
+float nanoValueAt(ivec3 coordinate)
 {
-    pnanovdb_vec3_t indexPosition =
-        pnanovdb_grid_world_to_indexf(nanoBuffer, nanoGrid, worldPosition);
-    ivec3 coordinate = ivec3(round(indexPosition));
     pnanovdb_address_t address =
         pnanovdb_readaccessor_get_value_address(
             nanoGridType, nanoBuffer, nanoAccessor, coordinate);
     return pnanovdb_read_float(nanoBuffer, address);
+}
+
+float sampleDistance(vec3 worldPosition)
+{
+    pnanovdb_vec3_t indexPosition =
+        pnanovdb_grid_world_to_indexf(nanoBuffer, nanoGrid, worldPosition);
+    ivec3 base = ivec3(floor(indexPosition));
+    vec3 fraction = fract(indexPosition);
+
+    float v000 = nanoValueAt(base + ivec3(0, 0, 0));
+    float v100 = nanoValueAt(base + ivec3(1, 0, 0));
+    float v010 = nanoValueAt(base + ivec3(0, 1, 0));
+    float v110 = nanoValueAt(base + ivec3(1, 1, 0));
+    float v001 = nanoValueAt(base + ivec3(0, 0, 1));
+    float v101 = nanoValueAt(base + ivec3(1, 0, 1));
+    float v011 = nanoValueAt(base + ivec3(0, 1, 1));
+    float v111 = nanoValueAt(base + ivec3(1, 1, 1));
+
+    float z0 = mix(
+        mix(v000, v100, fraction.x),
+        mix(v010, v110, fraction.x),
+        fraction.y);
+    float z1 = mix(
+        mix(v001, v101, fraction.x),
+        mix(v011, v111, fraction.x),
+        fraction.y);
+    return mix(z0, z1, fraction.z);
 }
