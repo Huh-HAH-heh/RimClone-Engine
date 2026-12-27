@@ -230,8 +230,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 score += 500;
             if (supportsIndirectCount)
                 score += 100;
-            if (supportsShaderFloat64)
-                score += 200;
 
             if (score <= selectedDeviceScore)
                 continue;
