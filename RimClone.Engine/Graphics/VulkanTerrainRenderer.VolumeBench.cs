@@ -635,7 +635,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             null);
     }
 
-    private static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
+    internal static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
     {
         byte[] nanoPrelude = nanoVdb
             ? Encoding.UTF8.GetBytes(
