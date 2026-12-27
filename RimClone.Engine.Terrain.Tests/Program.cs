@@ -71,20 +71,29 @@ Check(nonFiniteDensityRejected,
 
 var benchmarkWorld = TerrainWorldData.CreateDefault();
 TerrainLodSelectionSnapshot benchmarkSource = benchmarkWorld.CaptureLodSelectionSnapshot();
-var benchmarkPage = new TerrainVolumeBenchTile(
+var benchmarkSurfacePage = new TerrainVolumeBenchTile(
     TerrainVolumeBenchSnapshot.PageCountX / 2,
-    TerrainVolumeBenchSnapshot.PageCountY - 1,
+    8,
     TerrainVolumeBenchSnapshot.PageCountZ / 2);
+var benchmarkAirPage = benchmarkSurfacePage with
+{
+    Y = TerrainVolumeBenchSnapshot.PageCountY - 1
+};
 TerrainVolumeBenchSnapshot benchmarkSnapshot = TerrainVolumeBenchSnapshot.Build(
-    benchmarkSource, [benchmarkPage]);
-int benchmarkPageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
-    benchmarkPage.X, benchmarkPage.Y, benchmarkPage.Z);
+    benchmarkSource, [benchmarkSurfacePage, benchmarkAirPage]);
+int benchmarkSurfacePageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
+    benchmarkSurfacePage.X, benchmarkSurfacePage.Y, benchmarkSurfacePage.Z);
+int benchmarkAirPageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
+    benchmarkAirPage.X, benchmarkAirPage.Y, benchmarkAirPage.Z);
 Check(benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTableLength &&
-      benchmarkSnapshot.PageTable[benchmarkPageIndex] == 0u &&
-      benchmarkSnapshot.SignedDistanceQ8.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick &&
-      benchmarkSnapshot.MaterialFlags.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick &&
+      benchmarkSnapshot.PageTable[benchmarkSurfacePageIndex] == 0u &&
+      benchmarkSnapshot.PageTable[benchmarkAirPageIndex] == 1u &&
+      benchmarkSnapshot.SignedDistanceQ8.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick * 2 &&
+      benchmarkSnapshot.MaterialFlags.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick * 2 &&
+      benchmarkSnapshot.SignedDistanceQ8.Any(static value => value < 0) &&
+      benchmarkSnapshot.SignedDistanceQ8.Any(static value => value > 0) &&
       benchmarkSnapshot.SignedDistanceQ8.All(static value => value is >= -2048 and <= 2048),
-    "Terrain volume snapshot produces one bounded 8^3 Q8 brick and a matching material sidecar");
+    "Terrain volume snapshot preserves both solid and air samples in bounded 8^3 Q8 bricks");
 
 string benchmarkInputPath = Path.Combine(
     Path.GetTempPath(),
@@ -103,7 +112,7 @@ try
         benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountX &&
         benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountY &&
         benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountZ &&
-        benchmarkReader.ReadInt32() == 1 &&
+        benchmarkReader.ReadInt32() == 2 &&
         MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
         benchmarkReader.ReadSingle() == 0f &&
         MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
@@ -111,8 +120,8 @@ try
         MathF.Abs(benchmarkReader.ReadSingle() - TerrainVolumeBenchSnapshot.DistanceBandMeters) < 1e-6f;
     long expectedInputBytes =
         TerrainVolumeBenchSnapshot.InputHeaderBytes +
-        sizeof(int) * 3L +
-        TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short);
+        2L * (sizeof(int) * 3L +
+              TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short));
     Check(validHeader && benchmarkStream.Length == expectedInputBytes,
         "RCLV1 serialization matches the NanoVDB converter header, world transform and packed page payload");
 }
