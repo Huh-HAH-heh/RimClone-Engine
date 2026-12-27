@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Text;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Graphics;
@@ -118,6 +119,27 @@ finally
 {
     File.Delete(benchmarkInputPath);
 }
+
+string sparseVolumeShader = Encoding.UTF8.GetString(
+    VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader(nanoVdb: false));
+string nanoVolumeShader = Encoding.UTF8.GetString(
+    VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader(nanoVdb: true));
+Check(sparseVolumeShader.StartsWith("#version 450", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("BenchPageTable", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("uint benchDistance[]", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("float(quantized) * (1.0 / 256.0)", StringComparison.Ordinal) &&
+      !sparseVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal),
+    "Sparse Brick shader composition includes the packed Q8 page-table backend without NanoVDB dependencies");
+Check(nanoVolumeShader.StartsWith("#version 450\\n#extension GL_ARB_gpu_shader_fp64 : require", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("pnanovdb_grid_world_to_indexf", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("BenchAttributeBuffer", StringComparison.Ordinal),
+    "NanoVDB shader composition includes PNanoVDB accessors and the identical material sidecar");
+Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++stepIndex)", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++stepIndex)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
+    "Both volume backends use the same ray-march budget and hit refinement");
 
 var optimizerSourcePacket = new TerrainSurfacePacket(
     new TerrainChunkCoord(0, 0, 0),
