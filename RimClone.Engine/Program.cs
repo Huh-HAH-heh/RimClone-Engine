@@ -114,7 +114,7 @@ internal static class Program
 
             using var renderer = new VulkanTerrainRenderer(window);
             TerrainDiagnostics.Engine(
-                "STARTUP_RENDER_BACKEND backend=disabled terrainImage=off sourceSnapshot=off");
+                "STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0");
 
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
             using var guiBackend = new VulkanBackend(
@@ -133,10 +133,13 @@ internal static class Program
             UiTheme.Initialize();
 
             TerrainDiagnostics.Engine(
-                "renderer=BRUTAL+Vulkan1.3 terrainRendering=disabled gui=enabled");
+                $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
+                $"sourceStep={worldScene.ActiveMeshStepMeters:0.00}m renderPath=SparseBrick");
 
             Console.WriteLine(
-                "RimClone Engine started: BRUTAL + Vulkan 1.3 | terrain rendering disabled | GUI enabled");
+                $"RimClone Engine started: BRUTAL + Vulkan 1.3 | " +
+                $"world={TerrainWorldData.WorldSizeMeters}m | source={TerrainGrid.SampleSpacingMeters:0.00}m | " +
+                $"renderPath=SparseBrick SDF raymarch");
 
             try
             {
@@ -176,10 +179,6 @@ internal static class Program
         EnvironmentSimulation environment,
         ScreenResolution[] supportedResolutions)
     {
-        // Keep the world source intact, but do not build or render a terrain image.
-        settings.ShowTerrainEditor = false;
-        settings.ShowHorizontalSlice = false;
-
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
         var sectionPanel = new TerrainSectionPanel();
@@ -193,7 +192,7 @@ internal static class Program
         TerrainVolumeBenchRuntime? volumeBench = null;
         TerrainVolumeBenchSnapshot? volumeSnapshot = null;
         TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
-        bool volumeBenchRequested = false;
+        bool volumeBenchRequested = true;
         var sparseCommittedEdits = new System.Collections.Concurrent.ConcurrentQueue<TerrainCommittedEdit>();
         Task<TerrainVolumePagePatchBatch>? sparsePagePatchTask = null;
         var sparsePatchBounds = new List<TerrainSampleBounds>(8);
@@ -300,17 +299,20 @@ internal static class Program
             if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
                 return;
 
-            if (key == GlfwKey.F1 ||
-                key == GlfwKey.F2 ||
-                key == GlfwKey.F3 ||
-                key == GlfwKey.F4)
+            if (key == GlfwKey.F1)
+                SetWorldSurfaceView();
+            else if (key == GlfwKey.F2)
+                SetHorizontalSliceView();
+            else if (key == GlfwKey.F3)
+                sectionPanelVisible = !sectionPanelVisible;
+            else if (key == GlfwKey.F4)
             {
-                // Terrain view/editor shortcuts are inactive while terrain rendering is disabled.
-                settings.ShowTerrainEditor = false;
-                settings.ShowHorizontalSlice = false;
-                showHorizontalSlice = false;
-                sectionPanelVisible = false;
-                terrainEditorInput.Reset();
+                settings.ShowTerrainEditor =
+                    volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                    volumeBenchStorageInitialized &&
+                    !settings.ShowTerrainEditor;
+                if (!settings.ShowTerrainEditor)
+                    terrainEditorInput.Reset();
             }
         };
 
@@ -411,7 +413,7 @@ internal static class Program
                                 Yaw = -0.65f,
                                 Pitch = 0.58f,
                                 Target = new Vector3(0f, 49f, 0f),
-                                Distance = 820f
+                                Distance = 240f
                             };
                         }
 
@@ -581,12 +583,6 @@ internal static class Program
                     settingsPanel.CancelCameraKeyCapture();
             }
 
-            // Settings cannot reactivate terrain rendering in this diagnostic mode.
-            settings.ShowTerrainEditor = false;
-            settings.ShowHorizontalSlice = false;
-            showHorizontalSlice = false;
-            sectionPanelVisible = false;
-
             CameraState cameraState = camera.State;
             if (showHorizontalSlice)
             {
@@ -615,10 +611,38 @@ internal static class Program
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
-            ImGui.Separator();
-            ImGui.Text("РЕНДЕР ЛАНДШАФТА ОТКЛЮЧЁН");
-            ImGui.Text("Сейчас отображаются только интерфейс и цвет фона.");
-            ImGui.Text("Источник мира сохранён; снимок данных и загрузка terrain-буферов не запускаются.");
+            ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
+            ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
+            ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
+            if (volumeBench is not null)
+                ImGui.Text($"Volume benchmark: {volumeBench.Status}");
+            else if (volumeBenchRequested)
+                ImGui.Text("Volume benchmark: ожидаю завершения текущего редактирования...");
+            if (!string.IsNullOrWhiteSpace(volumeBenchError))
+                ImGui.Text($"Volume benchmark error: {volumeBenchError}");
+            if (volumeSnapshot is not null && volumeBenchStorageInitialized)
+            {
+                ImGui.Text(
+                    $"Sparse Brick | source v{renderer.TerrainBenchSourceVersion} | pages={volumeSnapshot.Tiles.Length:N0} | " +
+                    $"CPU={volumeSnapshot.CpuPayloadBytes / (1024d * 1024d):0.0} MiB | " +
+                    $"GPU={renderer.TerrainBenchGpuBytes / (1024d * 1024d):0.0} MiB");
+                ImGui.Text($"Resident bounds: {volumeSnapshot.BoundsMin} .. {volumeSnapshot.BoundsMax}");
+                ImGui.Text($"Pending SDF page edits: {sparseCommittedEdits.Count + (sparsePagePatchTask is null ? 0 : 1)}");
+            }
+            ImGui.Text($"Active backend: {volumeBenchMode}");
+            ImGui.SameLine();
+            if (ImGui.Button("Сечение"u8))
+                sectionPanelVisible = !sectionPanelVisible;
+            ImGui.SameLine();
+            if (ImGui.Button("Редактор"u8))
+                settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
+
+            ImGui.Text(
+                $"SDF source revision: {worldScene.WorldForRaycast.Version} | " +
+                $"edit queue: {sparseCommittedEdits.Count + (worldScene.IsSynchronizingEdits ? 1 : 0)} | " +
+                $"uploaded GPU revision: {renderer.TerrainBenchSourceVersion}");
+            if (showHorizontalSlice)
+                ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
 
             bool previousSectionView = showHorizontalSlice;
             float sectionHeight = settings.HorizontalSliceHeightMeters;

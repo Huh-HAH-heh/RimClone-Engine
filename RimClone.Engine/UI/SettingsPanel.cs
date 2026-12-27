@@ -202,12 +202,28 @@ internal sealed class SettingsPanel
         string status,
         string error)
     {
-        ImGui.Text("РЕНДЕР ЛАНДШАФТА ОТКЛЮЧЁН"u8);
+        ImGui.Text("SPARSE BRICK — ОСНОВНОЙ РЕНДЕРЕР"u8);
         ImGui.Separator();
-        ImGui.Text("Временно выводится только интерфейс и фон окна."u8);
-        ImGui.Text("Снимок исходного поля не строится, terrain-буферы не загружаются в GPU.");
-        ImGui.Text("Код источника и прежний рендер сохранены для последующей переработки.");
-        return TerrainVolumeBenchAction.None;
+        ImGui.Text("Vulkan fullscreen raymarch читает исходный signed-distance field из постоянных 8³ GPU-bricks."u8);
+        ImGui.Text("Камера, горизонтальное сечение, все типы кистей, материалы и флаги используют тот же источник SDF."u8);
+        ImGui.Text("После commit кисти перезаписываются только затронутые страницы; полный SSBO не загружается заново.");
+        ImGui.Separator();
+
+        ImGui.Text($"Режим: {currentMode}");
+        ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не готов")}");
+        ImGui.Text($"Подготовка: {status}");
+        if (!string.IsNullOrWhiteSpace(error))
+            ImGui.TextColored(new float4(1f, 0.28f, 0.18f, 1f), $"Ошибка: {error}");
+        if (!sparseReady && !buildRequested &&
+            !string.IsNullOrWhiteSpace(error) &&
+            ImGui.Button("Повторить подготовку Sparse Brick"u8))
+            return TerrainVolumeBenchAction.SparseBrick;
+
+        ImGui.Separator();
+        ImGui.Text("Редактор активен после завершения первого снимка; рабочее окно GPU-страниц ограничено отображаемым диапазоном.");
+        return currentMode == TerrainVolumeBenchMode.SparseBrick
+            ? TerrainVolumeBenchAction.None
+            : TerrainVolumeBenchAction.SparseBrick;
     }
 
     private static void DrawDisplay(

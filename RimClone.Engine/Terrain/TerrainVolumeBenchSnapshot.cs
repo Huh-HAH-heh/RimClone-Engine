@@ -13,8 +13,8 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters;
     public const float DistanceBandMeters = 8f;
 
-    public const int RegionWidthMeters = 1_536;
-    public const int RegionDepthMeters = 1_024;
+    public const int RegionWidthMeters = 384;
+    public const int RegionDepthMeters = 384;
     public const float RegionHalfWidthMeters = RegionWidthMeters * 0.5f;
     public const float RegionHalfDepthMeters = RegionDepthMeters * 0.5f;
     public const int PageCountX = RegionWidthMeters / BrickSize;
