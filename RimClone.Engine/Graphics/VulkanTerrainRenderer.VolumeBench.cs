@@ -1205,14 +1205,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         foreach (FrameContext frame in _frames)
             ReleaseCompletedSparsePageUploads(frame);
 
-        while (_pendingSparsePageUploads.TryDequeue(out PendingSparsePageUpload upload))
+        while (_pendingSparsePageUploads.Count > 0)
         {
+            PendingSparsePageUpload upload = _pendingSparsePageUploads.Dequeue();
             _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
             _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
         }
 
-        while (_pendingSparseMarkerUploads.TryDequeue(out PendingSparseMarkerUpload marker))
+        while (_pendingSparseMarkerUploads.Count > 0)
+        {
+            PendingSparseMarkerUpload marker = _pendingSparseMarkerUploads.Dequeue();
             _allocator.DestroyBuffer(marker.Staging, marker.Allocation);
+        }
     }
 
     private void DestroyTerrainVolumeBenchResources()
