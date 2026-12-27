@@ -619,8 +619,7 @@ internal static class Program
                         volumeBenchRequested = false;
                         volumeBenchAutoSelectWhenReady = false;
                         volumeBenchNanoAutoSelectWhenReady = false;
-                        volumeBenchStorageAttempted =
-                            volumeBench?.BuildTask.IsCompletedSuccessfully ?? false;
+                        volumeBenchStorageAttempted = volumeSnapshot is not null;
                         TerrainDiagnostics.Bench("BACKEND_SELECTED backend=MainMesh ready=true");
                         break;
 
