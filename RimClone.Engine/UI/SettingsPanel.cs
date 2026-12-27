@@ -204,7 +204,8 @@ internal sealed class SettingsPanel
     {
         ImGui.Text("SPARSE BRICK — ОСНОВНОЙ РЕНДЕРЕР"u8);
         ImGui.Separator();
-        ImGui.Text("Vulkan fullscreen raymarch читает исходный signed-distance field из постоянных 8³ GPU-bricks."u8);
+        ImGui.Text("Весь мир 4608 × 4608 м покрывается SparseBrick; обзорная выборка 4 м из исходного поля 1 м."u8);
+        ImGui.Text("Один 8³ GPU-brick покрывает 32 м; сплошная порода и воздух вне выбранных страниц кодируются в page table."u8);
         ImGui.Text("Камера, горизонтальное сечение, все типы кистей, материалы и флаги используют тот же источник SDF."u8);
         ImGui.Text("После commit кисти перезаписываются только затронутые страницы; полный SSBO не загружается заново.");
         ImGui.Separator();
@@ -220,7 +221,7 @@ internal sealed class SettingsPanel
             return TerrainVolumeBenchAction.SparseBrick;
 
         ImGui.Separator();
-        ImGui.Text("Редактор активен после завершения первого снимка; рабочее окно GPU-страниц ограничено отображаемым диапазоном.");
+        ImGui.Text("Редактор включается после загрузки полного page table. Обзорный шаг рендера — 4 м.");
         return currentMode == TerrainVolumeBenchMode.SparseBrick
             ? TerrainVolumeBenchAction.None
             : TerrainVolumeBenchAction.SparseBrick;

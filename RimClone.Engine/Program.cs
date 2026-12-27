@@ -413,7 +413,7 @@ internal static class Program
                                 Yaw = -0.65f,
                                 Pitch = 0.58f,
                                 Target = new Vector3(0f, 49f, 0f),
-                                Distance = 240f
+                                Distance = 5_200f
                             };
                         }
 

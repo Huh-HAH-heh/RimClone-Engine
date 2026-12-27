@@ -17,6 +17,8 @@ float sparseValueAt(ivec3 samplePosition)
     ivec3 local = samplePosition - page * 8;
     uint pageIndex = uint((page.z * BENCH_PAGE_COUNT_Y + page.y) * BENCH_PAGE_COUNT_X + page.x);
     uint brickIndex = benchPageTable[pageIndex];
+    if (brickIndex == 0xfffffffeu)
+        return -8.0;
     if (brickIndex == 0xffffffffu)
         return 8.0;
 
@@ -31,7 +33,7 @@ float sparseValueAt(ivec3 samplePosition)
 
 float sampleDistance(vec3 worldPosition)
 {
-    vec3 localPosition = worldPosition - pc.boundsMin.xyz;
+    vec3 localPosition = (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
     ivec3 base = ivec3(floor(localPosition));
     vec3 fraction = fract(localPosition);
 
@@ -62,7 +64,7 @@ void sampleDistanceAndGradient(
     out float distance,
     out vec3 gradient)
 {
-    vec3 localPosition = worldPosition - pc.boundsMin.xyz;
+    vec3 localPosition = (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
     ivec3 base = ivec3(floor(localPosition));
     vec3 fraction = fract(localPosition);
 
@@ -94,12 +96,13 @@ void sampleDistanceAndGradient(
     gradient = vec3(
         mix(dx0, dx1, fraction.z),
         mix(dy0, dy1, fraction.z),
-        z1 - z0);
+        z1 - z0) / float(BENCH_SAMPLE_STRIDE);
 }
 
 uint sampleMaterial(vec3 worldPosition)
 {
-    ivec3 samplePosition = ivec3(round(worldPosition - pc.boundsMin.xyz));
+    ivec3 samplePosition = ivec3(round(
+        (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE)));
     if (samplePosition.x < 0 || samplePosition.x >= BENCH_SAMPLE_COUNT_X ||
         samplePosition.y < 0 || samplePosition.y >= BENCH_SAMPLE_COUNT_Y ||
         samplePosition.z < 0 || samplePosition.z >= BENCH_SAMPLE_COUNT_Z)
@@ -109,7 +112,7 @@ uint sampleMaterial(vec3 worldPosition)
     ivec3 local = samplePosition - page * 8;
     uint pageIndex = uint((page.z * BENCH_PAGE_COUNT_Y + page.y) * BENCH_PAGE_COUNT_X + page.x);
     uint brickIndex = benchPageTable[pageIndex];
-    if (brickIndex == 0xffffffffu)
+    if (brickIndex >= 0xfffffffeu)
         return 0u;
 
     uint localIndex = uint(local.x + local.y * 8 + local.z * 64);

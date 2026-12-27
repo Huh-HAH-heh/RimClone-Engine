@@ -117,7 +117,7 @@ void main()
     bool hit = sectionCut;
     float hitT = t;
 
-    for (int stepIndex = 0; stepIndex < 768 && !hit; ++stepIndex)
+    for (int stepIndex = 0; stepIndex < 2048 && !hit; ++stepIndex)
     {
         if (t > tFar)
             break;
@@ -193,7 +193,7 @@ void main()
         // The exact trilinear derivative is piecewise smooth but changes at
         // every 1 m source-cell boundary. Filter it over a sub-cell footprint
         // so voxel-plane discontinuities do not appear as contour bands.
-        const float gradientFilterRadius = 0.75;
+        const float gradientFilterRadius = float(BENCH_SAMPLE_STRIDE) * 0.75;
         vec3 gradient = vec3(
             sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0)) -
                 sampleDistance(hitPosition - vec3(gradientFilterRadius, 0.0, 0.0)),

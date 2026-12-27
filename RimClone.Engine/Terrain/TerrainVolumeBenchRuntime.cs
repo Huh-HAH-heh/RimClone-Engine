@@ -26,7 +26,7 @@ internal sealed class TerrainVolumeBenchRuntime
             long totalStarted = Stopwatch.GetTimestamp();
             try
             {
-                float sampleSpacing = TerrainGrid.SampleSpacingMeters;
+                float sampleSpacing = TerrainVolumeBenchSnapshot.VoxelSizeMeters;
                 float nyquistFrequency = 0.5f / sampleSpacing;
                 float conservativeFrequency = 0.25f / sampleSpacing;
                 float noiseFrequency = TerrainDensitySource.SurfaceDetailNoiseFrequency;
@@ -43,10 +43,14 @@ internal sealed class TerrainVolumeBenchRuntime
                     "interpolation=trilinear normal=filtered-central-difference");
 
                 long phaseStarted = Stopwatch.GetTimestamp();
-                TerrainVolumeBenchTile[] pages = TerrainVolumeBenchSnapshot.SelectPages(world);
+                TerrainVolumePageSelection selection = TerrainVolumeBenchSnapshot.SelectPages(world);
+                TerrainVolumeBenchTile[] pages = selection.Tiles;
                 double pageSelectionMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
                 TerrainDiagnostics.Bench(
                     $"SPARSE_PAGE_SELECTION_DONE pages={pages.Length:N0} " +
+                    $"columns={selection.SolidTopPageY.Length:N0} " +
+                    $"pageTable={TerrainVolumeBenchSnapshot.PageCountX}x{TerrainVolumeBenchSnapshot.PageCountY}x{TerrainVolumeBenchSnapshot.PageCountZ} " +
+                    $"sampleStride={TerrainVolumeBenchSnapshot.SampleStride} " +
                     $"elapsedMs={pageSelectionMs:0.###}");
 
                 phaseStarted = Stopwatch.GetTimestamp();
@@ -60,7 +64,7 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"elapsedMs={sourceCaptureMs:0.###}");
 
                 phaseStarted = Stopwatch.GetTimestamp();
-                TerrainVolumeBenchSnapshot snapshot = TerrainVolumeBenchSnapshot.Build(source, pages);
+                TerrainVolumeBenchSnapshot snapshot = TerrainVolumeBenchSnapshot.Build(source, selection);
                 double snapshotBuildMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
                 double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
                 Volatile.Write(

@@ -1043,9 +1043,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}\n" +
             $"#define BENCH_PAGE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY}\n" +
             $"#define BENCH_PAGE_COUNT_Z {TerrainVolumeBenchSnapshot.PageCountZ}\n" +
-            $"#define BENCH_SAMPLE_COUNT_X {TerrainVolumeBenchSnapshot.RegionWidthMeters}\n" +
-            $"#define BENCH_SAMPLE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY * TerrainVolumeBenchSnapshot.BrickSize}\n" +
-            $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.RegionDepthMeters}\n");
+            $"#define BENCH_SAMPLE_COUNT_X {TerrainVolumeBenchSnapshot.SampleCountX}\n" +
+            $"#define BENCH_SAMPLE_COUNT_Y {TerrainVolumeBenchSnapshot.SampleCountY}\n" +
+            $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.SampleCountZ}\n" +
+            $"#define BENCH_SAMPLE_STRIDE {TerrainVolumeBenchSnapshot.SampleStride}\n");
         byte[] pageTableDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(

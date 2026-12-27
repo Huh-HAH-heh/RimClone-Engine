@@ -18,11 +18,9 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
-Check(TerrainVolumeBenchSnapshot.IncludeSolidInteriorPages(
-          (1UL << 4) | (1UL << 7), tileCountY: 13) ==
-      TerrainVerticalTileMask.Full(8) &&
-      TerrainVolumeBenchSnapshot.IncludeSolidInteriorPages(0UL, tileCountY: 13) == 0UL,
-    "SparseBrick residency includes every solid interior page below the highest surface or cave page");
+Check(TerrainVolumeBenchSnapshot.SolidPageIndex == uint.MaxValue - 1u &&
+      TerrainVolumeBenchSnapshot.AirPageIndex == uint.MaxValue,
+    "SparseBrick page table reserves compact solid and air sentinels");
 
 Check(TerrainVolumeBenchSnapshot.PageTableLength ==
       TerrainVolumeBenchSnapshot.PageCountX *
@@ -96,7 +94,7 @@ var benchmarkWorld = TerrainWorldData.CreateDefault();
 TerrainDensitySnapshot benchmarkSource = benchmarkWorld.CaptureDensitySnapshot();
 var benchmarkSurfacePage = new TerrainVolumeBenchTile(
     TerrainVolumeBenchSnapshot.PageCountX / 2,
-    8,
+    2,
     TerrainVolumeBenchSnapshot.PageCountZ / 2);
 var benchmarkAirPage = benchmarkSurfacePage with
 {
@@ -108,6 +106,17 @@ int benchmarkSurfacePageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
     benchmarkSurfacePage.X, benchmarkSurfacePage.Y, benchmarkSurfacePage.Z);
 int benchmarkAirPageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
     benchmarkAirPage.X, benchmarkAirPage.Y, benchmarkAirPage.Z);
+var fallbackTopPages = new byte[TerrainVolumeBenchSnapshot.PageCountX * TerrainVolumeBenchSnapshot.PageCountZ];
+Array.Fill(fallbackTopPages, (byte)1);
+TerrainVolumeBenchSnapshot fallbackSnapshot = TerrainVolumeBenchSnapshot.Build(
+    benchmarkSource,
+    new TerrainVolumePageSelection([], fallbackTopPages));
+Check(fallbackSnapshot.PageTable[TerrainVolumeBenchSnapshot.PageTableIndex(0, 0, 0)] ==
+          TerrainVolumeBenchSnapshot.SolidPageIndex &&
+      fallbackSnapshot.PageTable[TerrainVolumeBenchSnapshot.PageTableIndex(0, TerrainVolumeBenchSnapshot.PageCountY - 1, 0)] ==
+          TerrainVolumeBenchSnapshot.AirPageIndex,
+    "Full-map page table resolves solid and air without allocating interior bricks");
+
 Check(benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTableLength &&
       benchmarkSnapshot.PageTable[benchmarkSurfacePageIndex] == 0u &&
       benchmarkSnapshot.PageTable[benchmarkAirPageIndex] == 1u &&
@@ -168,11 +177,14 @@ Check(sparseVolumeShader.Contains(
           $"#define BENCH_PAGE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY}",
           StringComparison.Ordinal) &&
       sparseVolumeShader.Contains(
-          $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.RegionDepthMeters}",
+          $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.SampleCountZ}",
+          StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains(
+          $"#define BENCH_SAMPLE_STRIDE {TerrainVolumeBenchSnapshot.SampleStride}",
           StringComparison.Ordinal),
     "SparseBrick shader dimensions match the CPU page-table constants");
 
-Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++stepIndex)", StringComparison.Ordinal) &&
+Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 2048 && !hit; ++stepIndex)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
     "SparseBrick uses bounded ray marching and binary hit refinement");
 
@@ -180,8 +192,9 @@ Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", String
       sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal),
     "SparseBrick uses eight-corner trilinear interpolation of Q8 SDF samples");
 
-Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal),
-    "SparseBrick preserves the source solid lower half-space boundary");
+Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("if (brickIndex == 0xfffffffeu)\n        return -8.0", StringComparison.Ordinal),
+    "SparseBrick uses a compact sentinel for omitted solid pages");
 
 Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("mix(dx0, dx1, fraction.z)", StringComparison.Ordinal) &&
@@ -191,7 +204,7 @@ Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringCompar
       sparseVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal),
     "SparseBrick scales ray steps by the local field gradient rather than assuming an exact SDF");
 
-Check(sparseVolumeShader.Contains("const float gradientFilterRadius = 0.75", StringComparison.Ordinal) &&
+Check(sparseVolumeShader.Contains("const float gradientFilterRadius = float(BENCH_SAMPLE_STRIDE) * 0.75", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0))", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))", StringComparison.Ordinal),
     "SparseBrick filters surface normals across sub-cell samples to suppress voxel-boundary contour bands");
