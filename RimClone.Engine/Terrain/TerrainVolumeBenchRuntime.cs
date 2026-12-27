@@ -116,6 +116,7 @@ internal sealed class TerrainVolumeBenchRuntime
 
         if (ConverterPath is null)
         {
+            _converterStarted = true;
             Volatile.Write(
                 ref _status,
                 "Sparse backend ready. Build tools/nanovdb-terrain-builder to enable NanoVDB.");
@@ -143,7 +144,7 @@ internal sealed class TerrainVolumeBenchRuntime
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = executable,
-                    Arguments = $"\\\"{input}\\\" \\\"{output}\\\"",
+                    Arguments = $"\"{input}\" \"{output}\"",
                     WorkingDirectory = Path.GetDirectoryName(executable)!,
                     UseShellExecute = false,
                     RedirectStandardOutput = true,
