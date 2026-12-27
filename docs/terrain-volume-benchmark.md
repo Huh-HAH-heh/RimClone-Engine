@@ -16,9 +16,9 @@ baseline and can be selected at any time.
   PNanoVDB accessors to sample it. The material/flag sidecar stays identical to
   Sparse Brick so that only the SDF representation and its addressing differ.
 
-Both volume modes share camera rays, bounds, ray-march iteration, hit refinement,
-normal estimation and shading. This is a storage/access benchmark, not a comparison
-between different meshing algorithms.
+Both volume modes share camera rays, bounds, ray-march iteration, trilinear
+SDF interpolation, hit refinement, normal estimation and shading. This is a
+storage/access benchmark, not a comparison between different meshing algorithms.
 
 ## Data captured
 
@@ -54,6 +54,7 @@ PowerShell:
 
 ```powershell
 git clone https://github.com/AcademySoftwareFoundation/openvdb.git C:\src\openvdb
+git -C C:\src\openvdb checkout d59cb0cbb4cc48a363d21892ed2ff0f216bdc4af
 
 cmake -S tools/nanovdb-terrain-builder -B out/nanovdb-terrain-builder -DNANOVDB_ROOT="C:/src/openvdb/nanovdb"
 
