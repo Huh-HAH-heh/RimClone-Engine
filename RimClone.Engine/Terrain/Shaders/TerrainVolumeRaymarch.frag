@@ -180,13 +180,19 @@ void main()
         : hitPosition;
     uint materialFlags = sampleMaterial(materialPosition);
     uint materialId = materialFlags & 0xffffu;
-    vec3 materialColor = materialId == 3u
-        ? vec3(0.73, 0.78, 0.83)
-        : materialId == 2u
-            ? vec3(0.42, 0.31, 0.20)
+    vec3 materialColor = materialId == 6u
+        ? vec3(0.20, 2.50, 3.20)
+        : materialId == 5u
+            ? vec3(2.60, 2.10, 0.15)
             : materialId == 4u
-                ? vec3(0.72, 0.28, 0.10)
-                : vec3(0.34, 0.38, 0.41);
+                ? vec3(2.60, 0.62, 0.08)
+                : materialId == 3u
+                    ? vec3(0.62, 0.72, 0.82)
+                    : materialId == 2u
+                        ? vec3(0.78, 0.62, 0.40)
+                        : materialId == 1u
+                            ? vec3(1.00, 1.00, 1.00)
+                            : vec3(0.88, 0.88, 0.88);
 
     vec3 terrainTint = max(
         vec3(pc.viewport.z, pc.viewport.w, pc.target.w),
@@ -202,7 +208,32 @@ void main()
     float fresnel = pow(1.0 - max(dot(normal, viewDirection), 0.0), 3.0);
     vec3 color = materialColor * lighting + vec3(0.10, 0.15, 0.20) * fresnel;
 
-    // A screen-independent world-space ring previews the active brush footprint.
+    // Recent edits use a small persistent SSBO: center/radius, bounds min, bounds max.
+    int markerCount = clamp(int(pc.section.w + 0.5), 0, 12);
+    for (int markerIndex = 0; markerIndex < markerCount; ++markerIndex)
+    {
+        int markerBase = markerIndex * 3;
+        vec4 marker = terrainEditMarkers[markerBase];
+        vec3 markerDelta = hitPosition - marker.xyz;
+        float markerPlaneDistance = abs(dot(markerDelta, normal));
+        float markerRadial = length(markerDelta - normal * dot(markerDelta, normal));
+        float markerRing = 1.0 -
+            smoothstep(0.10, 0.34, abs(markerRadial - marker.w));
+        markerRing *= 1.0 - smoothstep(0.35, 0.85, markerPlaneDistance);
+        color = mix(color, vec3(0.95, 0.42, 0.12), markerRing * 0.9);
+
+        vec3 boxMin = terrainEditMarkers[markerBase + 1].xyz;
+        vec3 boxMax = terrainEditMarkers[markerBase + 2].xyz;
+        vec3 boxCenter = (boxMin + boxMax) * 0.5;
+        vec3 boxHalfExtent = max((boxMax - boxMin) * 0.5, vec3(0.05));
+        vec3 q = abs(hitPosition - boxCenter) - boxHalfExtent;
+        float boxDistance = length(max(q, vec3(0.0))) +
+            min(max(q.x, max(q.y, q.z)), 0.0);
+        float boundsLine = 1.0 - smoothstep(0.08, 0.30, abs(boxDistance));
+        color = mix(color, vec3(0.18, 0.90, 1.0), boundsLine * 0.85);
+    }
+
+    // The current brush footprint remains independent from committed edit history.
     if (pc.section.z > 0.5 && pc.brush.w > 0.0)
     {
         vec3 brushDelta = hitPosition - pc.brush.xyz;
