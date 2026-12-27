@@ -60,9 +60,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"legacyResidentChunks={_terrainChunks.Count} " +
                 $"legacyRetiredChunks={_retiredTerrainChunks.Count} " +
                 $"legacyActiveChunks={_activeTerrainChunks?.Length ?? 0} " +
-                $"volumePipelineReady={(volumeBenchMode == TerrainVolumeBenchMode.SparseBrick
-                    ? TerrainBenchSparseReady
-                    : volumeBenchMode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)}");
+                $"volumePipelineReady={TerrainBenchSparseReady}");
         }
 
         if (volumeBenchMode != TerrainVolumeBenchMode.MainMesh &&
@@ -407,9 +405,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"volumeNormalDebug={showTriangleWireframe} volumeBackfaceDebug={showHiddenTriangleEdges} " +
                 $"legacyResidentChunks={_terrainChunks.Count} " +
                 $"legacyActiveChunks={_activeTerrainChunks?.Length ?? -1} " +
-                $"volumeStorageReady={(volumeBenchMode == TerrainVolumeBenchMode.SparseBrick
-                    ? TerrainBenchSparseReady
-                    : volumeBenchMode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)}");
+                $"volumeStorageReady={TerrainBenchSparseReady}");
         }
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);

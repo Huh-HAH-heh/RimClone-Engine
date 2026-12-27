@@ -30,22 +30,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private VmaAllocation _benchAttributesAllocation;
     private bool _benchAttributesCreated;
 
-    private VkBuffer _benchNanoVdbBuffer;
-    private VmaAllocation _benchNanoVdbAllocation;
-    private bool _benchNanoVdbCreated;
+    private VkBuffer _benchMarkerBuffer;
+    private VmaAllocation _benchMarkerAllocation;
+    private bool _benchMarkerCreated;
 
     private VkDescriptorSetLayout _benchDescriptorSetLayout;
     private VkDescriptorPool _benchDescriptorPool;
     private VkDescriptorSet _benchDescriptorSet;
     private VkPipelineLayout _benchPipelineLayout;
     private VkPipeline _benchSparsePipeline;
-    private VkPipeline _benchNanoVdbPipeline;
 
     private bool _benchDescriptorSetLayoutCreated;
     private bool _benchDescriptorPoolCreated;
     private bool _benchPipelineLayoutCreated;
     private bool _benchSparsePipelineCreated;
-    private bool _benchNanoVdbPipelineCreated;
     private bool _benchStorageReady;
 
     private Vector3 _benchBoundsMin;
@@ -53,8 +51,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _benchSourceVersion = -1;
     private long _benchGpuBytes;
     private int _benchPageCount;
-    private long _benchNanoVdbBytes;
-    private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
+    private long _benchMarkerBytes;
 
     private const int TerrainEditMarkerCapacity = 12;
     private const int TerrainEditMarkerHeaderVectors = 1;
@@ -84,11 +81,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long SourceVersion);
 
     public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
-    public bool TerrainBenchNanoReady => _benchStorageReady && _benchNanoVdbPipelineCreated;
-    public bool TerrainBenchShaderFloat64Supported => _shaderFloat64Supported;
-    public long TerrainBenchGpuBytes => _benchGpuBytes + _benchNanoVdbBytes;
+    public long TerrainBenchGpuBytes => _benchGpuBytes + _benchMarkerBytes;
     public long TerrainBenchSourceVersion => _benchSourceVersion;
-    public string TerrainBenchNanoStatus => _benchNanoStatus;
 
     /// <summary>
     /// Queues changed 8^3 pages for transfer into the persistent Sparse Brick SSBOs.
@@ -294,9 +288,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 DstAccessMask = VkAccessFlags.TransferWriteBit,
                 SrcQueueFamilyIndex = -1,
                 DstQueueFamilyIndex = -1,
-                Buffer = _benchNanoVdbBuffer,
+                Buffer = _benchMarkerBuffer,
                 Offset = ByteSize.Zero,
-                Size = _benchNanoVdbSize
+                Size = _benchMarkerSize
             };
             destinationBarrierCount++;
         }
@@ -365,7 +359,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 DstQueueFamilyIndex = -1,
                 Buffer = marker.Staging,
                 Offset = ByteSize.Zero,
-                Size = _benchNanoVdbSize
+                Size = _benchMarkerSize
             };
             _commandBuffer.PipelineBarrier(
                 VkPipelineStageFlags.HostBit,
@@ -378,9 +372,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 SrcOffset = ByteSize.Zero,
                 DstOffset = ByteSize.Zero,
-                Size = _benchNanoVdbSize
+                Size = _benchMarkerSize
             };
-            _commandBuffer.CopyBuffer(marker.Staging, _benchNanoVdbBuffer, [markerCopy]);
+            _commandBuffer.CopyBuffer(marker.Staging, _benchMarkerBuffer, [markerCopy]);
             frame.PendingSparseMarkerUploads.Add(marker);
             uploadedMarkers++;
         }
@@ -415,9 +409,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 DstAccessMask = VkAccessFlags.ShaderReadBit,
                 SrcQueueFamilyIndex = -1,
                 DstQueueFamilyIndex = -1,
-                Buffer = _benchNanoVdbBuffer,
+                Buffer = _benchMarkerBuffer,
                 Offset = ByteSize.Zero,
-                Size = _benchNanoVdbSize
+                Size = _benchMarkerSize
             };
             shaderBarrierCount++;
         }
@@ -457,9 +451,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !_benchPageTableCreated &&
             !_benchDistanceCreated &&
             !_benchAttributesCreated &&
-            !_benchNanoVdbCreated &&
+            !_benchMarkerCreated &&
             !_benchSparsePipelineCreated &&
-            !_benchNanoVdbPipelineCreated)
             return;
 
         long started = Stopwatch.GetTimestamp();
@@ -520,18 +513,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchAttributesCreated = true;
 
             uint[] emptyGrid = new uint[TerrainEditMarkerBytes / sizeof(uint)];
-            _benchNanoVdbBuffer = UploadStorageBuffer(
+            _benchMarkerBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(emptyGrid.AsSpan()),
-                out _benchNanoVdbAllocation,
+                out _benchMarkerAllocation,
                 "sparse-edit-markers");
-            _benchNanoVdbCreated = true;
+            _benchMarkerCreated = true;
 
             _benchBoundsMin = snapshot.BoundsMin;
             _benchBoundsMax = snapshot.BoundsMax;
             _benchSourceVersion = snapshot.SourceVersion;
             _benchPageCount = snapshot.Tiles.Length;
             _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
-            _benchNanoVdbBytes = TerrainEditMarkerBytes;
+            _benchMarkerBytes = TerrainEditMarkerBytes;
 
             long descriptorStarted = Stopwatch.GetTimestamp();
             TerrainDiagnostics.Bench("SPARSE_DESCRIPTOR_CREATE_BEGIN");
@@ -540,14 +533,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"SPARSE_DESCRIPTOR_CREATE_DONE elapsedMs={Stopwatch.GetElapsedTime(descriptorStarted).TotalMilliseconds:0.###}");
 
             _benchSparsePipeline = CreateTerrainVolumePipeline(
-                BuildTerrainVolumeFragmentShader(nanoVdb: false),
+                BuildTerrainVolumeFragmentShader(),
                 "terrain-sparse-brick"u8);
             _benchSparsePipelineCreated = true;
             _benchStorageReady = true;
-
-            _benchNanoStatus = _shaderFloat64Supported
-                ? "Waiting for raw NanoVDB grid"
-                : "Unavailable: Vulkan shaderFloat64 is not supported by the selected GPU";
 
             double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
             TerrainDiagnostics.Bench(
@@ -570,86 +559,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
     }
 
-    public void InitializeTerrainVolumeBenchNanoVdb(string rawGridPath)
-    {
-        if (!_benchStorageReady)
-            throw new InvalidOperationException("Sparse volume benchmark storage is not initialized.");
-        if (!_shaderFloat64Supported)
-        {
-            _benchNanoStatus = "Unavailable: shaderFloat64 is not supported";
-            throw new NotSupportedException(_benchNanoStatus);
-        }
-        if (_benchNanoVdbPipelineCreated)
-            return;
-
-        long totalStarted = Stopwatch.GetTimestamp();
-        TerrainDiagnostics.Bench($"NANOVDB_GPU_INIT_BEGIN path={rawGridPath}");
-        try
-        {
-            long phaseStarted = Stopwatch.GetTimestamp();
-            byte[] bytes = File.ReadAllBytes(rawGridPath);
-            double fileReadMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-            phaseStarted = Stopwatch.GetTimestamp();
-            NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
-            double validationMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
-            TerrainDiagnostics.Bench(
-                $"NANOVDB_GRID_VALIDATED bytes={bytes.Length:N0} gridBytes={info.GridBytes:N0} " +
-                $"fileReadMs={fileReadMs:0.###} validationMs={validationMs:0.###} " +
-                $"voxel={info.VoxelSizeX:0.###}m bounds={info.BoundsMin}..{info.BoundsMax}");
-            uint maxStorageBufferRange = unchecked(
-                (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
-            if (checked((uint)bytes.Length) > maxStorageBufferRange)
-                throw new NotSupportedException(
-                    $"NanoVDB grid is {bytes.Length:N0} bytes; " +
-                    $"maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
-
-            TerrainDiagnostics.Bench(
-                $"NANOVDB_SSBO_LIMIT maxRange={maxStorageBufferRange:N0} gridBytes={bytes.Length:N0}");
-            VkBuffer replacement = UploadStorageBuffer(
-                bytes,
-                out VmaAllocation replacementAllocation,
-                "nanovdb-grid");
-
-            VkBuffer previousBuffer = _benchNanoVdbBuffer;
-            VmaAllocation previousAllocation = _benchNanoVdbAllocation;
-            bool destroyPrevious = _benchNanoVdbCreated;
-
-            _benchNanoVdbBuffer = replacement;
-            _benchNanoVdbAllocation = replacementAllocation;
-            _benchNanoVdbCreated = true;
-            _benchNanoVdbBytes = bytes.Length;
-            _benchNanoVdbSize = ByteSize.Of(bytes.Length);
-            UpdateTerrainBenchNanoDescriptor();
-
-            if (destroyPrevious)
-                _allocator.DestroyBuffer(previousBuffer, previousAllocation);
-            _benchNanoVdbPipeline = CreateTerrainVolumePipeline(
-                BuildTerrainVolumeFragmentShader(nanoVdb: true),
-                "terrain-nanovdb"u8);
-            _benchNanoVdbPipelineCreated = true;
-            _benchNanoStatus =
-                $"Ready: {info.GridBytes:N0} bytes, voxel={info.VoxelSizeX:0.###}m, " +
-                $"active bounds={info.BoundsMin}..{info.BoundsMax}";
-
-            TerrainDiagnostics.Bench(
-                $"NANOVDB_GPU_INIT_READY gridBytes={info.GridBytes:N0} gpuBytes={_benchNanoVdbBytes:N0} " +
-                $"sourceVersion={_benchSourceVersion} totalMs={Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds:0.###}");
-            TerrainDiagnostics.Gpu(
-                $"VOLUME_BENCH_NANOVDB_READY bytes={info.GridBytes} " +
-                $"voxel=({info.VoxelSizeX:0.###},{info.VoxelSizeY:0.###},{info.VoxelSizeZ:0.###}) " +
-                $"bounds={info.BoundsMin}..{info.BoundsMax} sourceVersion={_benchSourceVersion}");
-        }
-        catch (Exception exception)
-        {
-            _benchNanoStatus = $"Failed: {exception.Message}";
-            TerrainDiagnostics.Bench(
-                $"NANOVDB_GPU_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds:0.###} " +
-                $"error={exception}");
-            TerrainDiagnostics.Gpu($"VOLUME_BENCH_NANOVDB_FAILED error={exception}");
-            throw;
-        }
-    }
-
     public bool DrawTerrainVolumeBench(
         CommandBuffer commandBuffer,
         TerrainVolumeBenchMode mode,
@@ -668,20 +577,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 sunDirection,
         float sunIntensity)
     {
-        VkPipeline pipeline;
-        if (mode == TerrainVolumeBenchMode.SparseBrick && TerrainBenchSparseReady)
-            pipeline = _benchSparsePipeline;
-        else if (mode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)
-            pipeline = _benchNanoVdbPipeline;
-        else
+        if (mode != TerrainVolumeBenchMode.SparseBrick || !TerrainBenchSparseReady)
             return false;
+
+        VkPipeline pipeline = _benchSparsePipeline;
 
         if (_lastLoggedVolumeBackend != (int)mode)
         {
             _lastLoggedVolumeBackend = (int)mode;
             TerrainDiagnostics.Gpu(
                 $"VOLUME_PIPELINE_ACTIVE backend={mode} " +
-                $"pipeline={(mode == TerrainVolumeBenchMode.SparseBrick ? "SparseBrick-SSBO" : "NanoVDB")} " +
+                "pipeline=SparseBrick-SSBO " +
                 "draw=fullscreen-triangle vertices=3 legacyMeshDrawCalls=0 " +
                 "rayStep=gradient-scaled normalSource=filtered-central-difference normalFilterRadius=0.75");
         }
@@ -694,7 +600,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"VOLUME_DEBUG_STATE backend={mode} sdfNormals={showSurfaceNormals} " +
                 $"backfaceHighlight={highlightBackfaces} " +
                 "normalSource=filtered-central-difference " +
-                $"rayStepGradient={(mode == TerrainVolumeBenchMode.SparseBrick ? "analytic-trilinear" : "central-difference")}");
+                "rayStepGradient=analytic-trilinear");
         }
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
@@ -984,9 +890,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         };
         infos[3] = new VkDescriptorBufferInfo
         {
-            Buffer = _benchNanoVdbBuffer,
+            Buffer = _benchMarkerBuffer,
             Offset = ByteSize.Zero,
-            Range = _benchNanoVdbSize
+            Range = _benchMarkerSize
         };
 
         VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[4];
@@ -1007,29 +913,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             []);
     }
 
-    private void UpdateTerrainBenchNanoDescriptor()
-    {
-        VkDescriptorBufferInfo info = new()
-        {
-            Buffer = _benchNanoVdbBuffer,
-            Offset = ByteSize.Zero,
-            Range = _benchNanoVdbSize
-        };
-        VkWriteDescriptorSet write = new()
-        {
-            DstSet = _benchDescriptorSet,
-            DstBinding = 3,
-            DescriptorCount = 1,
-            DescriptorType = VkDescriptorType.StorageBuffer,
-            BufferInfo = &info
-        };
-        _device.UpdateDescriptorSets([write], []);
-    }
-
     private ByteSize _benchPageTableSize;
     private ByteSize _benchDistanceSize;
     private ByteSize _benchAttributesSize;
-    private ByteSize _benchNanoVdbSize;
+    private ByteSize _benchMarkerSize;
 
     private VkPipeline CreateTerrainVolumePipeline(ReadOnlySpan<byte> fragmentSource, ReadOnlySpan<byte> name)
     {
@@ -1150,15 +1037,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         return pipeline;
     }
 
-    internal static byte[] BuildTerrainVolumeFragmentShader(bool nanoVdb)
+    internal static byte[] BuildTerrainVolumeFragmentShader()
     {
-        byte[] nanoPrelude = nanoVdb
-            ? Encoding.UTF8.GetBytes(
-                "#extension GL_ARB_gpu_shader_fp64 : require\n" +
-                "#define PNANOVDB_GLSL\n" +
-                "#define PNANOVDB_ADDRESS_32\n" +
-                "#define TERRAIN_USE_NANOVDB\n")
-            : [];
         byte[] dimensionDefinitions = Encoding.UTF8.GetBytes(
             $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}\n" +
             $"#define BENCH_PAGE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY}\n" +
@@ -1170,47 +1050,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             "layout(set=0,binding=0,std430) readonly buffer BenchPageTable { uint benchPageTable[]; };\n");
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
-        byte[] backendDeclaration = Encoding.UTF8.GetBytes(nanoVdb
-            ? "layout(set=0,binding=3,std430) readonly buffer NanoVdbGridBuffer { uint pnanovdb_buf_data[]; };\n"
-            : "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n");
-
+        byte[] markerDeclaration = Encoding.UTF8.GetBytes(
+            "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n");
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
             "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; vec4 section; vec4 brush; vec4 sun; } pc;\n" +
             "layout(location=0) out vec4 outColor;\n");
+        byte[] sparseBackend = ReadEmbeddedResource(
+            "RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag");
+        byte[] common = ReadEmbeddedResource(
+            "RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag");
 
-        byte[] header = nanoVdb
-            ? ReadEmbeddedResource("RimClone.Engine.ThirdParty.NanoVDB.PNanoVDB.h")
-            : [];
-        byte[] backend = ReadEmbeddedResource(nanoVdb
-            ? "RimClone.Engine.Terrain.Shaders.TerrainVolumeNanoVdb.frag"
-            : "RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag");
-        byte[] common = ReadEmbeddedResource("RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag");
-
-        const string version = "#version 450\n";
-        byte[] versionBytes = Encoding.UTF8.GetBytes(version);
+        byte[] versionBytes = Encoding.UTF8.GetBytes("#version 450\n");
         int length = checked(
             versionBytes.Length +
-            nanoPrelude.Length +
             dimensionDefinitions.Length +
             pageTableDeclaration.Length +
             attributeDeclaration.Length +
-            backendDeclaration.Length +
+            markerDeclaration.Length +
             pushDeclaration.Length +
-            header.Length +
-            backend.Length +
+            sparseBackend.Length +
             common.Length);
         byte[] result = new byte[length];
         int offset = 0;
 
         Append(versionBytes);
-        Append(nanoPrelude);
         Append(dimensionDefinitions);
         Append(pageTableDeclaration);
         Append(attributeDeclaration);
-        Append(backendDeclaration);
+        Append(markerDeclaration);
         Append(pushDeclaration);
-        Append(header);
-        Append(backend);
+        Append(sparseBackend);
         Append(common);
         return result;
 
@@ -1251,11 +1120,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void DestroyTerrainVolumeBenchResources()
     {
-        if (_benchNanoVdbPipelineCreated)
-        {
-            _device.DestroyPipeline(_benchNanoVdbPipeline, null);
-            _benchNanoVdbPipelineCreated = false;
-        }
         if (_benchSparsePipelineCreated)
         {
             _device.DestroyPipeline(_benchSparsePipeline, null);
@@ -1277,10 +1141,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchDescriptorSetLayoutCreated = false;
         }
 
-        if (_benchNanoVdbCreated)
+        if (_benchMarkerCreated)
         {
-            _allocator.DestroyBuffer(_benchNanoVdbBuffer, _benchNanoVdbAllocation);
-            _benchNanoVdbCreated = false;
+            _allocator.DestroyBuffer(_benchMarkerBuffer, _benchMarkerAllocation);
+            _benchMarkerCreated = false;
         }
         if (_benchAttributesCreated)
         {
@@ -1301,12 +1165,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchPageTableBuffer = default;
         _benchDistanceBuffer = default;
         _benchAttributesBuffer = default;
-        _benchNanoVdbBuffer = default;
+        _benchMarkerBuffer = default;
         _benchDescriptorSet = default;
         _benchSourceVersion = -1;
         _benchPageCount = 0;
         _benchGpuBytes = 0;
-        _benchNanoVdbBytes = 0;
+        _benchMarkerBytes = 0;
         _benchStorageReady = false;
     }
 
@@ -1315,6 +1179,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchPageTableSize = ByteSize.Of(pageTableBytes);
         _benchDistanceSize = ByteSize.Of(distanceBytes);
         _benchAttributesSize = ByteSize.Of(attributeBytes);
-        _benchNanoVdbSize = ByteSize.Of(TerrainEditMarkerBytes);
+        _benchMarkerSize = ByteSize.Of(TerrainEditMarkerBytes);
     }
 }

@@ -14,14 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="ThirdParty/NanoVDB/PNanoVDB.h"
-                      LogicalName="RimClone.Engine.ThirdParty.NanoVDB.PNanoVDB.h" />
     <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeRaymarch.frag"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag" />
     <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeSparseBrick.frag"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag" />
-    <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeNanoVdb.frag"
-                      LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeNanoVdb.frag" />
   </ItemGroup>
 
   <ItemGroup>

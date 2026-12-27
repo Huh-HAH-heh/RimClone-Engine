@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Numerics;
 using System.Text;
@@ -119,41 +118,6 @@ Check(benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTable
       benchmarkSnapshot.SignedDistanceQ8.All(static value => value is >= -2048 and <= 2048),
     "Terrain volume snapshot preserves both solid and air samples in bounded 8^3 Q8 bricks");
 
-string benchmarkInputPath = Path.Combine(
-    Path.GetTempPath(),
-    $"rimclone-volume-{Guid.NewGuid():N}.rclvol");
-try
-{
-    benchmarkSnapshot.WriteNanoVdbInput(benchmarkInputPath);
-    using var benchmarkStream = File.OpenRead(benchmarkInputPath);
-    using var benchmarkReader = new BinaryReader(benchmarkStream);
-    bool validHeader =
-        benchmarkReader.ReadUInt32() == TerrainVolumeBenchSnapshot.InputMagic &&
-        benchmarkReader.ReadInt32() == 1 &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.BrickSize &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.StartTileX &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.StartTileZ &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountX &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountY &&
-        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountZ &&
-        benchmarkReader.ReadInt32() == 2 &&
-        MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
-        benchmarkReader.ReadSingle() == 0f &&
-        MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
-        MathF.Abs(benchmarkReader.ReadSingle() - TerrainVolumeBenchSnapshot.VoxelSizeMeters) < 1e-6f &&
-        MathF.Abs(benchmarkReader.ReadSingle() - TerrainVolumeBenchSnapshot.DistanceBandMeters) < 1e-6f;
-    long expectedInputBytes =
-        TerrainVolumeBenchSnapshot.InputHeaderBytes +
-        2L * (sizeof(int) * 3L +
-              TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short));
-    Check(validHeader && benchmarkStream.Length == expectedInputBytes,
-        "RCLV1 serialization matches the NanoVDB converter header, world transform and packed page payload");
-}
-finally
-{
-    File.Delete(benchmarkInputPath);
-}
-
 bool unallocatedEditPageRejected = false;
 try
 {
@@ -189,15 +153,14 @@ Check(releasedBuildPayloadBytes ==
     "Sparse snapshot releases large CPU SDF/material arrays while retaining page metadata for incremental edits");
 
 string sparseVolumeShader = Encoding.UTF8.GetString(
-    VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader(nanoVdb: false));
-string nanoVolumeShader = Encoding.UTF8.GetString(
-    VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader(nanoVdb: true));
+    VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader());
 Check(sparseVolumeShader.StartsWith("#version 450", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("BenchPageTable", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("uint benchDistance[]", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("float(quantized) * (1.0 / 256.0)", StringComparison.Ordinal) &&
-      !sparseVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal),
-    "Sparse Brick shader composition includes the packed Q8 page-table backend without NanoVDB dependencies");
+      sparseVolumeShader.Contains("TerrainEditMarkerBuffer", StringComparison.Ordinal),
+    "SparseBrick shader composition binds the page table, Q8 density and edit-marker buffers");
+
 Check(sparseVolumeShader.Contains(
           $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}",
           StringComparison.Ordinal) &&
@@ -206,102 +169,32 @@ Check(sparseVolumeShader.Contains(
           StringComparison.Ordinal) &&
       sparseVolumeShader.Contains(
           $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.RegionDepthMeters}",
-          StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains(
-          $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}",
           StringComparison.Ordinal),
-    "Both shaders receive page and sample dimensions from the same C# source of truth");
-Check(nanoVolumeShader.StartsWith("#version 450\n#extension GL_ARB_gpu_shader_fp64 : require", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("pnanovdb_grid_world_to_indexf", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("BenchAttributeBuffer", StringComparison.Ordinal),
-    "NanoVDB shader composition includes PNanoVDB accessors and the identical material sidecar");
+    "SparseBrick shader dimensions match the CPU page-table constants");
+
 Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++stepIndex)", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++stepIndex)", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
-    "Both volume backends use the same ray-march budget and hit refinement");
+      sparseVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
+    "SparseBrick uses bounded ray marching and binary hit refinement");
 
 Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("vec3 fraction = fract(indexPosition)", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("float v111 = nanoValueAt", StringComparison.Ordinal),
-    "Both volume backends use eight-corner trilinear interpolation of the same Q8 SDF samples");
+      sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal),
+    "SparseBrick uses eight-corner trilinear interpolation of Q8 SDF samples");
 
-Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("if (coordinate.y < 0)\n        return -8.0", StringComparison.Ordinal),
-    "Both volume backends preserve main's solid lower half-space boundary");
+Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal),
+    "SparseBrick preserves the source solid lower half-space boundary");
 
 Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("mix(dx0, dx1, fraction.z)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("mix(dy0, dy1, fraction.z)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("z1 - z0", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("float localGradientMagnitude = max(length(distanceGradient), 1.0)", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal),
-    "Both volume shaders scale ray steps by the local field gradient instead of treating the implicit terrain field as an exact SDF");
+      sparseVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal),
+    "SparseBrick scales ray steps by the local field gradient rather than assuming an exact SDF");
 
 Check(sparseVolumeShader.Contains("const float gradientFilterRadius = 0.75", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0))", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))", StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("const float gradientFilterRadius = 0.75", StringComparison.Ordinal),
-    "Both volume shaders filter surface normals across sub-cell source samples to suppress voxel-boundary contour bands");
-
-byte[] syntheticNanoHeader = new byte[672];
-BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader, 0x314244566F6E614Eul);
-BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(8), 1u);
-BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader.AsSpan(32), (ulong)syntheticNanoHeader.Length);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(560), -10d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(568), -5d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(576), -10d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(584), 10d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(592), 5d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(600), 10d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(608), 1d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(616), 1d);
-BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(624), 1d);
-BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(632), 1u);
-BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(636), 1u);
-
-NanoVdbGridInfo syntheticNanoInfo =
-    NanoVdbRawGrid.ValidateFloatLevelSet(syntheticNanoHeader);
-Check(syntheticNanoInfo.GridBytes == 672 &&
-      syntheticNanoInfo.VoxelSizeX == 1f &&
-      syntheticNanoInfo.VoxelSizeY == 1f &&
-      syntheticNanoInfo.VoxelSizeZ == 1f &&
-      syntheticNanoInfo.BoundsMin == new Vector3(-10f, -5f, -10f) &&
-      syntheticNanoInfo.BoundsMax == new Vector3(10f, 5f, 10f) &&
-      syntheticNanoInfo.BoundsCenter == Vector3.Zero,
-    "NanoVDB header validator reads the pinned GridData size, transform, bounds, Float type and LevelSet class");
-
-byte[] invalidNanoSize = (byte[])syntheticNanoHeader.Clone();
-BinaryPrimitives.WriteUInt64LittleEndian(invalidNanoSize.AsSpan(32), 671ul);
-bool invalidNanoSizeRejected = false;
-try
-{
-    NanoVdbRawGrid.ValidateFloatLevelSet(invalidNanoSize);
-}
-catch (InvalidDataException)
-{
-    invalidNanoSizeRejected = true;
-}
-Check(invalidNanoSizeRejected,
-    "NanoVDB header validator rejects payload lengths that disagree with GridData.gridSize");
-
-byte[] invalidNanoClass = (byte[])syntheticNanoHeader.Clone();
-BinaryPrimitives.WriteUInt32LittleEndian(invalidNanoClass.AsSpan(632), 2u);
-bool invalidNanoClassRejected = false;
-try
-{
-    NanoVdbRawGrid.ValidateFloatLevelSet(invalidNanoClass);
-}
-catch (NotSupportedException)
-{
-    invalidNanoClassRejected = true;
-}
-Check(invalidNanoClassRejected,
-    "NanoVDB header validator rejects grid classes other than Float LevelSet");
+      sparseVolumeShader.Contains("sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))", StringComparison.Ordinal),
+    "SparseBrick filters surface normals across sub-cell samples to suppress voxel-boundary contour bands");
 
 var optimizerSourcePacket = new TerrainSurfacePacket(
     new TerrainChunkCoord(0, 0, 0),

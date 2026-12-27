@@ -1,13 +1,11 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Terrain;
 
 /// <summary>
-/// One immutable benchmark snapshot shared by the Vulkan Sparse Brick and NanoVDB
-/// render paths. The source remains the actual TerrainWorldData revision from main.
-/// One page matches the engine's existing 8 m render tile and NanoVDB's 8^3 leaf.
+/// One immutable SparseBrick snapshot built from a versioned TerrainWorldData source.
+/// Each persistent GPU page contains 8^3 one-metre density/material samples.
 /// </summary>
 internal sealed class TerrainVolumeBenchSnapshot
 {
@@ -30,8 +28,6 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const int ValuesPerBrick = BrickSize * BrickSize * BrickSize;
     public const int AttributesPerBrick = ValuesPerBrick;
     public const int PageTableLength = PageCountX * PageCountY * PageCountZ;
-    public const int InputHeaderBytes = 56;
-    public const uint InputMagic = 0x31564C52u; // RCLV1
 
     public TerrainVolumeBenchTile[] Tiles { get; }
     public uint[] PageTable { get; }
@@ -207,8 +203,7 @@ internal sealed class TerrainVolumeBenchSnapshot
                 int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
                 int index = destination + localIndex;
 
-                // NanoVDB LevelSet uses negative values inside and positive
-                // values outside. main's density uses the opposite convention.
+                // SparseBrick stores negative values inside; source density is positive inside.
                 short signedDistance = EncodeSignedDistanceFromMainDensity(sourceDensity);
                 values[index] = signedDistance;
                 minimum = Math.Min(minimum, signedDistance);
@@ -405,50 +400,6 @@ internal sealed class TerrainVolumeBenchSnapshot
             attributes);
     }
 
-    public void WriteNanoVdbInput(string path)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        using var stream = new FileStream(
-            path,
-            FileMode.Create,
-            FileAccess.Write,
-            FileShare.None,
-            1 << 20,
-            FileOptions.SequentialScan);
-        using var writer = new BinaryWriter(stream);
-
-        writer.Write(InputMagic);
-        writer.Write(1);
-        writer.Write(BrickSize);
-        writer.Write(StartTileX);
-        writer.Write(StartTileZ);
-        writer.Write(PageCountX);
-        writer.Write(PageCountY);
-        writer.Write(PageCountZ);
-        writer.Write(Tiles.Length);
-        writer.Write(-TerrainWorldData.WorldHalfSizeMeters);
-        writer.Write(0f);
-        writer.Write(-TerrainWorldData.WorldHalfSizeMeters);
-        writer.Write(VoxelSizeMeters);
-        writer.Write(DistanceBandMeters);
-
-        for (int page = 0; page < Tiles.Length; page++)
-        {
-            TerrainVolumeBenchTile tile = Tiles[page];
-            writer.Write(tile.X);
-            writer.Write(tile.Y);
-            writer.Write(tile.Z);
-
-            ReadOnlySpan<short> pageValues = SignedDistanceQ8.AsSpan(
-                page * ValuesPerBrick, ValuesPerBrick);
-            writer.Write(MemoryMarshal.AsBytes(pageValues));
-        }
-    }
-
     public static short EncodeSignedDistanceFromMainDensity(float mainDensity)
     {
         if (!float.IsFinite(mainDensity))
@@ -529,5 +480,4 @@ internal enum TerrainVolumeBenchMode
 {
     MainMesh,
     SparseBrick,
-    NanoVdb
 }
