@@ -237,6 +237,7 @@ internal sealed class SettingsPanel
         if (!string.IsNullOrWhiteSpace(error))
             ImGui.TextColored(new float4(1f, 0.28f, 0.18f, 1f), $"Ошибка: {error}");
         if (!sparseReady && !buildRequested &&
+            !string.IsNullOrWhiteSpace(error) &&
             ImGui.Button("Повторить подготовку Sparse Brick"u8))
             return TerrainVolumeBenchAction.SparseBrick;
 
