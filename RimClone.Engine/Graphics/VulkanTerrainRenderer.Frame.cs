@@ -38,6 +38,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         FrameContext frame = _frames[_frameIndex];
         long fenceStarted = Stopwatch.GetTimestamp();
         _device.WaitForFence(frame.Fence, -1);
+        ReleaseCompletedSparsePageUploads(frame);
         long fenceWaitTicks = Stopwatch.GetTimestamp() - fenceStarted;
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.FrameFenceWait,
@@ -117,6 +118,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
         });
+        RecordPendingSparsePageUploads(frame);
         ResetGpuTimestampQueries(frame);
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
 
