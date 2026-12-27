@@ -83,21 +83,24 @@ internal sealed class TerrainVolumeBenchSnapshot
             }
         }
 
-        // The extra horizontal page ring is a sampling halo. It ensures that
-        // trilinear reads and finite-difference normals do not fall back to the
-        // background value at a neighbouring tile boundary.
+        // A full 3D page halo keeps trilinear SDF reads and finite-difference
+        // normals valid when a sample crosses any 8 m page face, edge or corner.
         var basePages = selected.ToArray();
         foreach (int encoded in basePages)
         {
             DecodePage(encoded, out int x, out int y, out int z);
+            for (int dy = -1; dy <= 1; dy++)
             for (int dz = -1; dz <= 1; dz++)
             for (int dx = -1; dx <= 1; dx++)
             {
                 int nx = x + dx;
+                int ny = y + dy;
                 int nz = z + dz;
-                if ((uint)nx >= PageCountX || (uint)nz >= PageCountZ)
+                if ((uint)nx >= PageCountX ||
+                    (uint)ny >= PageCountY ||
+                    (uint)nz >= PageCountZ)
                     continue;
-                selected.Add(EncodePage(nx, y, nz));
+                selected.Add(EncodePage(nx, ny, nz));
             }
         }
 
