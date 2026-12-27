@@ -412,6 +412,7 @@ internal static class Program
                     volumeBench = null;
                     volumeSnapshot = null;
                     volumeBenchStorageInitialized = false;
+                    volumeBenchStorageAttempted = false;
                     nanoGridUploadAttempted = false;
                 }
                 else if (volumeBench.BuildTask.IsCompletedSuccessfully &&
@@ -704,7 +705,7 @@ internal static class Program
                 worldScene.FastLodEditCount,
                 worldScene.IsSynchronizingEdits);
 
-            if (volumeBench is null && !volumeBenchRequested)
+            if (volumeBench is null)
             {
                 terrainEditor.Update(
                     worldScene,
@@ -718,6 +719,7 @@ internal static class Program
                     deltaTime,
                     settings.ShowTerrainEditor &&
                     settings.TerrainEditingEnabled &&
+                    !volumeBenchRequested &&
                     !mainMenu.IsOpen &&
                     !settingsVisible &&
                     !ImGui.GetIO().WantCaptureMouse,
@@ -730,7 +732,7 @@ internal static class Program
 
             double lodUpdateMs = 0d;
             double lodUploadMs = 0d;
-            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh && !volumeBenchRequested)
+            if (volumeBench is null)
             {
                 long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
