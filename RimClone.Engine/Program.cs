@@ -901,6 +901,22 @@ internal static class Program
                     sparsePagePatchTask = null;
                 }
 
+                if (settings.ShowTerrainEditMarkers &&
+                    uploadedEditMarkerRevision != worldScene.EditMarkerRevision)
+                {
+                    TerrainEditMarker[] markers = worldScene.CaptureRecentEditMarkers();
+                    renderer.QueueTerrainVolumeMarkerUpdates(
+                        markers,
+                        worldScene.WorldForRaycast.OriginMeters,
+                        TerrainGrid.SampleSpacingMeters);
+                    uploadedEditMarkerRevision = worldScene.EditMarkerRevision;
+                    editMarkersVisible = markers.Length > 0;
+                }
+                else if (!settings.ShowTerrainEditMarkers)
+                {
+                    editMarkersVisible = false;
+                }
+
                 if (sparsePagePatchTask is null && sparseCommittedEdits.Count > 0)
                 {
                     TerrainSampleBounds changed = TerrainSampleBounds.Empty;
@@ -970,7 +986,7 @@ internal static class Program
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
                 brushPreview,
-                settings.TerrainBrushMaterialId,
+                settings.ShowTerrainEditMarkers ? worldScene.RecentEditMarkerCount : 0,
                 settings.BaseRockColor,
                 settings.BackgroundColor,
                 environmentFrame,
