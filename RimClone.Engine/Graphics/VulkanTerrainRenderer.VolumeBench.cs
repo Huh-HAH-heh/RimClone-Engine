@@ -72,12 +72,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
             int distanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
             int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
-            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            uint maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
             SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
 
-            if (pageTableBytes > maxStorageBufferRange ||
-                distanceBytes > maxStorageBufferRange ||
-                attributeBytes > maxStorageBufferRange)
+            if ((uint)pageTableBytes > maxStorageBufferRange ||
+                (uint)distanceBytes > maxStorageBufferRange ||
+                (uint)attributeBytes > maxStorageBufferRange)
                 throw new NotSupportedException(
                     $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange}.");
 
@@ -148,8 +148,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             byte[] bytes = File.ReadAllBytes(rawGridPath);
             NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
-            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
-            if (bytes.Length > maxStorageBufferRange)
+            uint maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            if ((uint)bytes.Length > maxStorageBufferRange)
                 throw new NotSupportedException(
                     $"NanoVDB grid is {bytes.Length} bytes; maxStorageBufferRange={maxStorageBufferRange}.");
 
@@ -527,37 +527,46 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         using var compiler = ShaderC.CreateCompiler();
         using var options = ShaderC.CreateCompilerOptions();
 
-        VkShaderModule CompileShader(ReadOnlySpan<byte> source, ShaderKind kind)
-        {
-            using var spirv = compiler.Compile(
-                source,
-                kind,
-                name,
-                "main"u8,
-                options);
-            return ShaderModuleExtensions.FromSpirv(
-                _device,
-                new ReadOnlySpan<byte>(spirv.GetBytes(), checked((int)spirv.GetLength())),
-                null);
-        }
+        using var vertexSpirv = compiler.Compile(
+            """
+            #version 450
+            void main()
+            {
+                vec2 p = vec2(
+                    float((gl_VertexIndex << 1) & 2),
+                    float(gl_VertexIndex & 2));
+                gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+            }
+            """u8,
+            ShaderKind.VertexShader,
+            "terrain-volume-vertex"u8,
+            "main"u8,
+            options);
+        VkShaderModule vertexModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(
+                vertexSpirv.GetBytes(),
+                checked((int)vertexSpirv.GetLength())),
+            null);
+
+        using var fragmentSpirv = compiler.Compile(
+            fragmentSource,
+            ShaderKind.FragmentShader,
+            name,
+            "main"u8,
+            options);
+        VkShaderModule fragmentModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(
+                fragmentSpirv.GetBytes(),
+                checked((int)fragmentSpirv.GetLength())),
+            null);
 
         using var shaderStages = new ShaderStages(
             _device,
             [
-                Presets.ShaderStage.Vertex(CompileShader(
-                    """
-                    #version 450
-                    void main()
-                    {
-                        vec2 p = vec2(
-                            float((gl_VertexIndex << 1) & 2),
-                            float(gl_VertexIndex & 2));
-                        gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-                    }
-                    """u8,
-                    ShaderKind.VertexShader)),
-                Presets.ShaderStage.Fragment(
-                    CompileShader(fragmentSource, ShaderKind.FragmentShader))
+                Presets.ShaderStage.Vertex(vertexModule),
+                Presets.ShaderStage.Fragment(fragmentModule)
             ],
             null);
 
