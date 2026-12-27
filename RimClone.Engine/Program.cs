@@ -104,7 +104,7 @@ internal static class Program
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
 
-            using var worldScene = new TerrainWorldScene(settings.TerrainLodWorkerCount);
+            using var worldScene = new TerrainWorldScene();
             TerrainSurfacePacket[] initialTerrain = worldScene.BuildInitial();
 
             using var window = Glfw.CreateWindow(
@@ -639,13 +639,6 @@ internal static class Program
                     worldScene.StorageStatistics,
                     worldScene.MeshStatistics,
                     renderer.GpuStatistics,
-                    worldScene.LodStatistics,
-                    worldScene.LodMissingPacketCount,
-                    worldScene.LodQueuedRequestCount,
-                    worldScene.LodInFlightCount,
-                    worldScene.LodDesiredChunkCount,
-                    worldScene.LodWorkerCount,
-                    worldScene.LodBuildError,
                     supportedResolutions,
                     settings,
                     volumeBenchMode,
