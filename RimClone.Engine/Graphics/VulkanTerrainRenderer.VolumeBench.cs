@@ -72,12 +72,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
             int distanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
             int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
-            uint maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
             SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
 
-            if ((uint)pageTableBytes > maxStorageBufferRange ||
-                (uint)distanceBytes > maxStorageBufferRange ||
-                (uint)attributeBytes > maxStorageBufferRange)
+            if (pageTableBytes > maxStorageBufferRange ||
+                distanceBytes > maxStorageBufferRange ||
+                attributeBytes > maxStorageBufferRange)
                 throw new NotSupportedException(
                     $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange}.");
 
@@ -148,8 +148,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             byte[] bytes = File.ReadAllBytes(rawGridPath);
             NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
-            uint maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
-            if ((uint)bytes.Length > maxStorageBufferRange)
+            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            if (bytes.Length > maxStorageBufferRange)
                 throw new NotSupportedException(
                     $"NanoVDB grid is {bytes.Length} bytes; maxStorageBufferRange={maxStorageBufferRange}.");
 
@@ -389,7 +389,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         VkDescriptorSetLayoutBinding* bindings =
             stackalloc VkDescriptorSetLayoutBinding[4];
-        for (uint i = 0; i < 4; i++)
+        for (int i = 0; i < 4; i++)
         {
             bindings[i] = new VkDescriptorSetLayoutBinding
             {
@@ -485,7 +485,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         };
 
         VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[4];
-        for (uint i = 0; i < 4; i++)
+        for (int i = 0; i < 4; i++)
         {
             writes[i] = new VkWriteDescriptorSet
             {
