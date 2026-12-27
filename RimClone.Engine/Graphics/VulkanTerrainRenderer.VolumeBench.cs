@@ -203,6 +203,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int uploadCount = 0;
         int uploadedPages = 0;
+
+        VkBufferMemoryBarrier* destinationReadBarriers = stackalloc VkBufferMemoryBarrier[2];
+        destinationReadBarriers[0] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.ShaderReadBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _benchDistanceBuffer,
+            Offset = ByteSize.Zero,
+            Size = _benchDistanceSize
+        };
+        destinationReadBarriers[1] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.ShaderReadBit,
+            DstAccessMask = VkAccessFlags.TransferWriteBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _benchAttributesBuffer,
+            Offset = ByteSize.Zero,
+            Size = _benchAttributesSize
+        };
+        _commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.FragmentShaderBit,
+            VkPipelineStageFlags.TransferBit,
+            VkDependencyFlags.None,
+            [],
+            new ReadOnlySpan<VkBufferMemoryBarrier>(destinationReadBarriers, 2),
+            []);
+
         VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
         while (_pendingSparsePageUploads.Count > 0)
         {
