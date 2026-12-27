@@ -66,6 +66,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
     private readonly Queue<PendingSparseMarkerUpload> _pendingSparseMarkerUploads = new();
     private int _lastLoggedVolumeBackend = int.MinValue;
+    private int _lastLoggedVolumeUnavailableMode = int.MinValue;
     private int _lastLoggedVolumeDebugFlags = -1;
 
     private readonly record struct PendingSparseMarkerUpload(

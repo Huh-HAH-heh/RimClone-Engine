@@ -366,8 +366,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.TerrainCommandRecord,
                 volumeStarted);
-            if (!volumeDrawn)
+            if (volumeDrawn)
+            {
+                _lastLoggedVolumeUnavailableMode = int.MinValue;
+            }
+            else if (_lastLoggedVolumeUnavailableMode != (int)volumeBenchMode)
+            {
+                _lastLoggedVolumeUnavailableMode = (int)volumeBenchMode;
                 TerrainDiagnostics.Gpu($"VOLUME_BENCH_BACKEND_NOT_READY mode={volumeBenchMode}");
+            }
 
             WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
         }

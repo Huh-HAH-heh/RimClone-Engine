@@ -135,6 +135,18 @@ finally
     File.Delete(benchmarkInputPath);
 }
 
+long releasedBuildPayloadBytes = benchmarkSnapshot.ReleaseCpuBuildPayload();
+Check(releasedBuildPayloadBytes ==
+          2L * TerrainVolumeBenchSnapshot.ValuesPerBrick *
+          (sizeof(short) + sizeof(uint)) &&
+      benchmarkSnapshot.SignedDistanceQ8.Length == 0 &&
+      benchmarkSnapshot.MaterialFlags.Length == 0 &&
+      benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTableLength &&
+      benchmarkSnapshot.Tiles.Length == 2 &&
+      benchmarkSnapshot.CpuPayloadBytes ==
+          (long)benchmarkSnapshot.PageTable.Length * sizeof(uint),
+    "Sparse snapshot releases large CPU SDF/material arrays while retaining page metadata for incremental edits");
+
 string sparseVolumeShader = Encoding.UTF8.GetString(
     VulkanTerrainRenderer.BuildTerrainVolumeFragmentShader(nanoVdb: false));
 string nanoVolumeShader = Encoding.UTF8.GetString(
@@ -183,11 +195,17 @@ Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringCompar
       sparseVolumeShader.Contains("mix(dx0, dx1, fraction.z)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("mix(dy0, dy1, fraction.z)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("z1 - z0", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains(
-          "sampleDistanceAndGradient(hitPosition, interpolatedDistance, gradient)",
-          StringComparison.Ordinal) &&
-      nanoVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal),
-    "Both volume shaders provide backend-specific gradients and Sparse Brick uses the exact trilinear derivative");
+      sparseVolumeShader.Contains("float localGradientMagnitude = max(length(distanceGradient), 1.0)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("abs(distance) * 0.72 / localGradientMagnitude", StringComparison.Ordinal),
+    "Both volume shaders scale ray steps by the local field gradient instead of treating the implicit terrain field as an exact SDF");
+
+Check(sparseVolumeShader.Contains("const float gradientFilterRadius = 0.75", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0))", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))", StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("const float gradientFilterRadius = 0.75", StringComparison.Ordinal),
+    "Both volume shaders filter surface normals across sub-cell source samples to suppress voxel-boundary contour bands");
 
 byte[] syntheticNanoHeader = new byte[672];
 BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader, 0x314244566F6E614Eul);

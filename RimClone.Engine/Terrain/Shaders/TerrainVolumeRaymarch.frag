@@ -100,7 +100,9 @@ void main()
     float t = tNear;
     float previousT = t;
     vec3 initialPosition = rayOrigin + rayDirection * t;
-    float initialDistance = sampleDistance(initialPosition);
+    float initialDistance;
+    vec3 initialGradient;
+    sampleDistanceAndGradient(initialPosition, initialDistance, initialGradient);
     if (isnan(initialDistance) || isinf(initialDistance))
     {
         outColor = vec4(vec3(0.012, 0.018, 0.029), 1.0);
@@ -120,9 +122,20 @@ void main()
         if (t > tFar)
             break;
 
-        float distance = stepIndex == 0
-            ? initialDistance
-            : sampleDistance(rayOrigin + rayDirection * t);
+        float distance;
+        vec3 distanceGradient;
+        if (stepIndex == 0)
+        {
+            distance = initialDistance;
+            distanceGradient = initialGradient;
+        }
+        else
+        {
+            sampleDistanceAndGradient(
+                rayOrigin + rayDirection * t,
+                distance,
+                distanceGradient);
+        }
         if (isnan(distance) || isinf(distance))
             break;
 
@@ -151,7 +164,15 @@ void main()
         }
 
         previousT = t;
-        float safeStep = clamp(abs(distance) * 0.78, 0.3, 4.0);
+
+        // TerrainDensitySource is an implicit height/cave field, not a
+        // Euclidean SDF. Divide by its local Lipschitz estimate so steep
+        // slopes do not let sphere tracing jump over the zero crossing.
+        float localGradientMagnitude = max(length(distanceGradient), 1.0);
+        float safeStep = clamp(
+            abs(distance) * 0.72 / localGradientMagnitude,
+            0.05,
+            4.0);
         t += safeStep;
     }
 
@@ -169,9 +190,18 @@ void main()
     }
     else
     {
-        float interpolatedDistance;
-        vec3 gradient;
-        sampleDistanceAndGradient(hitPosition, interpolatedDistance, gradient);
+        // The exact trilinear derivative is piecewise smooth but changes at
+        // every 1 m source-cell boundary. Filter it over a sub-cell footprint
+        // so voxel-plane discontinuities do not appear as contour bands.
+        const float gradientFilterRadius = 0.75;
+        vec3 gradient = vec3(
+            sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0)) -
+                sampleDistance(hitPosition - vec3(gradientFilterRadius, 0.0, 0.0)),
+            sampleDistance(hitPosition + vec3(0.0, gradientFilterRadius, 0.0)) -
+                sampleDistance(hitPosition - vec3(0.0, gradientFilterRadius, 0.0)),
+            sampleDistance(hitPosition + vec3(0.0, 0.0, gradientFilterRadius)) -
+                sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))) /
+            (2.0 * gradientFilterRadius);
         float gradientLengthSquared = dot(gradient, gradient);
         normal = gradientLengthSquared > 1e-8
             ? normalize(gradient)

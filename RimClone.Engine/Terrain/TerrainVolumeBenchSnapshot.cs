@@ -34,8 +34,8 @@ internal sealed class TerrainVolumeBenchSnapshot
 
     public TerrainVolumeBenchTile[] Tiles { get; }
     public uint[] PageTable { get; }
-    public short[] SignedDistanceQ8 { get; }
-    public uint[] MaterialFlags { get; }
+    public short[] SignedDistanceQ8 { get; private set; }
+    public uint[] MaterialFlags { get; private set; }
     public long SourceVersion { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
@@ -43,8 +43,24 @@ internal sealed class TerrainVolumeBenchSnapshot
     public int StartTileZForSnapshot { get; }
     public long CpuPayloadBytes =>
         (long)PageTable.Length * sizeof(uint) +
+        CpuBuildPayloadBytes;
+
+    public long CpuBuildPayloadBytes =>
         (long)SignedDistanceQ8.Length * sizeof(short) +
         (long)MaterialFlags.Length * sizeof(uint);
+
+    /// <summary>
+    /// Releases the large managed source arrays after their contents have been
+    /// uploaded to persistent GPU buffers. Page metadata stays available for
+    /// incremental edits and page-table lookups.
+    /// </summary>
+    public long ReleaseCpuBuildPayload()
+    {
+        long releasedBytes = CpuBuildPayloadBytes;
+        SignedDistanceQ8 = Array.Empty<short>();
+        MaterialFlags = Array.Empty<uint>();
+        return releasedBytes;
+    }
 
     private TerrainVolumeBenchSnapshot(
         TerrainVolumeBenchTile[] tiles,

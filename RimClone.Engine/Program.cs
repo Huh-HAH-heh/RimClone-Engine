@@ -414,6 +414,10 @@ internal static class Program
                             renderer.ReleaseLegacyTerrainMeshResidency(
                                 $"activate volume backend {volumeBenchMode}");
                             renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
+                            long releasedCpuPayloadBytes = volumeSnapshot.ReleaseCpuBuildPayload();
+                            TerrainDiagnostics.Bench(
+                                $"SPARSE_CPU_PAYLOAD_RELEASED bytes={releasedCpuPayloadBytes:N0} " +
+                                $"retainedMetadataBytes={volumeSnapshot.CpuPayloadBytes:N0}");
                             volumeBenchStorageInitialized = true;
                             if (volumeBenchAutoSelectWhenReady)
                             {
