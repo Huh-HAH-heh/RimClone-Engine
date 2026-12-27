@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 22;
+    private const int CurrentSchemaVersion = 23;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -34,10 +34,11 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public bool ShowHiddenTriangleEdges { get; set; }
     public int TerrainLodMaximumLevel { get; set; } = 3;
-    public float TerrainLodTargetErrorPixels { get; set; } = 1.0f;
-    public int TerrainLodNodesPerFrame { get; set; } = 32;
-    public float TerrainLodCaptureBudgetMs { get; set; } = 2.5f;
+    public float TerrainLodTargetErrorPixels { get; set; } = 2.5f;
+    public int TerrainLodNodesPerFrame { get; set; } = 8;
+    public float TerrainLodCaptureBudgetMs { get; set; } = 1.0f;
     public bool TerrainFrustumCulling { get; set; } = true;
     public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
     public bool ShowTerrainEditor { get; set; }
@@ -312,6 +313,21 @@ internal sealed class EngineSettings
             TerrainFrustumCulling = true;
             TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
             SchemaVersion = 22;
+        }
+
+        if (SchemaVersion < 23)
+        {
+            // Stable MainMesh profile: keep the full LOD range, draw only the
+            // camera-visible cover, and keep expensive hidden-edge analysis opt-in.
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 2.5f;
+            TerrainLodNodesPerFrame = 8;
+            TerrainLodCaptureBudgetMs = 1.0f;
+            TerrainFrustumCulling = true;
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
+            ShowTriangleWireframe = false;
+            ShowHiddenTriangleEdges = false;
+            SchemaVersion = 23;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
