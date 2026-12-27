@@ -1132,7 +1132,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             ? Encoding.UTF8.GetBytes(
                 "#extension GL_ARB_gpu_shader_fp64 : require\n" +
                 "#define PNANOVDB_GLSL\n" +
-                "#define PNANOVDB_ADDRESS_32\n")
+                "#define PNANOVDB_ADDRESS_32\n" +
+                "#define TERRAIN_USE_NANOVDB\n")
             : [];
         byte[] dimensionDefinitions = Encoding.UTF8.GetBytes(
             $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}\n" +
