@@ -356,8 +356,11 @@ internal static class TerrainDiagnostics
 
         double elapsedMs = Math.Max(0d, (now - _benchFrameStarted) * MillisecondsPerStopwatchTick);
         double averageFrameMs = _benchFrameIntervalSum / _benchFrameCount;
+        string backendName = _benchFrameBackend == TerrainVolumeBenchMode.NanoVdb
+            ? "NanoVDB"
+            : _benchFrameBackend.ToString();
         Bench(
-            $"FRAME_WINDOW backend={_benchFrameBackend} samples={_benchFrameCount} " +
+            $"FRAME_WINDOW backend={backendName} samples={_benchFrameCount} " +
             $"elapsedMs={elapsedMs:0.###} avgFrameIntervalMs={averageFrameMs:0.###} " +
             $"fps={(averageFrameMs > 0d ? 1000d / averageFrameMs : 0d):0.###} " +
             $"maxFrameIntervalMs={_benchFrameIntervalMax:0.###} " +
