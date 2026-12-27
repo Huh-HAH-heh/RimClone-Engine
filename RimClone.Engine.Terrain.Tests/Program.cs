@@ -17,6 +17,108 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+Check(TerrainVolumeBenchSnapshot.PageTableLength ==
+      TerrainVolumeBenchSnapshot.PageCountX *
+      TerrainVolumeBenchSnapshot.PageCountY *
+      TerrainVolumeBenchSnapshot.PageCountZ &&
+      TerrainVolumeBenchSnapshot.PageTableIndex(1, 0, 0) == 1 &&
+      TerrainVolumeBenchSnapshot.PageTableIndex(0, 1, 0) ==
+          TerrainVolumeBenchSnapshot.PageCountX &&
+      TerrainVolumeBenchSnapshot.PageTableIndex(0, 0, 1) ==
+          TerrainVolumeBenchSnapshot.PageCountX * TerrainVolumeBenchSnapshot.PageCountY &&
+      TerrainVolumeBenchSnapshot.PageTableIndex(
+          TerrainVolumeBenchSnapshot.PageCountX - 1,
+          TerrainVolumeBenchSnapshot.PageCountY - 1,
+          TerrainVolumeBenchSnapshot.PageCountZ - 1) <
+          TerrainVolumeBenchSnapshot.PageTableLength,
+    "Terrain volume page table uses collision-free X/Y/Z-major indexing");
+
+bool invalidPageCoordinateRejected = false;
+try
+{
+    TerrainVolumeBenchSnapshot.PageTableIndex(-1, 0, 0);
+}
+catch (ArgumentOutOfRangeException)
+{
+    invalidPageCoordinateRejected = true;
+}
+Check(invalidPageCoordinateRejected,
+    "Terrain volume page table rejects negative page coordinates before buffer access");
+
+short q8Negative = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(1.25f);
+short q8Positive = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(-2.5f);
+short q8ClampNegative = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(20f);
+short q8ClampPositive = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(-20f);
+Check(q8Negative == -320 && q8Positive == 640 &&
+      q8ClampNegative == -2048 && q8ClampPositive == 2048 &&
+      MathF.Abs(TerrainVolumeBenchSnapshot.DecodeSignedDistance(q8Negative) + 1.25f) < 1e-6f &&
+      MathF.Abs(TerrainVolumeBenchSnapshot.DecodeSignedDistance(q8Positive) - 2.5f) < 1e-6f,
+    "Terrain volume SDF preserves main's 1/256 m signed quantization and clamps to the 8 m narrow band");
+
+bool nonFiniteDensityRejected = false;
+try
+{
+    TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(float.NaN);
+}
+catch (ArgumentOutOfRangeException)
+{
+    nonFiniteDensityRejected = true;
+}
+Check(nonFiniteDensityRejected,
+    "Terrain volume conversion rejects NaN source density instead of writing corrupt GPU samples");
+
+var benchmarkWorld = TerrainWorldData.CreateDefault();
+TerrainLodSelectionSnapshot benchmarkSource = benchmarkWorld.CaptureLodSelectionSnapshot();
+var benchmarkPage = new TerrainVolumeBenchTile(
+    TerrainVolumeBenchSnapshot.PageCountX / 2,
+    TerrainVolumeBenchSnapshot.PageCountY - 1,
+    TerrainVolumeBenchSnapshot.PageCountZ / 2);
+TerrainVolumeBenchSnapshot benchmarkSnapshot = TerrainVolumeBenchSnapshot.Build(
+    benchmarkSource, [benchmarkPage]);
+int benchmarkPageIndex = TerrainVolumeBenchSnapshot.PageTableIndex(
+    benchmarkPage.X, benchmarkPage.Y, benchmarkPage.Z);
+Check(benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTableLength &&
+      benchmarkSnapshot.PageTable[benchmarkPageIndex] == 0u &&
+      benchmarkSnapshot.SignedDistanceQ8.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick &&
+      benchmarkSnapshot.MaterialFlags.Length == TerrainVolumeBenchSnapshot.ValuesPerBrick &&
+      benchmarkSnapshot.SignedDistanceQ8.All(static value => value is >= -2048 and <= 2048),
+    "Terrain volume snapshot produces one bounded 8^3 Q8 brick and a matching material sidecar");
+
+string benchmarkInputPath = Path.Combine(
+    Path.GetTempPath(),
+    $"rimclone-volume-{Guid.NewGuid():N}.rclvol");
+try
+{
+    benchmarkSnapshot.WriteNanoVdbInput(benchmarkInputPath);
+    using var benchmarkStream = File.OpenRead(benchmarkInputPath);
+    using var benchmarkReader = new BinaryReader(benchmarkStream);
+    bool validHeader =
+        benchmarkReader.ReadUInt32() == TerrainVolumeBenchSnapshot.InputMagic &&
+        benchmarkReader.ReadInt32() == 1 &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.BrickSize &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.StartTileX &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.StartTileZ &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountX &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountY &&
+        benchmarkReader.ReadInt32() == TerrainVolumeBenchSnapshot.PageCountZ &&
+        benchmarkReader.ReadInt32() == 1 &&
+        MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
+        benchmarkReader.ReadSingle() == 0f &&
+        MathF.Abs(benchmarkReader.ReadSingle() + TerrainWorldData.WorldHalfSizeMeters) < 1e-6f &&
+        MathF.Abs(benchmarkReader.ReadSingle() - TerrainVolumeBenchSnapshot.VoxelSizeMeters) < 1e-6f &&
+        MathF.Abs(benchmarkReader.ReadSingle() - TerrainVolumeBenchSnapshot.DistanceBandMeters) < 1e-6f;
+    long expectedInputBytes =
+        TerrainVolumeBenchSnapshot.InputHeaderBytes +
+        sizeof(int) * 3L +
+        TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short);
+    Check(validHeader && benchmarkStream.Length == expectedInputBytes,
+        "RCLV1 serialization matches the NanoVDB converter header, world transform and packed page payload");
+}
+finally
+{
+    File.Delete(benchmarkInputPath);
+}
+
 var optimizerSourcePacket = new TerrainSurfacePacket(
     new TerrainChunkCoord(0, 0, 0),
     [
