@@ -906,7 +906,8 @@ internal static class Program
                 }
 
                 if (settings.ShowTerrainEditMarkers &&
-                    uploadedEditMarkerRevision != worldScene.EditMarkerRevision)
+                    (!editMarkersVisible ||
+                     uploadedEditMarkerRevision != worldScene.EditMarkerRevision))
                 {
                     TerrainEditMarker[] markers = worldScene.CaptureRecentEditMarkers();
                     renderer.QueueTerrainVolumeMarkerUpdates(
@@ -916,8 +917,12 @@ internal static class Program
                     uploadedEditMarkerRevision = worldScene.EditMarkerRevision;
                     editMarkersVisible = markers.Length > 0;
                 }
-                else if (!settings.ShowTerrainEditMarkers)
+                else if (!settings.ShowTerrainEditMarkers && editMarkersVisible)
                 {
+                    renderer.QueueTerrainVolumeMarkerUpdates(
+                        ReadOnlySpan<TerrainEditMarker>.Empty,
+                        worldScene.WorldForRaycast.OriginMeters,
+                        TerrainGrid.SampleSpacingMeters);
                     editMarkersVisible = false;
                 }
 
