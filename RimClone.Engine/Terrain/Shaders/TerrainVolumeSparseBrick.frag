@@ -5,14 +5,14 @@ layout(set=0, binding=1, std430) readonly buffer BenchDistanceBuffer
 
 float sparseValueAt(ivec3 samplePosition)
 {
-    if (samplePosition.x < 0 || samplePosition.x >= 1024 ||
+    if (samplePosition.x < 0 || samplePosition.x >= 1536 ||
         samplePosition.y < 0 || samplePosition.y >= 104 ||
         samplePosition.z < 0 || samplePosition.z >= 1024)
         return 8.0;
 
     ivec3 page = samplePosition / 8;
     ivec3 local = samplePosition - page * 8;
-    uint pageIndex = uint((page.z * 13 + page.y) * 128 + page.x);
+    uint pageIndex = uint((page.z * 13 + page.y) * 192 + page.x);
     uint brickIndex = benchPageTable[pageIndex];
     if (brickIndex == 0xffffffffu)
         return 8.0;
@@ -50,14 +50,14 @@ float sampleDistance(vec3 worldPosition)
 uint sampleMaterial(vec3 worldPosition)
 {
     ivec3 samplePosition = ivec3(round(worldPosition - pc.boundsMin.xyz));
-    if (samplePosition.x < 0 || samplePosition.x >= 1024 ||
+    if (samplePosition.x < 0 || samplePosition.x >= 1536 ||
         samplePosition.y < 0 || samplePosition.y >= 104 ||
         samplePosition.z < 0 || samplePosition.z >= 1024)
         return 0u;
 
     ivec3 page = samplePosition / 8;
     ivec3 local = samplePosition - page * 8;
-    uint pageIndex = uint((page.z * 13 + page.y) * 128 + page.x);
+    uint pageIndex = uint((page.z * 13 + page.y) * 192 + page.x);
     uint brickIndex = benchPageTable[pageIndex];
     if (brickIndex == 0xffffffffu)
         return 0u;
