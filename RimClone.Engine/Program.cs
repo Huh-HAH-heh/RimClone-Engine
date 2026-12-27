@@ -191,7 +191,6 @@ internal static class Program
         var cameraInputAdapter = new GlfwCameraInputAdapter();
         long uploadedEditMarkerRevision = -1;
         bool editMarkersVisible = false;
-        float markerUploadAccumulator = 0f;
 
         TerrainVolumeBenchRuntime? volumeBench = null;
         TerrainVolumeBenchSnapshot? volumeSnapshot = null;
@@ -199,6 +198,7 @@ internal static class Program
         bool volumeBenchRequested = true;
         var sparseCommittedEdits = new System.Collections.Concurrent.ConcurrentQueue<TerrainCommittedEdit>();
         Task<TerrainVolumePagePatchBatch>? sparsePagePatchTask = null;
+        TerrainSampleBounds sparsePatchBounds = TerrainSampleBounds.Empty;
         bool volumeBenchStorageInitialized = false;
         bool volumeBenchStorageAttempted = false;
         bool volumeBenchAutoSelectWhenReady = true;
@@ -894,13 +894,15 @@ internal static class Program
                         TerrainVolumePagePatchBatch patch = completedPatchTask.GetAwaiter().GetResult();
                         if (patch.PageCount > 0)
                             renderer.QueueTerrainVolumePageUpdates(patch);
+                        sparsePatchBounds = TerrainSampleBounds.Empty;
                         TerrainDiagnostics.Bench(
                             $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount}");
                     }
                     catch (Exception exception)
                     {
                         volumeBenchError = $"Sparse page update failed: {exception.GetBaseException().Message}";
-                        TerrainDiagnostics.Bench($"SPARSE_EDIT_PATCH_FAILED error={exception}");
+                        TerrainDiagnostics.Bench(
+                            $"SPARSE_EDIT_PATCH_FAILED retryBounds={sparsePatchBounds} error={exception}");
                     }
                     sparsePagePatchTask = null;
                 }
@@ -915,7 +917,7 @@ internal static class Program
                         worldScene.WorldForRaycast.OriginMeters,
                         TerrainGrid.SampleSpacingMeters);
                     uploadedEditMarkerRevision = worldScene.EditMarkerRevision;
-                    editMarkersVisible = markers.Length > 0;
+                    editMarkersVisible = true;
                 }
                 else if (!settings.ShowTerrainEditMarkers && editMarkersVisible)
                 {
@@ -926,29 +928,30 @@ internal static class Program
                     editMarkersVisible = false;
                 }
 
-                if (sparsePagePatchTask is null && sparseCommittedEdits.Count > 0)
+                if (sparsePagePatchTask is null &&
+                    (sparseCommittedEdits.Count > 0 || !sparsePatchBounds.IsEmpty))
                 {
-                    TerrainSampleBounds changed = TerrainSampleBounds.Empty;
                     while (sparseCommittedEdits.TryDequeue(out TerrainCommittedEdit edit))
                     {
                         TerrainSampleBounds next = edit.ChangedBounds;
-                        changed = changed.IsEmpty
+                        sparsePatchBounds = sparsePatchBounds.IsEmpty
                             ? next
                             : new TerrainSampleBounds(
-                                Math.Min(changed.MinX, next.MinX),
-                                Math.Min(changed.MinY, next.MinY),
-                                Math.Min(changed.MinZ, next.MinZ),
-                                Math.Max(changed.MaxX, next.MaxX),
-                                Math.Max(changed.MaxY, next.MaxY),
-                                Math.Max(changed.MaxZ, next.MaxZ));
+                                Math.Min(sparsePatchBounds.MinX, next.MinX),
+                                Math.Min(sparsePatchBounds.MinY, next.MinY),
+                                Math.Min(sparsePatchBounds.MinZ, next.MinZ),
+                                Math.Max(sparsePatchBounds.MaxX, next.MaxX),
+                                Math.Max(sparsePatchBounds.MaxY, next.MaxY),
+                                Math.Max(sparsePatchBounds.MaxZ, next.MaxZ));
                     }
 
                     TerrainLodSelectionSnapshot source =
                         worldScene.WorldForRaycast.CaptureLodSelectionSnapshot();
                     TerrainVolumeBenchSnapshot activeSnapshot = volumeSnapshot;
+                    TerrainSampleBounds patchBounds = sparsePatchBounds;
                     sparsePagePatchTask = Task.Run(
                         () => TerrainVolumeBenchSnapshot.BuildPagePatches(
-                            source, activeSnapshot, changed));
+                            source, activeSnapshot, patchBounds));
                 }
             }
 
