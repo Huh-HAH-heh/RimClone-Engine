@@ -12,6 +12,14 @@ internal static class TerrainDensitySource
     // (four source samples per period) to prevent the former 0.8 frequency from aliasing.
     internal const float SurfaceDetailNoiseFrequency = 0.08f;
     internal const float SurfaceDetailNoiseAmplitudeMeters = 0.12f;
+    internal const float SurfaceDetailNoiseFadeStartMeters = 0.65f;
+    internal const float SurfaceDetailNoiseFadeEndMeters = 1.65f;
+
+    internal static float GetSurfaceDetailNoiseWeight(float baseDensity) =>
+        1f - TerrainNoise.SmoothStep(
+            SurfaceDetailNoiseFadeStartMeters,
+            SurfaceDetailNoiseFadeEndMeters,
+            MathF.Abs(baseDensity));
 
     internal static bool IntersectsPotentialCliff(
         float minX, float minY, float minZ,
@@ -66,11 +74,14 @@ internal static class TerrainDensitySource
         float density = TerrainLandform.EvaluateBaseSolidDistance(
             localX, localY, localZ, widthMeters, depthMeters);
 
-        if (MathF.Abs(density) < 0.65f)
+        // Do not gate detail with a hard threshold: that creates a discontinuity
+        // in the scalar field at |density| = 0.65 m and aliases into contour bands.
+        float detailWeight = GetSurfaceDetailNoiseWeight(density);
+        if (detailWeight > 0f)
             density += TerrainNoise.PerlinNoise(
                 worldPosition.X * SurfaceDetailNoiseFrequency,
                 worldPosition.Z * SurfaceDetailNoiseFrequency,
-                1207) * SurfaceDetailNoiseAmplitudeMeters;
+                1207) * SurfaceDetailNoiseAmplitudeMeters * detailWeight;
 
         float centerX = widthMeters * 0.5f;
         float centerZ = depthMeters * 0.5f;

@@ -68,6 +68,19 @@ Check(TerrainDensitySource.SurfaceDetailNoiseFrequency > 0f &&
           0.25f / TerrainGrid.SampleSpacingMeters,
     "Procedural surface detail stays below the conservative source-grid bandwidth limit");
 
+float detailFadeStart = TerrainDensitySource.SurfaceDetailNoiseFadeStartMeters;
+float detailFadeEnd = TerrainDensitySource.SurfaceDetailNoiseFadeEndMeters;
+float detailWeightLeft = TerrainDensitySource.GetSurfaceDetailNoiseWeight(detailFadeStart - 0.001f);
+float detailWeightAtStart = TerrainDensitySource.GetSurfaceDetailNoiseWeight(detailFadeStart);
+float detailWeightRight = TerrainDensitySource.GetSurfaceDetailNoiseWeight(detailFadeStart + 0.001f);
+Check(detailWeightLeft == 1f &&
+      detailWeightAtStart == 1f &&
+      MathF.Abs(detailWeightRight - detailWeightAtStart) < 0.00001f &&
+      MathF.Abs(TerrainDensitySource.GetSurfaceDetailNoiseWeight((detailFadeStart + detailFadeEnd) * 0.5f) - 0.5f) < 1e-5f &&
+      TerrainDensitySource.GetSurfaceDetailNoiseWeight(detailFadeEnd) == 0f &&
+      TerrainDensitySource.GetSurfaceDetailNoiseWeight(detailFadeEnd + 0.001f) == 0f,
+    "Surface detail noise fades continuously to zero instead of switching discontinuously at the surface band");
+
 bool nonFiniteDensityRejected = false;
 try
 {
