@@ -110,13 +110,6 @@ internal sealed class SettingsPanel
         TerrainStorageStatistics storageStats,
         TerrainMeshStatistics meshStats,
         TerrainGpuStatistics gpuStats,
-        TerrainLodSelectionStatistics lodStats,
-        int lodPendingCaptures,
-        int lodQueuedRequests,
-        int lodInFlight,
-        int lodDesiredNodes,
-        int lodWorkerCount,
-        string? lodBuildError,
         ScreenResolution[] supportedResolutions,
         EngineSettings settings,
         TerrainVolumeBenchMode volumeBenchMode,
@@ -184,9 +177,7 @@ internal sealed class SettingsPanel
                         break;
                     case Section.Performance:
                         DrawPerformance(
-                            framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats,
-                            lodStats, lodPendingCaptures, lodQueuedRequests, lodInFlight, lodDesiredNodes,
-                            lodWorkerCount, lodBuildError);
+                            framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats);
                         break;
                     case Section.VolumeBench:
                         volumeBenchAction = DrawVolumeBench(
@@ -583,14 +574,7 @@ internal sealed class SettingsPanel
         TerrainBaseDensityCacheStatistics densityCache,
         TerrainStorageStatistics storage,
         TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh,
-        TerrainLodSelectionStatistics lodStats,
-        int lodPendingCaptures,
-        int lodQueuedRequests,
-        int lodInFlight,
-        int lodDesiredNodes,
-        int lodWorkerCount,
-        string? lodBuildError)
+        TerrainGpuStatistics gpuMesh)
     {
         ImGui.Text($"FPS: {fps:0}");
         ImGui.Separator();
@@ -614,15 +598,11 @@ internal sealed class SettingsPanel
             $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
 
         ImGui.Separator();
-        ImGui.Text("КАМЕРНАЯ ГЕОМЕТРИЯ"u8);
-        ImGui.Text($"LOD-узлы: {lodStats.LeafCount:N0} / корни: {lodStats.RootCount:N0}");
-        ImGui.Text($"LOD 1м: {lodStats.Lod0:N0} | 2м: {lodStats.Lod1:N0} | 4м: {lodStats.Lod2:N0} | 8м: {lodStats.Lod3:N0}");
-        ImGui.Text($"Максимальная оценка экранной ошибки: {lodStats.MaximumProjectedErrorPixels:0.###} px");
-        ImGui.Text($"Захват ожидает: {lodPendingCaptures:N0} | очередь: {lodQueuedRequests:N0} | в работе: {lodInFlight:N0} | выбрано: {lodDesiredNodes:N0}");
-        ImGui.Text($"Фоновые воркеры: {lodWorkerCount}");
-        if (!string.IsNullOrWhiteSpace(lodBuildError))
-            ImGui.TextColored(new float4(1f, 0.25f, 0.18f, 1f), $"Ошибка LOD: {lodBuildError}");
-        ImGui.Text("Соседние уровни согласуются 2:1; переходы строятся Transvoxel."u8);
+        ImGui.Text("GPU RENDER PATH"u8);
+        ImGui.Text("Mesh LOD: выключен | Transvoxel: выключен | mesh workers: 0");
+        ImGui.Text("Активный backend: SparseBrick SDF raymarch.");
+        ImGui.Text($"GPU brick: {TerrainVolumeBenchSnapshot.BrickSize}³ samples | источник: {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text("Разрешение SDF не меняется по расстоянию до камеры.");
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
