@@ -305,6 +305,7 @@ internal static class TerrainDiagnostics
     public static void Gpu(string message) => Write("GPU", message);
     public static void Bench(string message) => Write("BENCH", message);
     public static void Camera(string message) => Write("CAMERA", message);
+    public static void Probe(string message) => Write("PROBE", message);
 
     /// <summary>
     /// Aggregates benchmark frame timings on the render thread and emits one

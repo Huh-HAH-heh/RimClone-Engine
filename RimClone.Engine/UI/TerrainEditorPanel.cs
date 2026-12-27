@@ -41,7 +41,7 @@ internal sealed class TerrainEditorPanel
         if (contentsVisible)
         {
             bool enabled = settings.TerrainEditingEnabled;
-            if (ImGui.Checkbox("Активировать кисть"u8, ref enabled))
+            if (ImGui.Checkbox("Активировать инструмент"u8, ref enabled))
                 settings.TerrainEditingEnabled = enabled;
 
             bool showMarkers = settings.ShowTerrainEditMarkers;
@@ -78,6 +78,10 @@ internal sealed class TerrainEditorPanel
             }
 
             ImGui.TextWrapped(selectedBrush.Description);
+            if (selectedBrush is ITerrainDiagnosticBrush)
+                ImGui.TextWrapped("ЛКМ — снять пробу под курсором. Инструмент ничего не меняет в мире; результат попадёт в лог PROBE.");
+            else
+                ImGui.TextWrapped("ЛКМ — применить кисть; удержание продолжает мазок.");
             ImGui.Separator();
 
             float radius = settings.TerrainBrushRadiusMeters;
@@ -123,7 +127,7 @@ internal sealed class TerrainEditorPanel
             else if (painting && hasSurfaceHit && !hitInsideDetail)
                 ImGui.Text("Кисть вышла за границу текущего Sparse Brick окна. Переместите камеру внутрь резидентной области."u8);
             else
-                ImGui.Text(editorStatus);
+                ImGui.TextWrapped(editorStatus);
 
             if (hasSurfaceHit)
             {
@@ -135,11 +139,13 @@ internal sealed class TerrainEditorPanel
             else
                 ImGui.Text("Под курсором нет доступной поверхности."u8);
 
-            ImGui.Text("Одиночный клик создаёт один мазок; удержание продолжает рисовать."u8);
-            ImGui.Text("Кольцо курсора показывает радиус активной кисти прямо на GPU-поверхности."u8);
-            ImGui.Text("История: кольца показывают центры последних мазков, голубой контур — изменённые объёмы."u8);
-            ImGui.Text("Raise / Lower / Carve / Fill / Smooth / Flatten / Paint используют тот же исходный SDF."u8);
-            ImGui.Text("CPU-воркер фиксирует операцию, затем в GPU копируются только изменённые 8³ страницы."u8);
+            ImGui.Text("Кольцо курсора показывает радиус инструмента прямо на GPU-поверхности."u8);
+            if (selectedBrush is not ITerrainDiagnosticBrush)
+            {
+                ImGui.Text("История: кольца показывают центры последних мазков, голубой контур — изменённые объёмы."u8);
+                ImGui.Text("Raise / Lower / Carve / Fill / Smooth / Flatten / Paint используют тот же исходный SDF."u8);
+                ImGui.Text("CPU-воркер фиксирует операцию, затем в GPU копируются только изменённые 8³ страницы."u8);
+            }
             ImGui.Text("F4 — показать или скрыть редактор."u8);
         }
 

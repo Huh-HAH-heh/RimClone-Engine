@@ -18,6 +18,20 @@ void Check(bool condition, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+int diagnosticToolCount = 0;
+foreach (ITerrainBrush brush in TerrainBrushCatalog.All)
+{
+    if (brush is ITerrainDiagnosticBrush diagnosticBrush)
+    {
+        diagnosticToolCount++;
+        Check(diagnosticBrush.Apply(TerrainWorldData.CreateDefault(),
+                new TerrainBrushStroke(Vector3.Zero, 2f, 1f, 1)).IsEmpty,
+            $"Diagnostic tool '{brush.Name}' never changes terrain source data");
+    }
+}
+Check(diagnosticToolCount == 3,
+    "Three non-destructive diagnostic probes are available in the brush catalog");
+
 Check(TerrainVolumeBenchSnapshot.SolidPageIndex == uint.MaxValue - 1u &&
       TerrainVolumeBenchSnapshot.AirPageIndex == uint.MaxValue,
     "SparseBrick page table reserves compact solid and air sentinels");
@@ -92,6 +106,15 @@ Check(nonFiniteDensityRejected,
 
 var benchmarkWorld = TerrainWorldData.CreateDefault();
 TerrainDensitySnapshot benchmarkSource = benchmarkWorld.CaptureDensitySnapshot();
+
+var densityProbe = new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Density);
+var gradientProbe = new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Gradient);
+var pageProbe = new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.PageTable);
+var probeStroke = new TerrainBrushStroke(new Vector3(0f, 50f, 0f), 3f, 0f, 0);
+Check(densityProbe.Inspect(benchmarkSource, null, probeStroke).Contains("density4m=", StringComparison.Ordinal) &&
+      gradientProbe.Inspect(benchmarkSource, null, probeStroke).Contains("normalAngleDeg=", StringComparison.Ordinal) &&
+      pageProbe.Inspect(benchmarkSource, null, probeStroke).Contains("gpuPage=unavailable", StringComparison.Ordinal),
+    "Diagnostic probes report source density, normal mismatch and page availability without edits");
 var benchmarkSurfacePage = new TerrainVolumeBenchTile(
     TerrainVolumeBenchSnapshot.PageCountX / 2,
     2,

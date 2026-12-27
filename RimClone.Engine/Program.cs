@@ -662,6 +662,9 @@ internal static class Program
                     SetWorldSurfaceView(hideSectionPanel: false);
             }
 
+            ITerrainBrush activeTerrainBrush = TerrainBrushCatalog.Get(settings.TerrainBrushIndex);
+            bool activeToolIsDiagnostic = activeTerrainBrush is ITerrainDiagnosticBrush;
+
             terrainEditorPanel.Draw(
                 window.Size,
                 settings,
@@ -670,18 +673,20 @@ internal static class Program
                 terrainEditor.HitNormal,
                 terrainEditor.HitSide,
                 terrainEditor.HasHit &&
-                worldScene.ContainsDetailPosition(terrainEditor.HitPosition) &&
-                volumeSnapshot is not null &&
-                volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition),
+                (activeToolIsDiagnostic ||
+                 (worldScene.ContainsDetailPosition(terrainEditor.HitPosition) &&
+                  volumeSnapshot is not null &&
+                  volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition))),
                 terrainEditor.IsPainting,
                 terrainEditor.HasPendingClick,
                 terrainEditor.Status,
                 worldScene.RecentEditMarkerCount,
-                worldScene.CanEdit &&
-                volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
-                volumeBenchStorageInitialized &&
-                volumeSnapshot is not null &&
-                !volumeBenchRequested,
+                activeToolIsDiagnostic ||
+                (worldScene.CanEdit &&
+                 volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                 volumeBenchStorageInitialized &&
+                 volumeSnapshot is not null &&
+                 !volumeBenchRequested),
                 false,
                 false,
                 sparseCommittedEdits.Count +
@@ -700,7 +705,7 @@ internal static class Program
                     terrainEditorInput,
                     camera.State,
                     new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
-                    TerrainBrushCatalog.Get(settings.TerrainBrushIndex),
+                    activeTerrainBrush,
                     settings.TerrainBrushRadiusMeters,
                     settings.TerrainBrushStrength,
                     settings.TerrainBrushMaterialId,
@@ -808,7 +813,8 @@ internal static class Program
                 terrainEditor.HasHit &&
                 volumeSnapshot is not null &&
                 volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition)
-                    ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
+                    ? new Vector4(terrainEditor.HitPosition,
+                        activeToolIsDiagnostic ? -settings.TerrainBrushRadiusMeters : settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
 
             long renderStarted = System.Diagnostics.Stopwatch.GetTimestamp();

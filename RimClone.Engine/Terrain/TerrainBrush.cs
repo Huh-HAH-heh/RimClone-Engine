@@ -45,6 +45,11 @@ internal interface ITerrainBrush
     TerrainSampleBounds Apply(TerrainWorldData world, in TerrainBrushStroke stroke);
 }
 
+internal interface ITerrainDiagnosticBrush : ITerrainBrush
+{
+    string Inspect(TerrainDensitySnapshot source, TerrainVolumeBenchSnapshot? volume, in TerrainBrushStroke stroke);
+}
+
 internal static class TerrainBrushCatalog
 {
     private static readonly ITerrainBrush[] Brushes =
@@ -55,7 +60,10 @@ internal static class TerrainBrushCatalog
         new FillTerrainBrush(),
         new SmoothTerrainBrush(),
         new FlattenTerrainBrush(),
-        new PaintTerrainBrush()
+        new PaintTerrainBrush(),
+        new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Density),
+        new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Gradient),
+        new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.PageTable)
     ];
 
     public static ReadOnlySpan<ITerrainBrush> All => Brushes;

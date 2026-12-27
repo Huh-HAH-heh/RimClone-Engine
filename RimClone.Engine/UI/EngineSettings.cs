@@ -446,7 +446,7 @@ internal sealed class EngineSettings
         BackgroundG = Math.Clamp(BackgroundG, 0, 255);
         BackgroundB = Math.Clamp(BackgroundB, 0, 255);
 
-        TerrainBrushIndex = Math.Clamp(TerrainBrushIndex, 0, 6);
+        TerrainBrushIndex = Math.Clamp(TerrainBrushIndex, 0, TerrainBrushCatalog.All.Length - 1);
         if (!float.IsFinite(TerrainBrushRadiusMeters))
             TerrainBrushRadiusMeters = 3f;
         if (!float.IsFinite(TerrainBrushStrength))

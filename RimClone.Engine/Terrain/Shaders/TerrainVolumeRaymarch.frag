@@ -280,15 +280,19 @@ void main()
 #endif
 
     // The current brush footprint remains independent from committed edit history.
-    if (pc.brush.w > 0.0)
+    float brushRadius = abs(pc.brush.w);
+    if (brushRadius > 0.0)
     {
         vec3 brushDelta = hitPosition - pc.brush.xyz;
         float planeDistance = dot(brushDelta, normal);
         float radialDistance = length(brushDelta - normal * planeDistance);
-        float ring = 1.0 - smoothstep(0.10, 0.32, abs(radialDistance - pc.brush.w));
-        float inner = 1.0 - smoothstep(pc.brush.w * 0.65, pc.brush.w, radialDistance);
-        color = mix(color, vec3(0.92, 0.48, 0.16), ring * 0.95);
-        color = mix(color, vec3(0.78, 0.32, 0.10), inner * 0.10);
+        float ring = 1.0 - smoothstep(0.10, 0.32, abs(radialDistance - brushRadius));
+        float inner = 1.0 - smoothstep(brushRadius * 0.65, brushRadius, radialDistance);
+        vec3 brushColor = pc.brush.w < 0.0
+            ? vec3(0.08, 0.88, 1.0)
+            : vec3(0.92, 0.48, 0.16);
+        color = mix(color, brushColor, ring * 0.95);
+        color = mix(color, brushColor * 0.55, inner * 0.10);
     }
 
     outColor = vec4(color, 1.0);
