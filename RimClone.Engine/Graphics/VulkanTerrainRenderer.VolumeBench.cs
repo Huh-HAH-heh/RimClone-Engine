@@ -464,7 +464,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float pitch,
         float cameraDistance,
         float aspectRatio,
-        Vector3 cameraTarget)
+        Vector3 cameraTarget,
+        float sectionHeightMeters,
+        bool showHorizontalSlice,
+        Vector4 brushPreview,
+        Vector3 terrainColor,
+        Vector3 sunDirection,
+        float sunIntensity,
+        ushort brushMaterialId)
     {
         VkPipeline pipeline;
         if (mode == TerrainVolumeBenchMode.SparseBrick && TerrainBenchSparseReady)
@@ -485,13 +492,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             descriptorSets,
             []);
 
-        Span<float> pushConstants = stackalloc float[20]
+        Span<float> pushConstants = stackalloc float[32]
         {
             yaw, pitch, cameraDistance, aspectRatio,
-            cameraTarget.X, cameraTarget.Y, cameraTarget.Z, 0f,
+            cameraTarget.X, cameraTarget.Y, cameraTarget.Z, terrainColor.Z,
             _benchBoundsMin.X, _benchBoundsMin.Y, _benchBoundsMin.Z, 0f,
             _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, 0f,
-            _extent.Width, _extent.Height, 0f, 0f
+            _extent.Width, _extent.Height, terrainColor.X, terrainColor.Y,
+            sectionHeightMeters, showHorizontalSlice ? 1f : 0f,
+            brushPreview.W > 0f ? 1f : 0f, brushMaterialId,
+            brushPreview.X, brushPreview.Y, brushPreview.Z, brushPreview.W,
+            sunDirection.X, sunDirection.Y, sunDirection.Z, sunIntensity
         };
 
         commandBuffer.PushConstants(
@@ -718,7 +729,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             StageFlags = VkShaderStageFlags.FragmentBit,
             Offset = (ByteSize32)0,
-            Size = (ByteSize32)(sizeof(float) * 20)
+            Size = (ByteSize32)(sizeof(float) * 32)
         };
         VkDescriptorSetLayout pipelineSetLayout = _benchDescriptorSetLayout;
         _benchPipelineLayout = _device.CreatePipelineLayout(
@@ -947,7 +958,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             : [];
 
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
-            "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; } pc;\n" +
+            "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; vec4 section; vec4 brush; vec4 sun; } pc;\n" +
             "layout(location=0) out vec4 outColor;\n");
 
         byte[] header = nanoVdb
