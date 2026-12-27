@@ -6,6 +6,14 @@ using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
 
+internal enum TerrainVolumeBenchAction : byte
+{
+    None,
+    MainMesh,
+    SparseBrick,
+    NanoVdb
+}
+
 internal sealed class SettingsPanel
 {
     private enum CameraKeySlot : byte
@@ -25,7 +33,8 @@ internal sealed class SettingsPanel
         Planet,
         Colors,
         Interface,
-        Performance
+        Performance,
+        VolumeBench
     }
 
     private static readonly CameraMouseButton[] MouseButtons =
@@ -109,8 +118,16 @@ internal sealed class SettingsPanel
         int lodWorkerCount,
         string? lodBuildError,
         ScreenResolution[] supportedResolutions,
-        EngineSettings settings)
+        EngineSettings settings,
+        TerrainVolumeBenchMode volumeBenchMode,
+        bool volumeBenchRequested,
+        bool sparseReady,
+        bool nanoReady,
+        string volumeBenchStatus,
+        string volumeBenchError,
+        out TerrainVolumeBenchAction volumeBenchAction)
     {
+        volumeBenchAction = TerrainVolumeBenchAction.None;
         bool visible = true;
 
         float windowWidth = Math.Min(1060f, viewportSize.X - 32f);
@@ -135,6 +152,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Цвета окружения"u8, Section.Colors);
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
+                DrawSectionButton("Стенды рендеринга"u8, Section.VolumeBench);
             }
             ImGui.EndChild();
 
@@ -168,6 +186,15 @@ internal sealed class SettingsPanel
                             lodStats, lodPendingCaptures, lodQueuedRequests, lodInFlight, lodDesiredNodes,
                             lodWorkerCount, lodBuildError);
                         break;
+                    case Section.VolumeBench:
+                        volumeBenchAction = DrawVolumeBench(
+                            volumeBenchMode,
+                            volumeBenchRequested,
+                            sparseReady,
+                            nanoReady,
+                            volumeBenchStatus,
+                            volumeBenchError);
+                        break;
                 }
             }
             ImGui.EndChild();
@@ -181,6 +208,54 @@ internal sealed class SettingsPanel
     {
         if (ImGui.Selectable(label, _section == section, default, new float2(218f, 34f)))
             _section = section;
+    }
+
+    private static TerrainVolumeBenchAction DrawVolumeBench(
+        TerrainVolumeBenchMode currentMode,
+        bool buildRequested,
+        bool sparseReady,
+        bool nanoReady,
+        string status,
+        string error)
+    {
+        ImGui.Text("СРАВНЕНИЕ ПОДХОДОВ РЕНДЕРИНГА"u8);
+        ImGui.Text($"Активный подход: {currentMode}");
+        ImGui.Separator();
+
+        if (ImGui.Selectable(
+                "Main Mesh — существующий мешевый рендерер"u8,
+                currentMode == TerrainVolumeBenchMode.MainMesh,
+                default,
+                new float2(560f, 34f)))
+            return TerrainVolumeBenchAction.MainMesh;
+
+        if (ImGui.Selectable(
+                "Sparse Brick — разреженное SDF-хранилище"u8,
+                currentMode == TerrainVolumeBenchMode.SparseBrick,
+                default,
+                new float2(560f, 34f)))
+            return TerrainVolumeBenchAction.SparseBrick;
+
+        if (ImGui.Selectable(
+                "NanoVDB — Float LevelSet"u8,
+                currentMode == TerrainVolumeBenchMode.NanoVdb,
+                default,
+                new float2(560f, 34f)))
+            return TerrainVolumeBenchAction.NanoVdb;
+
+        ImGui.Separator();
+        ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не подготовлен")}");
+        ImGui.Text($"NanoVDB: {(nanoReady ? "готов" : "ожидает конвертации или сборки")}");
+        ImGui.Text($"Подготовка: {status}");
+        if (!string.IsNullOrWhiteSpace(error))
+            ImGui.Text($"Ошибка: {error}");
+
+        ImGui.Separator();
+        ImGui.Text("Оба volume-подхода используют один снимок исходного SDF.");
+        ImGui.Text("Для NanoVDB сначала выберите этот режим: снимок и конвертер запустятся автоматически.");
+        ImGui.Text("Когда NanoVDB получит статус «готов», выберите NanoVDB повторно.");
+        ImGui.Text("Редактирование мира при активном снимке приостановлено."u8);
+        return TerrainVolumeBenchAction.None;
     }
 
     private static void DrawDisplay(
