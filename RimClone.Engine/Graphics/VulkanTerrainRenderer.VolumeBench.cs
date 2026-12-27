@@ -72,14 +72,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
             int distanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
             int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
-            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
+            // Vulkan exposes this limit as uint32_t. BRUTAL currently maps it to int,
+            // so 0xFFFFFFFF appears as -1 and must be reinterpreted, not compared as signed.
+            uint maxStorageBufferRange = unchecked(
+                (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
             SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
 
-            if (pageTableBytes > maxStorageBufferRange ||
-                distanceBytes > maxStorageBufferRange ||
-                attributeBytes > maxStorageBufferRange)
+            if (checked((uint)pageTableBytes) > maxStorageBufferRange ||
+                checked((uint)distanceBytes) > maxStorageBufferRange ||
+                checked((uint)attributeBytes) > maxStorageBufferRange)
                 throw new NotSupportedException(
-                    $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange}.");
+                    $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
 
             _benchPageTableBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.PageTable.AsSpan()),
@@ -148,10 +151,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             byte[] bytes = File.ReadAllBytes(rawGridPath);
             NanoVdbGridInfo info = NanoVdbRawGrid.ValidateFloatLevelSet(bytes);
-            int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
-            if (bytes.Length > maxStorageBufferRange)
+            uint maxStorageBufferRange = unchecked(
+                (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
+            if (checked((uint)bytes.Length) > maxStorageBufferRange)
                 throw new NotSupportedException(
-                    $"NanoVDB grid is {bytes.Length} bytes; maxStorageBufferRange={maxStorageBufferRange}.");
+                    $"NanoVDB grid is {bytes.Length:N0} bytes; " +
+                    $"maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
 
             VkBuffer replacement = UploadStorageBuffer(
                 bytes,
