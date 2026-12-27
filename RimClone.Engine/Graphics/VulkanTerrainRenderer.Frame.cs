@@ -45,12 +45,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
-        if (_lastReportedTerrainRenderMode != (int)volumeBenchMode)
+        if (_lastReportedTerrainRenderMode != -1)
         {
-            _lastReportedTerrainRenderMode = (int)volumeBenchMode;
+            _lastReportedTerrainRenderMode = -1;
             TerrainDiagnostics.Gpu(
-                $"TERRAIN_RENDER_ROUTE backend={volumeBenchMode} route=volume-raymarch " +
-                $"legacyMeshDrawCalls=0 volumePipelineReady={TerrainBenchSparseReady}");
+                "TERRAIN_RENDER_DISABLED route=none sourceSnapshot=off gpuTerrainUploads=off");
         }
 
         _frameFenceWaitTicks += fenceWaitTicks;
@@ -80,7 +79,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
         });
-        RecordPendingSparsePageUploads(frame);
         ResetGpuTimestampQueries(frame);
 
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
@@ -103,49 +101,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkSubpassContents.Inline);
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayStart, VkPipelineStageFlags.BottomOfPipeBit);
-        long terrainStarted = Stopwatch.GetTimestamp();
         WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
-
-        bool volumeDrawn = DrawTerrainVolumeBench(
-            _commandBuffer,
-            volumeBenchMode,
-            yaw,
-            pitch,
-            cameraDistance,
-            aspectRatio,
-            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
-            sectionHeightMeters,
-            showHorizontalSlice,
-            showSurfaceNormals,
-            highlightBackfaces,
-            brushPreview,
-            new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
-            new Vector3(backgroundColor.X, backgroundColor.Y, backgroundColor.Z),
-            environment.Sun.DirectionToSun,
-            environment.Sun.DirectIntensity);
-
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
-        TerrainDiagnostics.RecordStage(TerrainProfileStage.TerrainCommandRecord, terrainStarted);
-
-        if (!volumeDrawn && _lastLoggedVolumeUnavailableMode != (int)volumeBenchMode)
-        {
-            _lastLoggedVolumeUnavailableMode = (int)volumeBenchMode;
-            TerrainDiagnostics.Gpu($"SPARSE_BRICK_PIPELINE_NOT_READY mode={volumeBenchMode}");
-        }
-        else if (volumeDrawn)
-        {
-            _lastLoggedVolumeUnavailableMode = int.MinValue;
-        }
-
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
-        if ((_recordingFrameSerial % 120) == 1)
-        {
-            TerrainDiagnostics.Gpu(
-                $"TERRAIN_FRAME_ROUTE serial={_recordingFrameSerial} backend={volumeBenchMode} " +
-                $"route=volume-raymarch fullscreenDraws={(volumeDrawn ? 1 : 0)} " +
-                $"surfaceNormals={showSurfaceNormals} backfaceHighlight={highlightBackfaces} " +
-                $"volumeStorageReady={TerrainBenchSparseReady}");
-        }
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
