@@ -38,6 +38,10 @@ void initVolumeSampler()
 
 float nanoValueAt(ivec3 coordinate)
 {
+    // Match TerrainLodSelectionSnapshot.GetDensity below y=0.
+    if (coordinate.y < 0)
+        return -8.0;
+
     pnanovdb_address_t address =
         pnanovdb_readaccessor_get_value_address(
             nanoGridType, nanoBuffer, nanoAccessor, coordinate);
