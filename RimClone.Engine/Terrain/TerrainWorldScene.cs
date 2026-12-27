@@ -19,8 +19,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private const int VerticalSelectionCacheCapacity = 65_536;
 
     private readonly TerrainWorldData _world;
-    private readonly TerrainLodBuildCoordinator? _lodCoordinator;
-    private TerrainLodBuildCoordinator LodCoordinator => _lodCoordinator ??
+    private static TerrainLodBuildCoordinator LodCoordinator =>
         throw new InvalidOperationException("Mesh LOD is disabled for the SparseBrick renderer.");
     private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new();
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
@@ -222,8 +221,6 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             catch { /* Pending edit errors are reported during normal frame processing. */ }
         }
 
-        if (_lodCoordinator is not null)
-            await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
     }
 
     public void Dispose() =>
