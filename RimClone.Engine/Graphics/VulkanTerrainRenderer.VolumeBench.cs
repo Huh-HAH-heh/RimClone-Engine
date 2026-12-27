@@ -70,7 +70,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         try
         {
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
-            int distanceBytes = checked(snapshot.SignedDistance.Length * sizeof(float));
+            int distanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
             int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
             int maxStorageBufferRange = _physicalDevice.GetProperties().Limits.MaxStorageBufferRange;
             SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
@@ -87,7 +87,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchPageTableCreated = true;
 
             _benchDistanceBuffer = UploadStorageBuffer(
-                MemoryMarshal.AsBytes(snapshot.SignedDistance.AsSpan()),
+                MemoryMarshal.AsBytes(snapshot.SignedDistanceQ8.AsSpan()),
                 out _benchDistanceAllocation);
             _benchDistanceCreated = true;
 
