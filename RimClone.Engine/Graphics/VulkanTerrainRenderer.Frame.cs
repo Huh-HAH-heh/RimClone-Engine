@@ -31,7 +31,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float4 backgroundColor,
         EnvironmentFrameState environment,
         VulkanBackend guiBackend,
-        ImDrawDataPtr drawData)
+        ImDrawDataPtr drawData,
+        TerrainVolumeBenchMode volumeBenchMode)
     {
         FrameContext frame = _frames[_frameIndex];
         long fenceStarted = Stopwatch.GetTimestamp();
@@ -46,17 +47,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _recordingFrameSerial = ++_nextFrameSerial;
         _commandBuffer = frame.CommandBuffer;
 
-        long retiredDrainStarted = TerrainDiagnostics.BeginStage();
-        DrainRetiredTerrainChunks();
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.RetiredBufferDrain,
-            retiredDrainStarted);
+        if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
+        {
+            long retiredDrainStarted = TerrainDiagnostics.BeginStage();
+            DrainRetiredTerrainChunks();
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.RetiredBufferDrain,
+                retiredDrainStarted);
 
-        long previewDrainStarted = TerrainDiagnostics.BeginStage();
-        DrainFastLodPreviewPreparation();
-        TerrainDiagnostics.RecordStage(
-            TerrainProfileStage.PreviewQueueDrain,
-            previewDrainStarted);
+            long previewDrainStarted = TerrainDiagnostics.BeginStage();
+            DrainFastLodPreviewPreparation();
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.PreviewQueueDrain,
+                previewDrainStarted);
+        }
         _frameFenceWaitTicks += fenceWaitTicks;
         _frameFenceWaitMaxTicks = Math.Max(_frameFenceWaitMaxTicks, fenceWaitTicks);
         if (++_frameFenceWaitFrames >= 120)
@@ -137,6 +141,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
+        if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
+        {
         Span<float> scenePushConstants = stackalloc float[32]
         {
             yaw,
@@ -296,6 +302,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
+        }
+        else
+        {
+            long volumeStarted = Stopwatch.GetTimestamp();
+            WriteGpuTimestamp(frame, GpuTimestampTerrainStart, VkPipelineStageFlags.BottomOfPipeBit);
+            bool volumeDrawn = DrawTerrainVolumeBench(
+                _commandBuffer,
+                volumeBenchMode,
+                yaw,
+                pitch,
+                cameraDistance,
+                aspectRatio,
+                new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z));
+            WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
+            TerrainDiagnostics.RecordStage(
+                TerrainProfileStage.TerrainCommandRecord,
+                volumeStarted);
+            if (!volumeDrawn)
+                TerrainDiagnostics.Gpu($"VOLUME_BENCH_BACKEND_NOT_READY mode={volumeBenchMode}");
+        }
+
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
         WriteGpuTimestamp(frame, GpuTimestampGuiEnd, VkPipelineStageFlags.BottomOfPipeBit);
