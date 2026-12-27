@@ -82,7 +82,7 @@ No environment variables or pre-generated files are required.
 
 1. Launch normally. The existing main mesh renderer remains active.
 2. Open **Settings → Стенды рендеринга** and select **Sparse Brick**. This captures the current landscape revision and initializes the backend. The capture and conversion are performed off the frame loop; the existing mesh remains visible during preparation.
-3. To prepare NanoVDB directly, select **NanoVDB** in the same section. If a snapshot has not yet been created, it is captured and the converter starts automatically. Wait until the UI reports that NanoVDB is ready, then select **NanoVDB** again to activate it.
+3. Select **NanoVDB** in the same section. If a snapshot has not yet been created, it is captured and the converter starts automatically. The renderer switches to NanoVDB as soon as conversion, upload and pipeline creation finish.
 4. Select **Main Mesh** in that section to return to the existing mesh renderer.
 
 The renderer backend selector is available only in the Settings window; F5/F6/F7 are not used for benchmark switching.
