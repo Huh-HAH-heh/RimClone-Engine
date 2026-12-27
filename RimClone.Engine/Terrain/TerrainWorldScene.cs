@@ -19,7 +19,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private const int VerticalSelectionCacheCapacity = 65_536;
 
     private readonly TerrainWorldData _world;
-    private readonly TerrainLodBuildCoordinator _lodCoordinator;
+    private readonly TerrainLodBuildCoordinator? _lodCoordinator;
+    private TerrainLodBuildCoordinator LodCoordinator => _lodCoordinator ??
+        throw new InvalidOperationException("Mesh LOD is disabled for the SparseBrick renderer.");
     private readonly TerrainSourceHierarchy.SharedNodeCache _adaptiveHierarchyCache = new();
     private Dictionary<TerrainChunkCoord, ulong> _lodActiveHashes = new();
     private readonly Dictionary<TerrainChunkCoord, (int Vertices, int Triangles)> _lodActiveGeometryStats = new();
@@ -85,26 +87,25 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     internal TerrainWorldData WorldForRaycast => _world;
     public bool UseDetailedSurface => true;
     public bool IsBuildingDetail =>
-        !_lodCoordinator.IsReady ||
         _pendingCaptureBatch is not null ||
         _pendingDetailBuild is not null ||
         !_completedDetailTiles.IsEmpty ||
         _nextDetailCoordinateIndex < _detailCoordinates.Length ||
         _dirtyDetailTiles.Count > 0;
     public TerrainChunkCoord[] ActiveLodChunks => _activeLodChunks;
-    public TerrainLodSelectionStatistics LodStatistics => _lodCoordinator.Statistics;
-    public int LodMissingPacketCount => _lodCoordinator.MissingPacketCount;
+    public TerrainLodSelectionStatistics LodStatistics => default;
+    public int LodMissingPacketCount => 0;
     public int LodPendingCaptureCount => LodMissingPacketCount;
-    public int LodRegularCaptureBacklogCount => _lodCoordinator.RegularCaptureBacklogCount;
-    public int LodUrgentCaptureBacklogCount => _lodCoordinator.UrgentCaptureBacklogCount;
-    public int LodRetryCaptureBacklogCount => _lodCoordinator.RetryCaptureBacklogCount;
-    public int LodQueuedRequestCount => _lodCoordinator.QueuedRequestCount;
-    public int LodInFlightCount => _lodCoordinator.InFlightCount;
-    public int LodDesiredChunkCount => _lodCoordinator.DesiredChunkCount;
-    public int LodWorkerCount => _lodCoordinator.WorkerCount;
-    public long LodSelectionWorkerRuns => _lodCoordinator.SelectionWorkerRuns;
-    public double LodSelectionMilliseconds => _lodCoordinator.LastSelectionMilliseconds;
-    public string? LodBuildError => _lodCoordinator.LastBuildErrorMessage;
+    public int LodRegularCaptureBacklogCount => 0;
+    public int LodUrgentCaptureBacklogCount => 0;
+    public int LodRetryCaptureBacklogCount => 0;
+    public int LodQueuedRequestCount => 0;
+    public int LodInFlightCount => 0;
+    public int LodDesiredChunkCount => 0;
+    public int LodWorkerCount => 0;
+    public long LodSelectionWorkerRuns => 0;
+    public double LodSelectionMilliseconds => 0d;
+    public string? LodBuildError => null;
     public bool IsCapturingDetail => _pendingCaptureBatch is not null;
     public bool IsBuildingOverview => false;
     public bool CanEdit => true;
@@ -204,12 +205,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
     public TerrainWorldScene(int lodWorkerCount = 4)
     {
+        _ = lodWorkerCount;
         _world = TerrainWorldData.CreateDefault();
-        _lodCoordinator = new TerrainLodBuildCoordinator(
-            chunkCells: 32,
-            maximumLod: 3,
-            workerCount: Math.Clamp(lodWorkerCount, 1, 16),
-            queueCapacity: 96);
+
+        // SparseBrick owns the render path. Mesh LOD / Transvoxel workers are
+        // deliberately not started: the renderer raymarches the canonical SDF.
+        TerrainDiagnostics.Engine(
+            $"MESH_LOD_DISABLED backend=SparseBrick workerThreads=0 sourceStep={TerrainGrid.SampleSpacingMeters:0.###}m");
     }
 
     public async ValueTask DisposeAsync()
@@ -220,14 +222,14 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
             catch { /* Pending edit errors are reported during normal frame processing. */ }
         }
 
-        await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
+        if (_lodCoordinator is not null)
+            await _lodCoordinator.DisposeAsync().ConfigureAwait(false);
     }
 
     public void Dispose() =>
         DisposeAsync().AsTask().GetAwaiter().GetResult();
 
-    // Initial coverage is emitted asynchronously as one maximum-LOD mesh per root.
-    // The camera-selected Transvoxel surface replaces it after the full cover is active.
+    // SparseBrick renders the canonical SDF directly. No initial mesh or mesh LOD is built.
     public TerrainSurfacePacket[] BuildInitial() => [];
 
     /// <summary>
@@ -245,6 +247,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         int maxNodesPerFrame,
         double captureBudgetMs)
     {
+        throw new InvalidOperationException(
+            "Camera mesh LOD is disabled. Use the SparseBrick SDF raymarch path.");
+
         ProcessPendingBrushEdits();
         _lodCoordinator.SetMaximumLod(maximumLod);
         _lastMaximumLod = maximumLod;
