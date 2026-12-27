@@ -843,35 +843,7 @@ internal static class Program
                     renderCpuMs);
             }
 
-            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
-                !volumeBenchRequested &&
-                volumeBenchStorageInitialized &&
-                TerrainDiagnostics.RecordFrameTiming(
-                    frameIntervalMs,
-                    0d,
-                    0d,
-                    0,
-                    0d,
-                    0,
-                    0,
-                    0,
-                    0))
-            {
-                TerrainDiagnostics.RecordSnapshot(
-                    default,
-                    sparseCommittedEdits.Count,
-                    0,
-                    0,
-                    0,
-                    sparseCommittedEdits.Count,
-                    sparsePagePatchTask is null ? 0 : 1,
-                    volumeSnapshot?.Tiles.Length ?? 0,
-                    0,
-                    worldScene.StorageStatistics,
-                    worldScene.BaseDensityCacheStatistics,
-                    default,
-                    default);
-            }
+
         }
 
         // The snapshot worker reads the world cache. Finish it before Main disposes

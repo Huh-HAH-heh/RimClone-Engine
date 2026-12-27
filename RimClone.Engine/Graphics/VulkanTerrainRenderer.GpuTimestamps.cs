@@ -20,12 +20,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private const int GpuTimestampGuiEnd = 8;
     private const int GpuTimestampFrameEnd = 9;
 
-    private readonly long[] _gpuTimestampSamples = new long[3];
-    private readonly double[] _gpuFrameMilliseconds = new double[3];
-    private readonly double[] _gpuSkyMilliseconds = new double[3];
-    private readonly double[] _gpuTerrainMilliseconds = new double[3];
-    private readonly double[] _gpuOverlayMilliseconds = new double[3];
-    private readonly double[] _gpuGuiMilliseconds = new double[3];
+    private readonly long[] _gpuTimestampSamples = new long[1];
+    private readonly double[] _gpuFrameMilliseconds = new double[1];
+    private readonly double[] _gpuSkyMilliseconds = new double[1];
+    private readonly double[] _gpuTerrainMilliseconds = new double[1];
+    private readonly double[] _gpuOverlayMilliseconds = new double[1];
+    private readonly double[] _gpuGuiMilliseconds = new double[1];
 
     private void InitializeGpuTimestampQueries()
     {
@@ -144,12 +144,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !double.IsFinite(guiMs))
             return;
 
-        int modeIndex = frame.SubmittedVolumeBenchMode switch
-        {
-            TerrainVolumeBenchMode.MainMesh => 0,
-            TerrainVolumeBenchMode.SparseBrick => 1,
-            _ => 0
-        };
+        const int modeIndex = 0;
         long sampleCount = ++_gpuTimestampSamples[modeIndex];
         _gpuFrameMilliseconds[modeIndex] += frameMs;
         _gpuSkyMilliseconds[modeIndex] += skyMs;

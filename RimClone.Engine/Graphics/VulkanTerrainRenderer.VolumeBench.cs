@@ -442,7 +442,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     }
 
     /// <summary>
-    /// Releases optional volume-benchmark resources when the user returns to MainMesh.
+    /// Releases SparseBrick GPU resources after the device has reached an idle point.
     /// This is a one-shot mode transition, not part of the frame loop.
     /// </summary>
     public void ReleaseTerrainVolumeBenchStorage()

@@ -478,6 +478,5 @@ internal readonly record struct TerrainVolumePagePatchBatch(
 
 internal enum TerrainVolumeBenchMode
 {
-    MainMesh,
     SparseBrick,
 }
