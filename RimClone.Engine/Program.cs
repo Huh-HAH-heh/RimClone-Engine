@@ -842,8 +842,12 @@ internal static class Program
                 !volumeBenchRequested,
                 false,
                 false,
-                worldScene.FastLodEditCount,
-                worldScene.IsSynchronizingEdits);
+                sparseCommittedEdits.Count +
+                    (sparsePagePatchTask is null ? 0 : 1) +
+                    (worldScene.IsSynchronizingEdits ? 1 : 0),
+                worldScene.IsSynchronizingEdits ||
+                    sparseCommittedEdits.Count > 0 ||
+                    sparsePagePatchTask is not null);
 
             if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
                 volumeBenchStorageInitialized &&
