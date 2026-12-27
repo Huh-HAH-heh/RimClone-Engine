@@ -32,9 +32,13 @@ the central massif and the principal through-cave gallery. The source world rema
 4608 × 4608 × 100 m; this initial stand does not load all of it into one volume.
 
 Density is converted from main's positive-inside convention to NanoVDB's
-negative-inside LevelSet convention. Samples are clamped to an 8 m narrow band.
+negative-inside LevelSet convention. Samples are clamped to an 8 m narrow band and
+stored in the shared snapshot as signed 16-bit Q8 values, matching main's existing
+1/256 m density quantization. Sparse Brick reads those packed values directly;
+the converter expands the exact same Q8 samples into NanoVDB FloatGrid values.
 Material ID and flags are packed into the same sidecar buffer for both volume
-backends.
+backends. A one-page halo is selected in all three axes for interpolation and
+finite-difference normals at brick boundaries.
 
 The capture is immutable. Editing is paused while the volume snapshot is prepared
 and while either volume backend is selected. Press F5 to return to the existing
