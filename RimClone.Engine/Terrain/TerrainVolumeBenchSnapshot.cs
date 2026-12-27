@@ -14,14 +14,17 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters;
     public const float DistanceBandMeters = 8f;
 
-    public const int RegionSizeMeters = 1_024;
-    public const float RegionHalfSizeMeters = RegionSizeMeters * 0.5f;
-    public const int PageCountX = RegionSizeMeters / BrickSize;
+    public const int RegionWidthMeters = 1_536;
+    public const int RegionDepthMeters = 1_024;
+    public const float RegionHalfWidthMeters = RegionWidthMeters * 0.5f;
+    public const float RegionHalfDepthMeters = RegionDepthMeters * 0.5f;
+    public const int PageCountX = RegionWidthMeters / BrickSize;
     public const int PageCountY = (int)(TerrainWorldData.WorldHeightMeters / BrickSize) + 1;
-    public const int PageCountZ = RegionSizeMeters / BrickSize;
+    public const int PageCountZ = RegionDepthMeters / BrickSize;
     public const int StartTileX =
-        (int)((TerrainWorldData.WorldHalfSizeMeters - RegionHalfSizeMeters) / BrickSize);
-    public const int StartTileZ = StartTileX;
+        (int)((TerrainWorldData.WorldHalfSizeMeters - RegionHalfWidthMeters) / BrickSize);
+    public const int StartTileZ =
+        (int)((TerrainWorldData.WorldHalfSizeMeters - RegionHalfDepthMeters) / BrickSize);
 
     public const int ValuesPerBrick = BrickSize * BrickSize * BrickSize;
     public const int AttributesPerBrick = ValuesPerBrick;
@@ -50,8 +53,8 @@ internal sealed class TerrainVolumeBenchSnapshot
         SignedDistance = signedDistance;
         MaterialFlags = materialFlags;
         SourceVersion = sourceVersion;
-        BoundsMin = new Vector3(-RegionHalfSizeMeters, 0f, -RegionHalfSizeMeters);
-        BoundsMax = new Vector3(RegionHalfSizeMeters, TerrainWorldData.WorldHeightMeters, RegionHalfSizeMeters);
+        BoundsMin = new Vector3(-RegionHalfWidthMeters, 0f, -RegionHalfDepthMeters);
+        BoundsMax = new Vector3(RegionHalfWidthMeters, TerrainWorldData.WorldHeightMeters, RegionHalfDepthMeters);
     }
 
     public static TerrainVolumeBenchTile[] SelectPages(TerrainWorldData world)
