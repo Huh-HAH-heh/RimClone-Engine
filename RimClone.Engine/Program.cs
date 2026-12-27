@@ -197,7 +197,7 @@ internal static class Program
         TerrainVolumeBenchSnapshot? volumeSnapshot = null;
         TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
         bool volumeBenchRequested = true;
-        var sparseCommittedEdits = new Queue<TerrainCommittedEdit>();
+        var sparseCommittedEdits = new System.Collections.Concurrent.ConcurrentQueue<TerrainCommittedEdit>();
         Task<TerrainVolumePagePatchBatch>? sparsePagePatchTask = null;
         bool volumeBenchStorageInitialized = false;
         bool volumeBenchStorageAttempted = false;
