@@ -105,8 +105,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMin = snapshot.BoundsMin;
             _benchBoundsMax = snapshot.BoundsMax;
             _benchSourceVersion = snapshot.SourceVersion;
-            _benchGpuBytes =
-                pageTableBytes + distanceBytes + attributeBytes + sizeof(uint);
+            _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
+            _benchNanoVdbBytes = sizeof(uint);
 
             CreateTerrainBenchDescriptors();
             _benchSparsePipeline = CreateTerrainVolumePipeline(
