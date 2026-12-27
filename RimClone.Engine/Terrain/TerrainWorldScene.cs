@@ -134,6 +134,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         }
     }
     public int RecentEditMarkerCount => _recentEditMarkers.Count;
+    public TerrainEditMarker[] CaptureRecentEditMarkers() => _recentEditMarkers.ToArray();
     public float ActiveMeshStepMeters => TerrainGrid.SampleSpacingMeters;
 
     public Vector4 DetailBounds
