@@ -71,6 +71,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     private long _nextTileGeneration;
 
     private readonly LinkedList<TerrainPendingBrushEdit> _pendingBrushEdits = new();
+    private readonly Queue<TerrainCommittedEdit> _committedEdits = new();
     private readonly List<TerrainFastLodEdit> _fastLodEdits = new(64);
     private readonly List<long> _fastLodRetireIds = new(16);
     private TerrainFastLodEdit[] _fastLodEditsSnapshot = [];
@@ -109,7 +110,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     public bool CanEdit => true;
     public int FastLodEditCount => _fastLodEdits.Count;
     public bool IsSynchronizingEdits =>
-        _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0 || _fastLodEdits.Count > 0;
+        _pendingBrushBuild is not null || _pendingBrushEdits.Count > 0;
     public long FastLodEditRevision => _fastLodEditRevision;
     public TerrainFastLodEdit[] FastLodEdits => _fastLodEditsSnapshot;
     public long EditMarkerRevision => _editMarkerRevision;
@@ -961,12 +962,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         long id = ++_nextFastLodEditId;
         var operation = new TerrainPendingBrushEdit(id, brush, stroke);
         _pendingBrushEdits.AddLast(operation);
-        _fastLodEdits.Add(new TerrainFastLodEdit(
-            id, brush.FastLodMode, stroke, changedBounds, CommittedSourceVersion: 0));
-        PublishFastLodEdits();
 
         TerrainDiagnostics.Editor(
-            $"FAST_LOD_EDIT_QUEUED id={id} brush={brush.Name} sourceVersion={_world.Version} " +
+            $"SPARSE_EDIT_QUEUED id={id} brush={brush.Name} sourceVersion={_world.Version} " +
             $"bounds={changedBounds} queued={_pendingBrushEdits.Count + (_pendingBrushBuild is null ? 0 : 1)} " +
             $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         return true;
@@ -976,6 +974,17 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     {
         _fastLodEditsSnapshot = _fastLodEdits.ToArray();
         _fastLodEditRevision++;
+    }
+
+    /// <summary>Advances CPU source edits for the Sparse Brick renderer without building mesh LOD.</summary>
+    public void ProcessSparseEdits() => ProcessPendingBrushEdits();
+
+    public bool TryDequeueCommittedEdit(out TerrainCommittedEdit edit)
+    {
+        if (_committedEdits.TryDequeue(out edit))
+            return true;
+        edit = default;
+        return false;
     }
 
     private void ProcessPendingBrushEdits()
@@ -1028,18 +1037,11 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 }
                 else
                 {
-                    for (int i = 0; i < _fastLodEdits.Count; i++)
-                    {
-                        if (_fastLodEdits[i].Id != result.Id)
-                            continue;
-
-                        _fastLodEdits[i] = _fastLodEdits[i] with
-                        {
-                            SampleBounds = result.ChangedBounds,
-                            CommittedSourceVersion = committedVersion
-                        };
-                        break;
-                    }
+                    _committedEdits.Enqueue(new TerrainCommittedEdit(
+                        result.Id,
+                        _activeBrushEdit.Brush.Name,
+                        result.ChangedBounds,
+                        committedVersion));
 
                     InvalidateVisibleTiles(result.ChangedBounds);
                     _pendingLodRootInvalidationBounds = MergeSampleBounds(
@@ -1060,12 +1062,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                     _editMarkerRevision++;
                     _editMarkerPacket = null;
-                    PublishFastLodEdits();
-
                     TerrainDiagnostics.Editor(
-                        $"FAST_LOD_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
-                        $"version={result.ExpectedVersion}->{committedVersion} bounds={result.ChangedBounds}; " +
-                        "waiting for LOD coverage");
+                        $"SPARSE_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
+                        $"version={result.ExpectedVersion}->{committedVersion} bounds={result.ChangedBounds}");
                 }
             }
 
@@ -1857,3 +1856,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
     }
 
 }
+
+internal readonly record struct TerrainCommittedEdit(
+    long Id,
+    string BrushName,
+    TerrainSampleBounds ChangedBounds,
+    long SourceVersion);
