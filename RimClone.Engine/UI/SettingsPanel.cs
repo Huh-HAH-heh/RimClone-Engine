@@ -9,9 +9,7 @@ namespace RimClone.Engine.UI;
 internal enum TerrainVolumeBenchAction : byte
 {
     None,
-    MainMesh,
-    SparseBrick,
-    NanoVdb
+    SparseBrick
 }
 
 internal sealed class SettingsPanel
@@ -113,9 +111,6 @@ internal sealed class SettingsPanel
         TerrainVolumeBenchMode volumeBenchMode,
         bool volumeBenchRequested,
         bool sparseReady,
-        bool nanoReady,
-        string nanoBackendStatus,
-        bool shaderFloat64Supported,
         string volumeBenchStatus,
         string volumeBenchError,
         out TerrainVolumeBenchAction volumeBenchAction)
@@ -182,9 +177,6 @@ internal sealed class SettingsPanel
                             volumeBenchMode,
                             volumeBenchRequested,
                             sparseReady,
-                            nanoReady,
-                            nanoBackendStatus,
-                            shaderFloat64Supported,
                             volumeBenchStatus,
                             volumeBenchError);
                         break;
@@ -207,9 +199,6 @@ internal sealed class SettingsPanel
         TerrainVolumeBenchMode currentMode,
         bool buildRequested,
         bool sparseReady,
-        bool nanoReady,
-        string nanoStatus,
-        bool shaderFloat64Supported,
         string status,
         string error)
     {
@@ -231,7 +220,6 @@ internal sealed class SettingsPanel
             return TerrainVolumeBenchAction.SparseBrick;
 
         ImGui.Separator();
-        ImGui.Text("NanoVDB отключён: текущая рабочая ветка использует Sparse Brick.");
         ImGui.Text("Редактор активен после завершения первого снимка; рабочее окно GPU-страниц ограничено отображаемым диапазоном.");
         return currentMode == TerrainVolumeBenchMode.SparseBrick
             ? TerrainVolumeBenchAction.None
