@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using RimClone.Engine.Diagnostics;
 
 namespace RimClone.Engine.Terrain;
 
@@ -169,6 +170,13 @@ internal sealed class TerrainVolumeBenchSnapshot
             pageTable[tableIndex] = checked((uint)page);
         }
 
+        // Per-page diagnostics are written by the same worker that fills each page.
+        // This avoids global atomics and adds no per-sample allocation.
+        var pageMinimum = new short[selectedPages.Length];
+        var pageMaximum = new short[selectedPages.Length];
+        var pageSolidSamples = new int[selectedPages.Length];
+        var pageZeroMaterialSolidSamples = new int[selectedPages.Length];
+
         var options = new ParallelOptions
         {
             MaxDegreeOfParallelism = maxDegreeOfParallelism > 0
@@ -183,6 +191,10 @@ internal sealed class TerrainVolumeBenchSnapshot
             int startY = tile.Y * BrickSize;
             int startZ = (StartTileZ + tile.Z) * BrickSize;
             int destination = page * ValuesPerBrick;
+            short minimum = short.MaxValue;
+            short maximum = short.MinValue;
+            int solidSamples = 0;
+            int zeroMaterialSolidSamples = 0;
 
             for (int z = 0; z < BrickSize; z++)
             for (int y = 0; y < BrickSize; y++)
@@ -197,14 +209,84 @@ internal sealed class TerrainVolumeBenchSnapshot
 
                 // NanoVDB LevelSet uses negative values inside and positive
                 // values outside. main's density uses the opposite convention.
-                values[index] = EncodeSignedDistanceFromMainDensity(sourceDensity);
+                short signedDistance = EncodeSignedDistanceFromMainDensity(sourceDensity);
+                values[index] = signedDistance;
+                minimum = Math.Min(minimum, signedDistance);
+                maximum = Math.Max(maximum, signedDistance);
+
+                bool knownSolid = sourceDensity > 0f;
+                if (knownSolid)
+                    solidSamples++;
 
                 ushort material = source.GetMaterialId(
-                    globalX, globalY, globalZ, knownSolid: sourceDensity > 0f);
+                    globalX, globalY, globalZ, knownSolid);
+                if (knownSolid && material == 0)
+                    zeroMaterialSolidSamples++;
+
                 ushort flags = source.GetFlags(globalX, globalY, globalZ);
                 attributes[index] = material | ((uint)flags << 16);
             }
+
+            pageMinimum[page] = minimum;
+            pageMaximum[page] = maximum;
+            pageSolidSamples[page] = solidSamples;
+            pageZeroMaterialSolidSamples[page] = zeroMaterialSolidSamples;
         });
+
+        int mixedSignPages = 0;
+        int mixedSignPagesMissingNeighbour = 0;
+        int invalidPageTableEntries = 0;
+        long solidSamplesTotal = 0;
+        long zeroMaterialSolidSamplesTotal = 0;
+
+        for (int page = 0; page < selectedPages.Length; page++)
+        {
+            TerrainVolumeBenchTile tile = selectedPages[page];
+            int tableIndex = PageTableIndex(tile.X, tile.Y, tile.Z);
+            if (pageTable[tableIndex] != (uint)page)
+                invalidPageTableEntries++;
+
+            solidSamplesTotal += pageSolidSamples[page];
+            zeroMaterialSolidSamplesTotal += pageZeroMaterialSolidSamples[page];
+
+            if (pageMinimum[page] >= 0 || pageMaximum[page] <= 0)
+                continue;
+
+            mixedSignPages++;
+            bool missingNeighbour = false;
+            for (int dz = -1; dz <= 1 && !missingNeighbour; dz++)
+            for (int dy = -1; dy <= 1 && !missingNeighbour; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0 && dz == 0)
+                    continue;
+
+                int nx = tile.X + dx;
+                int ny = tile.Y + dy;
+                int nz = tile.Z + dz;
+                if ((uint)nx >= PageCountX ||
+                    (uint)ny >= PageCountY ||
+                    (uint)nz >= PageCountZ)
+                    continue;
+
+                if (pageTable[PageTableIndex(nx, ny, nz)] == uint.MaxValue)
+                {
+                    missingNeighbour = true;
+                    break;
+                }
+            }
+
+            if (missingNeighbour)
+                mixedSignPagesMissingNeighbour++;
+        }
+
+        TerrainDiagnostics.Bench(
+            $"VOLUME_SNAPSHOT_INTEGRITY sourceVersion={source.Version} " +
+            $"pages={selectedPages.Length} pageTableEntries={pageTable.Length} " +
+            $"invalidMappings={invalidPageTableEntries} mixedSignPages={mixedSignPages} " +
+            $"mixedPagesMissingNeighbour={mixedSignPagesMissingNeighbour} " +
+            $"solidSamples={solidSamplesTotal} solidMaterialZero={zeroMaterialSolidSamplesTotal} " +
+            $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##}");
 
         return new TerrainVolumeBenchSnapshot(
             (TerrainVolumeBenchTile[])selectedPages.Clone(),
