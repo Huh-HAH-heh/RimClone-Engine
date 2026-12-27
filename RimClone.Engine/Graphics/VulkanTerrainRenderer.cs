@@ -97,8 +97,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     public VkRenderPass RenderPass => _renderPass;
     public int MinImageCount { get; }
     public int ImageCount => _swapchainImages.Length;
-    public int MinImageCount { get; }
-    public int ImageCount => _swapchainImages.Length;
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
