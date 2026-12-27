@@ -876,6 +876,7 @@ internal static class Program
                     ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
 
+            long renderStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -898,6 +899,16 @@ internal static class Program
                 guiBackend,
                 ImGui.GetDrawData(),
                 volumeBenchMode);
+
+            if (volumeBench is not null)
+            {
+                double renderCpuMs =
+                    System.Diagnostics.Stopwatch.GetElapsedTime(renderStarted).TotalMilliseconds;
+                TerrainDiagnostics.RecordBenchFrame(
+                    volumeBenchMode,
+                    frameIntervalMs,
+                    renderCpuMs);
+            }
 
             if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
                 !volumeBenchRequested &&
