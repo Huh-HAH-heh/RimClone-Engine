@@ -56,7 +56,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _benchNanoVdbBytes;
     private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
 
+    private const int TerrainEditMarkerCapacity = 12;
+    private const int TerrainEditMarkerVectorsPerMarker = 3;
+    private const int TerrainEditMarkerBytes =
+        TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker * 4 * sizeof(float);
+
     private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
+    private readonly Queue<PendingSparseMarkerUpload> _pendingSparseMarkerUploads = new();
+
+    private readonly record struct PendingSparseMarkerUpload(
+        VkBuffer Staging,
+        VmaAllocation Allocation);
 
     private readonly record struct PendingSparsePageUpload(
         VkBuffer DistanceStaging,
@@ -155,6 +165,46 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _allocator.DestroyBuffer(attributeStaging, attributeAllocation);
             throw;
         }
+    }
+
+    public void QueueTerrainVolumeMarkerUpdates(
+        ReadOnlySpan<TerrainEditMarker> markers,
+        Vector3 worldOrigin,
+        float sampleSpacingMeters)
+    {
+        if (!_benchStorageReady)
+            throw new InvalidOperationException("Sparse Brick storage is not initialized.");
+        if (markers.Length > TerrainEditMarkerCapacity)
+            markers = markers[^TerrainEditMarkerCapacity..];
+
+        Span<float> packed = stackalloc float[
+            TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker * 4];
+        packed.Clear();
+
+        for (int i = 0; i < markers.Length; i++)
+        {
+            TerrainEditMarker marker = markers[i];
+            int offset = i * TerrainEditMarkerVectorsPerMarker * 4;
+            packed[offset] = marker.Center.X;
+            packed[offset + 1] = marker.Center.Y;
+            packed[offset + 2] = marker.Center.Z;
+            packed[offset + 3] = marker.RadiusMeters;
+
+            TerrainSampleBounds bounds = marker.ChangedBounds;
+            packed[offset + 4] = worldOrigin.X + bounds.MinX * sampleSpacingMeters;
+            packed[offset + 5] = worldOrigin.Y + bounds.MinY * sampleSpacingMeters;
+            packed[offset + 6] = worldOrigin.Z + bounds.MinZ * sampleSpacingMeters;
+            packed[offset + 8] = worldOrigin.X + bounds.MaxX * sampleSpacingMeters;
+            packed[offset + 9] = worldOrigin.Y + bounds.MaxY * sampleSpacingMeters;
+            packed[offset + 10] = worldOrigin.Z + bounds.MaxZ * sampleSpacingMeters;
+        }
+
+        VkBuffer staging = CreateSparseUpdateStagingBuffer(
+            MemoryMarshal.AsBytes(packed),
+            out VmaAllocation allocation);
+        _pendingSparseMarkerUploads.Enqueue(new PendingSparseMarkerUpload(staging, allocation));
+        TerrainDiagnostics.Bench(
+            $"SPARSE_MARKERS_QUEUED count={markers.Length} bytes={TerrainEditMarkerBytes}");
     }
 
     private VkBuffer CreateSparseUpdateStagingBuffer(
