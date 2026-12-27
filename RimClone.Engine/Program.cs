@@ -114,8 +114,7 @@ internal static class Program
 
             using var renderer = new VulkanTerrainRenderer(window);
             TerrainDiagnostics.Engine(
-                $"STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0 " +
-                $"legacyGpuChunks={renderer.TerrainChunkCount}");
+                "STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0");
 
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
             using var guiBackend = new VulkanBackend(
@@ -824,11 +823,8 @@ internal static class Program
                     cameraState.Target.Z),
                 settings.HorizontalSliceHeightMeters,
                 showHorizontalSlice,
-                worldScene.UseDetailedSurface,
                 settings.ShowTriangleWireframe,
                 settings.ShowHiddenTriangleEdges,
-                worldScene.DetailBounds,
-                worldScene.DetailYBounds,
                 brushPreview,
                 settings.BaseRockColor,
                 settings.BackgroundColor,

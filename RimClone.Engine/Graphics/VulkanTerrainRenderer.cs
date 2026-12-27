@@ -50,23 +50,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private long _nextFrameSerial;
     private long _recordingFrameSerial;
 
-    private readonly VkPipelineLayout _terrainPipelineLayout;
-    private readonly VkPipeline _skyPipeline;
-    private readonly VkPipeline _terrainPipeline;
-    private readonly VkPipeline _terrainWireHiddenPipeline;
-    private readonly VkPipeline _terrainWireVisiblePipeline;
 
     private readonly VkCommandPool _commandPool;
 
-    private readonly Dictionary<TerrainChunkCoord, GpuChunk> _terrainChunks = new();
-    private readonly Queue<RetiredTerrainChunk> _retiredTerrainChunks = new();
-    private TerrainChunkCoord[]? _activeTerrainChunks;
-    private bool _terrainFrustumCulling = true;
-    private long _gpuVertexCount;
-    private long _gpuTriangleCount;
-    private long _gpuVertexBytes;
-    private long _gpuIndexBytes;
-    private long _gpuCpuIndexBytes;
     private long _frameFenceWaitTicks;
     private long _frameFenceWaitMaxTicks;
     private int _frameFenceWaitFrames;
@@ -111,33 +97,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     public VkRenderPass RenderPass => _renderPass;
     public int MinImageCount { get; }
     public int ImageCount => _swapchainImages.Length;
-    public int TerrainChunkCount => _terrainChunks.Count;
-    public TerrainGpuStatistics GpuStatistics => new(
-        _terrainChunks.Count,
-        _gpuVertexCount,
-        _gpuTriangleCount,
-        _gpuVertexBytes,
-        _gpuIndexBytes,
-        _gpuCpuIndexBytes);
-
-    public void SetTerrainDrawList(
-        TerrainChunkCoord[]? activeChunks,
-        bool enableFrustumCulling)
-    {
-        bool drawListChanged = !ReferenceEquals(_activeTerrainChunks, activeChunks);
-        _activeTerrainChunks = activeChunks;
-        _terrainFrustumCulling = enableFrustumCulling;
-        if (drawListChanged)
-        {
-            // New active nodes may have arrived after the last brush-preview
-            // snapshot. In-flight batches from the old coverage are rejected.
-            _fastLodDrawListGeneration++;
-            _fastLodPreparedRevision = -1;
-        }
-
-        // Also picks up same-key mesh replacements uploaded earlier this frame.
-        StartFastLodPreviewPreparation();
-    }
+    public int MinImageCount { get; }
+    public int ImageCount => _swapchainImages.Length;
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
@@ -172,8 +133,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         int selectedQueueTimestampValidBits = 0;
         int selectedDeviceScore = int.MinValue;
         VkPhysicalDeviceProperties selectedProperties = default;
-        bool selectedMeshShaderFeature = false;
-        bool selectedIndirectCountExtension = false;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
@@ -200,21 +159,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 continue;
 
             VkPhysicalDeviceProperties properties = candidate.GetProperties();
-            bool hasMeshShaderExtension =
-                candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
-            VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
-            VkPhysicalDeviceFeatures2 featureQuery = new()
-            {
-                Next = hasMeshShaderExtension ? &meshFeatures : null
-            };
-            candidate.GetFeatures2(ref featureQuery);
-
-            bool supportsMeshShaderFeature =
-                hasMeshShaderExtension && meshFeatures.MeshShader;
-
-            bool supportsIndirectCount =
-                candidate.SupportsExtension("VK_KHR_draw_indirect_count"u8);
-
             int score = properties.DeviceType switch
             {
                 VkPhysicalDeviceType.DiscreteGpu => 10_000,
@@ -225,13 +169,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 _ => 0
             };
 
-            // Prefer hardware that can run the future GPU-driven path, but keep
-            // both extensions optional until their pipelines are actually enabled.
-            if (supportsMeshShaderFeature)
-                score += 500;
-            if (supportsIndirectCount)
-                score += 100;
-
             if (score <= selectedDeviceScore)
                 continue;
 
@@ -240,8 +177,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedQueueTimestampValidBits = candidateTimestampValidBits;
             selectedDeviceScore = score;
             selectedProperties = properties;
-            selectedMeshShaderFeature = supportsMeshShaderFeature;
-            selectedIndirectCountExtension = supportsIndirectCount;
         }
 
         _physicalDevice = selectedDevice
@@ -259,8 +194,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         string selectedDeviceInfo =
             $"GPU_DEVICE_SELECTED type={selectedProperties.DeviceType} " +
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
-            $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
-            $"drawIndirectCountExtension={selectedIndirectCountExtension} " +
+            $"score={selectedDeviceScore} " +
             $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
             $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
         Console.WriteLine(selectedDeviceInfo);
@@ -379,12 +313,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         }
 
         _renderPass = CreateRenderPass();
-
-        _terrainPipelineLayout = CreateTerrainPipelineLayout();
-        _skyPipeline = CreateSkyPipeline();
-        _terrainPipeline = CreateTerrainPipeline();
-        _terrainWireHiddenPipeline = CreateTerrainWirePipeline(depthTest: false);
-        _terrainWireVisiblePipeline = CreateTerrainWirePipeline(depthTest: true);
 
         _commandPool = _device.CreateCommandPool(
             new VkCommandPoolCreateInfo
