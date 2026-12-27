@@ -392,26 +392,37 @@ internal static class Program
                     try
                     {
                         volumeSnapshot = volumeBench.BuildTask.GetAwaiter().GetResult();
-                        renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
-                        volumeBenchStorageInitialized = true;
-                        if (volumeBenchAutoSelectWhenReady)
+                        if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                            !volumeBenchAutoSelectWhenReady &&
+                            !volumeBenchNanoAutoSelectWhenReady)
                         {
-                            volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
-                            volumeBenchAutoSelectWhenReady = false;
-                            TerrainDiagnostics.Bench("MODE_AUTO_SELECTED backend=SparseBrick reason=snapshot-and-pipeline-ready");
-                            camera.Target = camera.Target with
-                            {
-                                Yaw = -0.65f,
-                                Pitch = 0.58f,
-                                Target = new Vector3(0f, 49f, 0f),
-                                Distance = 820f
-                            };
+                            TerrainDiagnostics.Bench(
+                                $"SNAPSHOT_READY_DEFERRED backend=MainMesh sourceVersion={volumeSnapshot.SourceVersion} " +
+                                $"pages={volumeSnapshot.Tiles.Length:N0} cpuBytes={volumeSnapshot.CpuPayloadBytes:N0}");
                         }
-                        TerrainDiagnostics.Bench(
-                            $"SPARSE_BACKEND_READY pages={volumeSnapshot.Tiles.Length:N0} " +
-                            $"sourceVersion={volumeSnapshot.SourceVersion} " +
-                            $"cpuBytes={volumeSnapshot.CpuPayloadBytes:N0} " +
-                            $"gpuBytes={renderer.TerrainBenchGpuBytes:N0}");
+                        else
+                        {
+                            renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
+                            volumeBenchStorageInitialized = true;
+                            if (volumeBenchAutoSelectWhenReady)
+                            {
+                                volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
+                                volumeBenchAutoSelectWhenReady = false;
+                                TerrainDiagnostics.Bench("MODE_AUTO_SELECTED backend=SparseBrick reason=snapshot-and-pipeline-ready");
+                                camera.Target = camera.Target with
+                                {
+                                    Yaw = -0.65f,
+                                    Pitch = 0.58f,
+                                    Target = new Vector3(0f, 49f, 0f),
+                                    Distance = 820f
+                                };
+                            }
+                            TerrainDiagnostics.Bench(
+                                $"SPARSE_BACKEND_READY pages={volumeSnapshot.Tiles.Length:N0} " +
+                                $"sourceVersion={volumeSnapshot.SourceVersion} " +
+                                $"cpuBytes={volumeSnapshot.CpuPayloadBytes:N0} " +
+                                $"gpuBytes={renderer.TerrainBenchGpuBytes:N0}");
+                        }
                     }
                     catch (Exception exception)
                     {
@@ -595,10 +606,18 @@ internal static class Program
                 switch (volumeBenchAction)
                 {
                     case TerrainVolumeBenchAction.MainMesh:
+                        if (volumeBenchStorageInitialized)
+                        {
+                            renderer.ReleaseTerrainVolumeBenchStorage();
+                            volumeBenchStorageInitialized = false;
+                            nanoGridUploadAttempted = false;
+                        }
                         volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
                         volumeBenchRequested = false;
                         volumeBenchAutoSelectWhenReady = false;
                         volumeBenchNanoAutoSelectWhenReady = false;
+                        volumeBenchStorageAttempted =
+                            volumeBench?.BuildTask.IsCompletedSuccessfully ?? false;
                         TerrainDiagnostics.Bench("BACKEND_SELECTED backend=MainMesh ready=true");
                         break;
 
@@ -653,6 +672,8 @@ internal static class Program
                             }
                             else
                             {
+                                if (volumeSnapshot is not null && !volumeBenchStorageInitialized)
+                                    volumeBenchStorageAttempted = false;
                                 TerrainDiagnostics.Bench(
                                     $"BACKEND_PENDING backend=NanoVDB sparseReady={renderer.TerrainBenchSparseReady} " +
                                     $"nanoReady={renderer.TerrainBenchNanoReady} status={volumeBench.Status}");
