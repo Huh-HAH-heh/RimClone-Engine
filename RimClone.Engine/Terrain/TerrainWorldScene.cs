@@ -31,6 +31,7 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         _world.BaseDensityCacheStatistics;
 
     public bool CanEdit => true;
+    public bool UseDetailedSurface => true;
     public bool IsBuildingDetail => false;
     public bool IsCapturingDetail => false;
     public bool IsBuildingOverview => false;

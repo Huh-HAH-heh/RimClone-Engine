@@ -181,6 +181,9 @@ internal readonly record struct TerrainSurfaceBuildResult(
 }
 
 
+internal readonly record struct TerrainMeshStatistics(
+    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
+
 internal readonly record struct TerrainStorageStatistics(
     int WidthSamples, int HeightSamples, int DepthSamples,
     float WidthMeters, float HeightMeters, float DepthMeters,
