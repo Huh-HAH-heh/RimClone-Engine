@@ -198,6 +198,8 @@ internal static class Program
         TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
         bool volumeBenchRequested = false;
         bool volumeBenchStorageInitialized = false;
+        bool volumeBenchStorageAttempted = false;
+        bool volumeBenchAutoSelectWhenReady = true;
         bool nanoGridUploadAttempted = false;
         string volumeBenchError = string.Empty;
 
@@ -307,9 +309,8 @@ internal static class Program
                 sectionPanelVisible = !sectionPanelVisible;
             else if (key == GlfwKey.F4)
             {
-                settings.ShowTerrainEditor = volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
-                    !volumeBenchRequested &&
-                    !settings.ShowTerrainEditor;
+                settings.ShowTerrainEditor =
+                    volumeBench is null && !volumeBenchRequested && !settings.ShowTerrainEditor;
                 if (!settings.ShowTerrainEditor)
                     terrainEditorInput.Reset();
             }
@@ -317,19 +318,26 @@ internal static class Program
             {
                 volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
                 volumeBenchRequested = false;
+                volumeBenchAutoSelectWhenReady = false;
                 TerrainDiagnostics.Engine("VOLUME_BENCH_MODE main-mesh");
             }
             else if (key == GlfwKey.F6)
             {
+                volumeBenchError = string.Empty;
                 if (renderer.TerrainBenchSparseReady)
                 {
                     volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
                     TerrainDiagnostics.Engine("VOLUME_BENCH_MODE sparse-brick");
                 }
+                else if (volumeBench is not null)
+                {
+                    volumeBenchStorageAttempted = false;
+                    volumeBenchAutoSelectWhenReady = true;
+                }
                 else
                 {
                     volumeBenchRequested = true;
-                    volumeBenchError = string.Empty;
+                    volumeBenchAutoSelectWhenReady = true;
                     TerrainDiagnostics.Engine("VOLUME_BENCH_REQUESTED");
                 }
             }
@@ -407,21 +415,26 @@ internal static class Program
                     nanoGridUploadAttempted = false;
                 }
                 else if (volumeBench.BuildTask.IsCompletedSuccessfully &&
-                         !volumeBenchStorageInitialized)
+                         !volumeBenchStorageInitialized &&
+                         !volumeBenchStorageAttempted)
                 {
+                    volumeBenchStorageAttempted = true;
                     try
                     {
                         volumeSnapshot = volumeBench.BuildTask.GetAwaiter().GetResult();
                         renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
                         volumeBenchStorageInitialized = true;
-                        volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
-                        camera.Target = camera.Target with
+                        if (volumeBenchAutoSelectWhenReady)
                         {
-                            Yaw = -0.65f,
-                            Pitch = 0.58f,
-                            Target = new Vector3(0f, 49f, 0f),
-                            Distance = 820f
-                        };
+                            volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
+                            camera.Target = camera.Target with
+                            {
+                                Yaw = -0.65f,
+                                Pitch = 0.58f,
+                                Target = new Vector3(0f, 49f, 0f),
+                                Distance = 820f
+                            };
+                        }
                         TerrainDiagnostics.Engine(
                             $"VOLUME_BENCH_SPARSE_READY pages={volumeSnapshot.Tiles.Length} " +
                             $"sourceVersion={volumeSnapshot.SourceVersion} " +
@@ -685,7 +698,7 @@ internal static class Program
                 terrainEditor.HasPendingClick,
                 terrainEditor.Status,
                 worldScene.RecentEditMarkerCount,
-                worldScene.CanEdit,
+                worldScene.CanEdit && volumeBench is null && !volumeBenchRequested,
                 worldScene.IsBuildingDetail,
                 worldScene.IsBuildingOverview,
                 worldScene.FastLodEditCount,
@@ -717,7 +730,7 @@ internal static class Program
 
             double lodUpdateMs = 0d;
             double lodUploadMs = 0d;
-            if (volumeBench is null && !volumeBenchRequested)
+            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh && !volumeBenchRequested)
             {
                 long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
@@ -819,7 +832,7 @@ internal static class Program
                 volumeBenchMode);
 
             if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
-                volumeBench is null &&
+                !volumeBenchRequested &&
                 TerrainDiagnostics.RecordFrameTiming(
                     frameIntervalMs,
                     lodUpdateMs,
