@@ -76,7 +76,7 @@ internal sealed class GlfwCameraInputAdapter
             case GlfwKey.RightAlt: _rightAltDown = down; return;
         }
 
-        if (TryMapKey(key, out CameraKey mapped))
+        if (_keyboardEnabled && TryMapKey(key, out CameraKey mapped))
             _keys[(int)mapped] = down;
     }
 
