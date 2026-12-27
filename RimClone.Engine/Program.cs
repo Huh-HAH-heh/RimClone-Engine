@@ -732,7 +732,8 @@ internal static class Program
 
             double lodUpdateMs = 0d;
             double lodUploadMs = 0d;
-            if (volumeBench is null)
+            if (volumeBench is null ||
+                (volumeBenchMode == TerrainVolumeBenchMode.MainMesh && volumeBenchStorageInitialized))
             {
                 long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
