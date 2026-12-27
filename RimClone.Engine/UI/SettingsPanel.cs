@@ -154,7 +154,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Цвета окружения"u8, Section.Colors);
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
-                DrawSectionButton("Стенды рендеринга"u8, Section.VolumeBench);
+                DrawSectionButton("Активный рендерер"u8, Section.VolumeBench);
             }
             ImGui.EndChild();
 
@@ -224,44 +224,19 @@ internal sealed class SettingsPanel
         string status,
         string error)
     {
-        ImGui.Text("СРАВНЕНИЕ ПОДХОДОВ РЕНДЕРИНГА"u8);
-        ImGui.Text($"Активный подход: {currentMode}");
+        ImGui.Text("ЕДИНЫЙ РАБОЧИЙ РЕНДЕРЕР"u8);
         ImGui.Separator();
 
-        if (ImGui.Selectable(
-                "Main Mesh — существующий мешевый рендерер"u8,
-                currentMode == TerrainVolumeBenchMode.MainMesh,
-                default,
-                new float2(560f, 34f)))
+        ImGui.Text("BRUTAL + Vulkan — постоянные vertex/index buffers, камера-driven LOD и Transvoxel-переходы."u8);
+        ImGui.Text("Этот backend используется для поверхности, сечений, материалов, кистей и triangle diagnostics."u8);
+        ImGui.Text("Камера, LOD и редактирование работают в одном MainMesh-проходе; отдельные volume-эксперименты не запускаются."u8);
+
+        if (currentMode != TerrainVolumeBenchMode.MainMesh)
             return TerrainVolumeBenchAction.MainMesh;
 
-        if (ImGui.Selectable(
-                "Sparse Brick — разреженное SDF-хранилище"u8,
-                currentMode == TerrainVolumeBenchMode.SparseBrick,
-                default,
-                new float2(560f, 34f)))
-            return TerrainVolumeBenchAction.SparseBrick;
-
-        if (ImGui.Selectable(
-                "NanoVDB — Float LevelSet"u8,
-                currentMode == TerrainVolumeBenchMode.NanoVdb,
-                default,
-                new float2(560f, 34f)))
-            return TerrainVolumeBenchAction.NanoVdb;
-
         ImGui.Separator();
-        ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не подготовлен")}");
-        ImGui.Text($"NanoVDB: {(nanoReady ? "готов" : nanoStatus)}");
-        ImGui.Text($"GPU shaderFloat64: {(shaderFloat64Supported ? "поддерживается" : "не поддерживается")}");
-        ImGui.Text($"Подготовка: {status}");
-        if (!string.IsNullOrWhiteSpace(error))
-            ImGui.Text($"Ошибка: {error}");
-
-        ImGui.Separator();
-        ImGui.Text("Оба volume-подхода используют один снимок исходного SDF.");
-        ImGui.Text("Выбор NanoVDB запускает снимок и конвертер; режим включится автоматически после готовности.");
-        ImGui.Text("Если конвертер не найден, соберите tools/nanovdb-terrain-builder и перезапустите приложение.");
-        ImGui.Text("Редактирование мира при активном снимке приостановлено."u8);
+        ImGui.Text("Активен: MainMesh / Vulkan indexed rasterization."u8);
+        ImGui.Text("GPU-буферы чанков сохраняются между кадрами; неизменённая геометрия не загружается повторно."u8);
         return TerrainVolumeBenchAction.None;
     }
 
@@ -531,10 +506,8 @@ internal sealed class SettingsPanel
             settings.TerrainLodTargetErrorPixels = targetError;
         ImGui.Text("Меньше пикселей — точнее геометрия и выше нагрузка."u8);
 
-        bool culling = settings.TerrainFrustumCulling;
-        if (ImGui.Checkbox("Отсекать тайлы вне камеры"u8, ref culling))
-            settings.TerrainFrustumCulling = culling;
-        ImGui.Text("Culling убирает невидимые draw calls, но не выгружает и не скрывает мир."u8);
+        settings.TerrainFrustumCulling = true;
+        ImGui.Text("Frustum culling включён постоянно: невидимые тайлы не отправляются в draw calls, но остаются в полном мировом покрытии."u8);
 
         int nodesPerFrame = settings.TerrainLodNodesPerFrame;
         if (ImGui.SliderInt("Узлов на обработку за кадр"u8, ref nodesPerFrame, 1, 64))
@@ -565,10 +538,15 @@ internal sealed class SettingsPanel
             settings.ShowTriangleWireframe = showTriangles;
         if (showTriangles)
         {
-            ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
+            bool showHiddenEdges = settings.ShowHiddenTriangleEdges;
+            if (ImGui.Checkbox("Показывать скрытые / тыльные рёбра"u8, ref showHiddenEdges))
+                settings.ShowHiddenTriangleEdges = showHiddenEdges;
+
+            if (showHiddenEdges)
+                ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
             ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Голубой — видимые рёбра");
         }
-        ImGui.Text("Режим сетки использует готовые треугольники и не перестраивает меш."u8);
+        ImGui.Text("Сетка использует готовые треугольники; скрытые рёбра — отдельный дорогой диагностический проход."u8);
         ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
     }
 
