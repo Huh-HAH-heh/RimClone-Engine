@@ -203,18 +203,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long terrainCommandsStarted = Stopwatch.GetTimestamp();
         int terrainDrawCalls = 0;
         int visibleTerrainChunks = 0;
+        int missingActiveTerrainChunks = 0;
+        int frustumRejectedTerrainChunks = 0;
+        long drawnTerrainTriangles = 0;
         Vector3 baseColor = new(terrainColor.X, terrainColor.Y, terrainColor.Z);
 
         if (_activeTerrainChunks is TerrainChunkCoord[] activeChunks)
         {
             foreach (TerrainChunkCoord coordinate in activeChunks)
             {
-                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk) ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
+                if (!_terrainChunks.TryGetValue(coordinate, out GpuChunk? chunk))
+                {
+                    missingActiveTerrainChunks++;
                     continue;
+                }
+
+                if (_terrainFrustumCulling &&
+                    !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
+                {
+                    frustumRejectedTerrainChunks++;
+                    continue;
+                }
 
                 terrainDrawCalls += DrawTerrainChunk(
                     coordinate, scenePushConstants, baseColor);
+                drawnTerrainTriangles += chunk.TriangleCount;
                 visibleTerrainChunks++;
             }
         }
@@ -224,12 +237,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 TerrainChunkCoord coordinate = pair.Key;
                 GpuChunk chunk = pair.Value;
-                if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0 ||
-                    (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
+                if (coordinate.X < 0 || coordinate.Y < 0 || coordinate.Z < 0)
                     continue;
+
+                if (_terrainFrustumCulling &&
+                    !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion))
+                {
+                    frustumRejectedTerrainChunks++;
+                    continue;
+                }
 
                 terrainDrawCalls += DrawTerrainChunk(
                     coordinate, scenePushConstants, baseColor);
+                drawnTerrainTriangles += chunk.TriangleCount;
                 visibleTerrainChunks++;
             }
         }
@@ -239,6 +259,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.TerrainCommandRecord,
             terrainCommandsStarted);
+        if ((_recordingFrameSerial % 120) == 0 ||
+            missingActiveTerrainChunks > 0 ||
+            _activeDrawListDuplicateKeyCount > 0 ||
+            _activeDrawListDuplicateNodeCount > 0 ||
+            _activeDrawListAncestorOverlapCount > 0)
+        {
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_DRAW_FRAME serial={_recordingFrameSerial} " +
+                $"path={(_activeTerrainChunks is null ? "resident-fallback" : "active-list")} " +
+                $"activeKeys={_activeTerrainChunks?.Length ?? -1} resident={_terrainChunks.Count} " +
+                $"visible={visibleTerrainChunks} missing={missingActiveTerrainChunks} " +
+                $"frustumRejected={frustumRejectedTerrainChunks} drawCalls={terrainDrawCalls} " +
+                $"triangles={drawnTerrainTriangles} duplicateKeys={_activeDrawListDuplicateKeyCount} " +
+                $"duplicateNodes={_activeDrawListDuplicateNodeCount} " +
+                $"parentChildOverlap={_activeDrawListAncestorOverlapCount} " +
+                $"listGpuMissing={_activeDrawListMissingGpuCount} " +
+                $"wireframe={showTriangleWireframe} nanoVdb={_nanoVdbReady}");
+        }
         WriteGpuTimestamp(frame, GpuTimestampTerrainEnd, VkPipelineStageFlags.BottomOfPipeBit);
         if (terrainCommandMs >= 2d)
         {
