@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 23;
+    private const int CurrentSchemaVersion = 24;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -328,6 +328,15 @@ internal sealed class EngineSettings
             ShowTriangleWireframe = false;
             ShowHiddenTriangleEdges = false;
             SchemaVersion = 23;
+        }
+
+        if (SchemaVersion < 24)
+        {
+            // Sparse Brick exposes SDF diagnostics instead of triangle wireframe.
+            // Start with them disabled after upgrading from the old persisted setting.
+            ShowTriangleWireframe = false;
+            ShowHiddenTriangleEdges = false;
+            SchemaVersion = 24;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)

@@ -57,6 +57,11 @@ Check(q8Negative == -320 && q8Positive == 640 &&
       MathF.Abs(TerrainVolumeBenchSnapshot.DecodeSignedDistance(q8Positive) - 2.5f) < 1e-6f,
     "Terrain volume SDF preserves main's 1/256 m signed quantization and clamps to the 8 m narrow band");
 
+Check(TerrainDensitySource.SurfaceDetailNoiseFrequency > 0f &&
+      TerrainDensitySource.SurfaceDetailNoiseFrequency <=
+          0.25f / TerrainGrid.SampleSpacingMeters,
+    "Procedural surface detail stays below the conservative source-grid bandwidth limit");
+
 bool nonFiniteDensityRejected = false;
 try
 {
@@ -173,6 +178,14 @@ Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", String
 Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("if (coordinate.y < 0)\n        return -8.0", StringComparison.Ordinal),
     "Both volume backends preserve main's solid lower half-space boundary");
+
+Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("gradient.x = mix", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains(
+          "sampleDistanceAndGradient(hitPosition, interpolatedDistance, gradient)",
+          StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal),
+    "Both volume shaders provide backend-specific gradients and Sparse Brick uses the exact trilinear derivative");
 
 byte[] syntheticNanoHeader = new byte[672];
 BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader, 0x314244566F6E614Eul);

@@ -41,6 +41,19 @@ internal sealed class TerrainVolumeBenchRuntime
             long totalStarted = Stopwatch.GetTimestamp();
             try
             {
+                float sampleSpacing = TerrainGrid.SampleSpacingMeters;
+                float nyquistFrequency = 0.5f / sampleSpacing;
+                float conservativeFrequency = 0.25f / sampleSpacing;
+                float noiseFrequency = TerrainDensitySource.SurfaceDetailNoiseFrequency;
+                TerrainDiagnostics.Bench(
+                    $"SDF_SOURCE_PROFILE sampleSpacingM={sampleSpacing:0.###} " +
+                    $"surfaceNoiseFrequency={noiseFrequency:0.###} " +
+                    $"surfaceNoiseAmplitudeM={TerrainDensitySource.SurfaceDetailNoiseAmplitudeMeters:0.###} " +
+                    $"nyquistCyclesPerM={nyquistFrequency:0.###} " +
+                    $"fourSampleLimitCyclesPerM={conservativeFrequency:0.###} " +
+                    $"noiseSamplesPerPeriod={1f / (noiseFrequency * sampleSpacing):0.###} " +
+                    $"aliasSafe={noiseFrequency <= conservativeFrequency} " +
+                    "interpolation=trilinear normal=analytic-trilinear");
                 long phaseStarted = Stopwatch.GetTimestamp();
                 TerrainVolumeBenchTile[] pages = TerrainVolumeBenchSnapshot.SelectPages(world);
                 double pageSelectionMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;

@@ -117,6 +117,10 @@ internal static class Program
             using var renderer = new VulkanTerrainRenderer(window);
             foreach (TerrainSurfacePacket packet in initialTerrain)
                 renderer.UploadTerrainChunk(packet);
+            renderer.ReleaseLegacyTerrainMeshResidency("SparseBrick primary startup");
+            TerrainDiagnostics.Engine(
+                $"STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshPackets={initialTerrain.Length} " +
+                $"legacyGpuChunks={renderer.TerrainChunkCount}");
 
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
             using var guiBackend = new VulkanBackend(
@@ -407,6 +411,8 @@ internal static class Program
                         }
                         else
                         {
+                            renderer.ReleaseLegacyTerrainMeshResidency(
+                                $"activate volume backend {volumeBenchMode}");
                             renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
                             volumeBenchStorageInitialized = true;
                             if (volumeBenchAutoSelectWhenReady)
@@ -672,6 +678,7 @@ internal static class Program
                         volumeBenchNanoAutoSelectWhenReady = false;
                         if (renderer.TerrainBenchSparseReady)
                         {
+                            renderer.ReleaseLegacyTerrainMeshResidency("SparseBrick selected in settings");
                             volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
                             volumeBenchAutoSelectWhenReady = false;
                             TerrainDiagnostics.Bench("BACKEND_SELECTED backend=SparseBrick ready=true");
