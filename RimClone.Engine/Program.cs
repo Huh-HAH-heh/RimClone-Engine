@@ -202,6 +202,7 @@ internal static class Program
         bool volumeBenchAutoSelectWhenReady = true;
         bool volumeBenchNanoAutoSelectWhenReady = false;
         bool nanoGridUploadAttempted = false;
+        bool volumeBenchDiscardRequested = false;
         string volumeBenchError = string.Empty;
 
         TerrainDiagnostics.Camera(
@@ -366,6 +367,7 @@ internal static class Program
                 TerrainDiagnostics.Bench(
                     $"REQUEST_ACCEPTED editPainting={terrainEditor.IsPainting} " +
                     $"synchronizing={worldScene.IsSynchronizingEdits} previousBackend={volumeBenchMode}");
+                volumeBenchDiscardRequested = false;
                 volumeBench = new TerrainVolumeBenchRuntime(worldScene.WorldForRaycast);
                 TerrainDiagnostics.Bench("SNAPSHOT_BUILD_STARTED");
             }
@@ -383,6 +385,7 @@ internal static class Program
                     volumeBenchStorageAttempted = false;
                     nanoGridUploadAttempted = false;
                     volumeBenchNanoAutoSelectWhenReady = false;
+                    volumeBenchDiscardRequested = false;
                 }
                 else if (volumeBench.BuildTask.IsCompletedSuccessfully &&
                          !volumeBenchStorageInitialized &&
@@ -477,6 +480,27 @@ internal static class Program
                             $"NANOVDB_CONVERTER_TASK_FAULTED error={failedConverter.Exception}");
                     }
                 }
+            }
+
+            if (volumeBenchDiscardRequested &&
+                volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                volumeBench is not null &&
+                !volumeBenchRequested &&
+                !volumeBenchAutoSelectWhenReady &&
+                !volumeBenchNanoAutoSelectWhenReady &&
+                !volumeBenchStorageInitialized &&
+                volumeBench.BuildTask.IsCompleted &&
+                (volumeBench.NanoConverterTask is null ||
+                 volumeBench.NanoConverterTask.IsCompleted))
+            {
+                long discardedVersion = volumeSnapshot?.SourceVersion ?? -1;
+                volumeBench = null;
+                volumeSnapshot = null;
+                volumeBenchStorageAttempted = false;
+                nanoGridUploadAttempted = false;
+                volumeBenchDiscardRequested = false;
+                TerrainDiagnostics.Bench(
+                    $"SNAPSHOT_DISCARDED backend=MainMesh sourceVersion={discardedVersion} reason=return-to-editing");
             }
 
             bool keyboardBlocked =
@@ -620,10 +644,12 @@ internal static class Program
                         volumeBenchAutoSelectWhenReady = false;
                         volumeBenchNanoAutoSelectWhenReady = false;
                         volumeBenchStorageAttempted = volumeSnapshot is not null;
+                        volumeBenchDiscardRequested = volumeBench is not null;
                         TerrainDiagnostics.Bench("BACKEND_SELECTED backend=MainMesh ready=true");
                         break;
 
                     case TerrainVolumeBenchAction.SparseBrick:
+                        volumeBenchDiscardRequested = false;
                         volumeBenchError = string.Empty;
                         volumeBenchNanoAutoSelectWhenReady = false;
                         if (renderer.TerrainBenchSparseReady)
@@ -647,6 +673,7 @@ internal static class Program
                         break;
 
                     case TerrainVolumeBenchAction.NanoVdb:
+                        volumeBenchDiscardRequested = false;
                         volumeBenchError = string.Empty;
                         volumeBenchAutoSelectWhenReady = false;
                         if (!renderer.TerrainBenchShaderFloat64Supported)
@@ -799,6 +826,7 @@ internal static class Program
                 worldScene.RecentEditMarkerCount,
                 worldScene.CanEdit &&
                 volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                volumeBench is null &&
                 !volumeBenchRequested,
                 worldScene.IsBuildingDetail,
                 worldScene.IsBuildingOverview,
@@ -820,6 +848,7 @@ internal static class Program
                     settings.ShowTerrainEditor &&
                     settings.TerrainEditingEnabled &&
                     volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                    volumeBench is null &&
                     !volumeBenchRequested &&
                     !mainMenu.IsOpen &&
                     !settingsVisible &&
