@@ -129,7 +129,7 @@ internal sealed class TerrainEditorPanel
             {
                 ImGui.Text(
                     $"Контакт: X {hitPosition.X:0.0} | Y {hitPosition.Y:0.0} | Z {hitPosition.Z:0.0} м");
-                ImGui.Text($"Сторона треугольника: {(hitSide == TerrainTriangleSide.Front ? "Лицевая" : "Тыльная")}");
+                ImGui.Text($"Сторона поверхности: {(hitSide == TerrainTriangleSide.Front ? "Лицевая" : "Тыльная")}");
                 ImGui.Text($"Нормаль: X {hitNormal.X:0.00} | Y {hitNormal.Y:0.00} | Z {hitNormal.Z:0.00}");
             }
             else
