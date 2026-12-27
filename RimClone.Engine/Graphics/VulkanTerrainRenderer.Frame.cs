@@ -172,6 +172,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             },
             VkSubpassContents.Inline);
 
+        int mainMeshChunkDraws = 0;
+        int mainMeshIndexDrawCalls = 0;
+        long mainMeshTriangles = 0;
+        int markerIndexDrawCalls = 0;
+        int wireframePassCount = 0;
+        int volumeFullscreenDraws = 0;
+
         if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
         {
         Span<float> scenePushConstants = stackalloc float[32]
@@ -250,8 +257,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     (_terrainFrustumCulling && !frustum.Intersects(chunk.BoundsMin, chunk.BoundsMax, curvatureCullingExpansion)))
                     continue;
 
-                terrainDrawCalls += DrawTerrainChunk(
+                int chunkDrawCalls = DrawTerrainChunk(
                     coordinate, scenePushConstants, baseColor);
+                terrainDrawCalls += chunkDrawCalls;
+                mainMeshIndexDrawCalls += chunkDrawCalls;
+                mainMeshChunkDraws++;
+                mainMeshTriangles += chunk.TriangleCount;
                 visibleTerrainChunks++;
             }
         }
@@ -297,7 +308,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 0,
                 MemoryMarshal.AsBytes(scenePushConstants));
-            DrawTerrainChunk(markerCoordinate, scenePushConstants, baseColor);
+            markerIndexDrawCalls = DrawTerrainChunk(
+                markerCoordinate, scenePushConstants, baseColor);
 
             scenePushConstants[11] = terrainFlags;
             _commandBuffer.PushConstants(
@@ -313,6 +325,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             if (showHiddenTriangleEdges)
             {
+                wireframePassCount++;
                 scenePushConstants[11] = baseFlags + 4f;
                 _commandBuffer.PushConstants(
                     _terrainPipelineLayout,
@@ -324,6 +337,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     frustum, _terrainFrustumCulling, curvatureCullingExpansion);
             }
 
+            wireframePassCount++;
             scenePushConstants[11] = baseFlags + 12f;
             _commandBuffer.PushConstants(
                 _terrainPipelineLayout,
@@ -368,6 +382,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 volumeStarted);
             if (volumeDrawn)
             {
+                volumeFullscreenDraws = 1;
                 _lastLoggedVolumeUnavailableMode = int.MinValue;
             }
             else if (_lastLoggedVolumeUnavailableMode != (int)volumeBenchMode)
@@ -377,6 +392,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
 
             WriteGpuTimestamp(frame, GpuTimestampOverlayEnd, VkPipelineStageFlags.BottomOfPipeBit);
+        }
+
+        if ((_recordingFrameSerial % 120) == 1)
+        {
+            bool volumeRoute = volumeBenchMode != TerrainVolumeBenchMode.MainMesh;
+            TerrainDiagnostics.Gpu(
+                $"TERRAIN_FRAME_ROUTE serial={_recordingFrameSerial} backend={volumeBenchMode} " +
+                $"route={(volumeRoute ? "volume-raymarch" : "legacy-indexed")} " +
+                $"volumeFullscreenDraws={volumeFullscreenDraws} " +
+                $"mainMeshChunks={mainMeshChunkDraws} mainMeshIndexDrawCalls={mainMeshIndexDrawCalls} " +
+                $"mainMeshTriangles={mainMeshTriangles} markerIndexDrawCalls={markerIndexDrawCalls} " +
+                $"wireframePasses={wireframePassCount} " +
+                $"legacyResidentChunks={_terrainChunks.Count} " +
+                $"legacyActiveChunks={_activeTerrainChunks?.Length ?? -1} " +
+                $"volumeStorageReady={(volumeBenchMode == TerrainVolumeBenchMode.SparseBrick
+                    ? TerrainBenchSparseReady
+                    : volumeBenchMode == TerrainVolumeBenchMode.NanoVdb && TerrainBenchNanoReady)}");
         }
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
