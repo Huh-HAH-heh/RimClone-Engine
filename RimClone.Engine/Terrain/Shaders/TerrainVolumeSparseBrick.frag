@@ -1,6 +1,6 @@
 layout(set=0, binding=1, std430) readonly buffer BenchDistanceBuffer
 {
-    float benchDistance[];
+    uint benchDistance[];
 };
 
 float sparseValueAt(ivec3 samplePosition)
@@ -18,7 +18,12 @@ float sparseValueAt(ivec3 samplePosition)
         return 8.0;
 
     uint localIndex = uint(local.x + local.y * 8 + local.z * 64);
-    return benchDistance[brickIndex * 512u + localIndex];
+    uint packed = benchDistance[(brickIndex * 512u + localIndex) >> 1u];
+    uint shift = (localIndex & 1u) * 16u;
+    int quantized = int((packed >> shift) & 0xffffu);
+    if (quantized >= 32768)
+        quantized -= 65536;
+    return float(quantized) * (1.0 / 256.0);
 }
 
 float sampleDistance(vec3 worldPosition)
