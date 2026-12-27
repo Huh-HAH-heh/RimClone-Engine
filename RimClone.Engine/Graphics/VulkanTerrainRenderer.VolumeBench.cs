@@ -205,6 +205,35 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int uploadedPages = 0;
         while (_pendingSparsePageUploads.TryDequeue(out PendingSparsePageUpload upload))
         {
+            VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
+            hostBarriers[0] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = upload.DistanceStaging,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(upload.PageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short))
+            };
+            hostBarriers[1] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = upload.AttributeStaging,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(upload.PageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint))
+            };
+            _commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.HostBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                new ReadOnlySpan<VkBufferMemoryBarrier>(hostBarriers, 2),
+                []);
+
             _commandBuffer.CopyBuffer(
                 upload.DistanceStaging,
                 _benchDistanceBuffer,
