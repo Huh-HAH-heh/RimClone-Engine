@@ -43,6 +43,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly int _timestampValidBits;
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
+    private readonly bool _shaderFloat64Supported;
 
     private const int FramesInFlight = 2;
     private CommandBuffer _commandBuffer;
@@ -170,6 +171,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkPhysicalDeviceProperties selectedProperties = default;
         bool selectedMeshShaderFeature = false;
         bool selectedIndirectCountExtension = false;
+        bool selectedShaderFloat64 = false;
 
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
@@ -196,17 +198,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 continue;
 
             VkPhysicalDeviceProperties properties = candidate.GetProperties();
-            bool supportsMeshShaderFeature = false;
-            if (candidate.SupportsExtension("VK_EXT_mesh_shader"u8))
+            bool hasMeshShaderExtension =
+                candidate.SupportsExtension("VK_EXT_mesh_shader"u8);
+            VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
+            VkPhysicalDeviceFeatures2 featureQuery = new()
             {
-                VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures = new();
-                VkPhysicalDeviceFeatures2 featureQuery = new()
-                {
-                    Next = &meshFeatures
-                };
-                candidate.GetFeatures2(ref featureQuery);
-                supportsMeshShaderFeature = meshFeatures.MeshShader;
-            }
+                Next = hasMeshShaderExtension ? &meshFeatures : null
+            };
+            candidate.GetFeatures2(ref featureQuery);
+
+            bool supportsMeshShaderFeature =
+                hasMeshShaderExtension && meshFeatures.MeshShader;
+            bool supportsShaderFloat64 = featureQuery.Features.ShaderFloat64;
 
             bool supportsIndirectCount =
                 candidate.SupportsExtension("VK_KHR_draw_indirect_count"u8);
@@ -227,6 +230,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 score += 500;
             if (supportsIndirectCount)
                 score += 100;
+            if (supportsShaderFloat64)
+                score += 200;
 
             if (score <= selectedDeviceScore)
                 continue;
@@ -238,12 +243,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             selectedProperties = properties;
             selectedMeshShaderFeature = supportsMeshShaderFeature;
             selectedIndirectCountExtension = supportsIndirectCount;
+            selectedShaderFloat64 = supportsShaderFloat64;
         }
 
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
 
+        _shaderFloat64Supported = selectedShaderFloat64;
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
         _gpuTimestampSupported =
@@ -257,6 +264,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             $"vendor=0x{selectedProperties.VendorID:X4} device=0x{selectedProperties.DeviceID:X4} " +
             $"score={selectedDeviceScore} meshShaderFeature={selectedMeshShaderFeature} " +
             $"drawIndirectCountExtension={selectedIndirectCountExtension} " +
+            $"shaderFloat64={selectedShaderFloat64} " +
             $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
             $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
         Console.WriteLine(selectedDeviceInfo);
@@ -266,11 +274,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VulkanHelpers.AddSwapchainExtensions(deviceExtensions);
         VulkanHelpers.AddMandatoryIfSupportedDeviceExtensions(deviceExtensions, _physicalDevice);
 
+        VkPhysicalDeviceFeatures enabledFeatures = default;
+        enabledFeatures.ShaderFloat64 = selectedShaderFloat64;
         float queuePriority = 1.0f;
         _device = _physicalDevice.CreateDevice(
             new DeviceEx.CreateInfo
             {
                 Extensions = deviceExtensions,
+                Features = &enabledFeatures,
                 QueueCreateInfos =
                 [
                     new VkDeviceQueueCreateInfo
