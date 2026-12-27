@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Numerics;
 using System.Text;
@@ -140,6 +141,61 @@ Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 768; ++st
       sparseVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("for (int refine = 0; refine < 7; ++refine)", StringComparison.Ordinal),
     "Both volume backends use the same ray-march budget and hit refinement");
+
+byte[] syntheticNanoHeader = new byte[672];
+BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader, 0x314244566F6E614Eul);
+BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(8), 1u);
+BinaryPrimitives.WriteUInt64LittleEndian(syntheticNanoHeader.AsSpan(32), (ulong)syntheticNanoHeader.Length);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(560), -10d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(568), -5d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(576), -10d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(584), 10d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(592), 5d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(600), 10d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(608), 1d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(616), 1d);
+BinaryPrimitives.WriteDoubleLittleEndian(syntheticNanoHeader.AsSpan(624), 1d);
+BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(632), 1u);
+BinaryPrimitives.WriteUInt32LittleEndian(syntheticNanoHeader.AsSpan(636), 1u);
+
+NanoVdbGridInfo syntheticNanoInfo =
+    NanoVdbRawGrid.ValidateFloatLevelSet(syntheticNanoHeader);
+Check(syntheticNanoInfo.GridBytes == 672 &&
+      syntheticNanoInfo.VoxelSizeX == 1f &&
+      syntheticNanoInfo.VoxelSizeY == 1f &&
+      syntheticNanoInfo.VoxelSizeZ == 1f &&
+      syntheticNanoInfo.BoundsMin == new Vector3(-10f, -5f, -10f) &&
+      syntheticNanoInfo.BoundsMax == new Vector3(10f, 5f, 10f) &&
+      syntheticNanoInfo.BoundsCenter == Vector3.Zero,
+    "NanoVDB header validator reads the pinned GridData size, transform, bounds, Float type and LevelSet class");
+
+byte[] invalidNanoSize = (byte[])syntheticNanoHeader.Clone();
+BinaryPrimitives.WriteUInt64LittleEndian(invalidNanoSize.AsSpan(32), 671ul);
+bool invalidNanoSizeRejected = false;
+try
+{
+    NanoVdbRawGrid.ValidateFloatLevelSet(invalidNanoSize);
+}
+catch (InvalidDataException)
+{
+    invalidNanoSizeRejected = true;
+}
+Check(invalidNanoSizeRejected,
+    "NanoVDB header validator rejects payload lengths that disagree with GridData.gridSize");
+
+byte[] invalidNanoClass = (byte[])syntheticNanoHeader.Clone();
+BinaryPrimitives.WriteUInt32LittleEndian(invalidNanoClass.AsSpan(632), 2u);
+bool invalidNanoClassRejected = false;
+try
+{
+    NanoVdbRawGrid.ValidateFloatLevelSet(invalidNanoClass);
+}
+catch (NotSupportedException)
+{
+    invalidNanoClassRejected = true;
+}
+Check(invalidNanoClassRejected,
+    "NanoVDB header validator rejects grid classes other than Float LevelSet");
 
 var optimizerSourcePacket = new TerrainSurfacePacket(
     new TerrainChunkCoord(0, 0, 0),
