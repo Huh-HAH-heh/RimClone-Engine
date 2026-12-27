@@ -23,19 +23,22 @@ internal sealed class TerrainVolumeBenchRuntime
     {
         ArgumentNullException.ThrowIfNull(world);
 
-        TerrainVolumeBenchTile[] pages = TerrainVolumeBenchSnapshot.SelectPages(world);
-        TerrainLodSelectionSnapshot source = world.CaptureLodSelectionSnapshot();
-
         string root = FindRepositoryRoot();
         string dataDirectory = Path.Combine(root, "bench-data");
         Directory.CreateDirectory(dataDirectory);
         InputPath = Path.Combine(dataDirectory, "rimclone-terrain.rclvol");
         NanoGridPath = Path.Combine(dataDirectory, "rimclone-terrain.rawgrid");
 
-        _status = $"Sampling {pages.Length:N0} 8^3 pages from source revision {source.Version}";
+        _status = "Selecting sparse pages and capturing the current terrain revision";
         BuildTask = Task.Run(() =>
         {
             long started = Stopwatch.GetTimestamp();
+            TerrainVolumeBenchTile[] pages = TerrainVolumeBenchSnapshot.SelectPages(world);
+            TerrainLodSelectionSnapshot source = world.CaptureLodSelectionSnapshot();
+            Volatile.Write(
+                ref _status,
+                $"Sampling {pages.Length:N0} 8^3 pages from source revision {source.Version}");
+
             TerrainVolumeBenchSnapshot snapshot = TerrainVolumeBenchSnapshot.Build(source, pages);
             snapshot.WriteNanoVdbInput(InputPath);
             double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
