@@ -328,6 +328,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
                 sectionHeightMeters,
                 showHorizontalSlice,
+                showTriangleWireframe,
+                showHiddenTriangleEdges,
                 brushPreview,
                 new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
                 environment.Sun.DirectionToSun,
