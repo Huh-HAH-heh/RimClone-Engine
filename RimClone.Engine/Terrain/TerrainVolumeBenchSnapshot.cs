@@ -199,62 +199,67 @@ internal sealed class TerrainVolumeBenchSnapshot
     public static TerrainVolumePagePatchBatch BuildPagePatches(
         TerrainLodSelectionSnapshot source,
         TerrainVolumeBenchSnapshot active,
-        in TerrainSampleBounds changedBounds)
+        TerrainSampleBounds[] changedBounds)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(active);
-        if (changedBounds.IsEmpty)
+        ArgumentNullException.ThrowIfNull(changedBounds);
+        if (changedBounds.Length == 0)
             return TerrainVolumePagePatchBatch.Empty(source.Version);
 
-        int minX = Math.Clamp(changedBounds.MinX - 1, 0, source.WidthSamples - 1);
-        int minY = Math.Clamp(changedBounds.MinY - 1, 0, source.HeightSamples - 1);
-        int minZ = Math.Clamp(changedBounds.MinZ - 1, 0, source.DepthSamples - 1);
-        int maxX = Math.Clamp(changedBounds.MaxX + 1, 0, source.WidthSamples - 1);
-        int maxY = Math.Clamp(changedBounds.MaxY + 1, 0, source.HeightSamples - 1);
-        int maxZ = Math.Clamp(changedBounds.MaxZ + 1, 0, source.DepthSamples - 1);
-
-        int minPageX = Math.Max(0, minX / BrickSize - StartTileX);
-        int minPageY = Math.Max(0, minY / BrickSize);
-        int minPageZ = Math.Max(0, minZ / BrickSize - StartTileZ);
-        int maxPageX = Math.Min(PageCountX - 1, maxX / BrickSize - StartTileX);
-        int maxPageY = Math.Min(PageCountY - 1, maxY / BrickSize);
-        int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - StartTileZ);
-
-        if (minPageX > maxPageX ||
-            minPageY > maxPageY ||
-            minPageZ > maxPageZ)
-            return TerrainVolumePagePatchBatch.Empty(source.Version);
-
-        var pages = new List<int>(
-            Math.Max(1,
-                (maxPageX - minPageX + 1) *
-                (maxPageY - minPageY + 1) *
-                (maxPageZ - minPageZ + 1)));
-
-        for (int z = minPageZ; z <= maxPageZ; z++)
-        for (int y = minPageY; y <= maxPageY; y++)
-        for (int x = minPageX; x <= maxPageX; x++)
+        // Separate brush bounds avoid turning distant strokes into one enormous
+        // rectangular upload/re-sampling area. Each physical page is rebuilt once.
+        var dirtyPages = new HashSet<int>();
+        foreach (TerrainSampleBounds bounds in changedBounds)
         {
-            uint page = active.PageTable[PageTableIndex(x, y, z)];
-            if (page == uint.MaxValue)
+            if (bounds.IsEmpty)
                 continue;
-            pages.Add(checked((int)page));
+
+            int minX = Math.Clamp(bounds.MinX - 1, 0, source.WidthSamples - 1);
+            int minY = Math.Clamp(bounds.MinY - 1, 0, source.HeightSamples - 1);
+            int minZ = Math.Clamp(bounds.MinZ - 1, 0, source.DepthSamples - 1);
+            int maxX = Math.Clamp(bounds.MaxX + 1, 0, source.WidthSamples - 1);
+            int maxY = Math.Clamp(bounds.MaxY + 1, 0, source.HeightSamples - 1);
+            int maxZ = Math.Clamp(bounds.MaxZ + 1, 0, source.DepthSamples - 1);
+
+            int minPageX = Math.Max(0, minX / BrickSize - active.StartTileX);
+            int minPageY = Math.Max(0, minY / BrickSize);
+            int minPageZ = Math.Max(0, minZ / BrickSize - active.StartTileZ);
+            int maxPageX = Math.Min(PageCountX - 1, maxX / BrickSize - active.StartTileX);
+            int maxPageY = Math.Min(PageCountY - 1, maxY / BrickSize);
+            int maxPageZ = Math.Min(PageCountZ - 1, maxZ / BrickSize - active.StartTileZ);
+
+            if (minPageX > maxPageX ||
+                minPageY > maxPageY ||
+                minPageZ > maxPageZ)
+                continue;
+
+            for (int z = minPageZ; z <= maxPageZ; z++)
+            for (int y = minPageY; y <= maxPageY; y++)
+            for (int x = minPageX; x <= maxPageX; x++)
+            {
+                uint page = active.PageTable[PageTableIndex(x, y, z)];
+                if (page != uint.MaxValue)
+                    dirtyPages.Add(checked((int)page));
+            }
         }
 
-        if (pages.Count == 0)
+        if (dirtyPages.Count == 0)
             return TerrainVolumePagePatchBatch.Empty(source.Version);
 
-        int sampleCount = checked(pages.Count * ValuesPerBrick);
+        int[] pages = dirtyPages.ToArray();
+        Array.Sort(pages);
+        int sampleCount = checked(pages.Length * ValuesPerBrick);
         var distances = new short[sampleCount];
         var attributes = new uint[sampleCount];
 
-        for (int patch = 0; patch < pages.Count; patch++)
+        for (int patch = 0; patch < pages.Length; patch++)
         {
             int pageIndex = pages[patch];
             TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
-            int startX = (StartTileX + tile.X) * BrickSize;
+            int startX = (active.StartTileX + tile.X) * BrickSize;
             int startY = tile.Y * BrickSize;
-            int startZ = (StartTileZ + tile.Z) * BrickSize;
+            int startZ = (active.StartTileZ + tile.Z) * BrickSize;
             int destination = patch * ValuesPerBrick;
 
             for (int z = 0; z < BrickSize; z++)
@@ -278,7 +283,7 @@ internal sealed class TerrainVolumeBenchSnapshot
 
         return new TerrainVolumePagePatchBatch(
             source.Version,
-            pages.ToArray(),
+            pages,
             distances,
             attributes);
     }
