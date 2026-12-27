@@ -69,7 +69,7 @@ internal sealed class TerrainVolumeBenchRuntime
         string executable = ConverterPath;
         string input = InputPath;
         string output = NanoGridPath;
-        NanoConverterTask = Task.Run(() =>
+        NanoConverterTask = Task.Run(async () =>
         {
             Volatile.Write(ref _status, "Building NanoVDB tree from the shared terrain snapshot");
             var startInfo = new ProcessStartInfo
@@ -88,11 +88,11 @@ internal sealed class TerrainVolumeBenchRuntime
 
             Task<string> stdout = process.StandardOutput.ReadToEndAsync();
             Task<string> stderr = process.StandardError.ReadToEndAsync();
-            process.WaitForExit();
-            Task.WaitAll(stdout, stderr);
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
 
-            string outputText = stdout.Result.Trim();
-            string errorText = stderr.Result.Trim();
+            string outputText = (await stdout.ConfigureAwait(false)).Trim();
+            string errorText = (await stderr.ConfigureAwait(false)).Trim();
             if (process.ExitCode != 0)
             {
                 Volatile.Write(
