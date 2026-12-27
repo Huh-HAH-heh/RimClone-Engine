@@ -95,7 +95,7 @@ internal sealed class GlfwCameraInputAdapter
 
         if (button == GlfwMouseButton.Middle)
             TerrainDiagnostics.Camera(
-                $"MMB {(down ? "DOWN" : "UP")} enabled={_enabled} dragAllowed={_dragAllowed} " +
+                $"MMB {(down ? "DOWN" : "UP")} enabled={_mouseEnabled} dragAllowed={_dragAllowed} " +
                 $"left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown} " +
                 $"shift={_leftShiftDown || _rightShiftDown}");
     }
