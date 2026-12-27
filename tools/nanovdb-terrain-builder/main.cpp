@@ -143,9 +143,9 @@ void Convert(const std::string& inputPath, const std::string& outputPath)
             if (!std::isfinite(value))
                 throw std::runtime_error("Terrain snapshot contains a non-finite SDF sample.");
 
-            accessor.setValue(
-                nanovdb::Coord(baseX + x, baseY + y, baseZ + z),
-                value);
+            const nanovdb::Coord coordinate(baseX + x, baseY + y, baseZ + z);
+            accessor.setValue(coordinate, value);
+            accessor.setValueOn(coordinate);
         }
     }
 
