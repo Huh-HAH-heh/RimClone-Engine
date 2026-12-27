@@ -311,7 +311,9 @@ internal static class Program
             else if (key == GlfwKey.F4)
             {
                 settings.ShowTerrainEditor =
-                    volumeBench is null && !volumeBenchRequested && !settings.ShowTerrainEditor;
+                    volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                    !volumeBenchRequested &&
+                    !settings.ShowTerrainEditor;
                 if (!settings.ShowTerrainEditor)
                     terrainEditorInput.Reset();
             }
@@ -463,15 +465,19 @@ internal static class Program
                 }
             }
 
-            bool cameraBlocked =
+            bool keyboardBlocked =
                 mainMenu.IsOpen ||
                 settingsVisible ||
-                ImGui.GetIO().WantCaptureKeyboard ||
+                ImGui.GetIO().WantCaptureKeyboard;
+            bool mouseBlocked =
+                mainMenu.IsOpen ||
+                settingsVisible ||
                 ImGui.GetIO().WantCaptureMouse ||
                 (settings.ShowTerrainEditor &&
                  settings.TerrainEditingEnabled &&
                  terrainEditorInput.PrimaryDown);
-            cameraInputAdapter.SetEnabled(!cameraBlocked);
+            cameraInputAdapter.SetKeyboardEnabled(!keyboardBlocked);
+            cameraInputAdapter.SetMouseEnabled(!mouseBlocked);
 
             Glfw.PollEvents();
 
@@ -485,20 +491,24 @@ internal static class Program
             float deltaTime = (float)Math.Clamp(currentTime - previousTime, 0.0, 0.1);
             previousTime = currentTime;
 
-            cameraBlocked =
+            keyboardBlocked =
                 mainMenu.IsOpen ||
                 settingsVisible ||
-                ImGui.GetIO().WantCaptureKeyboard ||
+                ImGui.GetIO().WantCaptureKeyboard;
+            mouseBlocked =
+                mainMenu.IsOpen ||
+                settingsVisible ||
                 ImGui.GetIO().WantCaptureMouse ||
                 (settings.ShowTerrainEditor &&
                  settings.TerrainEditingEnabled &&
                  terrainEditorInput.PrimaryDown);
-            cameraInputAdapter.SetEnabled(!cameraBlocked);
+            cameraInputAdapter.SetKeyboardEnabled(!keyboardBlocked);
+            cameraInputAdapter.SetMouseEnabled(!mouseBlocked);
 
             CameraInput cameraInput = cameraInputAdapter.Consume(
                 settings.CameraBindings,
                 Math.Max(1, window.Size.Y),
-                autoRotate);
+                autoRotate && !keyboardBlocked && !mouseBlocked);
 
             CameraState panBasis = camera.Target;
             Vector3 stateTargetBefore = camera.State.Target;
@@ -764,13 +774,15 @@ internal static class Program
                 terrainEditor.HasPendingClick,
                 terrainEditor.Status,
                 worldScene.RecentEditMarkerCount,
-                worldScene.CanEdit && volumeBench is null && !volumeBenchRequested,
+                worldScene.CanEdit &&
+                volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+                !volumeBenchRequested,
                 worldScene.IsBuildingDetail,
                 worldScene.IsBuildingOverview,
                 worldScene.FastLodEditCount,
                 worldScene.IsSynchronizingEdits);
 
-            if (volumeBench is null)
+            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
             {
                 terrainEditor.Update(
                     worldScene,
@@ -784,6 +796,7 @@ internal static class Program
                     deltaTime,
                     settings.ShowTerrainEditor &&
                     settings.TerrainEditingEnabled &&
+                    volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
                     !volumeBenchRequested &&
                     !mainMenu.IsOpen &&
                     !settingsVisible &&
@@ -797,8 +810,7 @@ internal static class Program
 
             double lodUpdateMs = 0d;
             double lodUploadMs = 0d;
-            if (volumeBench is null ||
-                (volumeBenchMode == TerrainVolumeBenchMode.MainMesh && volumeBenchStorageInitialized))
+            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
             {
                 long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
