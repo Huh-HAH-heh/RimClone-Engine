@@ -57,9 +57,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private string _benchNanoStatus = "Not initialized: shared terrain snapshot has not been created";
 
     private const int TerrainEditMarkerCapacity = 12;
+    private const int TerrainEditMarkerHeaderVectors = 1;
     private const int TerrainEditMarkerVectorsPerMarker = 3;
     private const int TerrainEditMarkerBytes =
-        TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker * 4 * sizeof(float);
+        (TerrainEditMarkerHeaderVectors +
+         TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker) * 4 * sizeof(float);
 
     private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
     private readonly Queue<PendingSparseMarkerUpload> _pendingSparseMarkerUploads = new();
@@ -178,13 +180,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             markers = markers[^TerrainEditMarkerCapacity..];
 
         Span<float> packed = stackalloc float[
-            TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker * 4];
+            (TerrainEditMarkerHeaderVectors +
+             TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker) * 4];
         packed.Clear();
+        packed[0] = markers.Length;
 
         for (int i = 0; i < markers.Length; i++)
         {
             TerrainEditMarker marker = markers[i];
-            int offset = i * TerrainEditMarkerVectorsPerMarker * 4;
+            int offset = (TerrainEditMarkerHeaderVectors +
+                          i * TerrainEditMarkerVectorsPerMarker) * 4;
             packed[offset] = marker.Center.X;
             packed[offset + 1] = marker.Center.Y;
             packed[offset + 2] = marker.Center.Z;
@@ -656,6 +661,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         bool highlightBackfaces,
         Vector4 brushPreview,
         Vector3 terrainColor,
+        Vector3 backgroundColor,
         Vector3 sunDirection,
         float sunIntensity,
         int editMarkerCount)
@@ -683,12 +689,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             yaw, pitch, cameraDistance, aspectRatio,
             cameraTarget.X, cameraTarget.Y, cameraTarget.Z, terrainColor.Z,
-            _benchBoundsMin.X, _benchBoundsMin.Y, _benchBoundsMin.Z, 0f,
-            _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, 0f,
+            _benchBoundsMin.X, _benchBoundsMin.Y, _benchBoundsMin.Z, backgroundColor.X,
+            _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, backgroundColor.Y,
             _extent.Width, _extent.Height, terrainColor.X, terrainColor.Y,
             sectionHeightMeters, showHorizontalSlice ? 1f : 0f,
             showSurfaceNormals ? (highlightBackfaces ? 2f : 1f) : 0f,
-            Math.Clamp(editMarkerCount, 0, TerrainEditMarkerCapacity),
+            backgroundColor.Z,
             brushPreview.X, brushPreview.Y, brushPreview.Z, brushPreview.W,
             sunDirection.X, sunDirection.Y, sunDirection.Z, sunIntensity
         };
