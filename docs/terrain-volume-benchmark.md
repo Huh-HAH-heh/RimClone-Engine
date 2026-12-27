@@ -1,0 +1,112 @@
+# Terrain volume renderer benchmark
+
+This is a comparison stand built on the actual procedural terrain source in `main`.
+It does not replace the normal engine path. The existing mesh renderer remains the
+baseline and can be selected at any time.
+
+## Backends
+
+- **Main mesh (F5):** the existing CPU-driven camera LOD, Transvoxel mesh build,
+  persistent VMA mesh buffers and triangle rasterization from `main`.
+- **Sparse Brick (F6):** a Vulkan-only read path using the same 1 m signed-distance
+  samples stored in 8³ bricks, a direct page table and material/flag sidecar. The
+  fullscreen fragment shader ray-marches the sparse page-table representation.
+- **NanoVDB (F7):** the same source samples and page set converted to one raw,
+  uncompressed Float LevelSet grid. Vulkan fragment shaders use the official
+  PNanoVDB accessors to sample it. The material/flag sidecar stays identical to
+  Sparse Brick so that only the SDF representation and its addressing differ.
+
+Both volume modes share camera rays, bounds, ray-march iteration, hit refinement,
+normal estimation and shading. This is a storage/access benchmark, not a comparison
+between different meshing algorithms.
+
+## Data captured
+
+The stand captures an immutable source revision from `TerrainWorldData`. It uses
+the existing 1 m density source and the current procedural vertical-tile selection
+to choose pages. Each selected page contains 8³ voxels, matching the main renderer's
+8 m render tile and NanoVDB's 8³ leaf shape.
+
+The test window is **1536 × 1024 × 100 m**, centered on the landscape. It includes
+the central massif and the principal through-cave gallery. The source world remains
+4608 × 4608 × 100 m; this initial stand does not load all of it into one volume.
+
+Density is converted from main's positive-inside convention to NanoVDB's
+negative-inside LevelSet convention. Samples are clamped to an 8 m narrow band.
+Material ID and flags are packed into the same sidecar buffer for both volume
+backends.
+
+The capture is immutable. Editing is paused while the volume snapshot is prepared
+and while either volume backend is selected. Press F5 to return to the existing
+mesh renderer. Re-capture after terrain edits by starting a fresh application run.
+
+## Build the NanoVDB converter
+
+Sparse Brick does not require CMake or C++ tools. To enable NanoVDB, build the small
+converter once. It uses the header-only NanoVDB tree builder from an OpenVDB source
+checkout; no CUDA or OpenVDB libraries are linked.
+
+PowerShell:
+
+```powershell
+git clone https://github.com/AcademySoftwareFoundation/openvdb.git C:\src\openvdb
+
+cmake -S tools/nanovdb-terrain-builder -B out/nanovdb-terrain-builder -DNANOVDB_ROOT="C:/src/openvdb/nanovdb"
+
+cmake --build out/nanovdb-terrain-builder --config Release
+```
+
+Requirements:
+
+- CMake 3.20 or newer.
+- A C++17 compiler (Visual Studio 2022 with the Desktop development with C++ workload is suitable).
+- NanoVDB headers from the OpenVDB checkout.
+
+The runtime looks for:
+
+`out/nanovdb-terrain-builder/Release/nanovdb-terrain-builder.exe`
+
+## Run
+
+```powershell
+dotnet run --project .\RimClone.Engine
+```
+
+No environment variables or pre-generated files are required.
+
+1. Launch normally. The existing main mesh renderer remains active.
+2. Press **F6** to capture the current landscape revision and initialize the Sparse Brick backend. The capture and conversion are performed off the frame loop; the existing mesh remains visible during preparation.
+3. Press **F7** after the NanoVDB conversion and upload are complete.
+4. Press **F5** to return to the existing main mesh renderer.
+
+Keep the camera at the same position while comparing modes. The volume renderer uses a 1 m field, the same bounds and camera parameters. Main's mesh LOD remains the control case.
+
+## Diagnostics
+
+The UI shows source revision, selected page count, CPU snapshot bytes, GPU buffer bytes,
+FP64 availability and NanoVDB converter/upload status.
+
+The diagnostic log includes:
+
+- `VOLUME_BENCH_SNAPSHOT_BUILD_STARTED`
+- `VOLUME_BENCH_STORAGE_READY`
+- `VOLUME_BENCH_NANOVDB_READY`
+- `GPU_TIMESTAMP_WINDOW` (GPU frame, terrain and GUI timings)
+- `GPU_DEVICE_SELECTED` (selected Vulkan device and optional shaderFloat64 support)
+
+## Scope and limitations
+
+- The current Sparse Brick path is a Vulkan storage/read benchmark. It does **not**
+  yet implement a GPU free-list allocator, dynamic page creation/deletion, GPU brush
+  mutation, or GPU LOD generation.
+- The NanoVDB grid is constructed once from the shared source snapshot by the
+  standalone CPU converter. The Vulkan renderer reads it through PNanoVDB. This
+  does **not** benchmark NanoVDB CUDA topology mutation; those upstream kernels use
+  CUDA/CUB and are not executed by this AMD/Vulkan-compatible stand.
+- Both volume backends are read-only after initialization. Main's existing brush
+  editing remains available before capture; editing is paused while the captured
+  snapshot is active so both backends always represent exactly the same source
+  revision.
+- The current stand is a renderer prototype and has not yet been performance- or
+  visual-validated on the target PC. Compare FPS and GPU timestamp windows only
+  after confirming both volume paths render the same terrain correctly.
