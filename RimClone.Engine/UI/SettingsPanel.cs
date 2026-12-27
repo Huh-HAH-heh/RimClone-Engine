@@ -494,49 +494,13 @@ internal sealed class SettingsPanel
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
         ImGui.Text("Исходное поле плотности не упрощается; меняется только производная поверхность."u8);
         ImGui.Separator();
-        ImGui.Text("КАМЕРНЫЙ LOD"u8);
-        ImGui.Text("Детализация выбирается по экранной ошибке. Дальность мира не ограничивается."u8);
-
-        int maximumLod = settings.TerrainLodMaximumLevel;
-        if (ImGui.SliderInt("Максимальный уровень LOD"u8, ref maximumLod, 0, 3))
-            settings.TerrainLodMaximumLevel = maximumLod;
-        ImGui.Text($"Максимальный шаг поверхности: {1 << maximumLod} м");
-        if (maximumLod == 0)
-            ImGui.TextColored(
-                new float4(1f, 0.64f, 0.24f, 1f),
-                "ТЕСТ: крупные уровни отключены, вся карта строится с шагом 1 м.");
-
-        float targetError = settings.TerrainLodTargetErrorPixels;
-        if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 3f, "%.1f px"u8))
-            settings.TerrainLodTargetErrorPixels = targetError;
-        ImGui.Text("Меньше пикселей — точнее геометрия и выше нагрузка."u8);
-
-        settings.TerrainFrustumCulling = true;
-        ImGui.Text("Frustum culling включён постоянно: невидимые тайлы не отправляются в draw calls, но остаются в полном мировом покрытии."u8);
-
-        int nodesPerFrame = settings.TerrainLodNodesPerFrame;
-        if (ImGui.SliderInt("Узлов на обработку за кадр"u8, ref nodesPerFrame, 1, 64))
-            settings.TerrainLodNodesPerFrame = nodesPerFrame;
-
-        float captureBudget = settings.TerrainLodCaptureBudgetMs;
-        if (ImGui.SliderFloat("Бюджет захвата"u8, ref captureBudget, 0.1f, 8f, "%.1f мс"u8))
-            settings.TerrainLodCaptureBudgetMs = captureBudget;
-        ImGui.Text("Ограничивает захват и публикацию готовых узлов за кадр."u8);
-
-        int workerCount = settings.TerrainLodWorkerCount;
-        if (ImGui.SliderInt("Фоновые воркеры"u8, ref workerCount, 1, 16))
-            settings.TerrainLodWorkerCount = workerCount;
-        ImGui.Text("Число потоков применяется после перезапуска игры."u8);
-
-        string lodSteps = maximumLod switch
-        {
-            0 => "только 1",
-            1 => "1 / 2",
-            2 => "1 / 2 / 4",
-            _ => "1 / 2 / 4 / 8"
-        };
-        ImGui.Text($"Доступные шаги поверхности: {lodSteps} м");
-
+        ImGui.Text("SPARSE SDF STORAGE"u8);
+        ImGui.Text($"Исходный шаг плотности: {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text($"Размер GPU-brick: {TerrainVolumeBenchSnapshot.BrickSize}³");
+        ImGui.Text($"Размер resident-окна: {TerrainVolumeBenchSnapshot.RegionWidthMeters} × {TerrainVolumeBenchSnapshot.RegionDepthMeters} × {TerrainWorldData.WorldHeightMeters:0} м");
+        ImGui.Text("Поверхность вычисляется raymarch непосредственно из SDF; mesh-LOD и mesh-culling не участвуют.");
+        ImGui.Text("Длина шага луча адаптируется по знаковому расстоянию и ограничивается узкой полосой SDF.");
+        ImGui.Text("Переход к другим областям мира требует перемещения resident-окна и обновления page table.");
         ImGui.Separator();
         bool showNormals = settings.ShowTriangleWireframe;
         if (ImGui.Checkbox("Диагностика нормалей SDF"u8, ref showNormals))
