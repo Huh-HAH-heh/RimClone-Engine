@@ -99,6 +99,21 @@ The diagnostic log includes:
 - `GPU_TIMESTAMP_WINDOW` (GPU frame, terrain and GUI timings)
 - `GPU_DEVICE_SELECTED` (selected Vulkan device and optional shaderFloat64 support)
 
+## Regression tests
+
+Run the existing terrain test executable, which now also validates the volume
+snapshot/page-table layout, 1/256 m signed quantization, solid/air serialization,
+NanoVDB GridData header offsets, and parity of the composed Sparse Brick and
+NanoVDB shader sources:
+
+```powershell
+dotnet run --project .\RimClone.Engine.Terrain.Tests
+```
+
+These tests validate CPU-side layout and shader-source composition. They do not
+replace a real GLSL compiler, NanoVDB conversion, Vulkan validation layers or a
+visual run on the target GPU.
+
 ## Scope and limitations
 
 - The current Sparse Brick path is a Vulkan storage/read benchmark. It does **not**
