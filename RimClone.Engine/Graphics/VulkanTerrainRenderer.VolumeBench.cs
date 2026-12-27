@@ -203,9 +203,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int uploadCount = 0;
         int uploadedPages = 0;
+        VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
         while (_pendingSparsePageUploads.TryDequeue(out PendingSparsePageUpload upload))
         {
-            VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
             hostBarriers[0] = new VkBufferMemoryBarrier
             {
                 SrcAccessMask = VkAccessFlags.HostWriteBit,
