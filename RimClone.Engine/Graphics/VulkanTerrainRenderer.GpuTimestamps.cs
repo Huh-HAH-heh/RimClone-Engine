@@ -148,7 +148,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             TerrainVolumeBenchMode.MainMesh => 0,
             TerrainVolumeBenchMode.SparseBrick => 1,
-            TerrainVolumeBenchMode.NanoVdb => 2,
             _ => 0
         };
         long sampleCount = ++_gpuTimestampSamples[modeIndex];
@@ -162,9 +161,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
 
         double samples = sampleCount;
-        string backendName = frame.SubmittedVolumeBenchMode == TerrainVolumeBenchMode.NanoVdb
-            ? "NanoVDB"
-            : frame.SubmittedVolumeBenchMode.ToString();
+        string backendName = frame.SubmittedVolumeBenchMode.ToString();
         TerrainDiagnostics.Bench(
             $"GPU_TIMESTAMP_WINDOW backend={backendName} frames={sampleCount} " +
             $"avgFrame={_gpuFrameMilliseconds[modeIndex] / samples:0.###}ms " +
