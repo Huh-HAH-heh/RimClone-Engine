@@ -954,6 +954,7 @@ internal static class Program
                 showHorizontalSlice,
                 worldScene.UseDetailedSurface,
                 settings.ShowTriangleWireframe,
+                settings.ShowHiddenTriangleEdges,
                 worldScene.DetailBounds,
                 worldScene.DetailYBounds,
                 brushPreview,
