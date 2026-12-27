@@ -140,6 +140,19 @@ Check(sparseVolumeShader.StartsWith("#version 450", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("float(quantized) * (1.0 / 256.0)", StringComparison.Ordinal) &&
       !sparseVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal),
     "Sparse Brick shader composition includes the packed Q8 page-table backend without NanoVDB dependencies");
+Check(sparseVolumeShader.Contains(
+          $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}",
+          StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains(
+          $"#define BENCH_PAGE_COUNT_Y {TerrainVolumeBenchSnapshot.PageCountY}",
+          StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains(
+          $"#define BENCH_SAMPLE_COUNT_Z {TerrainVolumeBenchSnapshot.RegionDepthMeters}",
+          StringComparison.Ordinal) &&
+      nanoVolumeShader.Contains(
+          $"#define BENCH_PAGE_COUNT_X {TerrainVolumeBenchSnapshot.PageCountX}",
+          StringComparison.Ordinal),
+    "Both shaders receive page and sample dimensions from the same C# source of truth");
 Check(nanoVolumeShader.StartsWith("#version 450\n#extension GL_ARB_gpu_shader_fp64 : require", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("PNANOVDB_GLSL", StringComparison.Ordinal) &&
       nanoVolumeShader.Contains("pnanovdb_grid_world_to_indexf", StringComparison.Ordinal) &&
