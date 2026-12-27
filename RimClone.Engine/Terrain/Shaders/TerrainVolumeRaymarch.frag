@@ -218,6 +218,7 @@ void main()
             : normalColor;
     }
 
+#ifndef PNANOVDB_GLSL
     // Recent edits use a small persistent SSBO: center/radius, bounds min, bounds max.
     int markerCount = clamp(int(pc.section.w + 0.5), 0, 12);
     for (int markerIndex = 0; markerIndex < markerCount; ++markerIndex)
@@ -242,6 +243,8 @@ void main()
         float boundsLine = 1.0 - smoothstep(0.08, 0.30, abs(boxDistance));
         color = mix(color, vec3(0.18, 0.90, 1.0), boundsLine * 0.85);
     }
+
+#endif
 
     // The current brush footprint remains independent from committed edit history.
     if (pc.brush.w > 0.0)
