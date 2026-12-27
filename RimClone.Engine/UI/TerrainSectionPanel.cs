@@ -10,7 +10,7 @@ internal sealed class TerrainSectionPanel
         ref bool visible,
         ref bool showSection,
         ref float heightMeters,
-        long surfaceTriangleCount)
+        long residentBrickCount)
     {
         if (!visible)
             return;
@@ -37,10 +37,10 @@ internal sealed class TerrainSectionPanel
                 "%.1f м"u8);
 
             ImGui.Separator();
-            ImGui.Text($"Единая поверхность SDF: {surfaceTriangleCount:N0} треугольников");
+            ImGui.Text($"Загружено 8³ страниц SDF: {residentBrickCount:N0}");
             ImGui.Text("Оставляет видимым объём ниже выбранной высоты."u8);
-            ImGui.Text("Всё выше плоскости среза скрывается."u8);
-            ImGui.Text("Меш не перестраивается и не загружается повторно."u8);
+            ImGui.Text("Всё выше плоскости среза скрывается прямо в raymarch shader."u8);
+            ImGui.Text("Меш не строится; GPU читает постоянные Sparse Brick SSBO."u8);
             ImGui.Text("Плоская крышка сечения не создаётся."u8);
             ImGui.Separator();
             ImGui.Text("F1 — обычный вид; F2 — срез; F3 — скрыть панель."u8);
