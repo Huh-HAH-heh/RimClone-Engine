@@ -195,8 +195,10 @@ internal static class Program
 
         TerrainVolumeBenchRuntime? volumeBench = null;
         TerrainVolumeBenchSnapshot? volumeSnapshot = null;
-        TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.MainMesh;
-        bool volumeBenchRequested = false;
+        TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
+        bool volumeBenchRequested = true;
+        var sparseCommittedEdits = new Queue<TerrainCommittedEdit>();
+        Task<TerrainVolumePagePatchBatch>? sparsePagePatchTask = null;
         bool volumeBenchStorageInitialized = false;
         bool volumeBenchStorageAttempted = false;
         bool volumeBenchAutoSelectWhenReady = true;
@@ -312,8 +314,8 @@ internal static class Program
             else if (key == GlfwKey.F4)
             {
                 settings.ShowTerrainEditor =
-                    volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
-                    !volumeBenchRequested &&
+                    volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                    volumeBenchStorageInitialized &&
                     !settings.ShowTerrainEditor;
                 if (!settings.ShowTerrainEditor)
                     terrainEditorInput.Reset();
@@ -753,7 +755,7 @@ internal static class Program
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
             ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
-            ImGui.Text("Режим рендеринга: Настройки → Стенды рендеринга");
+            ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
             if (volumeBench is not null)
                 ImGui.Text($"Volume benchmark: {volumeBench.Status}");
             else if (volumeBenchRequested)
@@ -763,13 +765,13 @@ internal static class Program
             if (volumeSnapshot is not null && volumeBenchStorageInitialized)
             {
                 ImGui.Text(
-                    $"Volume source v{volumeSnapshot.SourceVersion} | pages={volumeSnapshot.Tiles.Length:N0} | " +
-                    $"CPU snapshot={volumeSnapshot.CpuPayloadBytes / (1024d * 1024d):0.0} MiB | " +
-                    $"GPU buffers={renderer.TerrainBenchGpuBytes / (1024d * 1024d):0.0} MiB | " +
-                    $"FP64={renderer.TerrainBenchShaderFloat64Supported}");
-                ImGui.Text($"NanoVDB: {renderer.TerrainBenchNanoStatus}");
+                    $"Sparse Brick | source v{renderer.TerrainBenchSourceVersion} | pages={volumeSnapshot.Tiles.Length:N0} | " +
+                    $"CPU={volumeSnapshot.CpuPayloadBytes / (1024d * 1024d):0.0} MiB | " +
+                    $"GPU={renderer.TerrainBenchGpuBytes / (1024d * 1024d):0.0} MiB");
+                ImGui.Text($"Resident bounds: {volumeSnapshot.BoundsMin} .. {volumeSnapshot.BoundsMax}");
+                ImGui.Text($"Pending SDF page edits: {sparseCommittedEdits.Count + (sparsePagePatchTask is null ? 0 : 1)}");
             }
-            ImGui.Text($"Current backend: {volumeBenchMode}");
+            ImGui.Text($"Active backend: {volumeBenchMode}");
             ImGui.SameLine();
             if (ImGui.Button("Сечение"u8))
                 sectionPanelVisible = !sectionPanelVisible;
@@ -777,22 +779,12 @@ internal static class Program
             if (ImGui.Button("Редактор"u8))
                 settings.ShowTerrainEditor = !settings.ShowTerrainEditor;
 
-            TerrainLodSelectionStatistics lodStats = worldScene.LodStatistics;
             ImGui.Text(
-                $"LOD: 1м {lodStats.Lod0:N0} | 2м {lodStats.Lod1:N0} | " +
-                $"4м {lodStats.Lod2:N0} | 8м {lodStats.Lod3:N0} | " +
-                $"топология {lodStats.TopologySplitNodes:N0} | " +
-                $"узлов {worldScene.MeshStatistics.LoadedTiles:N0} | " +
-                $"треугольников {worldScene.SurfaceTriangleCount:N0} | " +
-                $"в очереди {worldScene.LodQueuedRequestCount:N0} | " +
-                $"в работе {worldScene.LodInFlightCount:N0} | " +
-                $"выбор LOD bg: {worldScene.LodSelectionMilliseconds:0.0}мс / {worldScene.LodSelectionWorkerRuns}" +
-                (worldScene.IsBuildingDetail ? " | подготовка..." : string.Empty));
-
+                $"SDF source revision: {worldScene.WorldForRaycast.Version} | " +
+                $"edit queue: {sparseCommittedEdits.Count + (worldScene.IsSynchronizingEdits ? 1 : 0)} | " +
+                $"uploaded GPU revision: {renderer.TerrainBenchSourceVersion}");
             if (showHorizontalSlice)
-                ImGui.Text(
-                    $"SDF clipping | Y={settings.HorizontalSliceHeightMeters:0.0} м | " +
-                    $"поверхность: {worldScene.SurfaceTriangleCount:N0} треугольников");
+                ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
 
             bool previousSectionView = showHorizontalSlice;
             float sectionHeight = settings.HorizontalSliceHeightMeters;
@@ -801,7 +793,7 @@ internal static class Program
                 ref sectionPanelVisible,
                 ref showHorizontalSlice,
                 ref sectionHeight,
-                worldScene.SurfaceTriangleCount);
+                volumeSnapshot is null ? 0L : volumeSnapshot.Tiles.Length);
             settings.HorizontalSliceHeightMeters = sectionHeight;
 
             if (previousSectionView != showHorizontalSlice)
@@ -819,21 +811,27 @@ internal static class Program
                 terrainEditor.HitPosition,
                 terrainEditor.HitNormal,
                 terrainEditor.HitSide,
-                terrainEditor.HasHit && worldScene.ContainsDetailPosition(terrainEditor.HitPosition),
+                terrainEditor.HasHit &&
+                worldScene.ContainsDetailPosition(terrainEditor.HitPosition) &&
+                volumeSnapshot is not null &&
+                volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition),
                 terrainEditor.IsPainting,
                 terrainEditor.HasPendingClick,
                 terrainEditor.Status,
                 worldScene.RecentEditMarkerCount,
                 worldScene.CanEdit &&
-                volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
-                volumeBench is null &&
+                volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                volumeBenchStorageInitialized &&
+                volumeSnapshot is not null &&
                 !volumeBenchRequested,
-                worldScene.IsBuildingDetail,
-                worldScene.IsBuildingOverview,
+                false,
+                false,
                 worldScene.FastLodEditCount,
                 worldScene.IsSynchronizingEdits);
 
-            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
+            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                volumeBenchStorageInitialized &&
+                volumeSnapshot is not null)
             {
                 terrainEditor.Update(
                     worldScene,
@@ -847,79 +845,75 @@ internal static class Program
                     deltaTime,
                     settings.ShowTerrainEditor &&
                     settings.TerrainEditingEnabled &&
-                    volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
-                    volumeBench is null &&
                     !volumeBenchRequested &&
                     !mainMenu.IsOpen &&
                     !settingsVisible &&
                     !ImGui.GetIO().WantCaptureMouse,
                     showHorizontalSlice,
-                    settings.HorizontalSliceHeightMeters);
+                    settings.HorizontalSliceHeightMeters,
+                    volumeSnapshot);
+            }
+
+            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
+                volumeBenchStorageInitialized &&
+                volumeSnapshot is not null)
+            {
+                worldScene.ProcessSparseEdits();
+                while (worldScene.TryDequeueCommittedEdit(out TerrainCommittedEdit committedEdit))
+                {
+                    sparseCommittedEdits.Enqueue(committedEdit);
+                    TerrainDiagnostics.Bench(
+                        $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
+                        $"bounds={committedEdit.ChangedBounds}");
+                }
+
+                if (sparsePagePatchTask is { IsCompleted: true } completedPatchTask)
+                {
+                    try
+                    {
+                        TerrainVolumePagePatchBatch patch = completedPatchTask.GetAwaiter().GetResult();
+                        if (patch.PageCount > 0)
+                            renderer.QueueTerrainVolumePageUpdates(patch);
+                        TerrainDiagnostics.Bench(
+                            $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount}");
+                    }
+                    catch (Exception exception)
+                    {
+                        volumeBenchError = $"Sparse page update failed: {exception.GetBaseException().Message}";
+                        TerrainDiagnostics.Bench($"SPARSE_EDIT_PATCH_FAILED error={exception}");
+                    }
+                    sparsePagePatchTask = null;
+                }
+
+                if (sparsePagePatchTask is null && sparseCommittedEdits.Count > 0)
+                {
+                    TerrainSampleBounds changed = TerrainSampleBounds.Empty;
+                    while (sparseCommittedEdits.TryDequeue(out TerrainCommittedEdit edit))
+                    {
+                        TerrainSampleBounds next = edit.ChangedBounds;
+                        changed = changed.IsEmpty
+                            ? next
+                            : new TerrainSampleBounds(
+                                Math.Min(changed.MinX, next.MinX),
+                                Math.Min(changed.MinY, next.MinY),
+                                Math.Min(changed.MinZ, next.MinZ),
+                                Math.Max(changed.MaxX, next.MaxX),
+                                Math.Max(changed.MaxY, next.MaxY),
+                                Math.Max(changed.MaxZ, next.MaxZ));
+                    }
+
+                    TerrainLodSelectionSnapshot source =
+                        worldScene.WorldForRaycast.CaptureLodSelectionSnapshot();
+                    TerrainVolumeBenchSnapshot activeSnapshot = volumeSnapshot;
+                    sparsePagePatchTask = Task.Run(
+                        () => TerrainVolumeBenchSnapshot.BuildPagePatches(
+                            source, activeSnapshot, changed));
+                }
             }
 
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
-            double lodUpdateMs = 0d;
-            double lodUploadMs = 0d;
-            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh)
-            {
-                long lodUpdateStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                TerrainSurfaceChangeSet detailChanges = worldScene.UpdateCameraLod(
-                    camera.State.Target,
-                    cameraYaw: camera.State.Yaw,
-                    cameraPitch: camera.State.Pitch,
-                    cameraDistance: camera.State.Distance,
-                    viewportHeight: Math.Max(1, window.Size.Y),
-                    targetErrorPixels: settings.TerrainLodTargetErrorPixels,
-                    maximumLod: settings.TerrainLodMaximumLevel,
-                    maxNodesPerFrame: settings.TerrainLodNodesPerFrame,
-                    captureBudgetMs: settings.TerrainLodCaptureBudgetMs);
-                lodUpdateMs =
-                    System.Diagnostics.Stopwatch.GetElapsedTime(lodUpdateStarted).TotalMilliseconds;
-                renderer.SetFastLodEdits(
-                    worldScene.FastLodEdits,
-                    worldScene.FastLodEditRevision);
-
-                // Stage replacements first. The previous active cover stays resident
-                // until every replacement buffer has been created successfully.
-                long lodUploadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-                foreach (TerrainSurfacePacket packet in detailChanges.Updated)
-                    renderer.UploadTerrainChunk(packet);
-                renderer.RemoveTerrainChunks(detailChanges.Removed);
-                lodUploadMs =
-                    System.Diagnostics.Stopwatch.GetElapsedTime(lodUploadStarted).TotalMilliseconds;
-                renderer.SetTerrainDrawList(
-                    worldScene.ActiveLodChunks,
-                    settings.TerrainFrustumCulling);
-
-                markerUploadAccumulator += deltaTime;
-                bool markerUploadDue = !terrainEditor.IsPainting || markerUploadAccumulator >= 0.25f;
-                if (settings.ShowTerrainEditMarkers && markerUploadDue)
-                {
-                    TerrainSurfacePacket? markerPacket = worldScene.EditMarkerPacket;
-                    if (markerPacket is not null &&
-                        (!editMarkersVisible ||
-                         uploadedEditMarkerRevision != markerPacket.SourceVersion))
-                    {
-                        renderer.UploadTerrainChunk(markerPacket);
-                        uploadedEditMarkerRevision = markerPacket.SourceVersion;
-                        editMarkersVisible = true;
-                        markerUploadAccumulator = 0f;
-
-                        TerrainDiagnostics.Editor(
-                            $"MARKERS_UPLOADED revision={markerPacket.SourceVersion} " +
-                            $"markers={worldScene.RecentEditMarkerCount} triangles={markerPacket.TriangleCount}");
-                    }
-                }
-
-                if (!settings.ShowTerrainEditMarkers && editMarkersVisible)
-                {
-                    renderer.RemoveTerrainChunk(TerrainEditMarkerBuilder.ChunkCoordinate);
-                    editMarkersVisible = false;
-                    TerrainDiagnostics.Editor("MARKERS_HIDDEN");
-                }
-            }
 
             environment.SetRegionFrame(PlanetRegionFrame.Create(
                 settings.PlanetRadiusMeters,
@@ -936,7 +930,9 @@ internal static class Program
             Vector4 brushPreview =
                 settings.ShowTerrainEditor &&
                 settings.TerrainEditingEnabled &&
-                terrainEditor.HasHit
+                terrainEditor.HasHit &&
+                volumeSnapshot is not null &&
+                volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition)
                     ? new Vector4(terrainEditor.HitPosition, settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
 
@@ -976,48 +972,49 @@ internal static class Program
                     renderCpuMs);
             }
 
-            if (volumeBenchMode == TerrainVolumeBenchMode.MainMesh &&
+            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
                 !volumeBenchRequested &&
+                volumeBenchStorageInitialized &&
                 TerrainDiagnostics.RecordFrameTiming(
                     frameIntervalMs,
-                    lodUpdateMs,
-                    worldScene.LodSelectionMilliseconds,
-                    worldScene.LodSelectionWorkerRuns,
-                    lodUploadMs,
-                    worldScene.LodQueuedRequestCount,
-                    worldScene.LodInFlightCount,
-                    worldScene.LodWorkerCount,
-                    worldScene.LodStatistics.LeafCount))
+                    0d,
+                    0d,
+                    0,
+                    0d,
+                    0,
+                    0,
+                    0,
+                    0))
             {
                 TerrainDiagnostics.RecordSnapshot(
-                    worldScene.LodStatistics,
-                    worldScene.LodMissingPacketCount,
-                    worldScene.LodRegularCaptureBacklogCount,
-                    worldScene.LodUrgentCaptureBacklogCount,
-                    worldScene.LodRetryCaptureBacklogCount,
-                    worldScene.LodQueuedRequestCount,
-                    worldScene.LodInFlightCount,
-                    worldScene.LodDesiredChunkCount,
-                    worldScene.LodWorkerCount,
+                    default,
+                    sparseCommittedEdits.Count,
+                    0,
+                    0,
+                    0,
+                    sparseCommittedEdits.Count,
+                    sparsePagePatchTask is null ? 0 : 1,
+                    volumeSnapshot?.Tiles.Length ?? 0,
+                    0,
                     worldScene.StorageStatistics,
                     worldScene.BaseDensityCacheStatistics,
-                    worldScene.MeshStatistics,
-                    renderer.GpuStatistics);
+                    default,
+                    default);
             }
         }
 
         // The snapshot worker reads the world cache. Finish it before Main disposes
         // TerrainWorldScene; likewise, don't orphan the optional converter process.
+        if (sparsePagePatchTask is not null)
+        {
+            try { sparsePagePatchTask.GetAwaiter().GetResult(); }
+            catch { /* The update failure was already reported during the run. */ }
+        }
+
         if (volumeBench is not null)
         {
             try { volumeBench.BuildTask.GetAwaiter().GetResult(); }
             catch { /* The build error is already surfaced while the window is open. */ }
-
-            if (volumeBench.NanoConverterTask is Task<int> converterTask)
-            {
-                try { converterTask.GetAwaiter().GetResult(); }
-                catch { /* The converter failure is already surfaced in the benchmark UI. */ }
-            }
         }
     }
 }
