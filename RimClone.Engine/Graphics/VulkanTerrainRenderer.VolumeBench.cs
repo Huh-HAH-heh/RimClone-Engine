@@ -182,8 +182,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             out allocation,
             out VmaAllocationInfo info);
 
-        if (result != VkResult.Success || info.PMappedData == null)
+        if (result != VkResult.Success)
             throw new InvalidOperationException($"Sparse page staging allocation failed: {result}.");
+        if (info.PMappedData == null)
+        {
+            _allocator.DestroyBuffer(buffer, allocation);
+            allocation = default;
+            throw new InvalidOperationException("Sparse page staging allocation is not mapped.");
+        }
 
         data.CopyTo(new Span<byte>((void*)info.PMappedData, data.Length));
         _allocator.FlushAllocation(allocation, ByteSize.Zero, size);
@@ -272,6 +278,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         long started = Stopwatch.GetTimestamp();
         _device.WaitIdle();
+        ReleaseAllSparsePageUploads();
         DestroyTerrainVolumeBenchResources();
         TerrainDiagnostics.Bench(
             $"VOLUME_BACKEND_RELEASED elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
