@@ -10,6 +10,7 @@
 
 - Для стандартного SparseBrick mesh LOD и Transvoxel полностью выключены. `TerrainWorldScene` больше не создаёт `TerrainLodBuildCoordinator`, selector worker или Transvoxel mesh worker pool; диагностическая строка запуска: `MESH_LOD_DISABLED backend=SparseBrick workerThreads=0`.
 - `UpdateCameraLod` оставлен только как запрещённый legacy entry point и немедленно прекращает выполнение. SparseBrick brush edits идут через `ProcessSparseEdits(updateMeshLod: false)`.
+- Старые Transvoxel/mesh-LOD типы пока остаются в сборке как неиспользуемый legacy-код; в SparseBrick runtime они не создают worker pool и не могут опубликовать или отрисовать меши.
 - Панель производительности больше не отображает устаревшие LOD-узлы/очереди; вместо них показывает, что mesh LOD / Transvoxel / mesh workers отключены.
 - Сохранены фиксированный источник SDF с шагом 1 м и 8³ SparseBrick pages. Это sparse residency/page-table адресация исходных проб, а не смена уровня геометрической детализации; raymarch остаётся единственным источником поверхности.
 - Ветка: `sandbox/main-clone`. Проверка Release build здесь не выполнялась: в рабочем окружении отсутствует .NET SDK.
