@@ -452,7 +452,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !_benchDistanceCreated &&
             !_benchAttributesCreated &&
             !_benchMarkerCreated &&
-            !_benchSparsePipelineCreated &&
+            !_benchSparsePipelineCreated)
             return;
 
         long started = Stopwatch.GetTimestamp();
