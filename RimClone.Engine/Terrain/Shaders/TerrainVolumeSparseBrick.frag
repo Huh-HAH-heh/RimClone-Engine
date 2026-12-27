@@ -5,8 +5,11 @@ layout(set=0, binding=1, std430) readonly buffer BenchDistanceBuffer
 
 float sparseValueAt(ivec3 samplePosition)
 {
+    // main's source convention marks the half-space below y=0 as solid.
+    if (samplePosition.y < 0)
+        return -8.0;
     if (samplePosition.x < 0 || samplePosition.x >= 1536 ||
-        samplePosition.y < 0 || samplePosition.y >= 104 ||
+        samplePosition.y >= 104 ||
         samplePosition.z < 0 || samplePosition.z >= 1024)
         return 8.0;
 
