@@ -180,7 +180,9 @@ Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.
     "Both volume backends preserve main's solid lower half-space boundary");
 
 Check(sparseVolumeShader.Contains("void sampleDistanceAndGradient", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("gradient.x = mix", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("mix(dx0, dx1, fraction.z)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("mix(dy0, dy1, fraction.z)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("z1 - z0", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains(
           "sampleDistanceAndGradient(hitPosition, interpolatedDistance, gradient)",
           StringComparison.Ordinal) &&
