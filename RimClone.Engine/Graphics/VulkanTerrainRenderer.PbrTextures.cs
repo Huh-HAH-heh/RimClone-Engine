@@ -52,7 +52,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             (_terrainPbrAlbedoImage, _terrainPbrAlbedoAllocation, _terrainPbrAlbedoView) =
                 CreateTerrainPbrArray(
                     textures.Albedo,
-                    VkFormat.R8G8B8A8Srgb,
+                    VkFormat.R8G8B8A8SRGB,
                     "terrain-pbr-albedo-srgb",
                     upload);
             _terrainPbrAlbedoCreated = true;
@@ -60,7 +60,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             (_terrainPbrNormalImage, _terrainPbrNormalAllocation, _terrainPbrNormalView) =
                 CreateTerrainPbrArray(
                     textures.Normal,
-                    VkFormat.R8G8B8A8Unorm,
+                    VkFormat.R8G8B8A8UNorm,
                     "terrain-pbr-normal-linear",
                     upload);
             _terrainPbrNormalCreated = true;
@@ -68,7 +68,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             (_terrainPbrSurfaceImage, _terrainPbrSurfaceAllocation, _terrainPbrSurfaceView) =
                 CreateTerrainPbrArray(
                     textures.Surface,
-                    VkFormat.R8G8B8A8Unorm,
+                    VkFormat.R8G8B8A8UNorm,
                     "terrain-pbr-surface-linear",
                     upload);
             _terrainPbrSurfaceCreated = true;
