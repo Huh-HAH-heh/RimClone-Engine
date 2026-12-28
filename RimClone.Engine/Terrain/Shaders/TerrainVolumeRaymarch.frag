@@ -552,10 +552,9 @@ void main()
                 continue;
             }
 
-            // Already within the 4 m overlap: check this point, then cross
-            // the face by a tiny epsilon; the next iteration samples its page.
-            t += max(pageExit, 0.0) + 0.01;
-            continue;
+            // The final 4 m are the interpolation cell shared with the
+            // adjacent page. Do not DDA-skip it: fall through to the ordinary
+            // distance step so a zero crossing in this cell is still tested.
         }
 
         previousT = t;
