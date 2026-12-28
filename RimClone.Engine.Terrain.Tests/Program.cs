@@ -286,10 +286,41 @@ Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", String
       sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal),
     "SparseBrick uses eight-corner trilinear interpolation of Q8 SDF samples");
 
-Check(sparseVolumeShader.Contains("vec3 sampleMaterialColor(vec3 worldPosition)", StringComparison.Ordinal) &&
-      sparseVolumeShader.Contains("materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 1)))", StringComparison.Ordinal) &&
+Check(sparseVolumeShader.Contains("TerrainPbrSample sampleBlendedTerrainPbr", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("if (sameMaterial)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("materialWeights[terrainMaterialLayer(cornerIds[7])]", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("uint sampleMaterial(vec3 worldPosition)", StringComparison.Ordinal),
-    "SparseBrick keeps trilinear material sampling while retaining the discrete nearest-ID diagnostic path");
+    "SparseBrick keeps one-hot trilinear material blending with a same-ID texture fast path and discrete nearest lookup");
+
+Check(sparseVolumeShader.Contains("uniform sampler2DArray terrainAlbedoArray", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("uniform sampler2DArray terrainNormalArray", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("uniform sampler2DArray terrainSurfaceArray", StringComparison.Ordinal),
+    "SparseBrick shader composition binds three 2D-array PBR texture channels");
+
+Check(sparseVolumeShader.Contains("sampleTerrainTriplanar(", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("sampleTerrainTriplanarNormal(", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("textureGrad(", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("distributionGgx(", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("geometrySchlickGgx(", StringComparison.Ordinal),
+    "Terrain PBR uses triplanar near/far texture sampling, normal perturbation and GGX lighting");
+
+Check(sparseVolumeShader.Contains("diagnosticMode == 1", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("diagnosticMode == 2", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("diagnosticMode == 3", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("diagnosticMode == 4", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("diagnosticMode == 5", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("diagnosticMode == 6", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("color = unlitMaterialColor", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("color = vec3(lighting)", StringComparison.Ordinal),
+    "All six terrain visual diagnostic modes remain present after the PBR path");
+
+Check(TerrainPbrTextureGenerator.TextureSize == 512 &&
+      TerrainPbrTextureGenerator.LayerCount == 7 &&
+      TerrainPbrTextureGenerator.MipLevels == 10 &&
+      TerrainPbrTextureGenerator.TextureArrayCount == 3 &&
+      TerrainPbrTextureGenerator.BytesPerArray == 9_786_700 &&
+      TerrainPbrTextureGenerator.TotalGpuBytes == 29_360_100L,
+    "Procedural terrain PBR arrays use seven 512² layers, complete mip chains and the expected 28 MiB GPU budget");
 
 Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("if (brickIndex == 0xfffffffeu)\n        return -8.0", StringComparison.Ordinal),

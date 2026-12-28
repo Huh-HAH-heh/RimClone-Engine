@@ -70,52 +70,342 @@ vec3 skyColor(vec3 rayDirection)
         daylight);
 }
 
-// Convert each categorical ID to its albedo before interpolation. This is
-// equivalent to trilinearly accumulating one-hot material weights and blending
-// their albedos; numeric material IDs themselves are never interpolated.
-vec3 materialColorForId(uint materialFlags)
+const float TERRAIN_PI = 3.14159265359;
+
+struct TerrainPbrSample
 {
-    uint materialId = materialFlags & 0xffffu;
-    return materialId == 6u
-        ? vec3(0.20, 2.50, 3.20)
-        : materialId == 5u
-            ? vec3(2.60, 2.10, 0.15)
-            : materialId == 4u
-                ? vec3(2.60, 0.62, 0.08)
-                : materialId == 3u
-                    ? vec3(0.62, 0.72, 0.82)
-                    : materialId == 2u
-                        ? vec3(0.78, 0.62, 0.40)
-                        : materialId == 1u
-                            ? vec3(1.00, 1.00, 1.00)
-                            : vec3(0.88, 0.88, 0.88);
+    vec3 albedo;
+    vec3 normal;
+    float roughness;
+    float ao;
+    float metallic;
+};
+
+int terrainMaterialLayer(uint packedId)
+{
+    uint id = packedId & 0xffffu;
+    return id <= 6u ? int(id) : 0;
 }
 
-vec3 sampleMaterialColor(vec3 worldPosition)
+float terrainMaterialTextureScale(int layer)
+{
+    return layer == 1 ? 0.22 :
+           layer == 2 ? 0.17 :
+           layer == 3 ? 0.14 :
+           layer == 4 ? 0.20 :
+           layer == 5 ? 0.18 :
+           layer == 6 ? 0.24 : 0.12;
+}
+
+vec3 terrainTriplanarWeights(vec3 geometricNormal)
+{
+    vec3 weights = pow(abs(geometricNormal), vec3(4.0));
+    return weights / max(weights.x + weights.y + weights.z, 1e-5);
+}
+
+vec4 sampleTerrainTriplanar(
+    sampler2DArray textureArray,
+    int layer,
+    vec3 worldPosition,
+    vec3 geometricNormal,
+    vec3 worldDx,
+    vec3 worldDy,
+    float scale,
+    bool farSampling)
+{
+    float signX = geometricNormal.x < 0.0 ? -1.0 : 1.0;
+    float signY = geometricNormal.y < 0.0 ? -1.0 : 1.0;
+    float signZ = geometricNormal.z < 0.0 ? -1.0 : 1.0;
+
+    vec2 offsetX = farSampling ? vec2(17.13, 31.71) : vec2(0.0);
+    vec2 offsetY = farSampling ? vec2(41.37, 13.29) : vec2(0.0);
+    vec2 offsetZ = farSampling ? vec2(23.53, 47.19) : vec2(0.0);
+
+    vec2 uvX = vec2(-signX * worldPosition.z, worldPosition.y) * scale;
+    vec2 uvY = vec2(worldPosition.x, -signY * worldPosition.z) * scale;
+    vec2 uvZ = vec2(signZ * worldPosition.x, worldPosition.y) * scale;
+
+    vec2 dxX = vec2(-signX * worldDx.z, worldDx.y) * scale;
+    vec2 dyX = vec2(-signX * worldDy.z, worldDy.y) * scale;
+    vec2 dxY = vec2(worldDx.x, -signY * worldDx.z) * scale;
+    vec2 dyY = vec2(worldDy.x, -signY * worldDy.z) * scale;
+    vec2 dxZ = vec2(signZ * worldDx.x, worldDx.y) * scale;
+    vec2 dyZ = vec2(signZ * worldDy.x, worldDy.y) * scale;
+
+    float textureLayer = float(layer);
+    vec4 sampleX = textureGrad(
+        textureArray, vec3(uvX + offsetX, textureLayer), dxX, dyX);
+    vec4 sampleY = textureGrad(
+        textureArray, vec3(uvY + offsetY, textureLayer), dxY, dyY);
+    vec4 sampleZ = textureGrad(
+        textureArray, vec3(uvZ + offsetZ, textureLayer), dxZ, dyZ);
+
+    vec3 weights = terrainTriplanarWeights(geometricNormal);
+    return sampleX * weights.x + sampleY * weights.y + sampleZ * weights.z;
+}
+
+vec3 sampleTerrainTriplanarNormal(
+    int layer,
+    vec3 worldPosition,
+    vec3 geometricNormal,
+    vec3 worldDx,
+    vec3 worldDy,
+    float scale,
+    bool farSampling)
+{
+    float signX = geometricNormal.x < 0.0 ? -1.0 : 1.0;
+    float signY = geometricNormal.y < 0.0 ? -1.0 : 1.0;
+    float signZ = geometricNormal.z < 0.0 ? -1.0 : 1.0;
+
+    vec2 offsetX = farSampling ? vec2(17.13, 31.71) : vec2(0.0);
+    vec2 offsetY = farSampling ? vec2(41.37, 13.29) : vec2(0.0);
+    vec2 offsetZ = farSampling ? vec2(23.53, 47.19) : vec2(0.0);
+
+    vec2 uvX = vec2(-signX * worldPosition.z, worldPosition.y) * scale;
+    vec2 uvY = vec2(worldPosition.x, -signY * worldPosition.z) * scale;
+    vec2 uvZ = vec2(signZ * worldPosition.x, worldPosition.y) * scale;
+
+    vec2 dxX = vec2(-signX * worldDx.z, worldDx.y) * scale;
+    vec2 dyX = vec2(-signX * worldDy.z, worldDy.y) * scale;
+    vec2 dxY = vec2(worldDx.x, -signY * worldDx.z) * scale;
+    vec2 dyY = vec2(worldDy.x, -signY * worldDy.z) * scale;
+    vec2 dxZ = vec2(signZ * worldDx.x, worldDx.y) * scale;
+    vec2 dyZ = vec2(signZ * worldDy.x, worldDy.y) * scale;
+
+    float textureLayer = float(layer);
+    vec3 tangentX = textureGrad(
+        terrainNormalArray, vec3(uvX + offsetX, textureLayer), dxX, dyX).xyz * 2.0 - 1.0;
+    vec3 tangentY = textureGrad(
+        terrainNormalArray, vec3(uvY + offsetY, textureLayer), dxY, dyY).xyz * 2.0 - 1.0;
+    vec3 tangentZ = textureGrad(
+        terrainNormalArray, vec3(uvZ + offsetZ, textureLayer), dxZ, dyZ).xyz * 2.0 - 1.0;
+
+    // Convert each projection's tangent-space normal into world space.
+    vec3 normalX = normalize(vec3(signX * tangentX.z, tangentX.y, -signX * tangentX.x));
+    vec3 normalY = normalize(vec3(tangentY.x, signY * tangentY.z, -signY * tangentY.y));
+    vec3 normalZ = normalize(vec3(signZ * tangentZ.x, tangentZ.y, signZ * tangentZ.z));
+
+    vec3 weights = terrainTriplanarWeights(geometricNormal);
+    return normalize(
+        normalX * weights.x +
+        normalY * weights.y +
+        normalZ * weights.z);
+}
+
+TerrainPbrSample sampleTerrainPbrForLayer(
+    int layer,
+    vec3 worldPosition,
+    vec3 geometricNormal,
+    vec3 worldDx,
+    vec3 worldDy,
+    float farBlend)
+{
+    float nearScale = terrainMaterialTextureScale(layer);
+    float farScale = nearScale * 0.21;
+
+    vec4 albedoNear = sampleTerrainTriplanar(
+        terrainAlbedoArray, layer, worldPosition, geometricNormal,
+        worldDx, worldDy, nearScale, false);
+    vec4 albedoFar = sampleTerrainTriplanar(
+        terrainAlbedoArray, layer, worldPosition, geometricNormal,
+        worldDx, worldDy, farScale, true);
+
+    vec4 surfaceNear = sampleTerrainTriplanar(
+        terrainSurfaceArray, layer, worldPosition, geometricNormal,
+        worldDx, worldDy, nearScale, false);
+    vec4 surfaceFar = sampleTerrainTriplanar(
+        terrainSurfaceArray, layer, worldPosition, geometricNormal,
+        worldDx, worldDy, farScale, true);
+
+    vec3 normalNear = sampleTerrainTriplanarNormal(
+        layer, worldPosition, geometricNormal, worldDx, worldDy, nearScale, false);
+    vec3 normalFar = sampleTerrainTriplanarNormal(
+        layer, worldPosition, geometricNormal, worldDx, worldDy, farScale, true);
+    // The distant normal octave is deliberately attenuated to avoid sparkly
+    // micro-normal changes at a sub-pixel footprint.
+    normalFar = normalize(mix(geometricNormal, normalFar, 0.45));
+
+    TerrainPbrSample result;
+    result.albedo = mix(albedoNear.rgb, albedoFar.rgb, farBlend);
+    result.normal = normalize(mix(normalNear, normalFar, farBlend));
+    vec4 surface = mix(surfaceNear, surfaceFar, farBlend);
+    result.roughness = clamp(surface.r, 0.06, 0.98);
+    result.ao = clamp(surface.g, 0.12, 1.0);
+    result.metallic = clamp(surface.b, 0.0, 1.0);
+    return result;
+}
+
+TerrainPbrSample sampleBlendedTerrainPbr(
+    vec3 worldPosition,
+    vec3 geometricNormal,
+    vec3 worldDx,
+    vec3 worldDy,
+    float farBlend)
 {
     vec3 localPosition =
         (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
     ivec3 base = ivec3(floor(localPosition));
     vec3 fraction = fract(localPosition);
 
-    vec3 c000 = materialColorForId(sampleMaterialAt(base + ivec3(0, 0, 0)));
-    vec3 c100 = materialColorForId(sampleMaterialAt(base + ivec3(1, 0, 0)));
-    vec3 c010 = materialColorForId(sampleMaterialAt(base + ivec3(0, 1, 0)));
-    vec3 c110 = materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 0)));
-    vec3 c001 = materialColorForId(sampleMaterialAt(base + ivec3(0, 0, 1)));
-    vec3 c101 = materialColorForId(sampleMaterialAt(base + ivec3(1, 0, 1)));
-    vec3 c011 = materialColorForId(sampleMaterialAt(base + ivec3(0, 1, 1)));
-    vec3 c111 = materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 1)));
+    uint cornerIds[8];
+    cornerIds[0] = sampleMaterialAt(base + ivec3(0, 0, 0));
+    cornerIds[1] = sampleMaterialAt(base + ivec3(1, 0, 0));
+    cornerIds[2] = sampleMaterialAt(base + ivec3(0, 1, 0));
+    cornerIds[3] = sampleMaterialAt(base + ivec3(1, 1, 0));
+    cornerIds[4] = sampleMaterialAt(base + ivec3(0, 0, 1));
+    cornerIds[5] = sampleMaterialAt(base + ivec3(1, 0, 1));
+    cornerIds[6] = sampleMaterialAt(base + ivec3(0, 1, 1));
+    cornerIds[7] = sampleMaterialAt(base + ivec3(1, 1, 1));
 
-    vec3 z0 = mix(
-        mix(c000, c100, fraction.x),
-        mix(c010, c110, fraction.x),
-        fraction.y);
-    vec3 z1 = mix(
-        mix(c001, c101, fraction.x),
-        mix(c011, c111, fraction.x),
-        fraction.y);
-    return mix(z0, z1, fraction.z);
+    uint firstId = cornerIds[0] & 0xffffu;
+    bool sameMaterial = true;
+    for (int corner = 1; corner < 8; ++corner)
+        sameMaterial = sameMaterial && ((cornerIds[corner] & 0xffffu) == firstId);
+
+    // This is the common case on uniform terrain: read the source ID at the
+    // eight corners, but perform the expensive texture samples only once.
+    if (sameMaterial)
+    {
+        return sampleTerrainPbrForLayer(
+            terrainMaterialLayer(firstId),
+            worldPosition,
+            geometricNormal,
+            worldDx,
+            worldDy,
+            farBlend);
+    }
+
+    // Trilinear interpolation is performed on one-hot categorical weights.
+    // The integer material IDs themselves are never averaged or interpolated.
+    float materialWeights[7];
+    for (int layer = 0; layer < 7; ++layer)
+        materialWeights[layer] = 0.0;
+
+    float x0 = 1.0 - fraction.x;
+    float y0 = 1.0 - fraction.y;
+    float z0 = 1.0 - fraction.z;
+
+    materialWeights[terrainMaterialLayer(cornerIds[0])] += x0 * y0 * z0;
+    materialWeights[terrainMaterialLayer(cornerIds[1])] += fraction.x * y0 * z0;
+    materialWeights[terrainMaterialLayer(cornerIds[2])] += x0 * fraction.y * z0;
+    materialWeights[terrainMaterialLayer(cornerIds[3])] += fraction.x * fraction.y * z0;
+    materialWeights[terrainMaterialLayer(cornerIds[4])] += x0 * y0 * fraction.z;
+    materialWeights[terrainMaterialLayer(cornerIds[5])] += fraction.x * y0 * fraction.z;
+    materialWeights[terrainMaterialLayer(cornerIds[6])] += x0 * fraction.y * fraction.z;
+    materialWeights[terrainMaterialLayer(cornerIds[7])] += fraction.x * fraction.y * fraction.z;
+
+    TerrainPbrSample result;
+    result.albedo = vec3(0.0);
+    result.normal = vec3(0.0);
+    result.roughness = 0.0;
+    result.ao = 0.0;
+    result.metallic = 0.0;
+
+    float totalWeight = 0.0;
+    for (int layer = 0; layer < 7; ++layer)
+    {
+        float weight = materialWeights[layer];
+        if (weight <= 1e-5)
+            continue;
+
+        TerrainPbrSample material = sampleTerrainPbrForLayer(
+            layer, worldPosition, geometricNormal, worldDx, worldDy, farBlend);
+        result.albedo += material.albedo * weight;
+        result.normal += material.normal * weight;
+        result.roughness += material.roughness * weight;
+        result.ao += material.ao * weight;
+        result.metallic += material.metallic * weight;
+        totalWeight += weight;
+    }
+
+    float inverseWeight = 1.0 / max(totalWeight, 1e-5);
+    result.albedo *= inverseWeight;
+    result.roughness *= inverseWeight;
+    result.ao *= inverseWeight;
+    result.metallic *= inverseWeight;
+    float normalLengthSquared = dot(result.normal, result.normal);
+    result.normal = normalLengthSquared > 1e-8
+        ? normalize(result.normal)
+        : normalize(geometricNormal);
+
+    if (dot(result.normal, geometricNormal) < 0.0)
+        result.normal = -result.normal;
+    return result;
+}
+
+vec3 fresnelSchlick(float cosine, vec3 f0)
+{
+    float factor = pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+    return f0 + (vec3(1.0) - f0) * factor;
+}
+
+float distributionGgx(vec3 normal, vec3 halfVector, float roughness)
+{
+    float alpha = roughness * roughness;
+    float alphaSquared = alpha * alpha;
+    float nDotH = max(dot(normal, halfVector), 0.0);
+    float denominator = nDotH * nDotH * (alphaSquared - 1.0) + 1.0;
+    return alphaSquared / max(TERRAIN_PI * denominator * denominator, 1e-5);
+}
+
+float geometrySchlickGgx(float nDotDirection, float roughness)
+{
+    float k = (roughness + 1.0);
+    k = (k * k) * 0.125;
+    return nDotDirection / max(nDotDirection * (1.0 - k) + k, 1e-5);
+}
+
+vec3 evaluateTerrainPbr(
+    TerrainPbrSample material,
+    vec3 viewDirection,
+    vec3 lightDirection,
+    float directIntensity,
+    out float lightingOnly)
+{
+    vec3 normal = normalize(material.normal);
+    float nDotV = max(dot(normal, viewDirection), 1e-4);
+    float nDotL = max(dot(normal, lightDirection), 0.0);
+    vec3 halfSum = viewDirection + lightDirection;
+    vec3 halfVector = dot(halfSum, halfSum) > 1e-6
+        ? normalize(halfSum)
+        : normal;
+
+    float distribution = distributionGgx(normal, halfVector, material.roughness);
+    float geometry = geometrySchlickGgx(nDotV, material.roughness) *
+                     geometrySchlickGgx(nDotL, material.roughness);
+    vec3 f0 = mix(vec3(0.04), material.albedo, material.metallic);
+    vec3 fresnel = fresnelSchlick(max(dot(halfVector, viewDirection), 0.0), f0);
+    vec3 specular = distribution * geometry * fresnel /
+                    max(4.0 * nDotV * max(nDotL, 1e-4), 1e-4);
+
+    vec3 diffuseWeight = (vec3(1.0) - fresnel) * (1.0 - material.metallic);
+    vec3 sunRadiance = vec3(4.0, 3.82, 3.55) * directIntensity;
+    vec3 direct = (diffuseWeight * material.albedo / TERRAIN_PI + specular) *
+                  sunRadiance * nDotL;
+
+    float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 skyRadiance = mix(
+        vec3(0.035, 0.045, 0.065),
+        vec3(0.38, 0.49, 0.65),
+        skyFactor);
+    vec3 ambientDiffuse = diffuseWeight * material.albedo *
+                          skyRadiance * material.ao * 0.48;
+    vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * skyRadiance *
+                           material.ao * (0.045 + (1.0 - material.roughness) * 0.13);
+
+    float specularHighlight = distribution * geometry *
+                              max(dot(halfVector, viewDirection), 0.0);
+    lightingOnly = clamp(
+        0.11 +
+        nDotL * directIntensity * 0.70 +
+        specularHighlight * directIntensity * 0.10 +
+        skyFactor * material.ao * 0.16,
+        0.0,
+        1.0);
+
+    vec3 linearColor = direct + ambientDiffuse + ambientSpecular;
+    // Compact filmic compression keeps bright snow, gold and crystal albedo in range.
+    return linearColor / (linearColor + vec3(1.0));
 }
 
 void main()
@@ -260,32 +550,70 @@ void main()
     vec3 materialPosition = sectionCut
         ? hitPosition - normal * 0.5
         : hitPosition;
-    // Keep the nearest categorical ID for raw-ID diagnostics. Rendered albedo
-    // uses the trilinear blend of the eight surrounding material samples.
+    // Nearest categorical ID remains available for the raw-ID debug view.
     uint materialFlags = sampleMaterial(materialPosition);
     uint materialId = materialFlags & 0xffffu;
-    vec3 materialColor = sampleMaterialColor(materialPosition);
-
-    vec3 unlitMaterialColor = materialColor;
-    vec3 terrainTint = max(
-        vec3(pc.viewport.z, pc.viewport.w, pc.target.w),
-        vec3(0.0));
-    materialColor *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
-
-    vec3 lightDirection = normalize(pc.sun.xyz);
-    float direct = clamp(pc.sun.w, 0.0, 1.0);
-    float diffuse = max(dot(normal, lightDirection), 0.0);
-    float ambient = 0.20 + 0.18 * (1.0 - direct);
-    float lighting = ambient + diffuse * direct * 0.85;
-    vec3 viewDirection = normalize(-rayDirection);
-    float fresnel = pow(1.0 - max(dot(normal, viewDirection), 0.0), 3.0);
-    vec3 color = materialColor * lighting + vec3(0.10, 0.15, 0.20) * fresnel;
-
-    // SparseBrick diagnostic views isolate attribute sampling, normals and lighting.
     int diagnosticMode = int(pc.section.z + 0.5);
+    vec3 viewDirection = normalize(-rayDirection);
+    vec3 color = vec3(0.012, 0.018, 0.029);
+    float lighting = 0.0;
+
+    // Material textures are not fetched by diagnostics that only inspect the
+    // source IDs, SDF normal, 4 m cells or raw Q8 values.
+    if (diagnosticMode == 0 || diagnosticMode == 2 || diagnosticMode == 4)
+    {
+        vec3 materialDx = dFdx(materialPosition);
+        vec3 materialDy = dFdy(materialPosition);
+        float farBlend = smoothstep(
+            90.0, 300.0, length(hitPosition - rayOrigin));
+        TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
+            materialPosition,
+            normal,
+            materialDx,
+            materialDy,
+            farBlend);
+
+        vec3 unlitMaterialColor = pbrMaterial.albedo;
+        vec3 terrainTint = max(
+            vec3(pc.viewport.z, pc.viewport.w, pc.target.w),
+            vec3(0.0));
+        vec3 lightDirection = dot(pc.sun.xyz, pc.sun.xyz) > 1e-6
+            ? normalize(pc.sun.xyz)
+            : vec3(0.0, 1.0, 0.0);
+
+        if (diagnosticMode == 0)
+        {
+            pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+            color = evaluateTerrainPbr(
+                pbrMaterial,
+                viewDirection,
+                lightDirection,
+                clamp(pc.sun.w, 0.0, 1.0),
+                lighting);
+        }
+        else if (diagnosticMode == 2)
+        {
+            // Textured albedo only: no sunlight, sky ambient, terrain tint or normal perturbation.
+            color = unlitMaterialColor;
+        }
+        else
+        {
+            // Keep a scalar-only lighting diagnostic, now using PBR roughness
+            // and the normal-map perturbed shading normal.
+            evaluateTerrainPbr(
+                pbrMaterial,
+                viewDirection,
+                lightDirection,
+                clamp(pc.sun.w, 0.0, 1.0),
+                lighting);
+            color = vec3(lighting);
+        }
+    }
+
+    // SparseBrick diagnostic views intentionally retain their previous meanings.
     if (diagnosticMode == 1)
     {
-        // Discrete material IDs, deliberately independent of all lighting.
+        // Discrete material IDs, deliberately independent of textures and lighting.
         color = materialId == 0u ? vec3(0.04, 0.04, 0.04) :
             materialId == 1u ? vec3(0.72, 0.72, 0.72) :
             materialId == 2u ? vec3(0.92, 0.42, 0.12) :
@@ -295,23 +623,13 @@ void main()
             materialId == 6u ? vec3(0.12, 0.82, 0.88) :
                                vec3(1.0, 0.0, 1.0);
     }
-    else if (diagnosticMode == 2)
-    {
-        // Actual material albedo with terrain lighting and altitude tint removed.
-        color = unlitMaterialColor;
-    }
     else if (diagnosticMode == 3)
     {
-        // RGB encodes the filtered SDF normal. Back-facing normals are red.
+        // This remains the filtered geometric SDF normal, before texture perturbation.
         bool frontFacing = dot(normal, viewDirection) > 0.0;
         color = frontFacing
             ? normal * 0.5 + 0.5
             : vec3(1.0, 0.20, 0.12);
-    }
-    else if (diagnosticMode == 4)
-    {
-        // Isolate the lighting scalar from material and albedo.
-        color = vec3(clamp(lighting, 0.0, 1.0));
     }
     else if (diagnosticMode == 5)
     {

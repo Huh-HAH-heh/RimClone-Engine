@@ -81,7 +81,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long SourceVersion);
 
     public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
-    public long TerrainBenchGpuBytes => _benchGpuBytes + _benchMarkerBytes;
+    public long TerrainBenchGpuBytes => _benchGpuBytes + _benchMarkerBytes + _terrainPbrGpuBytes;
     public long TerrainBenchSourceVersion => _benchSourceVersion;
 
     /// <summary>
@@ -452,7 +452,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !_benchDistanceCreated &&
             !_benchAttributesCreated &&
             !_benchMarkerCreated &&
-            !_benchSparsePipelineCreated)
+            !_benchSparsePipelineCreated &&
+            !_terrainPbrAlbedoCreated &&
+            !_terrainPbrNormalCreated &&
+            !_terrainPbrSurfaceCreated &&
+            !_terrainPbrSamplerCreated)
             return;
 
         long started = Stopwatch.GetTimestamp();
@@ -519,6 +523,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 "sparse-edit-markers");
             _benchMarkerCreated = true;
 
+            InitializeTerrainPbrTextures();
+
             _benchBoundsMin = snapshot.BoundsMin;
             _benchBoundsMax = snapshot.BoundsMax;
             _benchSourceVersion = snapshot.SourceVersion;
@@ -541,13 +547,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
             TerrainDiagnostics.Bench(
                 $"SPARSE_INIT_READY sourceVersion={_benchSourceVersion} pages={snapshot.Tiles.Length:N0} " +
-                $"gpuBytes={_benchGpuBytes:N0} totalMs={totalMs:0.###} " +
+                $"gpuBytes={TerrainBenchGpuBytes:N0} pbrGpuBytes={_terrainPbrGpuBytes:N0} " +
+                $"totalMs={totalMs:0.###} " +
                 $"bounds={_benchBoundsMin}..{_benchBoundsMax}");
             TerrainDiagnostics.Gpu(
                 $"VOLUME_BENCH_STORAGE_READY sourceVersion={_benchSourceVersion} " +
                 $"pages={snapshot.Tiles.Length} pageTableBytes={pageTableBytes} " +
                 $"distanceBytes={distanceBytes} attributeBytes={attributeBytes} " +
-                $"gpuBytes={_benchGpuBytes} region={_benchBoundsMin}..{_benchBoundsMax}");
+                $"pbrBytes={_terrainPbrGpuBytes} gpuBytes={TerrainBenchGpuBytes} " +
+                $"region={_benchBoundsMin}..{_benchBoundsMax}");
         }
         catch (Exception exception)
         {
@@ -807,9 +815,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void CreateTerrainBenchDescriptors()
     {
+        const int storageBindingCount = 4;
+        const int sampledImageCount = 3;
+        const int bindingCount = storageBindingCount + sampledImageCount;
+
         VkDescriptorSetLayoutBinding* bindings =
-            stackalloc VkDescriptorSetLayoutBinding[4];
-        for (int i = 0; i < 4; i++)
+            stackalloc VkDescriptorSetLayoutBinding[bindingCount];
+        for (int i = 0; i < storageBindingCount; i++)
         {
             bindings[i] = new VkDescriptorSetLayoutBinding
             {
@@ -819,27 +831,43 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 StageFlags = VkShaderStageFlags.FragmentBit
             };
         }
+        for (int i = 0; i < sampledImageCount; i++)
+        {
+            bindings[storageBindingCount + i] = new VkDescriptorSetLayoutBinding
+            {
+                Binding = storageBindingCount + i,
+                DescriptorType = VkDescriptorType.CombinedImageSampler,
+                DescriptorCount = 1,
+                StageFlags = VkShaderStageFlags.FragmentBit
+            };
+        }
 
         _benchDescriptorSetLayout = _device.CreateDescriptorSetLayout(
             new VkDescriptorSetLayoutCreateInfo
             {
-                BindingCount = 4,
+                BindingCount = bindingCount,
                 Bindings = bindings
             },
             null);
         _benchDescriptorSetLayoutCreated = true;
 
-        VkDescriptorPoolSize poolSize = new()
+        VkDescriptorPoolSize* poolSizes = stackalloc VkDescriptorPoolSize[2];
+        poolSizes[0] = new VkDescriptorPoolSize
         {
             Type = VkDescriptorType.StorageBuffer,
-            DescriptorCount = 4
+            DescriptorCount = storageBindingCount
+        };
+        poolSizes[1] = new VkDescriptorPoolSize
+        {
+            Type = VkDescriptorType.CombinedImageSampler,
+            DescriptorCount = sampledImageCount
         };
         _benchDescriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
                 MaxSets = 1,
-                PoolSizeCount = 1,
-                PoolSizes = &poolSize
+                PoolSizeCount = 2,
+                PoolSizes = poolSizes
             },
             null);
         _benchDescriptorPoolCreated = true;
@@ -904,7 +932,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Range = _benchMarkerSize
         };
 
-        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[4];
+        VkDescriptorImageInfo* imageInfos = stackalloc VkDescriptorImageInfo[3];
+        imageInfos[0] = new VkDescriptorImageInfo
+        {
+            Sampler = _terrainPbrSampler,
+            ImageView = _terrainPbrAlbedoView,
+            ImageLayout = VkImageLayout.ShaderReadOnlyOptimal
+        };
+        imageInfos[1] = new VkDescriptorImageInfo
+        {
+            Sampler = _terrainPbrSampler,
+            ImageView = _terrainPbrNormalView,
+            ImageLayout = VkImageLayout.ShaderReadOnlyOptimal
+        };
+        imageInfos[2] = new VkDescriptorImageInfo
+        {
+            Sampler = _terrainPbrSampler,
+            ImageView = _terrainPbrSurfaceView,
+            ImageLayout = VkImageLayout.ShaderReadOnlyOptimal
+        };
+
+        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[7];
         for (int i = 0; i < 4; i++)
         {
             writes[i] = new VkWriteDescriptorSet
@@ -916,9 +964,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 BufferInfo = &infos[i]
             };
         }
+        for (int i = 0; i < 3; i++)
+        {
+            writes[4 + i] = new VkWriteDescriptorSet
+            {
+                DstSet = _benchDescriptorSet,
+                DstBinding = 4 + i,
+                DescriptorCount = 1,
+                DescriptorType = VkDescriptorType.CombinedImageSampler,
+                ImageInfo = &imageInfos[i]
+            };
+        }
 
         _device.UpdateDescriptorSets(
-            new ReadOnlySpan<VkWriteDescriptorSet>(writes, 4),
+            new ReadOnlySpan<VkWriteDescriptorSet>(writes, 7),
             []);
     }
 
@@ -1062,6 +1121,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
         byte[] markerDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n");
+        byte[] terrainPbrTextureDeclarations = Encoding.UTF8.GetBytes(
+            "layout(set=0,binding=4) uniform sampler2DArray terrainAlbedoArray;\n" +
+            "layout(set=0,binding=5) uniform sampler2DArray terrainNormalArray;\n" +
+            "layout(set=0,binding=6) uniform sampler2DArray terrainSurfaceArray;\n");
         byte[] pushDeclaration = Encoding.UTF8.GetBytes(
             "layout(push_constant) uniform BenchPush { vec4 camera; vec4 target; vec4 boundsMin; vec4 boundsMax; vec4 viewport; vec4 section; vec4 brush; vec4 sun; } pc;\n" +
             "layout(location=0) out vec4 outColor;\n");
@@ -1077,6 +1140,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             pageTableDeclaration.Length +
             attributeDeclaration.Length +
             markerDeclaration.Length +
+            terrainPbrTextureDeclarations.Length +
             pushDeclaration.Length +
             sparseBackend.Length +
             common.Length);
@@ -1088,6 +1152,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Append(pageTableDeclaration);
         Append(attributeDeclaration);
         Append(markerDeclaration);
+        Append(terrainPbrTextureDeclarations);
         Append(pushDeclaration);
         Append(sparseBackend);
         Append(common);
@@ -1151,6 +1216,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchDescriptorSetLayoutCreated = false;
         }
 
+        DestroyTerrainPbrTextures();
+
         if (_benchMarkerCreated)
         {
             _allocator.DestroyBuffer(_benchMarkerBuffer, _benchMarkerAllocation);
@@ -1181,6 +1248,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchPageCount = 0;
         _benchGpuBytes = 0;
         _benchMarkerBytes = 0;
+        _terrainPbrGpuBytes = 0;
         _benchStorageReady = false;
     }
 
