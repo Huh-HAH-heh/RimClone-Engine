@@ -19,6 +19,18 @@ internal static class Program
 {
     private static bool _showPlanetCompass = true;
 
+    private static void SelectTerrainDiagnosticMode(
+        EngineSettings settings,
+        int mode,
+        string label)
+    {
+        bool selected = settings.TerrainVisualDiagnosticMode == mode;
+        if (ImGui.Selectable(label, selected))
+            settings.TerrainVisualDiagnosticMode = mode;
+        if (selected)
+            ImGui.SetItemDefaultFocus();
+    }
+
     private static void DrawPlanetCompass(
         int2 viewportSize,
         float cameraYaw,
@@ -755,6 +767,30 @@ internal static class Program
 
             if (settings.ShowFps)
                 ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
+
+            string diagnosticLabel = settings.TerrainVisualDiagnosticMode switch
+            {
+                1 => "Material ID",
+                2 => "Unlit albedo",
+                3 => "SDF normal",
+                4 => "Lighting only",
+                5 => "Sample grid 4m",
+                6 => "Raw SDF Q8",
+                7 => "Raymarch steps",
+                _ => "Beauty"
+            };
+            if (ImGui.BeginCombo("GPU диагностика"u8, diagnosticLabel))
+            {
+                SelectTerrainDiagnosticMode(settings, 0, "Beauty");
+                SelectTerrainDiagnosticMode(settings, 1, "Material ID");
+                SelectTerrainDiagnosticMode(settings, 2, "Unlit albedo");
+                SelectTerrainDiagnosticMode(settings, 3, "SDF normal");
+                SelectTerrainDiagnosticMode(settings, 4, "Lighting only");
+                SelectTerrainDiagnosticMode(settings, 5, "Sample grid 4m");
+                SelectTerrainDiagnosticMode(settings, 6, "Raw SDF Q8");
+                SelectTerrainDiagnosticMode(settings, 7, "Raymarch steps");
+                ImGui.EndCombo();
+            }
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");

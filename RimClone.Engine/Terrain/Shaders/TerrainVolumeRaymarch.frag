@@ -1,9 +1,6 @@
 void initVolumeSampler();
 float sampleDistance(vec3 worldPosition);
-void sampleDistanceAndGradient(
-    vec3 worldPosition,
-    out float distance,
-    out vec3 gradient);
+vec3 sampleGradient(vec3 worldPosition);
 uint sampleMaterial(vec3 worldPosition);
 uint sampleMaterialAt(ivec3 samplePosition);
 
@@ -71,6 +68,20 @@ vec3 skyColor(vec3 rayDirection)
 }
 
 const float TERRAIN_PI = 3.14159265359;
+
+vec3 raymarchStepColor(int steps)
+{
+    float normalizedSteps = clamp(
+        log2(float(steps) + 1.0) / log2(769.0),
+        0.0,
+        1.0);
+    vec3 lowColor = vec3(0.04, 0.16, 0.92);
+    vec3 middleColor = vec3(0.98, 0.86, 0.12);
+    vec3 highColor = vec3(0.96, 0.08, 0.025);
+    return normalizedSteps < 0.5
+        ? mix(lowColor, middleColor, normalizedSteps * 2.0)
+        : mix(middleColor, highColor, (normalizedSteps - 0.5) * 2.0);
+}
 
 struct TerrainPbrSample
 {
@@ -203,32 +214,69 @@ TerrainPbrSample sampleTerrainPbrForLayer(
     float nearScale = terrainMaterialTextureScale(layer);
     float farScale = nearScale * 0.21;
 
-    vec4 albedoNear = sampleTerrainTriplanar(
-        terrainAlbedoArray, layer, worldPosition, geometricNormal,
-        worldDx, worldDy, nearScale, false);
-    vec4 albedoFar = sampleTerrainTriplanar(
-        terrainAlbedoArray, layer, worldPosition, geometricNormal,
-        worldDx, worldDy, farScale, true);
-
-    vec4 surfaceNear = sampleTerrainTriplanar(
-        terrainSurfaceArray, layer, worldPosition, geometricNormal,
-        worldDx, worldDy, nearScale, false);
-    vec4 surfaceFar = sampleTerrainTriplanar(
-        terrainSurfaceArray, layer, worldPosition, geometricNormal,
-        worldDx, worldDy, farScale, true);
-
-    vec3 normalNear = sampleTerrainTriplanarNormal(
-        layer, worldPosition, geometricNormal, worldDx, worldDy, nearScale, false);
-    vec3 normalFar = sampleTerrainTriplanarNormal(
-        layer, worldPosition, geometricNormal, worldDx, worldDy, farScale, true);
-    // The distant normal octave is deliberately attenuated to avoid sparkly
-    // micro-normal changes at a sub-pixel footprint.
-    normalFar = normalize(mix(geometricNormal, normalFar, 0.45));
-
     TerrainPbrSample result;
-    result.albedo = mix(albedoNear.rgb, albedoFar.rgb, farBlend);
-    result.normal = normalize(mix(normalNear, normalFar, farBlend));
-    vec4 surface = mix(surfaceNear, surfaceFar, farBlend);
+    vec4 surface;
+
+    if (farBlend <= 0.001)
+    {
+        vec4 albedoNear = sampleTerrainTriplanar(
+            terrainAlbedoArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, nearScale, false);
+        vec4 surfaceNear = sampleTerrainTriplanar(
+            terrainSurfaceArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, nearScale, false);
+        vec3 normalNear = sampleTerrainTriplanarNormal(
+            layer, worldPosition, geometricNormal, worldDx, worldDy,
+            nearScale, false);
+
+        result.albedo = albedoNear.rgb;
+        result.normal = normalNear;
+        surface = surfaceNear;
+    }
+    else if (farBlend >= 0.999)
+    {
+        vec4 albedoFar = sampleTerrainTriplanar(
+            terrainAlbedoArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, farScale, true);
+        vec4 surfaceFar = sampleTerrainTriplanar(
+            terrainSurfaceArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, farScale, true);
+        vec3 normalFar = sampleTerrainTriplanarNormal(
+            layer, worldPosition, geometricNormal, worldDx, worldDy,
+            farScale, true);
+        normalFar = normalize(mix(geometricNormal, normalFar, 0.45));
+
+        result.albedo = albedoFar.rgb;
+        result.normal = normalFar;
+        surface = surfaceFar;
+    }
+    else
+    {
+        vec4 albedoNear = sampleTerrainTriplanar(
+            terrainAlbedoArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, nearScale, false);
+        vec4 albedoFar = sampleTerrainTriplanar(
+            terrainAlbedoArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, farScale, true);
+        vec4 surfaceNear = sampleTerrainTriplanar(
+            terrainSurfaceArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, nearScale, false);
+        vec4 surfaceFar = sampleTerrainTriplanar(
+            terrainSurfaceArray, layer, worldPosition, geometricNormal,
+            worldDx, worldDy, farScale, true);
+        vec3 normalNear = sampleTerrainTriplanarNormal(
+            layer, worldPosition, geometricNormal, worldDx, worldDy,
+            nearScale, false);
+        vec3 normalFar = sampleTerrainTriplanarNormal(
+            layer, worldPosition, geometricNormal, worldDx, worldDy,
+            farScale, true);
+        normalFar = normalize(mix(geometricNormal, normalFar, 0.45));
+
+        result.albedo = mix(albedoNear.rgb, albedoFar.rgb, farBlend);
+        result.normal = normalize(mix(normalNear, normalFar, farBlend));
+        surface = mix(surfaceNear, surfaceFar, farBlend);
+    }
+
     result.roughness = clamp(surface.r, 0.06, 0.98);
     result.ao = clamp(surface.g, 0.12, 1.0);
     result.metallic = clamp(surface.b, 0.0, 1.0);
@@ -359,8 +407,7 @@ vec3 evaluateTerrainPbr(
     TerrainPbrSample material,
     vec3 viewDirection,
     vec3 lightDirection,
-    float directIntensity,
-    out float lightingOnly)
+    float directIntensity)
 {
     vec3 normal = normalize(material.normal);
     float nDotV = max(dot(normal, viewDirection), 1e-4);
@@ -393,16 +440,6 @@ vec3 evaluateTerrainPbr(
     vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * skyRadiance *
                            material.ao * (0.045 + (1.0 - material.roughness) * 0.13);
 
-    float specularHighlight = distribution * geometry *
-                              max(dot(halfVector, viewDirection), 0.0);
-    lightingOnly = clamp(
-        0.11 +
-        nDotL * directIntensity * 0.70 +
-        specularHighlight * directIntensity * 0.10 +
-        skyFactor * material.ao * 0.16,
-        0.0,
-        1.0);
-
     vec3 linearColor = direct + ambientDiffuse + ambientSpecular;
     // Compact filmic compression keeps bright snow, gold and crystal albedo in range.
     return linearColor / (linearColor + vec3(1.0));
@@ -411,6 +448,8 @@ vec3 evaluateTerrainPbr(
 void main()
 {
     initVolumeSampler();
+    int diagnosticMode = int(pc.section.z + 0.5);
+    int raymarchSteps = 0;
 
     vec2 uv = gl_FragCoord.xy / pc.viewport.xy;
     vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
@@ -432,16 +471,17 @@ void main()
     if (!intersectVolumeBounds(
             rayOrigin, rayDirection, boundsMin, boundsMax, tNear, tFar))
     {
-        outColor = vec4(skyColor(rayDirection), 1.0);
+        vec3 missColor = diagnosticMode == 7
+            ? raymarchStepColor(0)
+            : skyColor(rayDirection);
+        outColor = vec4(missColor, 1.0);
         return;
     }
 
     float t = tNear;
     float previousT = t;
     vec3 initialPosition = rayOrigin + rayDirection * t;
-    float initialDistance;
-    vec3 initialGradient;
-    sampleDistanceAndGradient(initialPosition, initialDistance, initialGradient);
+    float initialDistance = sampleDistance(initialPosition);
     if (isnan(initialDistance) || isinf(initialDistance))
     {
         outColor = vec4(vec3(0.012, 0.018, 0.029), 1.0);
@@ -456,25 +496,16 @@ void main()
     bool hit = sectionCut;
     float hitT = t;
 
-    for (int stepIndex = 0; stepIndex < 2048 && !hit; ++stepIndex)
+    for (int stepIndex = 0; stepIndex < 768 && !hit; ++stepIndex)
     {
+        raymarchSteps = stepIndex + 1;
         if (t > tFar)
             break;
 
-        float distance;
-        vec3 distanceGradient;
-        if (stepIndex == 0)
-        {
-            distance = initialDistance;
-            distanceGradient = initialGradient;
-        }
-        else
-        {
-            sampleDistanceAndGradient(
-                rayOrigin + rayDirection * t,
-                distance,
-                distanceGradient);
-        }
+        vec3 currentPosition = rayOrigin + rayDirection * t;
+        float distance = stepIndex == 0
+            ? initialDistance
+            : sampleDistance(currentPosition);
         if (isnan(distance) || isinf(distance))
             break;
 
@@ -502,22 +533,45 @@ void main()
             break;
         }
 
+        // Unallocated SparseBrick pages are known air. Jump near the first
+        // exit face, retaining one sample of overlap for interpolation seams.
+        ivec3 page;
+        uint pageIndex = sparsePageIndexAt(currentPosition, page);
+        if (benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX)
+        {
+            float pageExit = sparsePageExitDistance(
+                currentPosition, rayDirection, page);
+            float overlap = float(BENCH_SAMPLE_STRIDE);
+            float skipDistance = pageExit - overlap;
+            previousT = t;
+
+            if (skipDistance > 0.01)
+            {
+                t += skipDistance;
+                continue;
+            }
+
+            // Already within the 4 m overlap: check this point, then cross
+            // the face by a tiny epsilon; the next iteration samples its page.
+            t += max(pageExit, 0.0) + 0.01;
+            continue;
+        }
+
         previousT = t;
 
-        // TerrainDensitySource is an implicit height/cave field, not a
-        // Euclidean SDF. Divide by its local Lipschitz estimate so steep
-        // slopes do not let sphere tracing jump over the zero crossing.
-        float localGradientMagnitude = max(length(distanceGradient), 1.0);
-        float safeStep = clamp(
-            abs(distance) * 0.72 / localGradientMagnitude,
-            0.05,
-            4.0);
+        // Q8 values are clamped to [-8,+8] m and spaced 4 m apart.
+        // Each trilinear derivative is <=16/4 per axis, so |grad|<6.93.
+        // This conservative scale removes per-iteration gradient fetches.
+        float safeStep = clamp(abs(distance) * 0.10, 0.05, 4.0);
         t += safeStep;
     }
 
     if (!hit)
     {
-        outColor = vec4(skyColor(rayDirection), 1.0);
+        vec3 missColor = diagnosticMode == 7
+            ? raymarchStepColor(raymarchSteps)
+            : skyColor(rayDirection);
+        outColor = vec4(missColor, 1.0);
         return;
     }
 
@@ -529,38 +583,32 @@ void main()
     }
     else
     {
-        // The exact trilinear derivative is piecewise smooth but changes at
-        // every 1 m source-cell boundary. Filter it over a sub-cell footprint
-        // so voxel-plane discontinuities do not appear as contour bands.
-        const float gradientFilterRadius = float(BENCH_SAMPLE_STRIDE) * 0.75;
-        vec3 gradient = vec3(
-            sampleDistance(hitPosition + vec3(gradientFilterRadius, 0.0, 0.0)) -
-                sampleDistance(hitPosition - vec3(gradientFilterRadius, 0.0, 0.0)),
-            sampleDistance(hitPosition + vec3(0.0, gradientFilterRadius, 0.0)) -
-                sampleDistance(hitPosition - vec3(0.0, gradientFilterRadius, 0.0)),
-            sampleDistance(hitPosition + vec3(0.0, 0.0, gradientFilterRadius)) -
-                sampleDistance(hitPosition - vec3(0.0, 0.0, gradientFilterRadius))) /
-            (2.0 * gradientFilterRadius);
+        // Retain the same filtered central-difference surface normal.
+        vec3 gradient = sampleGradient(hitPosition);
         float gradientLengthSquared = dot(gradient, gradient);
         normal = gradientLengthSquared > 1e-8
             ? normalize(gradient)
             : normalize(-rayDirection);
     }
 
+    if (diagnosticMode == 7)
+    {
+        outColor = vec4(raymarchStepColor(raymarchSteps), 1.0);
+        return;
+    }
+
     vec3 materialPosition = sectionCut
         ? hitPosition - normal * 0.5
         : hitPosition;
-    // Nearest categorical ID remains available for the raw-ID debug view.
-    uint materialFlags = sampleMaterial(materialPosition);
-    uint materialId = materialFlags & 0xffffu;
-    int diagnosticMode = int(pc.section.z + 0.5);
-    vec3 viewDirection = normalize(-rayDirection);
+    uint materialId = 0u;
+    if (diagnosticMode == 1)
+        materialId = sampleMaterial(materialPosition) & 0xffffu;
+
     vec3 color = vec3(0.012, 0.018, 0.029);
-    float lighting = 0.0;
 
     // Material textures are not fetched by diagnostics that only inspect the
     // source IDs, SDF normal, 4 m cells or raw Q8 values.
-    if (diagnosticMode == 0 || diagnosticMode == 2 || diagnosticMode == 4)
+    if (diagnosticMode == 0 || diagnosticMode == 2)
     {
         vec3 materialDx = dFdx(materialPosition);
         vec3 materialDy = dFdy(materialPosition);
@@ -586,28 +634,30 @@ void main()
             pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
             color = evaluateTerrainPbr(
                 pbrMaterial,
-                viewDirection,
+                normalize(-rayDirection),
                 lightDirection,
-                clamp(pc.sun.w, 0.0, 1.0),
-                lighting);
-        }
-        else if (diagnosticMode == 2)
-        {
-            // Textured albedo only: no sunlight, sky ambient, terrain tint or normal perturbation.
-            color = unlitMaterialColor;
+                clamp(pc.sun.w, 0.0, 1.0));
         }
         else
         {
-            // Keep a scalar-only lighting diagnostic, now using PBR roughness
-            // and the normal-map perturbed shading normal.
-            evaluateTerrainPbr(
-                pbrMaterial,
-                viewDirection,
-                lightDirection,
-                clamp(pc.sun.w, 0.0, 1.0),
-                lighting);
-            color = vec3(lighting);
+            // Textured albedo only: no sunlight, sky ambient or PBR lighting.
+            color = unlitMaterialColor;
         }
+    }
+    else if (diagnosticMode == 4)
+    {
+        // Geometry-only lighting diagnostic: avoids PBR and all texture fetches.
+        vec3 lightDirection = dot(pc.sun.xyz, pc.sun.xyz) > 1e-6
+            ? normalize(pc.sun.xyz)
+            : vec3(0.0, 1.0, 0.0);
+        float directIntensity = clamp(pc.sun.w, 0.0, 1.0);
+        float nDotL = max(dot(normal, lightDirection), 0.0);
+        float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+        float lighting = clamp(
+            0.11 + nDotL * directIntensity * 0.70 + skyFactor * 0.16,
+            0.0,
+            1.0);
+        color = vec3(lighting);
     }
 
     // SparseBrick diagnostic views intentionally retain their previous meanings.

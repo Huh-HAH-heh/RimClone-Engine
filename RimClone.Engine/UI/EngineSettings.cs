@@ -140,7 +140,7 @@ internal sealed class EngineSettings
     {
         CameraBindings ??= new CameraBindings();
         CameraBindings.Normalize();
-        TerrainVisualDiagnosticMode = Math.Clamp(TerrainVisualDiagnosticMode, 0, 6);
+        TerrainVisualDiagnosticMode = Math.Clamp(TerrainVisualDiagnosticMode, 0, 7);
 
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);

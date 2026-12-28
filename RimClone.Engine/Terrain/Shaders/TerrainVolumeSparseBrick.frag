@@ -57,46 +57,67 @@ float sampleDistance(vec3 worldPosition)
     return mix(z0, z1, fraction.z);
 }
 
-// Exact derivative of the same trilinear interpolation used by sampleDistance.
-// The sample spacing is one metre in all axes, so derivatives are in world units.
-void sampleDistanceAndGradient(
-    vec3 worldPosition,
-    out float distance,
-    out vec3 gradient)
+const float SPARSE_PAGE_WORLD_SIZE = float(8 * BENCH_SAMPLE_STRIDE);
+const uint SPARSE_AIR_PAGE_INDEX = 0xffffffffu;
+
+uint sparsePageIndexAt(vec3 worldPosition, out ivec3 page)
 {
-    vec3 localPosition = (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
-    ivec3 base = ivec3(floor(localPosition));
-    vec3 fraction = fract(localPosition);
+    vec3 pagePosition = floor(
+        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE);
+    page = clamp(
+        ivec3(pagePosition),
+        ivec3(0),
+        ivec3(
+            BENCH_PAGE_COUNT_X - 1,
+            BENCH_PAGE_COUNT_Y - 1,
+            BENCH_PAGE_COUNT_Z - 1));
+    return uint(
+        (page.z * BENCH_PAGE_COUNT_Y + page.y) *
+        BENCH_PAGE_COUNT_X + page.x);
+}
 
-    float v000 = sparseValueAt(base + ivec3(0, 0, 0));
-    float v100 = sparseValueAt(base + ivec3(1, 0, 0));
-    float v010 = sparseValueAt(base + ivec3(0, 1, 0));
-    float v110 = sparseValueAt(base + ivec3(1, 1, 0));
-    float v001 = sparseValueAt(base + ivec3(0, 0, 1));
-    float v101 = sparseValueAt(base + ivec3(1, 0, 1));
-    float v011 = sparseValueAt(base + ivec3(0, 1, 1));
-    float v111 = sparseValueAt(base + ivec3(1, 1, 1));
+float sparsePageExitDistance(
+    vec3 worldPosition,
+    vec3 rayDirection,
+    ivec3 page)
+{
+    vec3 pageMin = pc.boundsMin.xyz +
+        vec3(page) * SPARSE_PAGE_WORLD_SIZE;
+    vec3 pageMax = min(
+        pageMin + vec3(SPARSE_PAGE_WORLD_SIZE),
+        pc.boundsMax.xyz);
 
-    float z0 = mix(
-        mix(v000, v100, fraction.x),
-        mix(v010, v110, fraction.x),
-        fraction.y);
-    float z1 = mix(
-        mix(v001, v101, fraction.x),
-        mix(v011, v111, fraction.x),
-        fraction.y);
+    vec3 axisExit = vec3(1e30);
+    if (rayDirection.x > 1e-7)
+        axisExit.x = max((pageMax.x - worldPosition.x) / rayDirection.x, 0.0);
+    else if (rayDirection.x < -1e-7)
+        axisExit.x = max((pageMin.x - worldPosition.x) / rayDirection.x, 0.0);
 
-    distance = mix(z0, z1, fraction.z);
+    if (rayDirection.y > 1e-7)
+        axisExit.y = max((pageMax.y - worldPosition.y) / rayDirection.y, 0.0);
+    else if (rayDirection.y < -1e-7)
+        axisExit.y = max((pageMin.y - worldPosition.y) / rayDirection.y, 0.0);
 
-    float dx0 = mix(v100 - v000, v110 - v010, fraction.y);
-    float dx1 = mix(v101 - v001, v111 - v011, fraction.y);
-    float dy0 = mix(v010 - v000, v110 - v100, fraction.x);
-    float dy1 = mix(v011 - v001, v111 - v101, fraction.x);
+    if (rayDirection.z > 1e-7)
+        axisExit.z = max((pageMax.z - worldPosition.z) / rayDirection.z, 0.0);
+    else if (rayDirection.z < -1e-7)
+        axisExit.z = max((pageMin.z - worldPosition.z) / rayDirection.z, 0.0);
 
-    gradient = vec3(
-        mix(dx0, dx1, fraction.z),
-        mix(dy0, dy1, fraction.z),
-        z1 - z0) / float(BENCH_SAMPLE_STRIDE);
+    return min(axisExit.x, min(axisExit.y, axisExit.z));
+}
+
+// Same filtered central-difference normal as before; evaluated once per hit.
+vec3 sampleGradient(vec3 worldPosition)
+{
+    const float radius = float(BENCH_SAMPLE_STRIDE) * 0.75;
+    return vec3(
+        sampleDistance(worldPosition + vec3(radius, 0.0, 0.0)) -
+            sampleDistance(worldPosition - vec3(radius, 0.0, 0.0)),
+        sampleDistance(worldPosition + vec3(0.0, radius, 0.0)) -
+            sampleDistance(worldPosition - vec3(0.0, radius, 0.0)),
+        sampleDistance(worldPosition + vec3(0.0, 0.0, radius)) -
+            sampleDistance(worldPosition - vec3(0.0, 0.0, radius))) /
+        (2.0 * radius);
 }
 
 uint sampleMaterialAt(ivec3 samplePosition)
