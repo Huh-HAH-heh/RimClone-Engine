@@ -20,6 +20,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private HashSet<TerrainSourceNodeKey>? _storedNodeIndex;
     private TerrainLodSelectionSnapshot? _lodSelectionSnapshot;
+    private TerrainDensitySnapshot? _densitySnapshot;
     private long _version;
 
     public int WidthSamples { get; }
@@ -421,6 +422,29 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             TerrainStorageBlock.GetLocalIndex(x, y, z), x, y, z);
     }
 
+    /// <summary>
+    /// Captures the immutable source consumed by SparseBrick page generation.
+    /// This snapshot deliberately contains no mesh-LOD selection state.
+    /// </summary>
+    internal TerrainDensitySnapshot CaptureDensitySnapshot()
+    {
+        if (_densitySnapshot is TerrainDensitySnapshot cached &&
+            cached.Version == Version)
+            return cached;
+
+        _densitySnapshot = new TerrainDensitySnapshot(
+            WidthSamples,
+            HeightSamples,
+            DepthSamples,
+            OriginMeters,
+            WidthMeters,
+            DepthMeters,
+            Version,
+            new Dictionary<TerrainStorageCoord, TerrainStorageBlock>(_blocks),
+            _baseDensityCache);
+        return _densitySnapshot;
+    }
+
     private void GetBrushBounds(
         Vector3 centerMeters, float radiusMeters,
         out int minX, out int minY, out int minZ,
@@ -676,6 +700,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     {
         _blocks[global] = block;
         _lodSelectionSnapshot = null;
+        _densitySnapshot = null;
         _storedNodeIndex = null;
         IndexEditedBlock(global);
     }

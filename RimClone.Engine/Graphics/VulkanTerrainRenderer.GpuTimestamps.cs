@@ -2,6 +2,7 @@ using Brutal;
 using Brutal.VulkanApi;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Graphics;
 
@@ -19,12 +20,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private const int GpuTimestampGuiEnd = 8;
     private const int GpuTimestampFrameEnd = 9;
 
-    private long _gpuTimestampSamples;
-    private double _gpuFrameMilliseconds;
-    private double _gpuSkyMilliseconds;
-    private double _gpuTerrainMilliseconds;
-    private double _gpuOverlayMilliseconds;
-    private double _gpuGuiMilliseconds;
+    private readonly long[] _gpuTimestampSamples = new long[1];
+    private readonly double[] _gpuFrameMilliseconds = new double[1];
+    private readonly double[] _gpuSkyMilliseconds = new double[1];
+    private readonly double[] _gpuTerrainMilliseconds = new double[1];
+    private readonly double[] _gpuOverlayMilliseconds = new double[1];
+    private readonly double[] _gpuGuiMilliseconds = new double[1];
 
     private void InitializeGpuTimestampQueries()
     {
@@ -143,31 +144,33 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !double.IsFinite(guiMs))
             return;
 
-        _gpuTimestampSamples++;
-        _gpuFrameMilliseconds += frameMs;
-        _gpuSkyMilliseconds += skyMs;
-        _gpuTerrainMilliseconds += terrainMs;
-        _gpuOverlayMilliseconds += overlayMs;
-        _gpuGuiMilliseconds += guiMs;
+        const int modeIndex = 0;
+        long sampleCount = ++_gpuTimestampSamples[modeIndex];
+        _gpuFrameMilliseconds[modeIndex] += frameMs;
+        _gpuSkyMilliseconds[modeIndex] += skyMs;
+        _gpuTerrainMilliseconds[modeIndex] += terrainMs;
+        _gpuOverlayMilliseconds[modeIndex] += overlayMs;
+        _gpuGuiMilliseconds[modeIndex] += guiMs;
 
-        if (_gpuTimestampSamples < 120)
+        if (sampleCount < 120)
             return;
 
-        double samples = _gpuTimestampSamples;
-        TerrainDiagnostics.Gpu(
-            $"GPU_TIMESTAMP_WINDOW frames={_gpuTimestampSamples} " +
-            $"avgFrame={_gpuFrameMilliseconds / samples:0.###}ms " +
-            $"sky={_gpuSkyMilliseconds / samples:0.###}ms " +
-            $"terrain={_gpuTerrainMilliseconds / samples:0.###}ms " +
-            $"overlay={_gpuOverlayMilliseconds / samples:0.###}ms " +
-            $"gui={_gpuGuiMilliseconds / samples:0.###}ms");
+        double samples = sampleCount;
+        string backendName = frame.SubmittedVolumeBenchMode.ToString();
+        TerrainDiagnostics.Bench(
+            $"GPU_TIMESTAMP_WINDOW backend={backendName} frames={sampleCount} " +
+            $"avgFrame={_gpuFrameMilliseconds[modeIndex] / samples:0.###}ms " +
+            $"sky={_gpuSkyMilliseconds[modeIndex] / samples:0.###}ms " +
+            $"terrain={_gpuTerrainMilliseconds[modeIndex] / samples:0.###}ms " +
+            $"overlay={_gpuOverlayMilliseconds[modeIndex] / samples:0.###}ms " +
+            $"gui={_gpuGuiMilliseconds[modeIndex] / samples:0.###}ms");
 
-        _gpuTimestampSamples = 0;
-        _gpuFrameMilliseconds = 0d;
-        _gpuSkyMilliseconds = 0d;
-        _gpuTerrainMilliseconds = 0d;
-        _gpuOverlayMilliseconds = 0d;
-        _gpuGuiMilliseconds = 0d;
+        _gpuTimestampSamples[modeIndex] = 0;
+        _gpuFrameMilliseconds[modeIndex] = 0d;
+        _gpuSkyMilliseconds[modeIndex] = 0d;
+        _gpuTerrainMilliseconds[modeIndex] = 0d;
+        _gpuOverlayMilliseconds[modeIndex] = 0d;
+        _gpuGuiMilliseconds[modeIndex] = 0d;
     }
 
     private double GetTimestampMilliseconds(ulong start, ulong end)

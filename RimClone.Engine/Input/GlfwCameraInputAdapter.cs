@@ -24,7 +24,8 @@ internal sealed class GlfwCameraInputAdapter
     private bool _leftAltDown;
     private bool _rightAltDown;
 
-    private bool _enabled = true;
+    private bool _keyboardEnabled = true;
+    private bool _mouseEnabled = true;
     private bool _dragAllowed;
     private bool _hasCursor;
     private double _cursorX;
@@ -35,28 +36,31 @@ internal sealed class GlfwCameraInputAdapter
     private float _zoomSteps;
     private float _speedSteps;
 
-    public void SetEnabled(bool enabled)
+    public void SetKeyboardEnabled(bool enabled)
     {
-        if (_enabled == enabled)
+        if (_keyboardEnabled == enabled)
             return;
 
-        _enabled = enabled;
+        _keyboardEnabled = enabled;
         if (!enabled)
-        {
-            _dragAllowed = false;
-            _hasCursor = false;
-            ClearPendingInput();
-        }
-        else
-        {
-            // UI capture may temporarily disable the camera during an active
-            // MMB drag. Restore the drag from physical button state on resume.
-            _dragAllowed = _leftMouseDown || _rightMouseDown || _middleMouseDown;
-            _hasCursor = false;
-        }
+            Array.Clear(_keys);
+
+        TerrainDiagnostics.Camera($"KEYBOARD_CAPTURE enabled={enabled}");
+    }
+
+    public void SetMouseEnabled(bool enabled)
+    {
+        if (_mouseEnabled == enabled)
+            return;
+
+        _mouseEnabled = enabled;
+        _dragAllowed = enabled &&
+            (_leftMouseDown || _rightMouseDown || _middleMouseDown);
+        _hasCursor = false;
+        ClearPendingMouseInput();
 
         TerrainDiagnostics.Camera(
-            $"INPUT_CAPTURE enabled={enabled} dragAllowed={_dragAllowed} " +
+            $"MOUSE_CAPTURE enabled={enabled} dragAllowed={_dragAllowed} " +
             $"left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown}");
     }
 
@@ -72,7 +76,7 @@ internal sealed class GlfwCameraInputAdapter
             case GlfwKey.RightAlt: _rightAltDown = down; return;
         }
 
-        if (TryMapKey(key, out CameraKey mapped))
+        if (_keyboardEnabled && TryMapKey(key, out CameraKey mapped))
             _keys[(int)mapped] = down;
     }
 
@@ -87,7 +91,7 @@ internal sealed class GlfwCameraInputAdapter
         }
 
         if (down)
-            _dragAllowed = _enabled;
+            _dragAllowed = _mouseEnabled;
         else if (!_leftMouseDown && !_rightMouseDown && !_middleMouseDown)
             _dragAllowed = false;
 
@@ -95,14 +99,14 @@ internal sealed class GlfwCameraInputAdapter
 
         if (button == GlfwMouseButton.Middle)
             TerrainDiagnostics.Camera(
-                $"MMB {(down ? "DOWN" : "UP")} enabled={_enabled} dragAllowed={_dragAllowed} " +
+                $"MMB {(down ? "DOWN" : "UP")} enabled={_mouseEnabled} dragAllowed={_dragAllowed} " +
                 $"left={_leftMouseDown} right={_rightMouseDown} middle={_middleMouseDown} " +
                 $"shift={_leftShiftDown || _rightShiftDown}");
     }
 
     public void OnCursor(double x, double y, CameraBindings bindings)
     {
-        if (_enabled && _dragAllowed && _hasCursor)
+        if (_mouseEnabled && _dragAllowed && _hasCursor)
         {
             float deltaX = (float)(x - _cursorX);
             float deltaY = (float)(y - _cursorY);
@@ -127,7 +131,7 @@ internal sealed class GlfwCameraInputAdapter
 
     public void OnScroll(float steps, CameraBindings bindings)
     {
-        if (!_enabled || !float.IsFinite(steps))
+        if (!_mouseEnabled || !float.IsFinite(steps))
             return;
 
         if (IsMouseDown(bindings.SpeedPrimaryButton))
@@ -137,14 +141,14 @@ internal sealed class GlfwCameraInputAdapter
     }
 
     public bool IsCameraDragging(CameraBindings bindings) =>
-        _enabled &&
+        _mouseEnabled &&
         (IsOrbitChordDown(bindings) ||
          MatchesMouseChord(bindings.PanButton, bindings.PanModifier));
 
     public CameraInput Consume(CameraBindings bindings, float viewportHeight, bool autoRotate)
     {
         Vector2 movement = Vector2.Zero;
-        if (_enabled)
+        if (_keyboardEnabled)
         {
             movement.X =
                 (IsKeyDown(bindings.MoveRight) ? 1f : 0f) -
@@ -161,7 +165,7 @@ internal sealed class GlfwCameraInputAdapter
             _zoomSteps,
             _speedSteps,
             viewportHeight,
-            _enabled && autoRotate && !IsCameraDragging(bindings));
+            (_keyboardEnabled || _mouseEnabled) && autoRotate && !IsCameraDragging(bindings));
 
         ClearPendingInput();
         return input;
@@ -193,12 +197,17 @@ internal sealed class GlfwCameraInputAdapter
         _ => false
     };
 
-    private void ClearPendingInput()
+    private void ClearPendingMouseInput()
     {
         _orbitDelta = Vector2.Zero;
         _panDelta = Vector2.Zero;
         _zoomSteps = 0f;
         _speedSteps = 0f;
+    }
+
+    private void ClearPendingInput()
+    {
+        ClearPendingMouseInput();
     }
 
     public static bool TryMapKey(GlfwKey key, out CameraKey mapped)

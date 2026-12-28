@@ -1,28 +1,39 @@
 # Terrain status
 
-**Status: partially ready as a foundation for continued world and gameplay development.**
+**Runtime: SparseBrick SDF raymarch is enabled with a limited centered resident window.**
 
-The current branch has a working volumetric-terrain path rather than a finished terrain product.
+The application renders the landscape directly from the authoritative 3D density source. A background worker selects and samples source pages, Vulkan uploads persistent storage buffers, and the fragment shader raymarches the field on the GPU each frame. The GUI remains active.
 
-## Implemented foundation
+## Active rendering path
 
-- One authoritative sparse 3D signed-distance field at a 1 m source pitch, with explicit editable samples stored in sparse 16³ pages.
-- Adaptive 1/2/4/8 m surface extraction from that same source field.
-- Camera-driven octree selection, local edit reselection, 2:1 balancing and Transvoxel transition geometry.
-- Persistent Vulkan VMA mesh buffers, geometry-hash suppression and root-wise incremental publication.
-- BRUTAL MeshOptimizer (Vertex Cache → Overdraw → Vertex Fetch → Meshlet build/bounds) runs in the LOD meshing workers; meshlets are partitioned per material/flag range and retained as compact per-chunk bounds metadata. The indexed Vulkan renderer remains the active fallback; GPU mesh shading and cluster culling are not enabled yet.
-- Runtime brush editing on copy-on-write SDF forks, local edit reselection without the camera LOD throttle, horizontal shader clipping and terrain diagnostics.
-- Background active-mesh preview is currently limited to topology-neutral Paint and is tagged by brush revision, source packet/hash, draw-list generation and resident-mesh generation. Geometry-changing previews are disabled because packet-local vertex displacement tears at shared boundaries; the committed SDF remesh publishes coherent geometry.
-- A BRUTAL/Vulkan renderer with directional and ambient lighting, procedural sky and distance haze.
+- One authoritative `TerrainWorldData` source at 1 m sample spacing.
+- Procedural landform, caves, shafts, materials and sparse editable 16³ source blocks.
+- 8³ SparseBrick pages with a page table, signed density and material/flag channels.
+- Persistent Vulkan storage buffers; only changed pages are uploaded after committed edits.
+- Fullscreen GPU SDF raymarch with trilinear sampling, filtered normals and directional lighting.
+- Camera navigation, horizontal slice, normal diagnostics and brush preview/edit path are restored.
 
-## Still required before calling it production-ready
+## Initial resident window
 
-- Build and run the engine and terrain regression harness on the target machine.
-- Validate every Transvoxel face orientation, multi-face corner and cave/tunnel seam for cracks and manifold correctness.
-- Measure brush-to-visible latency, selector tail latency, memory peaks and GPU frame time during camera movement and continuous edits.
-- Add GPU meshlet payload buffers and a capability-gated VK_EXT_mesh_shader pipeline, with indexed-indirect fallback.
-- Add GPU cluster frustum/backface/occlusion culling and hierarchical cluster LOD; meshlet partitioning alone does not reduce triangle count.
+The first runtime window is deliberately constrained to **384 × 384 m**, centered at the world origin, with the full 100 m vertical range. The source world itself remains 4608 × 4608 × 100 m.
+
+The window limit is a memory guard, not a change to source resolution or world dimensions. It reduces the maximum possible page-table domain to 48 × 13 × 48 pages. The snapshot only allocates selected pages plus a one-page sampling halo.
+
+The initial camera distance is tuned for this centered window. Regions outside it are not streamed yet; moving the resident window across the entire world is a later task.
+
+## Current CPU/GPU split
+
+- CPU worker: procedural source evaluation, page selection, density/material sampling and snapshot construction.
+- CPU/render thread: one-time Vulkan resource creation and upload; small incremental uploads for changed pages.
+- GPU: per-pixel ray generation, SDF sampling, raymarch, normal reconstruction, lighting and final terrain shading.
+
+This is a working GPU rendering path, but it is **not fully GPU-driven terrain generation** yet. Source evaluation and initial page preparation still run on the CPU.
+
+## Remaining validation and limitations
+
+- Build and run on the target Windows machine; runtime behavior has not been verified in this environment.
+- Validate surface continuity, caves, tunnels, detached solids and resident-window boundaries.
+- Add sliding/streamed resident windows for the full 4608 m world.
+- Move procedural density evaluation and edit evaluation to the GPU in a staged way.
 - Add reliable save/load for edited sparse source pages.
-- Extend material authoring, surface detail and environment presentation.
-
-The source field, adaptive surface path, editing, and renderer are now a usable development base. Geometry correctness across all edge cases, performance limits and persistence remain open engineering work, so the terrain should be described as **partially implemented and ready for further development**, not complete.
+- Measure actual page count, GPU allocation, frame time and memory on the target GPU.

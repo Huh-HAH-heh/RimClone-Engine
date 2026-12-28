@@ -117,6 +117,15 @@ internal static class TerrainDiagnostics
     private static long _lastQueueWarning;
     private static long _lastMemoryWarning;
 
+    private static bool _benchFrameWindowActive;
+    private static TerrainVolumeBenchMode _benchFrameBackend;
+    private static long _benchFrameStarted;
+    private static long _benchFrameCount;
+    private static double _benchFrameIntervalSum;
+    private static double _benchFrameIntervalMax;
+    private static double _benchRenderCpuSum;
+    private static double _benchRenderCpuMax;
+
     private static long _frameCount;
     private static double _frameSum;
     private static double _frameMax;
@@ -294,7 +303,76 @@ internal static class TerrainDiagnostics
     public static void World(string message) => Write("WORLD", message);
     public static void Meshing(string message) => Write("MESH", message);
     public static void Gpu(string message) => Write("GPU", message);
+    public static void Bench(string message) => Write("BENCH", message);
     public static void Camera(string message) => Write("CAMERA", message);
+    public static void Probe(string message) => Write("PROBE", message);
+
+    /// <summary>
+    /// Aggregates benchmark frame timings on the render thread and emits one
+    /// compact event per backend window. No per-frame strings or disk I/O.
+    /// </summary>
+    public static void RecordBenchFrame(
+        TerrainVolumeBenchMode backend,
+        double frameIntervalMs,
+        double renderCpuMs)
+    {
+        if (Volatile.Read(ref _channel) is null)
+            return;
+
+        long now = Stopwatch.GetTimestamp();
+        if (_benchFrameWindowActive && _benchFrameBackend != backend)
+            FlushBenchFrameWindow(now);
+
+        if (!_benchFrameWindowActive)
+        {
+            _benchFrameWindowActive = true;
+            _benchFrameBackend = backend;
+            _benchFrameStarted = now;
+            _benchFrameCount = 0;
+            _benchFrameIntervalSum = 0d;
+            _benchFrameIntervalMax = 0d;
+            _benchRenderCpuSum = 0d;
+            _benchRenderCpuMax = 0d;
+        }
+
+        frameIntervalMs = Math.Max(0d, frameIntervalMs);
+        renderCpuMs = Math.Max(0d, renderCpuMs);
+        _benchFrameCount++;
+        _benchFrameIntervalSum += frameIntervalMs;
+        _benchFrameIntervalMax = Math.Max(_benchFrameIntervalMax, frameIntervalMs);
+        _benchRenderCpuSum += renderCpuMs;
+        _benchRenderCpuMax = Math.Max(_benchRenderCpuMax, renderCpuMs);
+
+        if (now - _benchFrameStarted >= Stopwatch.Frequency)
+            FlushBenchFrameWindow(now);
+    }
+
+    private static void FlushBenchFrameWindow(long now)
+    {
+        if (!_benchFrameWindowActive || _benchFrameCount == 0)
+        {
+            _benchFrameWindowActive = false;
+            return;
+        }
+
+        double elapsedMs = Math.Max(0d, (now - _benchFrameStarted) * MillisecondsPerStopwatchTick);
+        double averageFrameMs = _benchFrameIntervalSum / _benchFrameCount;
+        string backendName = _benchFrameBackend.ToString();
+        Bench(
+            $"FRAME_WINDOW backend={backendName} samples={_benchFrameCount} " +
+            $"elapsedMs={elapsedMs:0.###} avgFrameIntervalMs={averageFrameMs:0.###} " +
+            $"fps={(averageFrameMs > 0d ? 1000d / averageFrameMs : 0d):0.###} " +
+            $"maxFrameIntervalMs={_benchFrameIntervalMax:0.###} " +
+            $"avgRenderCpuMs={_benchRenderCpuSum / _benchFrameCount:0.###} " +
+            $"maxRenderCpuMs={_benchRenderCpuMax:0.###}");
+
+        _benchFrameWindowActive = false;
+        _benchFrameCount = 0;
+        _benchFrameIntervalSum = 0d;
+        _benchFrameIntervalMax = 0d;
+        _benchRenderCpuSum = 0d;
+        _benchRenderCpuMax = 0d;
+    }
 
     /// <summary>
     /// Writes a rare crash-localization checkpoint directly to disk.
@@ -321,188 +399,13 @@ internal static class TerrainDiagnostics
         }
     }
 
-    /// <summary>
-    /// Called once per rendered frame. Aggregates timings in fixed histograms and
-    /// writes one CSV sample per second. It never waits for disk I/O.
-    /// </summary>
-    public static bool RecordFrameTiming(
-        double frameIntervalMs,
-        double mainUpdateMs,
-        double selectorMs,
-        long selectorRunCount,
-        double uploadMs,
-        int queuedRequests,
-        int inFlight,
-        int workerCount,
-        int lodLeafCount)
-    {
-        if (Volatile.Read(ref _channel) is null)
-            return false;
-
-        frameIntervalMs = Math.Max(0d, frameIntervalMs);
-        mainUpdateMs = Math.Max(0d, mainUpdateMs);
-        selectorMs = Math.Max(0d, selectorMs);
-        uploadMs = Math.Max(0d, uploadMs);
-
-        _lastFrameIntervalMs = frameIntervalMs;
-        _lastMainUpdateMs = mainUpdateMs;
-        _lastSelectorMs = selectorMs;
-        _lastUploadMs = uploadMs;
-
-        _frameCount++;
-        _frameSum += frameIntervalMs;
-        _frameMax = Math.Max(_frameMax, frameIntervalMs);
-        AddHistogram(_frameHistogram, frameIntervalMs);
-
-        _mainUpdateCount++;
-        _mainUpdateSum += mainUpdateMs;
-        _mainUpdateMax = Math.Max(_mainUpdateMax, mainUpdateMs);
-        AddHistogram(_mainUpdateHistogram, mainUpdateMs);
-
-        _uploadCount++;
-        _uploadSum += uploadMs;
-        _uploadMax = Math.Max(_uploadMax, uploadMs);
-        AddHistogram(_uploadHistogram, uploadMs);
-
-        if (selectorRunCount != _lastSelectorRunCount)
-        {
-            _lastSelectorRunCount = selectorRunCount;
-            _selectorCount++;
-            _selectorSum += selectorMs;
-            _selectorMax = Math.Max(_selectorMax, selectorMs);
-            AddHistogram(_selectorHistogram, selectorMs);
-        }
-
-        long now = Stopwatch.GetTimestamp();
-        if (frameIntervalMs >= 50d)
-            ReportAnomaly("SLOW_FRAME", $"frameInterval={frameIntervalMs:0.###}ms", ref _lastSlowFrameWarning, now);
-        if (mainUpdateMs >= 8d)
-            ReportAnomaly("SLOW_MAIN_LOD", $"update={mainUpdateMs:0.###}ms leaves={lodLeafCount}", ref _lastMainUpdateWarning, now);
-        if (selectorRunCount != 0 && selectorMs >= 100d)
-            ReportAnomaly("SLOW_LOD_SELECTOR", $"duration={selectorMs:0.###}ms runs={selectorRunCount}", ref _lastSelectorWarning, now);
-        if (uploadMs >= 8d)
-            ReportAnomaly("SLOW_GPU_UPLOAD", $"upload={uploadMs:0.###}ms", ref _lastUploadWarning, now);
-        if (queuedRequests >= 24)
-            ReportAnomaly("LOD_QUEUE_HIGH", $"queued={queuedRequests} inFlight={inFlight} workers={workerCount}", ref _lastQueueWarning, now);
-
-        if (now - _lastSampleTimestamp < Stopwatch.Frequency)
-            return false;
-
-        _lastSampleTimestamp = now;
-        _pendingWorkingSetBytes = Environment.WorkingSet;
-        _pendingManagedBytes = GC.GetTotalMemory(false);
-        if (_lastWorkingSetBytes > 0 &&
-            _pendingWorkingSetBytes - _lastWorkingSetBytes >= MemoryGrowthWarningBytes)
-        {
-            ReportAnomaly(
-                "MEMORY_JUMP",
-                $"workingSetDelta={(_pendingWorkingSetBytes - _lastWorkingSetBytes) / 1048576d:0.0}MiB " +
-                $"workingSet={_pendingWorkingSetBytes / 1048576d:0.0}MiB managed={_pendingManagedBytes / 1048576d:0.0}MiB",
-                ref _lastMemoryWarning,
-                now);
-        }
-        _lastWorkingSetBytes = _pendingWorkingSetBytes;
-        _peakWorkingSetBytes = Math.Max(_peakWorkingSetBytes, _pendingWorkingSetBytes);
-        _peakManagedBytes = Math.Max(_peakManagedBytes, _pendingManagedBytes);
-        return true;
-    }
-
-    /// <summary>
-    /// Collects the heavier world/cache/GPU counters only once per second.
-    /// </summary>
-    public static void RecordSnapshot(
-        TerrainLodSelectionStatistics lod,
-        int missingPackets,
-        int regularCaptureBacklog,
-        int urgentCaptureBacklog,
-        int retryCaptureBacklog,
-        int queuedRequests,
-        int inFlight,
-        int desiredNodes,
-        int workerCount,
-        TerrainStorageStatistics storage,
-        TerrainBaseDensityCacheStatistics densityCache,
-        TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh)
-    {
-        if (Volatile.Read(ref _channel) is null)
-            return;
-
-        CaptureRuntimeResources();
-        var row = new StringBuilder(1536);
-        row.Append(string.Format(
-            CultureInfo.InvariantCulture,
-            "{0:O},{1:0.###},{2:0.###},{3:0.###},{4:0.###},{5},{6},{7},{8},{9},{10},{11},{12},{13},{14},{15},{16},{17:0.###},{18:0.###},{19},{20},{21},{22},{23},{24:0.###},{25},{26},{27},{28:0.###},{29:0.###},{30:0.###},{31:0.###},{32:0.###}",
-            DateTimeOffset.UtcNow,
-            _lastFrameIntervalMs,
-            _lastMainUpdateMs,
-            _lastSelectorMs,
-            _lastUploadMs,
-            lod.RootCount,
-            lod.LeafCount,
-            lod.Lod0,
-            lod.Lod1,
-            lod.Lod2,
-            lod.Lod3,
-            missingPackets,
-            queuedRequests,
-            inFlight,
-            desiredNodes,
-            workerCount,
-            storage.StoredBlocks,
-            storage.EditedPayloadBytes / 1048576d,
-            densityCache.Bytes / 1048576d,
-            densityCache.Hits,
-            densityCache.Misses,
-            cpuMesh.LoadedTiles,
-            cpuMesh.Vertices,
-            cpuMesh.Triangles,
-            cpuMesh.CpuBytes / 1048576d,
-            gpuMesh.ChunkCount,
-            gpuMesh.Vertices,
-            gpuMesh.Triangles,
-            gpuMesh.VertexBytes / 1048576d,
-            gpuMesh.IndexBytes / 1048576d,
-            gpuMesh.CpuIndexBytes / 1048576d,
-            _pendingWorkingSetBytes / 1048576d,
-            _pendingManagedBytes / 1048576d));
-
-        row.Append(',').Append(regularCaptureBacklog.ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(urgentCaptureBacklog.ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(retryCaptureBacklog.ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(_processCpuPercent.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_processCpuCores.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_allocatedMiBPerSecond.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_privateBytesMiB.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_gcHeapMiB.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_gcFragmentedMiB.ToString("0.###", CultureInfo.InvariantCulture));
-        row.Append(',').Append(_gc0Delta.ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(_gc1Delta.ToString(CultureInfo.InvariantCulture));
-        row.Append(',').Append(_gc2Delta.ToString(CultureInfo.InvariantCulture));
-
-        AppendStageSample(row, TerrainProfileStage.SnapshotCapture);
-        AppendStageSample(row, TerrainProfileStage.SdfSampling);
-        AppendStageSample(row, TerrainProfileStage.SurfaceExtraction);
-        AppendStageSample(row, TerrainProfileStage.WorkerBuild);
-        AppendStageSample(row, TerrainProfileStage.MeshOptimization);
-        AppendStageSample(row, TerrainProfileStage.WorkerQueueWait);
-        AppendStageSample(row, TerrainProfileStage.BrushApply);
-        AppendStageSample(row, TerrainProfileStage.PreviewDeformation);
-        AppendStageSample(row, TerrainProfileStage.GpuBufferUpload);
-        AppendStageSample(row, TerrainProfileStage.TerrainCommandRecord);
-        AppendStageSample(row, TerrainProfileStage.FrameFenceWait);
-        AppendStageSample(row, TerrainProfileStage.RetiredBufferDrain);
-        AppendStageSample(row, TerrainProfileStage.PreviewQueueDrain);
-
-        EnqueueSample(row.ToString());
-    }
-
     public static void Shutdown()
     {
         Channel<Entry>? channel = Volatile.Read(ref _channel);
         if (channel is null)
             return;
 
+        FlushBenchFrameWindow(Stopwatch.GetTimestamp());
         Engine("RUN_END");
         channel.Writer.TryComplete();
         _writerTask?.GetAwaiter().GetResult();
@@ -588,6 +491,14 @@ internal static class TerrainDiagnostics
         _lastUploadWarning = 0;
         _lastQueueWarning = 0;
         _lastMemoryWarning = 0;
+        _benchFrameWindowActive = false;
+        _benchFrameBackend = TerrainVolumeBenchMode.SparseBrick;
+        _benchFrameStarted = 0;
+        _benchFrameCount = 0;
+        _benchFrameIntervalSum = 0d;
+        _benchFrameIntervalMax = 0d;
+        _benchRenderCpuSum = 0d;
+        _benchRenderCpuMax = 0d;
         _frameCount = 0;
         _frameSum = 0d;
         _frameMax = 0d;

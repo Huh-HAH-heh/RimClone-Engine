@@ -181,6 +181,9 @@ internal readonly record struct TerrainSurfaceBuildResult(
 }
 
 
+internal readonly record struct TerrainMeshStatistics(
+    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
+
 internal readonly record struct TerrainStorageStatistics(
     int WidthSamples, int HeightSamples, int DepthSamples,
     float WidthMeters, float HeightMeters, float DepthMeters,
@@ -191,14 +194,6 @@ internal readonly record struct TerrainStorageStatistics(
 {
     public long EditedPayloadBytes => DensityBytes + MaterialBytes + FlagBytes;
 }
-
-
-internal readonly record struct TerrainMeshStatistics(
-    int LoadedTiles, int PacketCount, long Vertices, long Triangles, long CpuBytes);
-
-internal readonly record struct TerrainGpuStatistics(
-    int ChunkCount, long Vertices, long Triangles,
-    long VertexBytes, long IndexBytes, long CpuIndexBytes = 0);
 
 
 internal readonly record struct TerrainAdaptiveBuildStatistics(

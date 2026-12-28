@@ -1,9 +1,30 @@
 # RimClone-Engine — AI handoff
 
-**Актуально на:** 2026-12-20  
+**Актуально на:** 2026-12-27  
 **Репозиторий:** `Huh-HAH-heh/RimClone-Engine`  
-**Рабочая ветка:** `feature/gpu-driven-terrain`  
+**Рабочая ветка текущей диагностики рендеринга:** `sandbox/main-clone`  
+**GPU-driven migration branch:** `feature/gpu-driven-terrain` (отдельная ветка, не переключать автоматически).  
 **Правило Git:** продолжать в выбранной ветке; не создавать и не переключать ветки без прямой просьбы.
+
+## Отключение mesh LOD в sandbox/main-clone — 2026-12-27
+
+- Для стандартного SparseBrick mesh LOD и Transvoxel полностью выключены. `TerrainWorldScene` больше не создаёт `TerrainLodBuildCoordinator`, selector worker или Transvoxel mesh worker pool; диагностическая строка запуска: `MESH_LOD_DISABLED backend=SparseBrick workerThreads=0`.
+- `UpdateCameraLod` оставлен только как запрещённый legacy entry point и немедленно прекращает выполнение. SparseBrick brush edits идут через `ProcessSparseEdits(updateMeshLod: false)`.
+- Старые Transvoxel/mesh-LOD типы пока остаются в сборке как неиспользуемый legacy-код; в SparseBrick runtime они не создают worker pool и не могут опубликовать или отрисовать меши.
+- Панель производительности больше не отображает устаревшие LOD-узлы/очереди; вместо них показывает, что mesh LOD / Transvoxel / mesh workers отключены.
+- Сохранены фиксированный источник SDF с шагом 1 м и 8³ SparseBrick pages. Это sparse residency/page-table адресация исходных проб, а не смена уровня геометрической детализации; raymarch остаётся единственным источником поверхности.
+- Ветка: `sandbox/main-clone`. Проверка Release build здесь не выполнялась: в рабочем окружении отсутствует .NET SDK.
+
+## Текущий разбор рендеринга — 2026-12-27
+
+- В `sandbox/main-clone` обычный startup вызывает `TerrainWorldScene.BuildInitial()`, который возвращает пустой массив, затем освобождает legacy mesh residency.
+- Стандартный `volumeBenchMode` — `SparseBrick`. `VulkanTerrainRenderer.RenderFrame` разделяет `MainMesh` и volume backend взаимоисключающими ветками. Volume backend запрещает кадр, если остались legacy GPU chunks / retired chunks / active draw list.
+- SparseBrick создаёт одно полноэкранное `Draw(3)`; поверхность не является triangle mesh и не использует активный LOD draw-list. В текущем `Program.cs` отсутствуют вызовы `UpdateCameraLod()` и `SetTerrainDrawList()`.
+- В `TerrainVolumeRaymarch.frag` MaterialId 0 отображается серым цветом. Отсутствующая SparseBrick page возвращает положительную плотность (air). Поэтому серый цвет может быть связан с material attributes, а полосы/пустоты требуют проверки SDF page coverage и raymarch/gradient sampling; LOD overlap пока не подтверждён.
+- Добавлена диагностика `VOLUME_SNAPSHOT_INTEGRITY`: неверные page-table mappings, mixed-sign pages без соседних страниц, число solid samples и доля solid samples с MaterialId 0.
+- Добавлена диагностика `TERRAIN_FRAME_ROUTE`: фактический backend, число fullscreen volume draws, legacy indexed chunk/index draws, triangles, marker draws и wireframe passes.
+- Коммиты диагностики: `a8efbdab` и `4e2bd114` в `sandbox/main-clone`.
+- Build и запуск на реальном Vulkan-устройстве не выполнены; диагностические результаты ещё нужно получить из пользовательского запуска.
 
 ## Последний разбор пустых участков — 2026-12-20
 

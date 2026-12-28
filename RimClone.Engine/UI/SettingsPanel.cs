@@ -6,6 +6,12 @@ using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.UI;
 
+internal enum TerrainVolumeBenchAction : byte
+{
+    None,
+    SparseBrick
+}
+
 internal sealed class SettingsPanel
 {
     private enum CameraKeySlot : byte
@@ -25,7 +31,8 @@ internal sealed class SettingsPanel
         Planet,
         Colors,
         Interface,
-        Performance
+        Performance,
+        VolumeBench
     }
 
     private static readonly CameraMouseButton[] MouseButtons =
@@ -99,18 +106,16 @@ internal sealed class SettingsPanel
         double framesPerSecond,
         TerrainBaseDensityCacheStatistics densityCacheStats,
         TerrainStorageStatistics storageStats,
-        TerrainMeshStatistics meshStats,
-        TerrainGpuStatistics gpuStats,
-        TerrainLodSelectionStatistics lodStats,
-        int lodPendingCaptures,
-        int lodQueuedRequests,
-        int lodInFlight,
-        int lodDesiredNodes,
-        int lodWorkerCount,
-        string? lodBuildError,
         ScreenResolution[] supportedResolutions,
-        EngineSettings settings)
+        EngineSettings settings,
+        TerrainVolumeBenchMode volumeBenchMode,
+        bool volumeBenchRequested,
+        bool sparseReady,
+        string volumeBenchStatus,
+        string volumeBenchError,
+        out TerrainVolumeBenchAction volumeBenchAction)
     {
+        volumeBenchAction = TerrainVolumeBenchAction.None;
         bool visible = true;
 
         float windowWidth = Math.Min(1060f, viewportSize.X - 32f);
@@ -135,6 +140,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Цвета окружения"u8, Section.Colors);
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
+                DrawSectionButton("Sparse Brick renderer"u8, Section.VolumeBench);
             }
             ImGui.EndChild();
 
@@ -164,9 +170,16 @@ internal sealed class SettingsPanel
                         break;
                     case Section.Performance:
                         DrawPerformance(
-                            framesPerSecond, densityCacheStats, storageStats, meshStats, gpuStats,
-                            lodStats, lodPendingCaptures, lodQueuedRequests, lodInFlight, lodDesiredNodes,
-                            lodWorkerCount, lodBuildError);
+                            framesPerSecond, densityCacheStats, storageStats);
+                        break;
+                    case Section.VolumeBench:
+                        volumeBenchAction = DrawVolumeBench(
+                            volumeBenchMode,
+                            volumeBenchRequested,
+                            sparseReady,
+                            volumeBenchStatus,
+                            volumeBenchError,
+                            settings);
                         break;
                 }
             }
@@ -181,6 +194,92 @@ internal sealed class SettingsPanel
     {
         if (ImGui.Selectable(label, _section == section, default, new float2(218f, 34f)))
             _section = section;
+    }
+
+    private static TerrainVolumeBenchAction DrawVolumeBench(
+        TerrainVolumeBenchMode currentMode,
+        bool buildRequested,
+        bool sparseReady,
+        string status,
+        string error,
+        EngineSettings settings)
+    {
+        ImGui.Text("SPARSE BRICK — ОСНОВНОЙ РЕНДЕРЕР"u8);
+        ImGui.Separator();
+        ImGui.Text("Весь мир 4608 × 4608 м покрывается SparseBrick; обзорная выборка 4 м из исходного поля 1 м."u8);
+        ImGui.Text("Один 8³ GPU-brick покрывает 32 м; сплошная порода и воздух вне выбранных страниц кодируются в page table."u8);
+        ImGui.Text("Камера, горизонтальное сечение, все типы кистей, материалы и флаги используют тот же источник SDF."u8);
+        ImGui.Text("После commit кисти перезаписываются только затронутые страницы; полный SSBO не загружается заново.");
+        ImGui.Separator();
+
+        ImGui.Text($"Режим: {currentMode}");
+        ImGui.Text($"Sparse Brick: {(sparseReady ? "готов" : buildRequested ? "подготовка" : "не готов")}");
+        ImGui.Text($"Подготовка: {status}");
+        if (!string.IsNullOrWhiteSpace(error))
+            ImGui.TextColored(new float4(1f, 0.28f, 0.18f, 1f), $"Ошибка: {error}");
+        if (!sparseReady && !buildRequested &&
+            !string.IsNullOrWhiteSpace(error) &&
+            ImGui.Button("Повторить подготовку Sparse Brick"u8))
+            return TerrainVolumeBenchAction.SparseBrick;
+
+        ImGui.Separator();
+        DrawTerrainVisualDiagnostics(settings);
+        ImGui.Separator();
+        ImGui.Text("Редактор включается после загрузки полного page table. Обзорный шаг рендера — 4 м.");
+        return currentMode == TerrainVolumeBenchMode.SparseBrick
+            ? TerrainVolumeBenchAction.None
+            : TerrainVolumeBenchAction.SparseBrick;
+    }
+
+    private static void DrawTerrainVisualDiagnostics(EngineSettings settings)
+    {
+        ImGui.Text("ЭКСПЕРИМЕНТАЛЬНАЯ ДИАГНОСТИКА ПОВЕРХНОСТИ"u8);
+        string diagnosticLabel = settings.TerrainVisualDiagnosticMode switch
+        {
+            1 => "ID материала",
+            2 => "Материал без освещения",
+            3 => "Нормали SDF",
+            4 => "Только освещение",
+            5 => "Ячейки выборки 4 м",
+            6 => "Значение SDF Q8",
+            _ => "Обычный рендер"
+        };
+        if (ImGui.BeginCombo("Диагностический вид"u8, diagnosticLabel))
+        {
+            SelectTerrainDiagnosticMode(settings, 0, "Обычный рендер"u8);
+            SelectTerrainDiagnosticMode(settings, 1, "ID материала"u8);
+            SelectTerrainDiagnosticMode(settings, 2, "Материал без освещения"u8);
+            SelectTerrainDiagnosticMode(settings, 3, "Нормали SDF"u8);
+            SelectTerrainDiagnosticMode(settings, 4, "Только освещение"u8);
+            SelectTerrainDiagnosticMode(settings, 5, "Ячейки выборки 4 м"u8);
+            SelectTerrainDiagnosticMode(settings, 6, "Значение SDF Q8"u8);
+            ImGui.EndCombo();
+        }
+
+        string diagnosticHelp = settings.TerrainVisualDiagnosticMode switch
+        {
+            1 => "Цвет показывает ID материала. Ступени здесь указывают на дискретный выбор/передачу материала, а не на освещение.",
+            2 => "Фактический цвет материала без освещения и высотного тонирования. Сохранившиеся полосы относятся к материалу/его выборке.",
+            3 => "RGB кодирует нормаль SDF. Полосы здесь указывают на градиент, нормаль или разрешение исходной выборки.",
+            4 => "Показывает только скаляр освещения. Полосы здесь, отсутствующие в режиме материала без света, указывают на освещение/нормали.",
+            5 => "Показывает индексы ближайших 4-метровых образцов и границы их ячеек. Совпадение полос с сеткой подтверждает артефакт шага выборки.",
+            6 => "Цвет кодирует ближайший сохранённый Q8-образец SDF до трилинейной интерполяции.",
+            _ => "Начальный режим для сравнения с диагностическими представлениями."
+        };
+        ImGui.TextWrapped(diagnosticHelp);
+        ImGui.Text("Порядок теста: ID материала → материал без света → только освещение → нормали → сетка 4 м → SDF Q8."u8);
+    }
+
+    private static void SelectTerrainDiagnosticMode(
+        EngineSettings settings,
+        int mode,
+        ImString label)
+    {
+        bool selected = settings.TerrainVisualDiagnosticMode == mode;
+        if (ImGui.Selectable(label, selected))
+            settings.TerrainVisualDiagnosticMode = mode;
+        if (selected)
+            ImGui.SetItemDefaultFocus();
     }
 
     private static void DrawDisplay(
@@ -432,62 +531,18 @@ internal sealed class SettingsPanel
         ImGui.Text("F3 — открыть или скрыть панель сечения."u8);
         ImGui.Text("Исходное поле плотности не упрощается; меняется только производная поверхность."u8);
         ImGui.Separator();
-        ImGui.Text("КАМЕРНЫЙ LOD"u8);
-        ImGui.Text("Детализация выбирается по экранной ошибке. Дальность мира не ограничивается."u8);
-
-        int maximumLod = settings.TerrainLodMaximumLevel;
-        if (ImGui.SliderInt("Максимальный уровень LOD"u8, ref maximumLod, 0, 3))
-            settings.TerrainLodMaximumLevel = maximumLod;
-        ImGui.Text($"Максимальный шаг поверхности: {1 << maximumLod} м");
-        if (maximumLod == 0)
-            ImGui.TextColored(
-                new float4(1f, 0.64f, 0.24f, 1f),
-                "ТЕСТ: крупные уровни отключены, вся карта строится с шагом 1 м.");
-
-        float targetError = settings.TerrainLodTargetErrorPixels;
-        if (ImGui.SliderFloat("Целевая ошибка"u8, ref targetError, 0.5f, 3f, "%.1f px"u8))
-            settings.TerrainLodTargetErrorPixels = targetError;
-        ImGui.Text("Меньше пикселей — точнее геометрия и выше нагрузка."u8);
-
-        bool culling = settings.TerrainFrustumCulling;
-        if (ImGui.Checkbox("Отсекать тайлы вне камеры"u8, ref culling))
-            settings.TerrainFrustumCulling = culling;
-        ImGui.Text("Culling убирает невидимые draw calls, но не выгружает и не скрывает мир."u8);
-
-        int nodesPerFrame = settings.TerrainLodNodesPerFrame;
-        if (ImGui.SliderInt("Узлов на обработку за кадр"u8, ref nodesPerFrame, 1, 64))
-            settings.TerrainLodNodesPerFrame = nodesPerFrame;
-
-        float captureBudget = settings.TerrainLodCaptureBudgetMs;
-        if (ImGui.SliderFloat("Бюджет захвата"u8, ref captureBudget, 0.1f, 8f, "%.1f мс"u8))
-            settings.TerrainLodCaptureBudgetMs = captureBudget;
-        ImGui.Text("Ограничивает захват и публикацию готовых узлов за кадр."u8);
-
-        int workerCount = settings.TerrainLodWorkerCount;
-        if (ImGui.SliderInt("Фоновые воркеры"u8, ref workerCount, 1, 16))
-            settings.TerrainLodWorkerCount = workerCount;
-        ImGui.Text("Число потоков применяется после перезапуска игры."u8);
-
-        string lodSteps = maximumLod switch
-        {
-            0 => "только 1",
-            1 => "1 / 2",
-            2 => "1 / 2 / 4",
-            _ => "1 / 2 / 4 / 8"
-        };
-        ImGui.Text($"Доступные шаги поверхности: {lodSteps} м");
-
+        ImGui.Text("SPARSE SDF STORAGE"u8);
+        ImGui.Text($"Исходный шаг плотности: {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text($"Размер GPU-brick: {TerrainVolumeBenchSnapshot.BrickSize}³");
+        ImGui.Text($"Размер resident-окна: {TerrainVolumeBenchSnapshot.RegionWidthMeters} × {TerrainVolumeBenchSnapshot.RegionDepthMeters} × {TerrainWorldData.WorldHeightMeters:0} м");
+        ImGui.Text("Поверхность вычисляется raymarch непосредственно из SDF; mesh-LOD и mesh-culling не участвуют.");
+        ImGui.Text("Длина шага луча адаптируется по знаковому расстоянию и ограничивается узкой полосой SDF.");
+        ImGui.Text("Переход к другим областям мира требует перемещения resident-окна и обновления page table.");
         ImGui.Separator();
-        bool showTriangles = settings.ShowTriangleWireframe;
-        if (ImGui.Checkbox("Показывать треугольную сетку"u8, ref showTriangles))
-            settings.ShowTriangleWireframe = showTriangles;
-        if (showTriangles)
-        {
-            ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — скрытые рёбра");
-            ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Голубой — видимые рёбра");
-        }
-        ImGui.Text("Режим сетки использует готовые треугольники и не перестраивает меш."u8);
-        ImGui.Text("Срез — fragment clipping готовой поверхности; меш не перестраивается."u8);
+        DrawTerrainVisualDiagnostics(settings);
+        ImGui.Text("В Sparse Brick нет треугольной сетки: поверхность восстанавливается raymarch из SDF."u8);
+        ImGui.Text("Режимы выше изолируют материал, освещение, нормали и пространственную выборку."u8);
+        ImGui.Text("Срез — GPU clipping того же SDF, без перестройки поверхности."u8);
     }
 
     private static void DrawPlanet(EngineSettings settings)
@@ -547,16 +602,7 @@ internal sealed class SettingsPanel
     private static void DrawPerformance(
         double fps,
         TerrainBaseDensityCacheStatistics densityCache,
-        TerrainStorageStatistics storage,
-        TerrainMeshStatistics cpuMesh,
-        TerrainGpuStatistics gpuMesh,
-        TerrainLodSelectionStatistics lodStats,
-        int lodPendingCaptures,
-        int lodQueuedRequests,
-        int lodInFlight,
-        int lodDesiredNodes,
-        int lodWorkerCount,
-        string? lodBuildError)
+        TerrainStorageStatistics storage)
     {
         ImGui.Text($"FPS: {fps:0}");
         ImGui.Separator();
@@ -580,15 +626,10 @@ internal sealed class SettingsPanel
             $"Sample hits: {densityCache.SampleHits:N0} | generated: {densityCache.SamplesComputed:N0}");
 
         ImGui.Separator();
-        ImGui.Text("КАМЕРНАЯ ГЕОМЕТРИЯ"u8);
-        ImGui.Text($"LOD-узлы: {lodStats.LeafCount:N0} / корни: {lodStats.RootCount:N0}");
-        ImGui.Text($"LOD 1м: {lodStats.Lod0:N0} | 2м: {lodStats.Lod1:N0} | 4м: {lodStats.Lod2:N0} | 8м: {lodStats.Lod3:N0}");
-        ImGui.Text($"Максимальная оценка экранной ошибки: {lodStats.MaximumProjectedErrorPixels:0.###} px");
-        ImGui.Text($"Захват ожидает: {lodPendingCaptures:N0} | очередь: {lodQueuedRequests:N0} | в работе: {lodInFlight:N0} | выбрано: {lodDesiredNodes:N0}");
-        ImGui.Text($"Фоновые воркеры: {lodWorkerCount}");
-        if (!string.IsNullOrWhiteSpace(lodBuildError))
-            ImGui.TextColored(new float4(1f, 0.25f, 0.18f, 1f), $"Ошибка LOD: {lodBuildError}");
-        ImGui.Text("Соседние уровни согласуются 2:1; переходы строятся Transvoxel."u8);
+        ImGui.Text("GPU RENDER PATH"u8);
+        ImGui.Text("Активный backend: SparseBrick SDF raymarch.");
+        ImGui.Text($"GPU brick: {TerrainVolumeBenchSnapshot.BrickSize}³ samples | источник: {TerrainGrid.SampleSpacingMeters:0.00} м");
+        ImGui.Text("Разрешение SDF не меняется по расстоянию до камеры.");
 
         ImGui.Separator();
         ImGui.Text("ИЗМЕНЁННЫЕ БЛОКИ ХРАНЕНИЯ"u8);
@@ -600,23 +641,7 @@ internal sealed class SettingsPanel
         ImGui.Text($"Всего payload изменённых каналов: {FormatBytes(storage.EditedPayloadBytes)}");
         ImGui.Text("Оценка без накладных расходов NativeList, словарей и объектов GC."u8);
 
-        ImGui.Separator();
-        ImGui.Text("CPU: ГЕОМЕТРИЯ И КЭШ"u8);
-        ImGui.Text($"Пакеты геометрии мира: {cpuMesh.PacketCount}");
-        ImGui.Text($"Вершины: {cpuMesh.Vertices:N0} | треугольники: {cpuMesh.Triangles:N0}");
-        ImGui.Text($"Геометрия в CPU-кэше: {FormatBytes(cpuMesh.CpuBytes)}");
 
-        ImGui.Separator();
-        ImGui.Text("GPU: VRAM / VMA"u8);
-        ImGui.Text($"Буферов: {gpuMesh.ChunkCount} | вершин: {gpuMesh.Vertices:N0}");
-        ImGui.Text($"Треугольников: {gpuMesh.Triangles:N0}");
-        ImGui.Text($"Vertex payload: {FormatBytes(gpuMesh.VertexBytes)} | index payload: {FormatBytes(gpuMesh.IndexBytes)}");
-        ImGui.Text($"Общий payload GPU-геометрии: {FormatBytes(gpuMesh.VertexBytes + gpuMesh.IndexBytes)}");
-        ImGui.Text($"Компактные CPU-индексы для wireframe: {FormatBytes(gpuMesh.CpuIndexBytes)}");
-        ImGui.Text("GPU-вершина хранит позицию и нормаль; материал выбирается по диапазону индексов."u8);
-        ImGui.Text("Используется u16 для узлов до 65 536 вершин, иначе u32."u8);
-        ImGui.Text("Wireframe использует тот же vertex buffer и отдельный индексный список рёбер."u8);
-        ImGui.Text("Учитываются resident vertex и index buffers; служебные расходы Vulkan не включены."u8);
     }
 
     private static string FormatBytes(long bytes)

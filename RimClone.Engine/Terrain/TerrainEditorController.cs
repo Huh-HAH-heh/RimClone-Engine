@@ -31,6 +31,7 @@ internal sealed class TerrainEditorController
     private ushort _lastMaterial;
     private bool? _lastLoggedHit;
     private string? _lastBlockReason;
+    private TerrainVolumeBenchSnapshot? _activeVolume;
 
     public Vector3 HitPosition { get; private set; }
     public Vector3 HitNormal { get; private set; }
@@ -52,8 +53,10 @@ internal sealed class TerrainEditorController
         float deltaTime,
         bool enabled,
         bool showHorizontalSlice,
-        float sectionHeightMeters)
+        float sectionHeightMeters,
+        TerrainVolumeBenchSnapshot? activeVolume)
     {
+        _activeVolume = activeVolume;
         bool primaryPressed = input.ConsumePrimaryPress();
         IsPainting = enabled && input.PrimaryDown;
 
@@ -169,7 +172,9 @@ internal sealed class TerrainEditorController
             {
                 double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 TerrainDiagnostics.Raycast(
-                    $"hit={HasHit} click={primaryPressed} cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
+                    $"hit={HasHit} click={primaryPressed} sourceVersion={worldVersion} " +
+                    $"renderVersion={_activeVolume?.SourceVersion ?? -1} renderStride={TerrainVolumeBenchSnapshot.SampleStride} " +
+                    $"cursor=({input.CursorPosition.X:0.0},{input.CursorPosition.Y:0.0}) " +
                     $"viewport=({viewport.X:0},{viewport.Y:0}) origin={Format(rayOrigin)} " +
                     $"direction={Format(rayDirection)} distance={hitDistance:0.###}m " +
                     $"position={(hit ? Format(position) : "none")} " +
@@ -187,14 +192,14 @@ internal sealed class TerrainEditorController
         if (_pendingClick && _pendingClickAge > clickTimeout)
         {
             TerrainDiagnostics.Editor(
-                $"CLICK_EXPIRED reason={CurrentBlockReason(scene)} age={_pendingClickAge:0.###}s " +
+                $"CLICK_EXPIRED reason={CurrentBlockReason(scene, brush is ITerrainDiagnosticBrush)} age={_pendingClickAge:0.###}s " +
                 $"hit={HasHit} position={Format(HitPosition)}");
             _pendingClick = false;
             Status = "Клик истёк: террейн не был готов к редактированию.";
             _statusHoldTimer = 1.5f;
         }
 
-        string? blockReason = CurrentBlockReason(scene);
+        string? blockReason = CurrentBlockReason(scene, brush is ITerrainDiagnosticBrush);
         if (_pendingClick || IsPainting)
         {
             if (_lastBlockReason != blockReason)
@@ -214,6 +219,7 @@ internal sealed class TerrainEditorController
                     "overview-build" => "Ожидание перестройки обзорной поверхности...",
                     "detail-build" => "Ожидание построения детальных тайлов...",
                     "outside-detail-volume" => "Перемещение локальной области под курсор...",
+                    "outside-sparse-volume" => "Под курсором область вне загруженного Sparse Brick окна.",
                     _ => blockReason
                 };
                 _strokeAccumulator = 0f;
@@ -263,14 +269,19 @@ internal sealed class TerrainEditorController
             materialId, elapsed, "DRAG");
     }
 
-    private string? CurrentBlockReason(TerrainWorldScene scene)
+    private string? CurrentBlockReason(TerrainWorldScene scene, bool diagnostic)
     {
         if (!HasHit)
             return "no-surface-hit";
+        if (diagnostic)
+            return null;
         if (!scene.CanEdit)
             return "overview-build";
         if (!scene.UseDetailedSurface)
             return "detail-build";
+        if (_activeVolume is TerrainVolumeBenchSnapshot volume &&
+            !volume.ContainsWorldPosition(HitPosition))
+            return "outside-sparse-volume";
         if (!scene.ContainsDetailPosition(HitPosition))
             return "outside-detail-volume";
         return null;
@@ -290,6 +301,23 @@ internal sealed class TerrainEditorController
             radiusMeters,
             Math.Max(0f, strengthPerSecond) * elapsed,
             materialId);
+
+        if (brush is ITerrainDiagnosticBrush diagnosticBrush)
+        {
+            if (source != "CLICK")
+                return;
+
+            long probeStarted = Stopwatch.GetTimestamp();
+            TerrainDensitySnapshot snapshot = scene.WorldForRaycast.CaptureDensitySnapshot();
+            string report = diagnosticBrush.Inspect(snapshot, _activeVolume, stroke);
+            double probeMs = Stopwatch.GetElapsedTime(probeStarted).TotalMilliseconds;
+            TerrainDiagnostics.Probe(
+                $"tool={brush.Name} side={HitSide} rayNormal={Format(HitNormal)} " +
+                $"{report} probeMs={probeMs:0.###}");
+            Status = $"{brush.Name}: результат записан в лог PROBE.";
+            _statusHoldTimer = 4f;
+            return;
+        }
 
         long applyStart = Stopwatch.GetTimestamp();
         bool accepted = scene.ApplyBrush(brush, stroke, out TerrainSampleBounds changedBounds);

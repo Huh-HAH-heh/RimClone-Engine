@@ -14,6 +14,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="Assets/Terrain/Pbr/*.png"
+             CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeRaymarch.frag"
+                      LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag" />
+    <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeSparseBrick.frag"
+                      LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Ahwoo.Brutal.Core" Version="2026.10.4" />
     <PackageReference Include="Ahwoo.Brutal.Memory" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.Brutal.Collections" Version="2026.10.2" />
@@ -25,6 +34,7 @@
     <PackageReference Include="Ahwoo.Brutal.Vulkan.Abstractions" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.Brutal.Vulkan.Vma" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.Brutal.ShaderC" Version="2026.10.3" />
+    <PackageReference Include="Ahwoo.Brutal.Stb" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.Brutal.ImGui" Version="2026.10.3" />
     <PackageReference Include="Ahwoo.Brutal.ImGui.Backends" Version="2026.10.3" />
   </ItemGroup>

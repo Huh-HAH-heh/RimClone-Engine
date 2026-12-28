@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 22;
+    private const int CurrentSchemaVersion = 25;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -34,10 +34,12 @@ internal sealed class EngineSettings
     public bool AutoRotate { get; set; }
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
+    public bool ShowHiddenTriangleEdges { get; set; }
+    public int TerrainVisualDiagnosticMode { get; set; }
     public int TerrainLodMaximumLevel { get; set; } = 3;
-    public float TerrainLodTargetErrorPixels { get; set; } = 1.0f;
-    public int TerrainLodNodesPerFrame { get; set; } = 32;
-    public float TerrainLodCaptureBudgetMs { get; set; } = 2.5f;
+    public float TerrainLodTargetErrorPixels { get; set; } = 2.5f;
+    public int TerrainLodNodesPerFrame { get; set; } = 8;
+    public float TerrainLodCaptureBudgetMs { get; set; } = 1.0f;
     public bool TerrainFrustumCulling { get; set; } = true;
     public int TerrainLodWorkerCount { get; set; } = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
     public bool ShowTerrainEditor { get; set; }
@@ -138,6 +140,7 @@ internal sealed class EngineSettings
     {
         CameraBindings ??= new CameraBindings();
         CameraBindings.Normalize();
+        TerrainVisualDiagnosticMode = Math.Clamp(TerrainVisualDiagnosticMode, 0, 6);
 
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
@@ -314,6 +317,36 @@ internal sealed class EngineSettings
             SchemaVersion = 22;
         }
 
+        if (SchemaVersion < 23)
+        {
+            // Stable MainMesh profile: keep the full LOD range, draw only the
+            // camera-visible cover, and keep expensive hidden-edge analysis opt-in.
+            TerrainLodMaximumLevel = 3;
+            TerrainLodTargetErrorPixels = 2.5f;
+            TerrainLodNodesPerFrame = 8;
+            TerrainLodCaptureBudgetMs = 1.0f;
+            TerrainFrustumCulling = true;
+            TerrainLodWorkerCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 6);
+            ShowTriangleWireframe = false;
+            ShowHiddenTriangleEdges = false;
+            SchemaVersion = 23;
+        }
+
+        if (SchemaVersion < 24)
+        {
+            // Sparse Brick exposes SDF diagnostics instead of triangle wireframe.
+            // Start with them disabled after upgrading from the old persisted setting.
+            ShowTriangleWireframe = false;
+            ShowHiddenTriangleEdges = false;
+            SchemaVersion = 24;
+        }
+
+        if (SchemaVersion < 25)
+        {
+            TerrainVisualDiagnosticMode = 0;
+            SchemaVersion = 25;
+        }
+
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
 
@@ -421,7 +454,7 @@ internal sealed class EngineSettings
         BackgroundG = Math.Clamp(BackgroundG, 0, 255);
         BackgroundB = Math.Clamp(BackgroundB, 0, 255);
 
-        TerrainBrushIndex = Math.Clamp(TerrainBrushIndex, 0, 6);
+        TerrainBrushIndex = Math.Clamp(TerrainBrushIndex, 0, TerrainBrushCatalog.All.Length - 1);
         if (!float.IsFinite(TerrainBrushRadiusMeters))
             TerrainBrushRadiusMeters = 3f;
         if (!float.IsFinite(TerrainBrushStrength))
