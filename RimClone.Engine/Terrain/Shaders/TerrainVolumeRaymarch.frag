@@ -227,6 +227,7 @@ void main()
                             ? vec3(1.00, 1.00, 1.00)
                             : vec3(0.88, 0.88, 0.88);
 
+    vec3 unlitMaterialColor = materialColor;
     vec3 terrainTint = max(
         vec3(pc.viewport.z, pc.viewport.w, pc.target.w),
         vec3(0.0));
@@ -241,14 +242,62 @@ void main()
     float fresnel = pow(1.0 - max(dot(normal, viewDirection), 0.0), 3.0);
     vec3 color = materialColor * lighting + vec3(0.10, 0.15, 0.20) * fresnel;
 
-    // This replaces triangle wireframe with diagnostics native to a continuous SDF.
-    if (pc.section.z > 0.5)
+    // SparseBrick diagnostic views isolate attribute sampling, normals and lighting.
+    int diagnosticMode = int(pc.section.z + 0.5);
+    if (diagnosticMode == 1)
     {
+        // Discrete material IDs, deliberately independent of all lighting.
+        color = materialId == 0u ? vec3(0.04, 0.04, 0.04) :
+            materialId == 1u ? vec3(0.72, 0.72, 0.72) :
+            materialId == 2u ? vec3(0.92, 0.42, 0.12) :
+            materialId == 3u ? vec3(0.20, 0.56, 0.92) :
+            materialId == 4u ? vec3(0.92, 0.20, 0.12) :
+            materialId == 5u ? vec3(0.95, 0.82, 0.12) :
+            materialId == 6u ? vec3(0.12, 0.82, 0.88) :
+                               vec3(1.0, 0.0, 1.0);
+    }
+    else if (diagnosticMode == 2)
+    {
+        // Actual material albedo with terrain lighting and altitude tint removed.
+        color = unlitMaterialColor;
+    }
+    else if (diagnosticMode == 3)
+    {
+        // RGB encodes the filtered SDF normal. Back-facing normals are red.
         bool frontFacing = dot(normal, viewDirection) > 0.0;
-        vec3 normalColor = normal * 0.5 + 0.5;
-        color = pc.section.z > 1.5 && !frontFacing
-            ? vec3(1.0, 0.28, 0.16)
-            : normalColor;
+        color = frontFacing
+            ? normal * 0.5 + 0.5
+            : vec3(1.0, 0.20, 0.12);
+    }
+    else if (diagnosticMode == 4)
+    {
+        // Isolate the lighting scalar from material and albedo.
+        color = vec3(clamp(lighting, 0.0, 1.0));
+    }
+    else if (diagnosticMode == 5)
+    {
+        // Expose the exact 4 m nearest-sample Voronoi cells used by material lookup.
+        vec3 sampleCoordinate =
+            (materialPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
+        ivec3 nearestSample = ivec3(round(sampleCoordinate));
+        vec3 cellColor = vec3(mod(abs(vec3(nearestSample)), 3.0)) * 0.30 + 0.10;
+        vec3 toCellBoundary = abs(fract(sampleCoordinate) - vec3(0.5));
+        float boundaryDistance = min(
+            toCellBoundary.x,
+            min(toCellBoundary.y, toCellBoundary.z));
+        float boundary = 1.0 - smoothstep(0.015, 0.055, boundaryDistance);
+        color = mix(cellColor, vec3(0.015, 0.02, 0.025), boundary * 0.82);
+    }
+    else if (diagnosticMode == 6)
+    {
+        // Show the nearest stored Q8 value before trilinear interpolation.
+        vec3 sampleCoordinate =
+            (materialPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
+        ivec3 nearestSample = ivec3(round(sampleCoordinate));
+        float rawSdf = clamp(sparseValueAt(nearestSample) / 2.0, -1.0, 1.0);
+        color = rawSdf < 0.0
+            ? mix(vec3(1.0), vec3(0.88, 0.12, 0.08), -rawSdf)
+            : mix(vec3(1.0), vec3(0.08, 0.28, 0.92), rawSdf);
     }
 
 #ifndef TERRAIN_USE_NANOVDB

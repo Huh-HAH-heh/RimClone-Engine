@@ -23,8 +23,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float3 cameraTarget,
         float sectionHeightMeters,
         bool showHorizontalSlice,
-        bool showSurfaceNormals,
-        bool highlightBackfaces,
+        int terrainVisualDiagnosticMode,
         Vector4 brushPreview,
         float3 terrainColor,
         float4 backgroundColor,
@@ -116,8 +115,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
             sectionHeightMeters,
             showHorizontalSlice,
-            showSurfaceNormals,
-            highlightBackfaces,
+            terrainVisualDiagnosticMode,
             brushPreview,
             new Vector3(terrainColor.X, terrainColor.Y, terrainColor.Z),
             new Vector3(backgroundColor.X, backgroundColor.Y, backgroundColor.Z),
@@ -143,7 +141,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"TERRAIN_FRAME_ROUTE serial={_recordingFrameSerial} backend={volumeBenchMode} " +
                 $"route=volume-raymarch fullscreenDraws={(volumeDrawn ? 1 : 0)} " +
-                $"surfaceNormals={showSurfaceNormals} backfaceHighlight={highlightBackfaces} " +
+                $"diagnosticMode={terrainVisualDiagnosticMode} " +
                 $"volumeStorageReady={TerrainBenchSparseReady}");
         }
 

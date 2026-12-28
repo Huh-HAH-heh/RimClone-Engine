@@ -569,8 +569,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 cameraTarget,
         float sectionHeightMeters,
         bool showHorizontalSlice,
-        bool showSurfaceNormals,
-        bool highlightBackfaces,
+        int terrainVisualDiagnosticMode,
         Vector4 brushPreview,
         Vector3 terrainColor,
         Vector3 backgroundColor,
@@ -592,15 +591,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 "rayStep=gradient-scaled normalSource=filtered-central-difference normalFilterRadius=0.75");
         }
 
-        int debugFlags = (showSurfaceNormals ? 1 : 0) | (highlightBackfaces ? 2 : 0);
+        int debugFlags = terrainVisualDiagnosticMode;
         if (_lastLoggedVolumeDebugFlags != debugFlags)
         {
             _lastLoggedVolumeDebugFlags = debugFlags;
             TerrainDiagnostics.Gpu(
-                $"VOLUME_DEBUG_STATE backend={mode} sdfNormals={showSurfaceNormals} " +
-                $"backfaceHighlight={highlightBackfaces} " +
-                "normalSource=filtered-central-difference " +
-                "rayStepGradient=analytic-trilinear");
+                $"VOLUME_DEBUG_STATE backend={mode} view={GetTerrainDiagnosticViewName(debugFlags)} " +
+                $"viewMode={debugFlags} normalSource=filtered-central-difference " +
+                "rayStepGradient=analytic-trilinear sampleStride=4m sdfFormat=Q8");
         }
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
@@ -622,7 +620,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, backgroundColor.Y,
             _extent.Width, _extent.Height, terrainColor.X, terrainColor.Y,
             sectionHeightMeters, showHorizontalSlice ? 1f : 0f,
-            showSurfaceNormals ? (highlightBackfaces ? 2f : 1f) : 0f,
+            terrainVisualDiagnosticMode,
             backgroundColor.Z,
             brushPreview.X, brushPreview.Y, brushPreview.Z, brushPreview.W,
             sunDirection.X, sunDirection.Y, sunDirection.Z, sunIntensity
@@ -636,6 +634,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         commandBuffer.Draw(3, 1, 0, 0);
         return true;
     }
+
+    private static string GetTerrainDiagnosticViewName(int mode) => mode switch
+    {
+        1 => "material-id",
+        2 => "material-unlit",
+        3 => "sdf-normal",
+        4 => "lighting-only",
+        5 => "sample-grid-4m",
+        6 => "sdf-q8-sample",
+        _ => "beauty"
+    };
 
     private VkBuffer UploadStorageBuffer(
         ReadOnlySpan<byte> data,

@@ -178,7 +178,8 @@ internal sealed class SettingsPanel
                             volumeBenchRequested,
                             sparseReady,
                             volumeBenchStatus,
-                            volumeBenchError);
+                            volumeBenchError,
+                            settings);
                         break;
                 }
             }
@@ -200,7 +201,8 @@ internal sealed class SettingsPanel
         bool buildRequested,
         bool sparseReady,
         string status,
-        string error)
+        string error,
+        EngineSettings settings)
     {
         ImGui.Text("SPARSE BRICK — ОСНОВНОЙ РЕНДЕРЕР"u8);
         ImGui.Separator();
@@ -221,10 +223,58 @@ internal sealed class SettingsPanel
             return TerrainVolumeBenchAction.SparseBrick;
 
         ImGui.Separator();
+        ImGui.Text("Экспериментальная диагностика поверхности"u8);
+        string diagnosticLabel = settings.TerrainVisualDiagnosticMode switch
+        {
+            1 => "ID материала",
+            2 => "Материал без освещения",
+            3 => "Нормали SDF",
+            4 => "Только освещение",
+            5 => "Ячейки выборки 4 м",
+            6 => "Значение SDF Q8",
+            _ => "Обычный рендер"
+        };
+        if (ImGui.BeginCombo("Диагностический вид"u8, diagnosticLabel))
+        {
+            SelectTerrainDiagnosticMode(settings, 0, "Обычный рендер"u8);
+            SelectTerrainDiagnosticMode(settings, 1, "ID материала"u8);
+            SelectTerrainDiagnosticMode(settings, 2, "Материал без освещения"u8);
+            SelectTerrainDiagnosticMode(settings, 3, "Нормали SDF"u8);
+            SelectTerrainDiagnosticMode(settings, 4, "Только освещение"u8);
+            SelectTerrainDiagnosticMode(settings, 5, "Ячейки выборки 4 м"u8);
+            SelectTerrainDiagnosticMode(settings, 6, "Значение SDF Q8"u8);
+            ImGui.EndCombo();
+        }
+
+        string diagnosticHelp = settings.TerrainVisualDiagnosticMode switch
+        {
+            1 => "Цвет показывает ID материала. Ступени здесь указывают на дискретный выбор/передачу материала, а не на освещение.",
+            2 => "Фактический цвет материала без освещения и высотного тонирования. Сохранившиеся полосы относятся к материалу/его выборке.",
+            3 => "RGB кодирует нормаль SDF. Полосы здесь указывают на градиент, нормаль или разрешение исходной выборки.",
+            4 => "Показывает только скаляр освещения. Полосы здесь, отсутствующие в режиме материала без света, указывают на освещение/нормали.",
+            5 => "Показывает индексы ближайших 4-метровых образцов и границы их ячеек. Совпадение полос с сеткой подтверждает артефакт шага выборки.",
+            6 => "Цвет кодирует ближайший сохранённый Q8-образец SDF до трилинейной интерполяции.",
+            _ => "Начальный режим для сравнения с диагностическими представлениями."
+        };
+        ImGui.TextWrapped(diagnosticHelp);
+        ImGui.Text("Порядок теста: ID материала → материал без света → только освещение → нормали → сетка 4 м → SDF Q8."u8);
+        ImGui.Separator();
         ImGui.Text("Редактор включается после загрузки полного page table. Обзорный шаг рендера — 4 м.");
         return currentMode == TerrainVolumeBenchMode.SparseBrick
             ? TerrainVolumeBenchAction.None
             : TerrainVolumeBenchAction.SparseBrick;
+    }
+
+    private static void SelectTerrainDiagnosticMode(
+        EngineSettings settings,
+        int mode,
+        ReadOnlySpan<byte> label)
+    {
+        bool selected = settings.TerrainVisualDiagnosticMode == mode;
+        if (ImGui.Selectable(label, selected))
+            settings.TerrainVisualDiagnosticMode = mode;
+        if (selected)
+            ImGui.SetItemDefaultFocus();
     }
 
     private static void DrawDisplay(

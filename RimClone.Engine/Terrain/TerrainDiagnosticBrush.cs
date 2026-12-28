@@ -86,6 +86,12 @@ internal sealed class TerrainDiagnosticBrush(TerrainDiagnosticBrushKind kind) : 
         float density4m = SampleDensity(source, stroke.Center, TerrainVolumeBenchSnapshot.SampleStride);
         short quantized = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(density4m);
         float decoded = TerrainVolumeBenchSnapshot.DecodeSignedDistance(quantized);
+        float unclampedSignedDistance = -density4m;
+        float q8Input = Math.Clamp(
+            unclampedSignedDistance,
+            -TerrainVolumeBenchSnapshot.DistanceBandMeters,
+            TerrainVolumeBenchSnapshot.DistanceBandMeters);
+        float q8Error = decoded - q8Input;
         ushort material = source.GetMaterialId(cx, cy, cz, density1m > 0f);
         ushort flags = source.GetFlags(cx, cy, cz);
 
@@ -95,7 +101,9 @@ internal sealed class TerrainDiagnosticBrush(TerrainDiagnosticBrushKind kind) : 
             $"range=[{minimum:0.###}..{maximum:0.###}] avg={sum / Math.Max(1, count):0.###} " +
             $"solid={solid} air={air} nearZero={nearSurface} " +
             $"density1m={density1m:0.###} density4m={density4m:0.###} delta={density1m - density4m:0.###} " +
-            $"gpuSdfQ8={quantized} gpuSdf={decoded:0.###} material={material} flags={flags} " +
+            $"gpuSdfQ8={quantized} gpuSdf={decoded:0.###} q8Input={q8Input:0.###} " +
+            $"q8Error={q8Error:0.000000} q8Step={1f / TerrainGrid.DensityQuantization:0.000000} " +
+            $"material={material} flags={flags} " +
             DescribePage(volume, stroke.Center);
     }
 

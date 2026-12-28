@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 24;
+    private const int CurrentSchemaVersion = 25;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -35,6 +35,7 @@ internal sealed class EngineSettings
     public bool ShowHorizontalSlice { get; set; }
     public bool ShowTriangleWireframe { get; set; }
     public bool ShowHiddenTriangleEdges { get; set; }
+    public int TerrainVisualDiagnosticMode { get; set; }
     public int TerrainLodMaximumLevel { get; set; } = 3;
     public float TerrainLodTargetErrorPixels { get; set; } = 2.5f;
     public int TerrainLodNodesPerFrame { get; set; } = 8;
@@ -139,6 +140,7 @@ internal sealed class EngineSettings
     {
         CameraBindings ??= new CameraBindings();
         CameraBindings.Normalize();
+        TerrainVisualDiagnosticMode = Math.Clamp(TerrainVisualDiagnosticMode, 0, 6);
 
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
@@ -337,6 +339,12 @@ internal sealed class EngineSettings
             ShowTriangleWireframe = false;
             ShowHiddenTriangleEdges = false;
             SchemaVersion = 24;
+        }
+
+        if (SchemaVersion < 25)
+        {
+            TerrainVisualDiagnosticMode = 0;
+            SchemaVersion = 25;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)
