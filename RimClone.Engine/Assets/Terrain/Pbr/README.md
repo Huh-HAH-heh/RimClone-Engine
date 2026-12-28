@@ -2,13 +2,13 @@
 
 The Sparse Brick PBR renderer generates seven fallback layers at startup. Optional PNG overrides are read from the application's output directory:
 
-\`Assets/Terrain/Pbr/\`
+`Assets/Terrain/Pbr/`
 
-For each material layer \`0..6\`, place any of these files:
+For each material layer `0..6`, place any of these files:
 
-- \`albedo_{id}.png\` — base colour, interpreted as sRGB.
-- \`normal_{id}.png\` — tangent-space normal map, linear RGB, +Z pointing out of the tile.
-- \`surface_{id}.png\` — linear data map: R = roughness, G = ambient occlusion, B = metallic.
+- `albedo_{id}.png` — base colour, interpreted as sRGB.
+- `normal_{id}.png` — tangent-space normal map, linear RGB, +Z pointing out of the tile.
+- `surface_{id}.png` — linear data map: R = roughness, G = ambient occlusion, B = metallic.
 
 Files are loaded as RGBA and resized to 512×512 when necessary. A missing or invalid channel falls back to the procedural generator for that channel. The renderer builds a full 10-level mip chain on the CPU; Albedo mip filtering is performed in linear light and encoded back to sRGB, while normal mips are renormalized.
 
