@@ -273,7 +273,7 @@ internal sealed class SettingsPanel
     private static void SelectTerrainDiagnosticMode(
         EngineSettings settings,
         int mode,
-        ReadOnlySpan<byte> label)
+        ImString label)
     {
         bool selected = settings.TerrainVisualDiagnosticMode == mode;
         if (ImGui.Selectable(label, selected))
