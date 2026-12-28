@@ -104,12 +104,14 @@ internal static class Program
             {
                 Vector3 right = new(MathF.Cos(camera.Yaw), 0f, MathF.Sin(camera.Yaw));
                 Vector3 up = Vector3.UnitY;
+                Vector2 edgeX = default;
+                Vector2 edgeY = default;
                 bool projected = TryProjectPhysicsPoint(
                                      body.Position + right * body.HalfExtent.X,
-                                     camera, viewport, out Vector2 edgeX) &&
+                                     camera, viewport, out edgeX) &&
                                  TryProjectPhysicsPoint(
                                      body.Position + up * body.HalfExtent.Y,
-                                     camera, viewport, out Vector2 edgeY);
+                                     camera, viewport, out edgeY);
                 if (!projected)
                     continue;
 
