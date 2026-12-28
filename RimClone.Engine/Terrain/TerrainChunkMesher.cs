@@ -18,7 +18,7 @@ internal static class TerrainChunkMesher
     private const int CellPlane = CellSide * CellSide;
 
     public static TerrainSurfacePacket? Build(
-        TerrainTileSnapshot source,
+        ITerrainDensityView source,
         TerrainChunkCoord chunk)
     {
         ArgumentNullException.ThrowIfNull(source);

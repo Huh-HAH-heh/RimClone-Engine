@@ -106,6 +106,10 @@ Check(nonFiniteDensityRejected,
 
 var benchmarkWorld = TerrainWorldData.CreateDefault();
 TerrainDensitySnapshot benchmarkSource = benchmarkWorld.CaptureDensitySnapshot();
+Check(benchmarkSource is ITerrainDensityView &&
+      TerrainPhysicsWorld.ChunkSizeMeters == 16 &&
+      TerrainPhysicsWorld.HorizontalChunkRadius == 2,
+    "Terrain physics consumes immutable SDF snapshots through the shared density view and keeps a bounded 16 m chunk window");
 
 var densityProbe = new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Density);
 var gradientProbe = new TerrainDiagnosticBrush(TerrainDiagnosticBrushKind.Gradient);

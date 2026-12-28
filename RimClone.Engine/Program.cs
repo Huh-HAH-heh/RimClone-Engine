@@ -60,6 +60,140 @@ internal static class Program
         ImGui.End();
     }
 
+
+    private static readonly int[] PhysicsBoxEdges =
+    [
+        0, 1, 1, 2, 2, 3, 3, 0,
+        4, 5, 5, 6, 6, 7, 7, 4,
+        0, 4, 1, 5, 2, 6, 3, 7
+    ];
+
+    private static void DrawTerrainPhysicsDiagnostics(
+        TerrainPhysicsWorld physics,
+        in CameraState camera,
+        int2 viewportSize)
+    {
+        ImGui.SetNextWindowPos(new float2(12f, 18f), ImGuiCond.Always);
+        if (ImGui.Begin(
+                "Физика террейна"u8,
+                ImGuiWindowFlags.NoDecoration |
+                ImGuiWindowFlags.NoSavedSettings |
+                ImGuiWindowFlags.AlwaysAutoResize |
+                ImGuiWindowFlags.NoNav))
+        {
+            ImGui.Text($"Jolt | гравитация {physics.Gravity.Y:0.00} м/с²");
+            ImGui.Text($"Физические чанки: {physics.ActiveTerrainChunkCount} активных / {physics.ActiveRegionChunkCount} в окне");
+            ImGui.Text($"Очередь коллайдеров: {physics.PendingTerrainChunkCount}");
+            ImGui.Text($"Тестовые тела: {physics.DynamicBodyCount}");
+            ImGui.Text("F5 — создать сферу и куб");
+        }
+        ImGui.End();
+
+        Span<TerrainPhysicsDebugBody> bodies = stackalloc TerrainPhysicsDebugBody[64];
+        int count = physics.CopyDebugBodies(bodies);
+        ImDrawListPtr drawList = ImGui.GetForegroundDrawList();
+        Vector2 viewport = new(Math.Max(1, viewportSize.X), Math.Max(1, viewportSize.Y));
+
+        for (int i = 0; i < count; i++)
+        {
+            TerrainPhysicsDebugBody body = bodies[i];
+            if (!TryProjectPhysicsPoint(body.Position, camera, viewport, out Vector2 center))
+                continue;
+
+            if (body.Shape == TerrainPhysicsTestShape.Sphere)
+            {
+                Vector3 right = new(MathF.Cos(camera.Yaw), 0f, MathF.Sin(camera.Yaw));
+                Vector3 up = Vector3.UnitY;
+                bool projected = TryProjectPhysicsPoint(
+                                     body.Position + right * body.HalfExtent.X,
+                                     camera, viewport, out Vector2 edgeX) &&
+                                 TryProjectPhysicsPoint(
+                                     body.Position + up * body.HalfExtent.Y,
+                                     camera, viewport, out Vector2 edgeY);
+                if (!projected)
+                    continue;
+
+                float radius = Math.Max(Vector2.Distance(center, edgeX), Vector2.Distance(center, edgeY));
+                radius = Math.Clamp(radius, 3f, 120f);
+                float2 c = new(center.X, center.Y);
+                drawList.AddCircle(c, radius, new ImColor8(80, 220, 140, 255), 0, 2f);
+                drawList.AddLine(new float2(center.X - radius * 0.55f, center.Y),
+                    new float2(center.X + radius * 0.55f, center.Y),
+                    new ImColor8(80, 220, 140, 220), 1.25f);
+                drawList.AddLine(new float2(center.X, center.Y - radius * 0.55f),
+                    new float2(center.X, center.Y + radius * 0.55f),
+                    new ImColor8(80, 220, 140, 220), 1.25f);
+                continue;
+            }
+
+            Span<Vector2> corners = stackalloc Vector2[8];
+            bool visible = true;
+            for (int corner = 0; corner < 8; corner++)
+            {
+                Vector3 local = new(
+                    (corner & 1) == 0 ? -body.HalfExtent.X : body.HalfExtent.X,
+                    (corner & 2) == 0 ? -body.HalfExtent.Y : body.HalfExtent.Y,
+                    (corner & 4) == 0 ? -body.HalfExtent.Z : body.HalfExtent.Z);
+                Vector3 world = body.Position + Vector3.Transform(local, body.Rotation);
+                if (!TryProjectPhysicsPoint(world, camera, viewport, out corners[corner]))
+                {
+                    visible = false;
+                    break;
+                }
+            }
+
+            if (!visible)
+                continue;
+
+            ImColor8 color = new(245, 190, 70, 255);
+            for (int edge = 0; edge < PhysicsBoxEdges.Length; edge += 2)
+            {
+                Vector2 a = corners[PhysicsBoxEdges[edge]];
+                Vector2 b = corners[PhysicsBoxEdges[edge + 1]];
+                drawList.AddLine(new float2(a.X, a.Y), new float2(b.X, b.Y), color, 2f);
+            }
+        }
+    }
+
+    private static bool TryProjectPhysicsPoint(
+        Vector3 worldPosition,
+        in CameraState camera,
+        Vector2 viewport,
+        out Vector2 screen)
+    {
+        Vector3 cameraOffset = new(
+            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
+            camera.Distance * MathF.Sin(camera.Pitch),
+            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
+        Vector3 eye = camera.Target + cameraOffset;
+        Vector3 forward = Vector3.Normalize(camera.Target - eye);
+        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
+        if (right.LengthSquared() < 1e-8f)
+            right = Vector3.UnitX;
+        Vector3 up = Vector3.Normalize(Vector3.Cross(right, forward));
+        Vector3 relative = worldPosition - eye;
+        float depth = Vector3.Dot(relative, forward);
+        if (depth <= 0.1f)
+        {
+            screen = default;
+            return false;
+        }
+
+        float aspect = viewport.X / viewport.Y;
+        float ndcX = Vector3.Dot(relative, right) * 2.25f / (depth * aspect);
+        float ndcY = Vector3.Dot(relative, up) * 2.25f / depth;
+        if (MathF.Abs(ndcX) > 1.5f || MathF.Abs(ndcY) > 1.5f)
+        {
+            screen = default;
+            return false;
+        }
+
+        screen = new Vector2(
+            (ndcX + 1f) * 0.5f * viewport.X,
+            (1f - ndcY) * 0.5f * viewport.Y);
+        return true;
+    }
+
     private static void Main()
     {
         if (!Glfw.Init())
@@ -207,6 +341,8 @@ internal static class Program
             $"orbitSecondary={settings.CameraBindings.OrbitSecondaryButton}+{settings.CameraBindings.OrbitSecondaryModifier} " +
             $"speedWheel={settings.CameraBindings.SpeedPrimaryButton}");
 
+        using var terrainPhysics = new TerrainPhysicsWorld(worldScene.WorldForRaycast);
+
         var camera = new CameraController(
             new CameraState(
                 settings.CameraRotation,
@@ -299,7 +435,15 @@ internal static class Program
             if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
                 return;
 
-            if (key == GlfwKey.F1)
+            if (key == GlfwKey.F5)
+            {
+                try { terrainPhysics.SpawnTestPair(camera.State); }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Engine($"PHYSICS_TEST_SPAWN_FAILED error={exception.GetBaseException().Message}");
+                }
+            }
+            else if (key == GlfwKey.F1)
                 SetWorldSurfaceView();
             else if (key == GlfwKey.F2)
                 SetHorizontalSliceView();
@@ -729,6 +873,7 @@ internal static class Program
                 while (worldScene.TryDequeueCommittedEdit(out TerrainCommittedEdit committedEdit))
                 {
                     sparseCommittedEdits.Enqueue(committedEdit);
+                    terrainPhysics.MarkDirty(committedEdit.ChangedBounds);
                     TerrainDiagnostics.Bench(
                         $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
                         $"bounds={committedEdit.ChangedBounds}");
@@ -791,6 +936,8 @@ internal static class Program
                 }
             }
 
+            terrainPhysics.Update(camera.State, deltaTime);
+
             float aspectRatio =
                 Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
 
@@ -803,6 +950,7 @@ internal static class Program
                 deltaTime,
                 new Vector2(cameraState.Target.X, cameraState.Target.Z));
             DrawPlanetCompass(window.Size, cameraState.Yaw, cameraState.Target, environmentFrame);
+            DrawTerrainPhysicsDiagnostics(terrainPhysics, cameraState, window.Size);
 
             UiTheme.Pop();
             ImGui.Render();

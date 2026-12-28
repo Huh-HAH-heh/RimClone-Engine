@@ -7,7 +7,7 @@ namespace RimClone.Engine.Terrain;
 /// Storage blocks are copy-on-write; the base-density cache is thread-safe.
 /// No mesh, camera, or LOD-selection state is carried into the volume backend.
 /// </summary>
-internal sealed class TerrainDensitySnapshot
+internal sealed class TerrainDensitySnapshot : ITerrainDensityView
 {
     private readonly Dictionary<TerrainStorageCoord, TerrainStorageBlock> _blocks;
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
@@ -96,6 +96,24 @@ internal sealed class TerrainDensitySnapshot
                block.Flags is not null
             ? block.Flags.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)]
             : (ushort)0;
+    }
+
+    public bool IntersectsStoredBlocks(in TerrainSourceNodeKey key)
+    {
+        int size = key.IntervalSize;
+        int minX = Math.Max(0, key.X) / TerrainGrid.StorageBlockSize;
+        int minY = Math.Max(0, key.Y) / TerrainGrid.StorageBlockSize;
+        int minZ = Math.Max(0, key.Z) / TerrainGrid.StorageBlockSize;
+        int maxX = Math.Min(WidthSamples - 1, key.X + size) / TerrainGrid.StorageBlockSize;
+        int maxY = Math.Min(HeightSamples - 1, key.Y + size) / TerrainGrid.StorageBlockSize;
+        int maxZ = Math.Min(DepthSamples - 1, key.Z + size) / TerrainGrid.StorageBlockSize;
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+            if (_blocks.ContainsKey(new TerrainStorageCoord(x, y, z)))
+                return true;
+        return false;
     }
 
     private static TerrainStorageCoord StorageCoordinate(int x, int y, int z) =>

@@ -1,0 +1,645 @@
+using System.Numerics;
+
+using Brutal.JoltApi;
+using Brutal.Numerics;
+
+using RimClone.Engine.Diagnostics;
+
+namespace RimClone.Engine.Terrain;
+
+/// <summary>
+/// Owns Jolt and the camera-local static terrain collision window.
+/// Density extraction and MeshShape cooking run one chunk at a time on a worker;
+/// body-interface changes and simulation remain on the frame thread.
+/// </summary>
+internal sealed class TerrainPhysicsWorld : IDisposable
+{
+    public const int ChunkSizeMeters = 16;
+    public const int HorizontalChunkRadius = 2;
+    private const int TilesPerChunkAxis = ChunkSizeMeters / TerrainGrid.RenderTileCells;
+    private const ushort StaticTerrainLayer = 0;
+    private const ushort DynamicObjectLayer = 1;
+    private const float FixedStep = 1f / 60f;
+    private const int MaximumSubStepsPerFrame = 4;
+    private const int MaximumTestBodies = 48;
+
+    private readonly TerrainWorldData _world;
+    private readonly TempAllocatorImpl _tempAllocator;
+    private readonly JobSystemThreadPool _jobSystem;
+    private readonly BroadPhaseLayerInterfaceTable _broadPhaseLayers;
+    private readonly ObjectLayerPairFilterTable _objectLayerPairFilter;
+    private readonly ObjectVsBroadPhaseLayerFilterTable _broadPhaseFilter;
+    private readonly PhysicsSystem _physicsSystem;
+    private readonly BodyInterface _bodyInterface;
+
+    private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainCollider> _terrainBodies = new(256);
+    private readonly HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
+    private readonly HashSet<TerrainPhysicsChunkCoord> _queuedChunks = new();
+    private readonly HashSet<TerrainPhysicsChunkCoord> _dirtyChunks = new();
+    private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
+    private readonly List<TestBody> _testBodies = new(16);
+
+    private Task<ChunkBuildResult>? _buildTask;
+    private TerrainPhysicsChunkCoord _buildingChunk;
+    private bool _hasBuildingChunk;
+    private bool _hasFocus;
+    private int _focusChunkX;
+    private int _focusChunkZ;
+    private float _stepAccumulator;
+    private bool _disposed;
+    private bool _factoryCreated;
+    private bool _typesRegistered;
+    private bool _tempAllocatorCreated;
+    private bool _jobSystemCreated;
+    private bool _broadPhaseLayersCreated;
+    private bool _objectLayerPairFilterCreated;
+    private bool _broadPhaseFilterCreated;
+    private bool _physicsSystemCreated;
+
+    public int ActiveTerrainChunkCount => _terrainBodies.Count;
+    public int ActiveRegionChunkCount => _desiredChunks.Count;
+    public int PendingTerrainChunkCount =>
+        _buildQueue.Count + (_buildTask is null ? 0 : 1);
+    public int DynamicBodyCount => _testBodies.Count;
+    public Vector3 Gravity => new(0f, -9.81f, 0f);
+
+    public TerrainPhysicsWorld(TerrainWorldData world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        _world = world;
+
+        Jolt.RegisterDefaultAllocator();
+        Factory.Instance = Factory.Create();
+        _factoryCreated = true;
+        Jolt.RegisterTypes();
+        _typesRegistered = true;
+
+        try
+        {
+            _tempAllocator = TempAllocatorImpl.Create(16 * 1024 * 1024);
+            _tempAllocatorCreated = true;
+            _jobSystem = JobSystemThreadPool.Create(
+                2048, 8, Math.Clamp(Environment.ProcessorCount - 2, 1, 4));
+            _jobSystemCreated = true;
+
+            _broadPhaseLayers = BroadPhaseLayerInterfaceTable.Create(2, 2);
+            _broadPhaseLayersCreated = true;
+            _broadPhaseLayers.MapObjectToBroadPhaseLayer(StaticTerrainLayer, 0);
+            _broadPhaseLayers.MapObjectToBroadPhaseLayer(DynamicObjectLayer, 1);
+
+            _objectLayerPairFilter = ObjectLayerPairFilterTable.Create(2);
+            _objectLayerPairFilterCreated = true;
+            _objectLayerPairFilter.EnableCollision(StaticTerrainLayer, DynamicObjectLayer);
+            _objectLayerPairFilter.EnableCollision(DynamicObjectLayer, DynamicObjectLayer);
+
+            _broadPhaseFilter = ObjectVsBroadPhaseLayerFilterTable.Create(
+                _broadPhaseLayers, 2, _objectLayerPairFilter, 2);
+            _broadPhaseFilterCreated = true;
+
+            _physicsSystem = PhysicsSystem.Create();
+            _physicsSystemCreated = true;
+            _physicsSystem.Init(
+                4096, 0, 8192, 4096,
+                _broadPhaseLayers, _broadPhaseFilter, _objectLayerPairFilter);
+            _physicsSystem.SetGravity(new float3(0f, -9.81f, 0f));
+            _bodyInterface = _physicsSystem.GetBodyInterface();
+
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_JOLT_READY gravity={_physicsSystem.GetGravity()} " +
+                $"chunk={ChunkSizeMeters}m radius={HorizontalChunkRadius} layers=StaticTerrain,DynamicObject");
+        }
+        catch
+        {
+            // Constructor failures are rare (native startup); release every successfully-created owner.
+            CleanupNativeState();
+            throw;
+        }
+    }
+
+    public void Update(in CameraState camera, float deltaTime)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        RefreshDesiredChunks(camera.Target);
+        CompleteChunkBuild();
+
+        _stepAccumulator += Math.Clamp(deltaTime, 0f, 0.1f);
+        int steps = 0;
+        while (_stepAccumulator >= FixedStep && steps < MaximumSubStepsPerFrame)
+        {
+            _physicsSystem.Update(FixedStep, 1, _tempAllocator, _jobSystem);
+            _stepAccumulator -= FixedStep;
+            steps++;
+        }
+
+        // Drop excessive catch-up time rather than producing an unbounded hitch.
+        if (steps == MaximumSubStepsPerFrame && _stepAccumulator >= FixedStep)
+            _stepAccumulator = FixedStep;
+
+        StartNextChunkBuild();
+    }
+
+    public void MarkDirty(in TerrainSampleBounds changedBounds)
+    {
+        if (_disposed || changedBounds.IsEmpty)
+            return;
+
+        int halo = TerrainGrid.MesherHalo;
+        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+
+        int minX = Math.Clamp((changedBounds.MinX - halo) / ChunkSizeMeters, 0, maxChunkX);
+        int minY = Math.Clamp((changedBounds.MinY - halo) / ChunkSizeMeters, 0, maxChunkY);
+        int minZ = Math.Clamp((changedBounds.MinZ - halo) / ChunkSizeMeters, 0, maxChunkZ);
+        int maxX = Math.Clamp((changedBounds.MaxX + halo) / ChunkSizeMeters, 0, maxChunkX);
+        int maxY = Math.Clamp((changedBounds.MaxY + halo) / ChunkSizeMeters, 0, maxChunkY);
+        int maxZ = Math.Clamp((changedBounds.MaxZ + halo) / ChunkSizeMeters, 0, maxChunkZ);
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            var chunk = new TerrainPhysicsChunkCoord(x, y, z);
+            if (!_desiredChunks.Contains(chunk))
+                continue;
+
+            if (_hasBuildingChunk && _buildingChunk == chunk)
+                _dirtyChunks.Add(chunk);
+            else
+                QueueBuild(chunk);
+        }
+    }
+
+    public void SpawnTestPair(in CameraState camera)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        Vector3 cameraOffset = new(
+            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
+            camera.Distance * MathF.Sin(camera.Pitch),
+            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
+        Vector3 forward = Vector3.Normalize(-cameraOffset);
+        Vector3 spawn = camera.Target + forward * 8f;
+        spawn.Y = Math.Max(spawn.Y, FindSurfaceHeight(spawn.X, spawn.Z) + 10f);
+
+        AddTestBody(
+            TerrainPhysicsTestShape.Sphere,
+            spawn + new Vector3(-1.25f, 1.0f, 0f),
+            new Vector3(0.65f));
+        AddTestBody(
+            TerrainPhysicsTestShape.Box,
+            spawn + new Vector3(1.25f, 2.25f, 0f),
+            new Vector3(0.65f));
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_TEST_BODIES_SPAWNED count={_testBodies.Count} position={spawn}");
+    }
+
+    public int CopyDebugBodies(Span<TerrainPhysicsDebugBody> destination)
+    {
+        int count = Math.Min(destination.Length, _testBodies.Count);
+        for (int i = 0; i < count; i++)
+        {
+            TestBody body = _testBodies[i];
+            _bodyInterface.GetPositionAndRotation(body.BodyId, out float3 position, out floatQuat rotation);
+            destination[i] = new TerrainPhysicsDebugBody(
+                new Vector3(position.X, position.Y, position.Z),
+                new Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W),
+                body.Shape,
+                body.HalfExtent);
+        }
+        return count;
+    }
+
+    private void RefreshDesiredChunks(Vector3 focus)
+    {
+        Vector3 origin = _world.OriginMeters;
+        int centerX = Math.Clamp(
+            (int)MathF.Floor((focus.X - origin.X) / ChunkSizeMeters),
+            0, (_world.WidthSamples - 2) / ChunkSizeMeters);
+        int centerZ = Math.Clamp(
+            (int)MathF.Floor((focus.Z - origin.Z) / ChunkSizeMeters),
+            0, (_world.DepthSamples - 2) / ChunkSizeMeters);
+
+        if (_hasFocus && centerX == _focusChunkX && centerZ == _focusChunkZ)
+            return;
+
+        _hasFocus = true;
+        _focusChunkX = centerX;
+        _focusChunkZ = centerZ;
+        _desiredChunks.Clear();
+
+        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+
+        for (int z = Math.Max(0, centerZ - HorizontalChunkRadius);
+             z <= Math.Min(maxChunkZ, centerZ + HorizontalChunkRadius); z++)
+        for (int x = Math.Max(0, centerX - HorizontalChunkRadius);
+             x <= Math.Min(maxChunkX, centerX + HorizontalChunkRadius); x++)
+        for (int y = 0; y <= maxChunkY; y++)
+        {
+            var chunk = new TerrainPhysicsChunkCoord(x, y, z);
+            _desiredChunks.Add(chunk);
+            if (!_terrainBodies.ContainsKey(chunk))
+                QueueBuild(chunk);
+        }
+
+        List<TerrainPhysicsChunkCoord>? removed = null;
+        foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys)
+        {
+            if (_desiredChunks.Contains(chunk))
+                continue;
+            (removed ??= new List<TerrainPhysicsChunkCoord>()).Add(chunk);
+        }
+
+        if (removed is not null)
+        {
+            foreach (TerrainPhysicsChunkCoord chunk in removed)
+                RemoveTerrainBody(chunk);
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_WINDOW center=({_focusChunkX},{_focusChunkZ}) " +
+            $"desired={_desiredChunks.Count} resident={_terrainBodies.Count}");
+    }
+
+    private void QueueBuild(TerrainPhysicsChunkCoord chunk)
+    {
+        if (!_desiredChunks.Contains(chunk) ||
+            (_hasBuildingChunk && _buildingChunk == chunk) ||
+            !_queuedChunks.Add(chunk))
+            return;
+        _buildQueue.Enqueue(chunk);
+    }
+
+    private void StartNextChunkBuild()
+    {
+        if (_buildTask is not null)
+            return;
+
+        while (_buildQueue.TryDequeue(out TerrainPhysicsChunkCoord chunk))
+        {
+            _queuedChunks.Remove(chunk);
+            if (!_desiredChunks.Contains(chunk))
+                continue;
+
+            TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
+            _buildingChunk = chunk;
+            _hasBuildingChunk = true;
+            _buildTask = Task.Run(() => BuildChunk(snapshot, chunk));
+            return;
+        }
+    }
+
+    private void CompleteChunkBuild()
+    {
+        if (_buildTask is not { IsCompleted: true } completed)
+            return;
+
+        _buildTask = null;
+        _hasBuildingChunk = false;
+
+        ChunkBuildResult result;
+        try
+        {
+            result = completed.GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_CHUNK_BUILD_FAILED chunk={_buildingChunk} error={exception.GetBaseException().Message}");
+            QueueBuild(_buildingChunk);
+            return;
+        }
+
+        bool dirtyDuringBuild = _dirtyChunks.Remove(result.Coordinate);
+        bool stale = result.SourceVersion != _world.Version ||
+                     dirtyDuringBuild ||
+                     !_desiredChunks.Contains(result.Coordinate);
+        if (stale)
+        {
+            result.Dispose();
+            if (_desiredChunks.Contains(result.Coordinate))
+                QueueBuild(result.Coordinate);
+            return;
+        }
+
+        if (!result.HasShape)
+        {
+            RemoveTerrainBody(result.Coordinate);
+            result.Dispose();
+            return;
+        }
+
+        uint newBodyId = uint.MaxValue;
+        try
+        {
+            Vector3 origin = ChunkWorldOrigin(result.Coordinate);
+            using var settings = BodyCreationSettings.Create(
+                result.Shape,
+                new float3(origin.X, origin.Y, origin.Z),
+                floatQuat.Identity,
+                MotionType.Static,
+                StaticTerrainLayer);
+
+            newBodyId = _bodyInterface.CreateAndAddBody(settings, Activation.DontActivate);
+            if (newBodyId == uint.MaxValue)
+                throw new InvalidOperationException("Jolt could not allocate a static terrain body.");
+
+            // The old collider stays active until the replacement body exists.
+            RemoveTerrainBody(result.Coordinate);
+            _terrainBodies.Add(
+                result.Coordinate,
+                new TerrainCollider(newBodyId, result.Shape, result.TriangleCount));
+            result.MarkShapeTransferred();
+        }
+        catch (Exception exception)
+        {
+            if (newBodyId != uint.MaxValue)
+            {
+                _bodyInterface.RemoveBody(newBodyId);
+                _bodyInterface.DestroyBody(newBodyId);
+            }
+            result.Dispose();
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_CHUNK_INSTALL_FAILED chunk={result.Coordinate} error={exception.GetBaseException().Message}");
+        }
+    }
+
+    private ChunkBuildResult BuildChunk(
+        TerrainDensitySnapshot source,
+        TerrainPhysicsChunkCoord chunk)
+    {
+        Vector3 chunkOrigin = ChunkWorldOrigin(chunk);
+        var vertices = new List<float3>(1024);
+        var triangles = new List<IndexedTriangle>(2048);
+
+        for (int z = 0; z < TilesPerChunkAxis; z++)
+        for (int y = 0; y < TilesPerChunkAxis; y++)
+        for (int x = 0; x < TilesPerChunkAxis; x++)
+        {
+            var tile = new TerrainChunkCoord(
+                chunk.X * TilesPerChunkAxis + x,
+                chunk.Y * TilesPerChunkAxis + y,
+                chunk.Z * TilesPerChunkAxis + z);
+            TerrainSurfacePacket? packet = TerrainChunkMesher.Build(source, tile);
+            if (packet is null || packet.Indices.Length == 0)
+                continue;
+
+            uint firstVertex = (uint)vertices.Count;
+            foreach (Vector3 point in packet.Positions)
+            {
+                vertices.Add(new float3(
+                    point.X - chunkOrigin.X,
+                    point.Y - chunkOrigin.Y,
+                    point.Z - chunkOrigin.Z));
+            }
+
+            for (int i = 0; i < packet.Indices.Length; i += 3)
+            {
+                uint_3 triangleIndices = default;
+                triangleIndices[0] = firstVertex + packet.Indices[i];
+                triangleIndices[1] = firstVertex + packet.Indices[i + 1];
+                triangleIndices[2] = firstVertex + packet.Indices[i + 2];
+                triangles.Add(new IndexedTriangle
+                {
+                    Idx = triangleIndices,
+                    MaterialIndex = 0,
+                    UserData = 0
+                });
+            }
+        }
+
+        if (triangles.Count == 0)
+            return new ChunkBuildResult(chunk, source.Version, default, 0, false);
+
+        using MeshShapeSettings shapeSettings = MeshShapeSettings.Create(
+            vertices.ToArray(),
+            triangles.ToArray(),
+            ReadOnlySpan<PhysicsMaterial>.Empty);
+        Shape shape = shapeSettings.CreateShape();
+        return new ChunkBuildResult(chunk, source.Version, shape, triangles.Count, true);
+    }
+
+    private void AddTestBody(
+        TerrainPhysicsTestShape shapeKind,
+        Vector3 position,
+        Vector3 halfExtent)
+    {
+        while (_testBodies.Count >= MaximumTestBodies)
+            RemoveTestBodyAt(0);
+
+        Shape shape;
+        if (shapeKind == TerrainPhysicsTestShape.Sphere)
+        {
+            using var shapeSettings = SphereShapeSettings.Create(halfExtent.X);
+            shape = shapeSettings.CreateShape();
+        }
+        else
+        {
+            using var shapeSettings = BoxShapeSettings.Create(
+                new float3(halfExtent.X, halfExtent.Y, halfExtent.Z), 0.05f, default);
+            shape = shapeSettings.CreateShape();
+        }
+
+        try
+        {
+            using var settings = BodyCreationSettings.Create(
+                shape,
+                new float3(position.X, position.Y, position.Z),
+                floatQuat.Identity,
+                MotionType.Dynamic,
+                DynamicObjectLayer);
+            uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
+            if (bodyId == uint.MaxValue)
+                throw new InvalidOperationException("Jolt could not allocate a test body.");
+
+            _testBodies.Add(new TestBody(bodyId, shape, shapeKind, halfExtent));
+        }
+        catch
+        {
+            shape.Dispose();
+            throw;
+        }
+    }
+
+    private float FindSurfaceHeight(float worldX, float worldZ)
+    {
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        Vector3 origin = source.OriginMeters;
+        int x = Math.Clamp(
+            (int)MathF.Round((worldX - origin.X) / TerrainGrid.SampleSpacingMeters),
+            0, source.WidthSamples - 1);
+        int z = Math.Clamp(
+            (int)MathF.Round((worldZ - origin.Z) / TerrainGrid.SampleSpacingMeters),
+            0, source.DepthSamples - 1);
+
+        for (int y = source.HeightSamples - 2; y >= 0; y--)
+        {
+            float lower = source.GetDensity(x, y, z);
+            float upper = source.GetDensity(x, y + 1, z);
+            if (lower <= 0f || upper > 0f)
+                continue;
+
+            float t = lower / (lower - upper);
+            return origin.Y + (y + t) * TerrainGrid.SampleSpacingMeters;
+        }
+
+        return origin.Y;
+    }
+
+    private Vector3 ChunkWorldOrigin(TerrainPhysicsChunkCoord chunk) =>
+        _world.OriginMeters +
+        new Vector3(chunk.X, chunk.Y, chunk.Z) * ChunkSizeMeters;
+
+    private void RemoveTerrainBody(TerrainPhysicsChunkCoord chunk)
+    {
+        if (!_terrainBodies.Remove(chunk, out TerrainCollider collider))
+            return;
+
+        _bodyInterface.RemoveBody(collider.BodyId);
+        _bodyInterface.DestroyBody(collider.BodyId);
+        collider.Shape.Dispose();
+    }
+
+    private void RemoveTestBodyAt(int index)
+    {
+        TestBody body = _testBodies[index];
+        _bodyInterface.RemoveBody(body.BodyId);
+        _bodyInterface.DestroyBody(body.BodyId);
+        body.ShapeHandle.Dispose();
+        _testBodies.RemoveAt(index);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        if (_buildTask is not null)
+        {
+            try
+            {
+                ChunkBuildResult result = _buildTask.GetAwaiter().GetResult();
+                result.Dispose();
+            }
+            catch
+            {
+                // The worker's exception was already reported by the frame loop.
+            }
+            _buildTask = null;
+        }
+
+        foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys.ToArray())
+            RemoveTerrainBody(chunk);
+        while (_testBodies.Count > 0)
+            RemoveTestBodyAt(_testBodies.Count - 1);
+
+        CleanupNativeState();
+    }
+
+    private void CleanupNativeState()
+    {
+        if (_physicsSystemCreated)
+        {
+            _physicsSystem.Dispose();
+            _physicsSystemCreated = false;
+        }
+        if (_broadPhaseFilterCreated)
+        {
+            _broadPhaseFilter.Dispose();
+            _broadPhaseFilterCreated = false;
+        }
+        if (_objectLayerPairFilterCreated)
+        {
+            _objectLayerPairFilter.Dispose();
+            _objectLayerPairFilterCreated = false;
+        }
+        if (_broadPhaseLayersCreated)
+        {
+            _broadPhaseLayers.Dispose();
+            _broadPhaseLayersCreated = false;
+        }
+        if (_jobSystemCreated)
+        {
+            _jobSystem.Dispose();
+            _jobSystemCreated = false;
+        }
+        if (_tempAllocatorCreated)
+        {
+            _tempAllocator.Dispose();
+            _tempAllocatorCreated = false;
+        }
+        if (_typesRegistered)
+        {
+            Jolt.UnregisterTypes();
+            _typesRegistered = false;
+        }
+        if (_factoryCreated)
+        {
+            Factory.DestroyInstance();
+            _factoryCreated = false;
+        }
+    }
+
+    private readonly record struct TerrainPhysicsChunkCoord(int X, int Y, int Z);
+
+    private readonly record struct TerrainCollider(
+        uint BodyId,
+        Shape Shape,
+        int TriangleCount);
+
+    private readonly record struct TestBody(
+        uint BodyId,
+        Shape ShapeHandle,
+        TerrainPhysicsTestShape Shape,
+        Vector3 HalfExtent);
+
+    private sealed class ChunkBuildResult : IDisposable
+    {
+        private bool _shapeTransferred;
+
+        public TerrainPhysicsChunkCoord Coordinate { get; }
+        public long SourceVersion { get; }
+        public Shape Shape { get; }
+        public int TriangleCount { get; }
+        public bool HasShape { get; }
+
+        public ChunkBuildResult(
+            TerrainPhysicsChunkCoord coordinate,
+            long sourceVersion,
+            Shape shape,
+            int triangleCount,
+            bool hasShape)
+        {
+            Coordinate = coordinate;
+            SourceVersion = sourceVersion;
+            Shape = shape;
+            TriangleCount = triangleCount;
+            HasShape = hasShape;
+        }
+
+        public void MarkShapeTransferred() => _shapeTransferred = true;
+
+        public void Dispose()
+        {
+            if (HasShape && !_shapeTransferred)
+                Shape.Dispose();
+        }
+    }
+}
+
+internal enum TerrainPhysicsTestShape : byte
+{
+    Sphere,
+    Box
+}
+
+internal readonly record struct TerrainPhysicsDebugBody(
+    Vector3 Position,
+    Quaternion Rotation,
+    TerrainPhysicsTestShape Shape,
+    Vector3 HalfExtent);
