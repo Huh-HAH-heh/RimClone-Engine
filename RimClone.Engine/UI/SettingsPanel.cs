@@ -223,7 +223,17 @@ internal sealed class SettingsPanel
             return TerrainVolumeBenchAction.SparseBrick;
 
         ImGui.Separator();
-        ImGui.Text("Экспериментальная диагностика поверхности"u8);
+        DrawTerrainVisualDiagnostics(settings);
+        ImGui.Separator();
+        ImGui.Text("Редактор включается после загрузки полного page table. Обзорный шаг рендера — 4 м.");
+        return currentMode == TerrainVolumeBenchMode.SparseBrick
+            ? TerrainVolumeBenchAction.None
+            : TerrainVolumeBenchAction.SparseBrick;
+    }
+
+    private static void DrawTerrainVisualDiagnostics(EngineSettings settings)
+    {
+        ImGui.Text("ЭКСПЕРИМЕНТАЛЬНАЯ ДИАГНОСТИКА ПОВЕРХНОСТИ"u8);
         string diagnosticLabel = settings.TerrainVisualDiagnosticMode switch
         {
             1 => "ID материала",
@@ -258,11 +268,6 @@ internal sealed class SettingsPanel
         };
         ImGui.TextWrapped(diagnosticHelp);
         ImGui.Text("Порядок теста: ID материала → материал без света → только освещение → нормали → сетка 4 м → SDF Q8."u8);
-        ImGui.Separator();
-        ImGui.Text("Редактор включается после загрузки полного page table. Обзорный шаг рендера — 4 м.");
-        return currentMode == TerrainVolumeBenchMode.SparseBrick
-            ? TerrainVolumeBenchAction.None
-            : TerrainVolumeBenchAction.SparseBrick;
     }
 
     private static void SelectTerrainDiagnosticMode(
@@ -534,21 +539,9 @@ internal sealed class SettingsPanel
         ImGui.Text("Длина шага луча адаптируется по знаковому расстоянию и ограничивается узкой полосой SDF.");
         ImGui.Text("Переход к другим областям мира требует перемещения resident-окна и обновления page table.");
         ImGui.Separator();
-        bool showNormals = settings.ShowTriangleWireframe;
-        if (ImGui.Checkbox("Диагностика нормалей SDF"u8, ref showNormals))
-            settings.ShowTriangleWireframe = showNormals;
-        if (showNormals)
-        {
-            bool showBackfaces = settings.ShowHiddenTriangleEdges;
-            if (ImGui.Checkbox("Подсвечивать тыльные поверхности"u8, ref showBackfaces))
-                settings.ShowHiddenTriangleEdges = showBackfaces;
-
-            ImGui.TextColored(new float4(0.18f, 0.95f, 1f, 1f), "Цвет нормали показывает направление SDF.");
-            if (showBackfaces)
-                ImGui.TextColored(new float4(1f, 0.28f, 0.16f, 1f), "Красный — тыльная сторона относительно камеры.");
-        }
+        DrawTerrainVisualDiagnostics(settings);
         ImGui.Text("В Sparse Brick нет треугольной сетки: поверхность восстанавливается raymarch из SDF."u8);
-        ImGui.Text("Диагностика нормалей заменяет прежнюю wireframe-визуализацию."u8);
+        ImGui.Text("Режимы выше изолируют материал, освещение, нормали и пространственную выборку."u8);
         ImGui.Text("Срез — GPU clipping того же SDF, без перестройки поверхности."u8);
     }
 
