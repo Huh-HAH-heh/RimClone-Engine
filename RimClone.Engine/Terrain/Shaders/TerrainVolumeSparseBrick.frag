@@ -102,20 +102,13 @@ bool sparseRayNearNonExitPageFace(
         pc.boundsMax.xyz);
     float overlap = float(BENCH_SAMPLE_STRIDE);
 
-    // The interpolation footprint can read a neighbouring page within 4 m.
-    // Do not skip when such a face is behind the ray or parallel to it;
-    // the ray must first leave that neighbour's sampling halo.
-    if (rayDirection.x >= -1e-7 && worldPosition.x - pageMin.x <= overlap)
-        return true;
+    // sparseValueAt samples the current and positive-side voxel corner.
+    // Only the page's upper face can therefore contribute a neighbouring page
+    // to this point's trilinear footprint. For negative/parallel rays, keep
+    // ordinary steps until that upper-face halo is no longer sampled.
     if (rayDirection.x <= 1e-7 && pageMax.x - worldPosition.x <= overlap)
         return true;
-
-    if (rayDirection.y >= -1e-7 && worldPosition.y - pageMin.y <= overlap)
-        return true;
     if (rayDirection.y <= 1e-7 && pageMax.y - worldPosition.y <= overlap)
-        return true;
-
-    if (rayDirection.z >= -1e-7 && worldPosition.z - pageMin.z <= overlap)
         return true;
     if (rayDirection.z <= 1e-7 && pageMax.z - worldPosition.z <= overlap)
         return true;
