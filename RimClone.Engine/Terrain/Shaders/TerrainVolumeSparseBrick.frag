@@ -90,18 +90,37 @@ uint sparsePageIndexAt(
         BENCH_PAGE_COUNT_X + page.x);
 }
 
-bool sparseRayRunsAlongPageBoundary(vec3 worldPosition, vec3 rayDirection)
+bool sparseRayNearNonExitPageFace(
+    vec3 worldPosition,
+    vec3 rayDirection,
+    ivec3 page)
 {
-    vec3 pageCoordinate =
-        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
-    vec3 boundaryDistance = abs(pageCoordinate - round(pageCoordinate));
+    vec3 pageMin = pc.boundsMin.xyz +
+        vec3(page) * SPARSE_PAGE_WORLD_SIZE;
+    vec3 pageMax = min(
+        pageMin + vec3(SPARSE_PAGE_WORLD_SIZE),
+        pc.boundsMax.xyz);
+    float overlap = float(BENCH_SAMPLE_STRIDE);
 
-    // A parallel ray samples both sides of this plane. Never skip one side
-    // based on a single page-table entry.
-    return
-        (abs(rayDirection.x) <= 1e-7 && boundaryDistance.x <= 1e-6) ||
-        (abs(rayDirection.y) <= 1e-7 && boundaryDistance.y <= 1e-6) ||
-        (abs(rayDirection.z) <= 1e-7 && boundaryDistance.z <= 1e-6);
+    // The interpolation footprint can read a neighbouring page within 4 m.
+    // Do not skip when such a face is behind the ray or parallel to it;
+    // the ray must first leave that neighbour's sampling halo.
+    if (rayDirection.x >= -1e-7 && worldPosition.x - pageMin.x <= overlap)
+        return true;
+    if (rayDirection.x <= 1e-7 && pageMax.x - worldPosition.x <= overlap)
+        return true;
+
+    if (rayDirection.y >= -1e-7 && worldPosition.y - pageMin.y <= overlap)
+        return true;
+    if (rayDirection.y <= 1e-7 && pageMax.y - worldPosition.y <= overlap)
+        return true;
+
+    if (rayDirection.z >= -1e-7 && worldPosition.z - pageMin.z <= overlap)
+        return true;
+    if (rayDirection.z <= 1e-7 && pageMax.z - worldPosition.z <= overlap)
+        return true;
+
+    return false;
 }
 
 float sparsePageExitDistance(

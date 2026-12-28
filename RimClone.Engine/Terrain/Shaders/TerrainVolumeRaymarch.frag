@@ -538,7 +538,7 @@ void main()
         ivec3 page;
         uint pageIndex = sparsePageIndexAt(currentPosition, rayDirection, page);
         if (benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX &&
-            !sparseRayRunsAlongPageBoundary(currentPosition, rayDirection))
+            !sparseRayNearNonExitPageFace(currentPosition, rayDirection, page))
         {
             float pageExit = sparsePageExitDistance(
                 currentPosition, rayDirection, page);
