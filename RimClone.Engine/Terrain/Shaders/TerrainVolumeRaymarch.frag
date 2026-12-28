@@ -572,7 +572,7 @@ void main()
         // A fully empty SparseBrick page returns the homogeneous +8 m value.
         // Advance safely instead of calculating an exact page-boundary exit.
         // Values near the page halo are still marched normally.
-        if (currentPageIsAir && sdfDistance >= 7.99)
+        if (currentPageIsAir && sdfDistance >= 7.9999)
         {
             previousT = t;
             previousDistance = sdfDistance;
