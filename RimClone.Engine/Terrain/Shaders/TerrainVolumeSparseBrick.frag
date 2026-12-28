@@ -62,23 +62,25 @@ const uint SPARSE_AIR_PAGE_INDEX = 0xffffffffu;
 
 uint sparsePageIndexAt(
     vec3 worldPosition,
-    vec3 rayDirection,
-    out ivec3 page)
+    vec3 rayDirection)
 {
     vec3 pageCoordinate =
         (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
     ivec3 pagePosition = ivec3(floor(pageCoordinate));
 
-    // A position exactly on a page plane belongs to the page the ray enters.
-    // This prevents a zero-distance DDA exit when travelling in a negative axis.
-    if (rayDirection.x < 0.0 && pageCoordinate.x == round(pageCoordinate.x))
+    // Select the page entered by the ray when exactly on a page plane.
+    const float boundaryEpsilon = 1e-5;
+    if (rayDirection.x < 0.0 &&
+        abs(pageCoordinate.x - round(pageCoordinate.x)) <= boundaryEpsilon)
         pagePosition.x--;
-    if (rayDirection.y < 0.0 && pageCoordinate.y == round(pageCoordinate.y))
+    if (rayDirection.y < 0.0 &&
+        abs(pageCoordinate.y - round(pageCoordinate.y)) <= boundaryEpsilon)
         pagePosition.y--;
-    if (rayDirection.z < 0.0 && pageCoordinate.z == round(pageCoordinate.z))
+    if (rayDirection.z < 0.0 &&
+        abs(pageCoordinate.z - round(pageCoordinate.z)) <= boundaryEpsilon)
         pagePosition.z--;
 
-    page = clamp(
+    ivec3 page = clamp(
         pagePosition,
         ivec3(0),
         ivec3(
@@ -90,60 +92,10 @@ uint sparsePageIndexAt(
         BENCH_PAGE_COUNT_X + page.x);
 }
 
-bool sparseRayNearNonExitPageFace(
-    vec3 worldPosition,
-    vec3 rayDirection,
-    ivec3 page)
+bool sparseIsAirPage(vec3 worldPosition, vec3 rayDirection)
 {
-    vec3 pageMin = pc.boundsMin.xyz +
-        vec3(page) * SPARSE_PAGE_WORLD_SIZE;
-    vec3 pageMax = min(
-        pageMin + vec3(SPARSE_PAGE_WORLD_SIZE),
-        pc.boundsMax.xyz);
-    float overlap = float(BENCH_SAMPLE_STRIDE);
-
-    // sparseValueAt samples the current and positive-side voxel corner.
-    // Only the page's upper face can therefore contribute a neighbouring page
-    // to this point's trilinear footprint. For negative/parallel rays, keep
-    // ordinary steps until that upper-face halo is no longer sampled.
-    if (rayDirection.x <= 1e-7 && pageMax.x - worldPosition.x <= overlap)
-        return true;
-    if (rayDirection.y <= 1e-7 && pageMax.y - worldPosition.y <= overlap)
-        return true;
-    if (rayDirection.z <= 1e-7 && pageMax.z - worldPosition.z <= overlap)
-        return true;
-
-    return false;
-}
-
-float sparsePageExitDistance(
-    vec3 worldPosition,
-    vec3 rayDirection,
-    ivec3 page)
-{
-    vec3 pageMin = pc.boundsMin.xyz +
-        vec3(page) * SPARSE_PAGE_WORLD_SIZE;
-    vec3 pageMax = min(
-        pageMin + vec3(SPARSE_PAGE_WORLD_SIZE),
-        pc.boundsMax.xyz);
-
-    vec3 axisExit = vec3(1e30);
-    if (rayDirection.x > 1e-7)
-        axisExit.x = max((pageMax.x - worldPosition.x) / rayDirection.x, 0.0);
-    else if (rayDirection.x < -1e-7)
-        axisExit.x = max((pageMin.x - worldPosition.x) / rayDirection.x, 0.0);
-
-    if (rayDirection.y > 1e-7)
-        axisExit.y = max((pageMax.y - worldPosition.y) / rayDirection.y, 0.0);
-    else if (rayDirection.y < -1e-7)
-        axisExit.y = max((pageMin.y - worldPosition.y) / rayDirection.y, 0.0);
-
-    if (rayDirection.z > 1e-7)
-        axisExit.z = max((pageMax.z - worldPosition.z) / rayDirection.z, 0.0);
-    else if (rayDirection.z < -1e-7)
-        axisExit.z = max((pageMin.z - worldPosition.z) / rayDirection.z, 0.0);
-
-    return min(axisExit.x, min(axisExit.y, axisExit.z));
+    uint pageIndex = sparsePageIndexAt(worldPosition, rayDirection);
+    return benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX;
 }
 
 // Same filtered central-difference normal as before; evaluated once per hit.
