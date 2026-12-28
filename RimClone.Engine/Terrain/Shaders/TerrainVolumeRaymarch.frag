@@ -5,6 +5,7 @@ void sampleDistanceAndGradient(
     out float distance,
     out vec3 gradient);
 uint sampleMaterial(vec3 worldPosition);
+uint sampleMaterialAt(ivec3 samplePosition);
 
 bool intersectVolumeBounds(
     vec3 rayOrigin,
@@ -67,6 +68,54 @@ vec3 skyColor(vec3 rayDirection)
         mix(nightHorizon, nightZenith, sky),
         mix(dayHorizon, dayZenith, sky),
         daylight);
+}
+
+// Convert each categorical ID to its albedo before interpolation. This is
+// equivalent to trilinearly accumulating one-hot material weights and blending
+// their albedos; numeric material IDs themselves are never interpolated.
+vec3 materialColorForId(uint materialFlags)
+{
+    uint materialId = materialFlags & 0xffffu;
+    return materialId == 6u
+        ? vec3(0.20, 2.50, 3.20)
+        : materialId == 5u
+            ? vec3(2.60, 2.10, 0.15)
+            : materialId == 4u
+                ? vec3(2.60, 0.62, 0.08)
+                : materialId == 3u
+                    ? vec3(0.62, 0.72, 0.82)
+                    : materialId == 2u
+                        ? vec3(0.78, 0.62, 0.40)
+                        : materialId == 1u
+                            ? vec3(1.00, 1.00, 1.00)
+                            : vec3(0.88, 0.88, 0.88);
+}
+
+vec3 sampleMaterialColor(vec3 worldPosition)
+{
+    vec3 localPosition =
+        (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE);
+    ivec3 base = ivec3(floor(localPosition));
+    vec3 fraction = fract(localPosition);
+
+    vec3 c000 = materialColorForId(sampleMaterialAt(base + ivec3(0, 0, 0)));
+    vec3 c100 = materialColorForId(sampleMaterialAt(base + ivec3(1, 0, 0)));
+    vec3 c010 = materialColorForId(sampleMaterialAt(base + ivec3(0, 1, 0)));
+    vec3 c110 = materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 0)));
+    vec3 c001 = materialColorForId(sampleMaterialAt(base + ivec3(0, 0, 1)));
+    vec3 c101 = materialColorForId(sampleMaterialAt(base + ivec3(1, 0, 1)));
+    vec3 c011 = materialColorForId(sampleMaterialAt(base + ivec3(0, 1, 1)));
+    vec3 c111 = materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 1)));
+
+    vec3 z0 = mix(
+        mix(c000, c100, fraction.x),
+        mix(c010, c110, fraction.x),
+        fraction.y);
+    vec3 z1 = mix(
+        mix(c001, c101, fraction.x),
+        mix(c011, c111, fraction.x),
+        fraction.y);
+    return mix(z0, z1, fraction.z);
 }
 
 void main()
@@ -211,21 +260,11 @@ void main()
     vec3 materialPosition = sectionCut
         ? hitPosition - normal * 0.5
         : hitPosition;
+    // Keep the nearest categorical ID for raw-ID diagnostics. Rendered albedo
+    // uses the trilinear blend of the eight surrounding material samples.
     uint materialFlags = sampleMaterial(materialPosition);
     uint materialId = materialFlags & 0xffffu;
-    vec3 materialColor = materialId == 6u
-        ? vec3(0.20, 2.50, 3.20)
-        : materialId == 5u
-            ? vec3(2.60, 2.10, 0.15)
-            : materialId == 4u
-                ? vec3(2.60, 0.62, 0.08)
-                : materialId == 3u
-                    ? vec3(0.62, 0.72, 0.82)
-                    : materialId == 2u
-                        ? vec3(0.78, 0.62, 0.40)
-                        : materialId == 1u
-                            ? vec3(1.00, 1.00, 1.00)
-                            : vec3(0.88, 0.88, 0.88);
+    vec3 materialColor = sampleMaterialColor(materialPosition);
 
     vec3 unlitMaterialColor = materialColor;
     vec3 terrainTint = max(

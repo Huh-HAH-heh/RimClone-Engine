@@ -99,10 +99,8 @@ void sampleDistanceAndGradient(
         z1 - z0) / float(BENCH_SAMPLE_STRIDE);
 }
 
-uint sampleMaterial(vec3 worldPosition)
+uint sampleMaterialAt(ivec3 samplePosition)
 {
-    ivec3 samplePosition = ivec3(round(
-        (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE)));
     if (samplePosition.x < 0 || samplePosition.x >= BENCH_SAMPLE_COUNT_X ||
         samplePosition.y < 0 || samplePosition.y >= BENCH_SAMPLE_COUNT_Y ||
         samplePosition.z < 0 || samplePosition.z >= BENCH_SAMPLE_COUNT_Z)
@@ -117,6 +115,13 @@ uint sampleMaterial(vec3 worldPosition)
 
     uint localIndex = uint(local.x + local.y * 8 + local.z * 64);
     return benchAttributes[brickIndex * 512u + localIndex];
+}
+
+uint sampleMaterial(vec3 worldPosition)
+{
+    ivec3 samplePosition = ivec3(round(
+        (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE)));
+    return sampleMaterialAt(samplePosition);
 }
 
 void initVolumeSampler()
