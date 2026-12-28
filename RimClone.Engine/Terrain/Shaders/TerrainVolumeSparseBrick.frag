@@ -60,12 +60,26 @@ float sampleDistance(vec3 worldPosition)
 const float SPARSE_PAGE_WORLD_SIZE = float(8 * BENCH_SAMPLE_STRIDE);
 const uint SPARSE_AIR_PAGE_INDEX = 0xffffffffu;
 
-uint sparsePageIndexAt(vec3 worldPosition, out ivec3 page)
+uint sparsePageIndexAt(
+    vec3 worldPosition,
+    vec3 rayDirection,
+    out ivec3 page)
 {
-    vec3 pagePosition = floor(
-        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE);
+    vec3 pageCoordinate =
+        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
+    ivec3 pagePosition = ivec3(floor(pageCoordinate));
+
+    // A position exactly on a page plane belongs to the page the ray enters.
+    // This prevents a zero-distance DDA exit when travelling in a negative axis.
+    if (rayDirection.x < 0.0 && pageCoordinate.x == round(pageCoordinate.x))
+        pagePosition.x--;
+    if (rayDirection.y < 0.0 && pageCoordinate.y == round(pageCoordinate.y))
+        pagePosition.y--;
+    if (rayDirection.z < 0.0 && pageCoordinate.z == round(pageCoordinate.z))
+        pagePosition.z--;
+
     page = clamp(
-        ivec3(pagePosition),
+        pagePosition,
         ivec3(0),
         ivec3(
             BENCH_PAGE_COUNT_X - 1,
@@ -74,6 +88,20 @@ uint sparsePageIndexAt(vec3 worldPosition, out ivec3 page)
     return uint(
         (page.z * BENCH_PAGE_COUNT_Y + page.y) *
         BENCH_PAGE_COUNT_X + page.x);
+}
+
+bool sparseRayRunsAlongPageBoundary(vec3 worldPosition, vec3 rayDirection)
+{
+    vec3 pageCoordinate =
+        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
+    vec3 boundaryDistance = abs(pageCoordinate - round(pageCoordinate));
+
+    // A parallel ray samples both sides of this plane. Never skip one side
+    // based on a single page-table entry.
+    return
+        (abs(rayDirection.x) <= 1e-7 && boundaryDistance.x <= 1e-6) ||
+        (abs(rayDirection.y) <= 1e-7 && boundaryDistance.y <= 1e-6) ||
+        (abs(rayDirection.z) <= 1e-7 && boundaryDistance.z <= 1e-6);
 }
 
 float sparsePageExitDistance(

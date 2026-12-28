@@ -536,8 +536,9 @@ void main()
         // Unallocated SparseBrick pages are known air. Jump near the first
         // exit face, retaining one sample of overlap for interpolation seams.
         ivec3 page;
-        uint pageIndex = sparsePageIndexAt(currentPosition, page);
-        if (benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX)
+        uint pageIndex = sparsePageIndexAt(currentPosition, rayDirection, page);
+        if (benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX &&
+            !sparseRayRunsAlongPageBoundary(currentPosition, rayDirection))
         {
             float pageExit = sparsePageExitDistance(
                 currentPosition, rayDirection, page);
