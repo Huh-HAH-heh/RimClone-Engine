@@ -315,8 +315,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         }
 
         bool dirtyDuringBuild = _dirtyChunks.Remove(result.Coordinate);
-        bool stale = result.SourceVersion != _world.Version ||
-                     dirtyDuringBuild ||
+        bool stale = dirtyDuringBuild ||
                      !_desiredChunks.Contains(result.Coordinate);
         if (stale)
         {
