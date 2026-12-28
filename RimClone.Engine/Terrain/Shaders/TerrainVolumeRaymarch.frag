@@ -676,7 +676,7 @@ void main()
     else if (diagnosticMode == 3)
     {
         // This remains the filtered geometric SDF normal, before texture perturbation.
-        bool frontFacing = dot(normal, viewDirection) > 0.0;
+        bool frontFacing = dot(normal, -rayDirection) > 0.0;
         color = frontFacing
             ? normal * 0.5 + 0.5
             : vec3(1.0, 0.20, 0.12);
