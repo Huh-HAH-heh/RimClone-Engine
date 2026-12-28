@@ -596,7 +596,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"VOLUME_PIPELINE_ACTIVE backend={mode} " +
                 "pipeline=SparseBrick-SSBO " +
                 "draw=fullscreen-triangle vertices=3 legacyMeshDrawCalls=0 " +
-                "rayStep=distance-only-safe-scale-0.10 airPageDda=true pageSize=32m overlap=4m normalSource=filtered-central-difference");
+                "rayStep=adaptive-sphere-tracing stepScale=0.80 adaptiveStep=true minStep=max(0.75,t*0.012) hitEpsilon=max(0.05,t*0.0025) airPageDda=false airPageSkip=max(12m,minStep) maxSteps=512 nearBisection=2<350m farShading=single-material-no-normalmap-after-300m normalSource=filtered-central-difference");
         }
 
         int debugFlags = terrainVisualDiagnosticMode;
@@ -606,7 +606,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"VOLUME_DEBUG_STATE backend={mode} view={GetTerrainDiagnosticViewName(debugFlags)} " +
                 $"viewMode={debugFlags} normalSource=filtered-central-difference " +
-                "rayStep=distance-only airPageDda=true sampleStride=4m sdfFormat=Q8");
+                "rayStep=adaptive-sphere-tracing stepScale=0.80 adaptiveStep=true airPageDda=false sampleStride=4m sdfFormat=Q8");
         }
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);
