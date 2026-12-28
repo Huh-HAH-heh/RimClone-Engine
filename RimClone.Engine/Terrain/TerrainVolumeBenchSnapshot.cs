@@ -209,6 +209,8 @@ internal sealed class TerrainVolumeBenchSnapshot
         var pageMaximum = new short[selectedPages.Length];
         var pageSolidSamples = new int[selectedPages.Length];
         var pageZeroMaterialSolidSamples = new int[selectedPages.Length];
+        var pageAirSamples = new int[selectedPages.Length];
+        var pageAirMaterialSamples = new int[selectedPages.Length];
 
         var options = new ParallelOptions
         {
@@ -228,6 +230,8 @@ internal sealed class TerrainVolumeBenchSnapshot
             short maximum = short.MinValue;
             int solidSamples = 0;
             int zeroMaterialSolidSamples = 0;
+            int airSamples = 0;
+            int airMaterialSamples = 0;
 
             for (int z = 0; z < BrickSize; z++)
             for (int y = 0; y < BrickSize; y++)
@@ -247,13 +251,21 @@ internal sealed class TerrainVolumeBenchSnapshot
                 maximum = Math.Max(maximum, signedDistance);
 
                 bool knownSolid = sourceDensity > 0f;
+                bool inSourceBounds =
+                    (uint)globalX < (uint)source.WidthSamples &&
+                    (uint)globalY < (uint)source.HeightSamples &&
+                    (uint)globalZ < (uint)source.DepthSamples;
                 if (knownSolid)
                     solidSamples++;
+                else if (inSourceBounds)
+                    airSamples++;
 
                 ushort material = source.GetMaterialId(
                     globalX, globalY, globalZ, knownSolid);
                 if (knownSolid && material == 0)
                     zeroMaterialSolidSamples++;
+                if (!knownSolid && inSourceBounds && material != 0)
+                    airMaterialSamples++;
 
                 ushort flags = source.GetFlags(globalX, globalY, globalZ);
                 attributes[index] = material | ((uint)flags << 16);
@@ -263,6 +275,8 @@ internal sealed class TerrainVolumeBenchSnapshot
             pageMaximum[page] = maximum;
             pageSolidSamples[page] = solidSamples;
             pageZeroMaterialSolidSamples[page] = zeroMaterialSolidSamples;
+            pageAirSamples[page] = airSamples;
+            pageAirMaterialSamples[page] = airMaterialSamples;
         });
 
         int mixedSignPages = 0;
@@ -271,6 +285,8 @@ internal sealed class TerrainVolumeBenchSnapshot
         int airSentinelEntries = 0;
         long solidSamplesTotal = 0;
         long zeroMaterialSolidSamplesTotal = 0;
+        long airSamplesTotal = 0;
+        long airMaterialSamplesTotal = 0;
 
         for (int page = 0; page < selectedPages.Length; page++)
         {
@@ -281,6 +297,8 @@ internal sealed class TerrainVolumeBenchSnapshot
 
             solidSamplesTotal += pageSolidSamples[page];
             zeroMaterialSolidSamplesTotal += pageZeroMaterialSolidSamples[page];
+            airSamplesTotal += pageAirSamples[page];
+            airMaterialSamplesTotal += pageAirMaterialSamples[page];
 
             if (pageMinimum[page] < 0 && pageMaximum[page] > 0)
                 mixedSignPages++;
@@ -300,7 +318,9 @@ internal sealed class TerrainVolumeBenchSnapshot
             $"invalidMappings={invalidPageTableEntries} mixedSignPages={mixedSignPages} " +
             $"solidSentinels={solidSentinelEntries} airSentinels={airSentinelEntries} " +
             $"solidSamples={solidSamplesTotal} solidMaterialZero={zeroMaterialSolidSamplesTotal} " +
-            $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##}");
+            $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##} " +
+            $"airSamples={airSamplesTotal} airMaterialSamples={airMaterialSamplesTotal} " +
+            $"airMaterialFillPct={(airSamplesTotal == 0 ? 0d : airMaterialSamplesTotal * 100d / airSamplesTotal):0.##}");
 
         return new TerrainVolumeBenchSnapshot(
             (TerrainVolumeBenchTile[])selectedPages.Clone(),

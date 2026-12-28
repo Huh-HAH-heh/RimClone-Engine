@@ -63,16 +63,22 @@ internal sealed class TerrainDensitySnapshot
 
     public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
-        if (!knownSolid ||
-            (uint)x >= (uint)WidthSamples ||
+        if ((uint)x >= (uint)WidthSamples ||
             (uint)y >= (uint)HeightSamples ||
             (uint)z >= (uint)DepthSamples)
             return 0;
 
-        TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
-        if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
-            block.Materials is not null)
-            return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        // Material is an attribute field, not an occupancy mask. Air samples in
+        // resident SparseBrick pages retain the base material so interpolation
+        // cannot blend a valid surface material toward ID 0 at every air/solid
+        // boundary. Explicit paint overrides remain attached to solid samples.
+        if (knownSolid)
+        {
+            TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
+            if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
+                block.Materials is not null)
+                return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        }
 
         return TerrainDensitySource.GetMaterialId(
             x, y, z, OriginMeters, WidthMeters, DepthMeters);

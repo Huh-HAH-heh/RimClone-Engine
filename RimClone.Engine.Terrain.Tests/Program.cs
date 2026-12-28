@@ -150,6 +150,77 @@ Check(benchmarkSnapshot.PageTable.Length == TerrainVolumeBenchSnapshot.PageTable
       benchmarkSnapshot.SignedDistanceQ8.All(static value => value is >= -2048 and <= 2048),
     "Terrain volume snapshot preserves both solid and air samples in bounded 8^3 Q8 bricks");
 
+int airSampleIndex = TerrainVolumeBenchSnapshot.ValuesPerBrick + TerrainVolumeBenchSnapshot.BrickSize;
+float airSampleDensity = benchmarkSource.GetDensity(
+    benchmarkAirPage.X * TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride,
+    benchmarkAirPage.Y * TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride +
+        TerrainVolumeBenchSnapshot.SampleStride,
+    benchmarkAirPage.Z * TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride);
+uint airSampleMaterial = benchmarkSnapshot.MaterialFlags[airSampleIndex] & 0xffffu;
+Check(airSampleDensity < 0f && airSampleMaterial == 1u,
+    "SparseBrick fills valid air-side samples with their base material instead of occupancy ID zero");
+
+var paintWorld = TerrainWorldData.CreateDefault();
+const int paintX = TerrainWorldData.WorldSizeMeters / 2;
+const int paintZ = TerrainWorldData.WorldSizeMeters / 2;
+int paintY = -1;
+for (int y = 0; y < paintWorld.HeightSamples; y += TerrainVolumeBenchSnapshot.SampleStride)
+{
+    if (paintWorld.GetDensity(paintX, y, paintZ) > 0f)
+    {
+        paintY = y;
+        break;
+    }
+}
+Check(paintY >= 0,
+    "Paint compatibility fixture finds an in-bounds solid source-grid sample");
+
+var paintPages = new TerrainVolumeBenchTile[16];
+int paintPageWrite = 0;
+for (int z = 71; z <= 72; z++)
+for (int y = 0; y < TerrainVolumeBenchSnapshot.PageCountY; y++)
+for (int x = 71; x <= 72; x++)
+    paintPages[paintPageWrite++] = new TerrainVolumeBenchTile(x, y, z);
+
+TerrainDensitySnapshot paintBeforeSource = paintWorld.CaptureDensitySnapshot();
+TerrainVolumeBenchSnapshot paintActive = TerrainVolumeBenchSnapshot.Build(
+    paintBeforeSource, paintPages);
+Vector3 paintCenter = paintWorld.OriginMeters +
+    new Vector3(paintX, paintY, paintZ) * TerrainGrid.SampleSpacingMeters;
+TerrainSampleBounds paintedBounds = paintWorld.PaintMaterialSphere(
+    paintCenter, 0.6f, 6);
+TerrainDensitySnapshot paintAfterSource = paintWorld.CaptureDensitySnapshot();
+TerrainVolumePagePatchBatch paintPatch =
+    TerrainVolumeBenchSnapshot.BuildPagePatches(
+        paintAfterSource, paintActive, [paintedBounds]);
+
+int paintBrickX = paintX /
+    (TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride);
+int paintBrickY = paintY /
+    (TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride);
+int paintBrickZ = paintZ /
+    (TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride);
+int activePaintPage = checked((int)paintActive.PageTable[
+    TerrainVolumeBenchSnapshot.PageTableIndex(paintBrickX, paintBrickY, paintBrickZ)]);
+int paintPatchSlot = Array.IndexOf(paintPatch.PageIndices, activePaintPage);
+int paintLocalX = (paintX - paintBrickX *
+    TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride) /
+    TerrainVolumeBenchSnapshot.SampleStride;
+int paintLocalY = (paintY - paintBrickY *
+    TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride) /
+    TerrainVolumeBenchSnapshot.SampleStride;
+int paintLocalZ = (paintZ - paintBrickZ *
+    TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.SampleStride) /
+    TerrainVolumeBenchSnapshot.SampleStride;
+int paintLocalIndex = paintLocalX + paintLocalY * TerrainVolumeBenchSnapshot.BrickSize +
+    paintLocalZ * TerrainVolumeBenchSnapshot.BrickSize * TerrainVolumeBenchSnapshot.BrickSize;
+uint patchedPaintMaterial = paintPatchSlot >= 0
+    ? paintPatch.MaterialFlags[
+        paintPatchSlot * TerrainVolumeBenchSnapshot.ValuesPerBrick + paintLocalIndex] & 0xffffu
+    : 0u;
+Check(!paintedBounds.IsEmpty && paintPatchSlot >= 0 && patchedPaintMaterial == 6u,
+    "SparseBrick incremental page patches preserve painted material IDs on solid 1 m source samples");
+
 bool unallocatedEditPageRejected = false;
 try
 {
@@ -214,6 +285,11 @@ Check(sparseVolumeShader.Contains("for (int stepIndex = 0; stepIndex < 2048 && !
 Check(sparseVolumeShader.Contains("vec3 fraction = fract(localPosition)", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("float v111 = sparseValueAt", StringComparison.Ordinal),
     "SparseBrick uses eight-corner trilinear interpolation of Q8 SDF samples");
+
+Check(sparseVolumeShader.Contains("vec3 sampleMaterialColor(vec3 worldPosition)", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("materialColorForId(sampleMaterialAt(base + ivec3(1, 1, 1)))", StringComparison.Ordinal) &&
+      sparseVolumeShader.Contains("uint sampleMaterial(vec3 worldPosition)", StringComparison.Ordinal),
+    "SparseBrick keeps trilinear material sampling while retaining the discrete nearest-ID diagnostic path");
 
 Check(sparseVolumeShader.Contains("if (samplePosition.y < 0)\n        return -8.0", StringComparison.Ordinal) &&
       sparseVolumeShader.Contains("if (brickIndex == 0xfffffffeu)\n        return -8.0", StringComparison.Ordinal),
