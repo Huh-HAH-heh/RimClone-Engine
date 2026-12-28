@@ -68,11 +68,12 @@ vec3 skyColor(vec3 rayDirection)
 }
 
 const float TERRAIN_PI = 3.14159265359;
+const float TERRAIN_RAY_STEP_SCALE = 0.80;
 
 vec3 raymarchStepColor(int steps)
 {
     float normalizedSteps = clamp(
-        log2(float(steps) + 1.0) / log2(769.0),
+        log2(float(steps) + 1.0) / log2(513.0),
         0.0,
         1.0);
     vec3 lowColor = vec3(0.04, 0.16, 0.92);
@@ -495,75 +496,97 @@ void main()
         abs(initialPosition.y - pc.section.x) <= 0.75;
     bool hit = sectionCut;
     float hitT = t;
+    float previousDistance = initialDistance;
+    bool previousPageWasAir = sparseIsAirPage(initialPosition, rayDirection);
 
-    for (int stepIndex = 0; stepIndex < 768 && !hit; ++stepIndex)
+    for (int stepIndex = 0; stepIndex < 512 && !hit; ++stepIndex)
     {
         raymarchSteps = stepIndex + 1;
         if (t > tFar)
             break;
 
         vec3 currentPosition = rayOrigin + rayDirection * t;
-        float distance = stepIndex == 0
+        float sdfDistance = stepIndex == 0
             ? initialDistance
             : sampleDistance(currentPosition);
-        if (isnan(distance) || isinf(distance))
+        if (isnan(sdfDistance) || isinf(sdfDistance))
             break;
 
+        float minStep = max(0.75, t * 0.012);
+        float hitEpsilon = max(0.05, t * 0.0025);
+        bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
+        bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
+
         bool reachedSurface = startsInside
-            ? distance >= -0.075
-            : distance <= 0.075;
+            ? sdfDistance >= -hitEpsilon
+            : sdfDistance <= hitEpsilon;
         if (reachedSurface)
         {
-            float low = previousT;
-            float high = t;
-            for (int refine = 0; refine < 7; ++refine)
+            float refineLowT = previousT;
+            float refineHighT = t;
+            float refineLowDistance = previousDistance;
+
+            // If an empty-page skip landed inside a solid page, probe 4 m back
+            // to recover the near-side bracket before doing the two refinements.
+            if (enteredNonEmptyPage && sdfDistance < 0.0 && t < 350.0)
             {
-                float middle = (low + high) * 0.5;
-                float middleDistance = sampleDistance(
-                    rayOrigin + rayDirection * middle);
-                bool midpointHasInitialSign = (middleDistance < 0.0) == startsInside;
-                if (midpointHasInitialSign)
-                    low = middle;
-                else
-                    high = middle;
+                float pageEntryBackT = max(tNear, t - 4.0);
+                float pageEntryBackDistance = sampleDistance(
+                    rayOrigin + rayDirection * pageEntryBackT);
+                if ((pageEntryBackDistance < 0.0) == startsInside)
+                {
+                    refineLowT = pageEntryBackT;
+                    refineLowDistance = pageEntryBackDistance;
+                }
             }
 
-            hitT = (low + high) * 0.5;
+            bool lowHasInitialSign = (refineLowDistance < 0.0) == startsInside;
+            bool highHasInitialSign = (sdfDistance < 0.0) == startsInside;
+            if (t < 350.0 &&
+                refineHighT > refineLowT &&
+                lowHasInitialSign != highHasInitialSign)
+            {
+                for (int refine = 0; refine < 2; ++refine)
+                {
+                    float middle = (refineLowT + refineHighT) * 0.5;
+                    float middleDistance = sampleDistance(
+                        rayOrigin + rayDirection * middle);
+                    bool midpointHasInitialSign =
+                        (middleDistance < 0.0) == startsInside;
+                    if (midpointHasInitialSign)
+                        refineLowT = middle;
+                    else
+                        refineHighT = middle;
+                }
+                hitT = (refineLowT + refineHighT) * 0.5;
+            }
+            else
+            {
+                hitT = t;
+            }
+
             hit = true;
             break;
         }
 
-        // Unallocated SparseBrick pages are known air. Jump near the first
-        // exit face, retaining one sample of overlap for interpolation seams.
-        ivec3 page;
-        uint pageIndex = sparsePageIndexAt(currentPosition, rayDirection, page);
-        if (benchPageTable[pageIndex] == SPARSE_AIR_PAGE_INDEX &&
-            !sparseRayNearNonExitPageFace(currentPosition, rayDirection, page))
+        // A fully empty SparseBrick page returns the homogeneous +8 m value.
+        // Advance safely instead of calculating an exact page-boundary exit.
+        // Values near the page halo are still marched normally.
+        if (currentPageIsAir && sdfDistance >= 7.99)
         {
-            float pageExit = sparsePageExitDistance(
-                currentPosition, rayDirection, page);
-            float overlap = float(BENCH_SAMPLE_STRIDE);
-            float skipDistance = pageExit - overlap;
             previousT = t;
-
-            if (skipDistance > 0.01)
-            {
-                t += skipDistance;
-                continue;
-            }
-
-            // The final 4 m are the interpolation cell shared with the
-            // adjacent page. Do not DDA-skip it: fall through to the ordinary
-            // distance step so a zero crossing in this cell is still tested.
+            previousDistance = sdfDistance;
+            previousPageWasAir = true;
+            t += max(12.0, minStep);
+            continue;
         }
 
         previousT = t;
+        previousDistance = sdfDistance;
+        previousPageWasAir = currentPageIsAir;
 
-        // Q8 values are clamped to [-8,+8] m and spaced 4 m apart.
-        // Each trilinear derivative is <=16/4 per axis, so |grad|<6.93.
-        // This conservative scale removes per-iteration gradient fetches.
-        float safeStep = clamp(abs(distance) * 0.10, 0.05, 4.0);
-        t += safeStep;
+        float stepDist = max(abs(sdfDistance) * TERRAIN_RAY_STEP_SCALE, minStep);
+        t += stepDist;
     }
 
     if (!hit)
@@ -606,22 +629,12 @@ void main()
 
     vec3 color = vec3(0.012, 0.018, 0.029);
 
-    // Material textures are not fetched by diagnostics that only inspect the
-    // source IDs, SDF normal, 4 m cells or raw Q8 values.
+    // Far terrain avoids 8-corner material blending, surface maps and normal maps.
+    // Near terrain retains the complete material/PBR path.
     if (diagnosticMode == 0 || diagnosticMode == 2)
     {
         vec3 materialDx = dFdx(materialPosition);
         vec3 materialDy = dFdy(materialPosition);
-        float farBlend = smoothstep(
-            90.0, 300.0, length(hitPosition - rayOrigin));
-        TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
-            materialPosition,
-            normal,
-            materialDx,
-            materialDy,
-            farBlend);
-
-        vec3 unlitMaterialColor = pbrMaterial.albedo;
         vec3 terrainTint = max(
             vec3(pc.viewport.z, pc.viewport.w, pc.target.w),
             vec3(0.0));
@@ -629,19 +642,73 @@ void main()
             ? normalize(pc.sun.xyz)
             : vec3(0.0, 1.0, 0.0);
 
-        if (diagnosticMode == 0)
+        if (hitT > 300.0)
         {
-            pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
-            color = evaluateTerrainPbr(
-                pbrMaterial,
-                normalize(-rayDirection),
-                lightDirection,
-                clamp(pc.sun.w, 0.0, 1.0));
+            uint farMaterialId = sampleMaterial(materialPosition) & 0xffffu;
+            int farLayer = terrainMaterialLayer(farMaterialId);
+            float farScale = terrainMaterialTextureScale(farLayer) * 0.21;
+            vec3 farAlbedo = sampleTerrainTriplanar(
+                terrainAlbedoArray,
+                farLayer,
+                materialPosition,
+                normal,
+                materialDx,
+                materialDy,
+                farScale,
+                true).rgb;
+
+            if (diagnosticMode == 0)
+            {
+                farAlbedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+
+                float nDotL = max(dot(normal, lightDirection), 0.0);
+                float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
+                float directIntensity = clamp(pc.sun.w, 0.0, 1.0);
+                vec3 ambient = mix(
+                    vec3(0.11, 0.13, 0.17),
+                    vec3(0.34, 0.43, 0.55),
+                    skyFactor);
+                vec3 direct = vec3(1.0, 0.93, 0.82) *
+                    (nDotL * directIntensity * 0.78);
+                vec3 farLinearColor = farAlbedo * (ambient + direct);
+                vec3 farColor = farLinearColor / (farLinearColor + vec3(1.0));
+
+                // Atmospheric scattering smoothly merges distant slopes into the sky.
+                float fogEnd = max(900.0, tFar);
+                float fogAmount = smoothstep(300.0, fogEnd, hitT);
+                color = mix(farColor, skyColor(rayDirection), fogAmount);
+            }
+            else
+            {
+                // Preserve the unlit-albedo diagnostic's original meaning.
+                color = farAlbedo;
+            }
         }
         else
         {
-            // Textured albedo only: no sunlight, sky ambient or PBR lighting.
-            color = unlitMaterialColor;
+            float farBlend = smoothstep(90.0, 300.0, hitT);
+            TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
+                materialPosition,
+                normal,
+                materialDx,
+                materialDy,
+                farBlend);
+
+            vec3 unlitMaterialColor = pbrMaterial.albedo;
+            if (diagnosticMode == 0)
+            {
+                pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+                color = evaluateTerrainPbr(
+                    pbrMaterial,
+                    normalize(-rayDirection),
+                    lightDirection,
+                    clamp(pc.sun.w, 0.0, 1.0));
+            }
+            else
+            {
+                // Textured albedo only: no sunlight, sky ambient or PBR lighting.
+                color = unlitMaterialColor;
+            }
         }
     }
     else if (diagnosticMode == 4)
