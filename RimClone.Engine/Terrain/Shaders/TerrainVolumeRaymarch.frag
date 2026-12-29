@@ -897,8 +897,9 @@ void main()
         color = mix(color, brushColor * 0.55, inner * 0.10);
     }
 
-    // Optional AI digital-vision overlay. No grid, contour, edge or noise
-    // calculations execute unless this single SSBO flag is enabled.
+    // Optional AI digital-vision overlay. Near-field grid and contours are
+    // distance/derivative filtered; the far field uses a clean depth sensor
+    // gradient and a subtle silhouette rim instead of repeating line patterns.
     if (terrainEditMarkers[0].y > 0.5)
     {
         vec4 aiVisionSettings = terrainEditMarkers[TERRAIN_AI_VISION_SETTINGS_INDEX];
@@ -907,34 +908,56 @@ void main()
         float noiseValue =
             terrainPixelHash(floor(gl_FragCoord.xy), aiFrameSeed) * 2.0 - 1.0;
 
-        vec2 gridCoordinate = hitPosition.xz * 0.25;
-        vec2 gridFraction = fract(gridCoordinate);
+        float noiseIntensity = clamp(aiVisionSettings.y, 0.0, 1.0);
+        float gridBrightness = clamp(aiVisionSettings.z, 0.0, 1.0);
+        float contourStrength = clamp(aiVisionSettings.w, 0.0, 1.0);
+
+        vec2 gridCoord = hitPosition.xz * 0.25;
+        vec2 gridFootprint = fwidth(gridCoord);
+        float gridPixelFootprint = max(
+            fwidth(gridCoord.x),
+            fwidth(gridCoord.y));
+        vec2 gridFraction = fract(gridCoord);
         vec2 gridDistance = min(gridFraction, 1.0 - gridFraction);
-        vec2 gridAa = max(fwidth(gridCoordinate), vec2(1e-4));
+        vec2 gridAa = max(gridFootprint, vec2(1e-4));
         float gridX = 1.0 - smoothstep(
             gridAa.x * 0.40, gridAa.x * 1.45, gridDistance.x);
         float gridZ = 1.0 - smoothstep(
             gridAa.y * 0.40, gridAa.y * 1.45, gridDistance.y);
-        float coordinateGrid = max(gridX, gridZ);
+
+        // The 4 m pattern fades before it reaches sub-pixel density.
+        // At a derivative footprint above 0.35 it is fully suppressed.
+        float gridDistanceFade = 1.0 - smoothstep(60.0, 180.0, hitT);
+        float gridAliasFade = 1.0 - smoothstep(0.20, 0.35, gridPixelFootprint);
+        float coordinateGrid =
+            max(gridX, gridZ) * gridDistanceFade * gridAliasFade;
 
         float contourCoordinate = hitPosition.y * 0.25;
         float contourFraction = fract(contourCoordinate);
         float contourDistance = min(contourFraction, 1.0 - contourFraction);
-        float contourAa = max(fwidth(contourCoordinate), 1e-4);
+        float contourFootprint = fwidth(contourCoordinate);
+        float contourAa = max(contourFootprint, 1e-4);
         float heightContours = 1.0 - smoothstep(
             contourAa * 0.40, contourAa * 1.50, contourDistance);
+        float contourDistanceFade = 1.0 - smoothstep(220.0, 350.0, hitT);
+        heightContours *= contourDistanceFade;
 
-        float normalGradient = length(fwidth(normal));
-        float grazingAngle = 1.0 -
-            abs(dot(normal, normalize(-rayDirection)));
-        float normalEdges = clamp(
-            normalGradient * 4.0 + smoothstep(0.78, 0.98, grazingAngle) * 0.55,
+        vec3 viewDirection = normalize(-rayDirection);
+        float grazingAngle = clamp(
+            1.0 - abs(dot(normal, viewDirection)),
             0.0,
             1.0);
-
-        float noiseIntensity = clamp(aiVisionSettings.y, 0.0, 1.0);
-        float gridBrightness = clamp(aiVisionSettings.z, 0.0, 1.0);
-        float contourStrength = clamp(aiVisionSettings.w, 0.0, 1.0);
+        float silhouetteHighlight = smoothstep(0.76, 0.98, grazingAngle);
+        float normalGradient = length(fwidth(normal));
+        float nearNormalEdges = clamp(
+            normalGradient * 4.0 + silhouetteHighlight * 0.55,
+            0.0,
+            1.0);
+        float farSensorBlend = smoothstep(300.0, 520.0, hitT);
+        float normalEdges = mix(
+            nearNormalEdges,
+            silhouetteHighlight,
+            farSensorBlend);
 
         color = mix(
             color,
@@ -948,8 +971,26 @@ void main()
             color,
             vec3(0.46, 0.94, 1.0),
             normalEdges * 0.30);
+
+        // Past 300 m, replace repeating detail with a continuous sensor-depth
+        // ramp. The sky term uses the same atmospheric background as Beauty.
+        float depthFog = smoothstep(300.0, 1200.0, hitT);
+        vec3 sensorHorizonColor = mix(
+            vec3(0.025, 0.105, 0.16),
+            skyColor(rayDirection),
+            0.72);
+        color = mix(color, sensorHorizonColor, depthFog * 0.58);
+
+        // Keep the ridge rim legible through the depth ramp without reintroducing
+        // a high-frequency grid or contour pattern.
+        color = mix(
+            color,
+            vec3(0.18, 0.78, 1.0),
+            silhouetteHighlight * depthFog * 0.20);
+
+        float nearNoiseFade = 1.0 - smoothstep(180.0, 350.0, hitT);
         color = clamp(
-            color + vec3(noiseValue * noiseIntensity * 0.075),
+            color + vec3(noiseValue * noiseIntensity * 0.075 * nearNoiseFade),
             0.0,
             1.0);
     }

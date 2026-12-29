@@ -465,7 +465,15 @@ internal static class Program
 
             if (key == GlfwKey.F5)
             {
-                try { terrainPhysics.SpawnTestPair(camera.State); }
+                try
+                {
+                    terrainPhysics.SpawnTestPair(camera.State);
+                    // Test bodies are appended sphere-first, box-second.
+                    // Select the newest body for Follow Target after each F5 spawn.
+                    settings.CameraFollowBodyIndex = Math.Max(
+                        0,
+                        terrainPhysics.DynamicBodyCount - 1);
+                }
                 catch (Exception exception)
                 {
                     TerrainDiagnostics.Engine($"PHYSICS_TEST_SPAWN_FAILED error={exception.GetBaseException().Message}");
