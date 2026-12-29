@@ -160,7 +160,8 @@ float terrainPixelHash(vec2 pixel, float seed)
 vec3 raymarchStepColor(int steps)
 {
     float normalizedSteps = clamp(
-        log2(float(steps) + 1.0) / log2(513.0),
+        log2(float(steps) + 1.0) /
+            log2(float(TERRAIN_MAX_RAY_STEPS) + 1.0),
         0.0,
         1.0);
     vec3 lowColor = vec3(0.04, 0.16, 0.92);
@@ -617,7 +618,26 @@ void main()
     float t = tNear;
     float previousT = t;
     vec3 initialPosition = rayOrigin + rayDirection * t;
-    float initialDistance = sampleDistance(initialPosition);
+    bool initialPageIsAir = sparseIsAirPage(initialPosition, rayDirection);
+    float initialDistance;
+    if (initialPageIsAir)
+    {
+        // If the starting point is safely inside an empty page, +8 m is the
+        // exact homogeneous value. Avoid the first eight-corner SDF lookup.
+        float initialExitAxisDirection;
+        float initialPageExit = sparsePageExitDistance(
+            initialPosition, rayDirection, initialExitAxisDirection);
+        float initialInterpolationHalo =
+            float(BENCH_SAMPLE_STRIDE) / max(abs(initialExitAxisDirection), 1e-4);
+        initialDistance = initialPageExit - initialInterpolationHalo > 0.05
+            ? 8.0
+            : sampleDistance(initialPosition);
+    }
+    else
+    {
+        initialDistance = sampleDistance(initialPosition);
+    }
+
     if (isnan(initialDistance) || isinf(initialDistance))
     {
         outColor = vec4(vec3(0.012, 0.018, 0.029), 1.0);
@@ -632,7 +652,7 @@ void main()
     bool hit = sectionCut;
     float hitT = t;
     float previousDistance = initialDistance;
-    bool previousPageWasAir = sparseIsAirPage(initialPosition, rayDirection);
+    bool previousPageWasAir = initialPageIsAir;
 
     for (int stepIndex = 0; stepIndex < TERRAIN_MAX_RAY_STEPS && !hit; ++stepIndex)
     {
@@ -641,7 +661,9 @@ void main()
             break;
 
         vec3 currentPosition = rayOrigin + rayDirection * t;
-        bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
+        bool currentPageIsAir = stepIndex == 0
+            ? initialPageIsAir
+            : sparseIsAirPage(currentPosition, rayDirection);
 
         // Skip the interior of homogeneous +8 m pages without loading their
         // eight SDF corners. Stop one source interval before the crossed face
@@ -1077,9 +1099,7 @@ void main()
         {
             vec2 gridCoord = hitPosition.xz * 0.25;
             vec2 gridFootprint = fwidth(gridCoord);
-            float gridPixelFootprint = max(
-                fwidth(gridCoord.x),
-                fwidth(gridCoord.y));
+            float gridPixelFootprint = max(gridFootprint.x, gridFootprint.y);
             vec2 gridFraction = fract(gridCoord);
             vec2 gridDistance = min(gridFraction, 1.0 - gridFraction);
             vec2 gridAa = max(gridFootprint, vec2(1e-4));
