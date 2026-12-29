@@ -56,9 +56,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private const int TerrainEditMarkerCapacity = 12;
     private const int TerrainEditMarkerHeaderVectors = 1;
     private const int TerrainEditMarkerVectorsPerMarker = 3;
+    private const int TerrainAiVisionSettingsVectorIndex =
+        TerrainEditMarkerHeaderVectors +
+        TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker;
+    private const int TerrainAiVisionTimeVectorIndex =
+        TerrainAiVisionSettingsVectorIndex + 1;
+    private const int TerrainEditMarkerFloatCount =
+        (TerrainAiVisionTimeVectorIndex + 1) * 4;
     private const int TerrainEditMarkerBytes =
-        (TerrainEditMarkerHeaderVectors +
-         TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker) * 4 * sizeof(float);
+        TerrainEditMarkerFloatCount * sizeof(float);
+    private const int TerrainAiVisionSettingsBytes = 8 * sizeof(float);
+    private const int TerrainAiVisionSettingsOffsetBytes =
+        TerrainAiVisionSettingsVectorIndex * 4 * sizeof(float);
+
+    private Vector4 _aiVisionSettings;
+    private float _aiVisionTimeSeconds;
 
     private readonly Queue<PendingSparsePageUpload> _pendingSparsePageUploads = new();
     private readonly Queue<PendingSparseMarkerUpload> _pendingSparseMarkerUploads = new();
@@ -68,7 +80,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private readonly record struct PendingSparseMarkerUpload(
         VkBuffer Staging,
-        VmaAllocation Allocation);
+        VmaAllocation Allocation,
+        ByteSize Size,
+        ByteSize DestinationOffset);
 
     private readonly record struct PendingSparsePageUpload(
         VkBuffer DistanceStaging,
@@ -176,9 +190,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (markers.Length > TerrainEditMarkerCapacity)
             markers = markers[^TerrainEditMarkerCapacity..];
 
-        Span<float> packed = stackalloc float[
-            (TerrainEditMarkerHeaderVectors +
-             TerrainEditMarkerCapacity * TerrainEditMarkerVectorsPerMarker) * 4];
+        Span<float> packed = stackalloc float[TerrainEditMarkerFloatCount];
         packed.Clear();
         packed[0] = markers.Length;
 
@@ -200,14 +212,75 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             packed[offset + 9] = worldOrigin.Y + bounds.MaxY * sampleSpacingMeters;
             packed[offset + 10] = worldOrigin.Z + bounds.MaxZ * sampleSpacingMeters;
         }
+        int aiSettingsOffset = TerrainAiVisionSettingsVectorIndex * 4;
+        packed[aiSettingsOffset] = _aiVisionSettings.X;
+        packed[aiSettingsOffset + 1] = _aiVisionSettings.Y;
+        packed[aiSettingsOffset + 2] = _aiVisionSettings.Z;
+        packed[aiSettingsOffset + 3] = _aiVisionSettings.W;
+        packed[TerrainAiVisionTimeVectorIndex * 4] = _aiVisionTimeSeconds;
+
 
         VkBuffer staging = CreateSparseUpdateStagingBuffer(
             MemoryMarshal.AsBytes(packed),
             out VmaAllocation allocation);
-        _pendingSparseMarkerUploads.Enqueue(new PendingSparseMarkerUpload(staging, allocation));
+        _pendingSparseMarkerUploads.Enqueue(new PendingSparseMarkerUpload(
+            staging, allocation, _benchMarkerSize, ByteSize.Zero));
         TerrainDiagnostics.Bench(
             $"SPARSE_MARKERS_QUEUED count={markers.Length} bytes={TerrainEditMarkerBytes}");
     }
+    public void QueueTerrainAiVisionSettings(
+        bool enabled,
+        float noiseIntensity,
+        float gridBrightness,
+        float contourStrength,
+        float timeSeconds)
+    {
+        if (!_benchStorageReady)
+            return;
+
+        Vector4 nextSettings = enabled
+            ? new Vector4(
+                1f,
+                Math.Clamp(noiseIntensity, 0f, 1f),
+                Math.Clamp(gridBrightness, 0f, 1f),
+                Math.Clamp(contourStrength, 0f, 1f))
+            : new Vector4(0f, _aiVisionSettings.Y, _aiVisionSettings.Z, _aiVisionSettings.W);
+
+        float nextTime = _aiVisionTimeSeconds;
+        if (enabled && float.IsFinite(timeSeconds))
+            nextTime = MathF.Floor(Math.Max(0f, timeSeconds) * 15f) / 15f;
+
+        if (nextSettings == _aiVisionSettings &&
+            (!enabled || nextTime == _aiVisionTimeSeconds))
+            return;
+
+        _aiVisionSettings = nextSettings;
+        if (enabled)
+            _aiVisionTimeSeconds = nextTime;
+
+        Span<float> packed = stackalloc float[8]
+        {
+            _aiVisionSettings.X,
+            _aiVisionSettings.Y,
+            _aiVisionSettings.Z,
+            _aiVisionSettings.W,
+            _aiVisionTimeSeconds,
+            0f,
+            0f,
+            0f
+        };
+
+        VkBuffer staging = CreateSparseUpdateStagingBuffer(
+            MemoryMarshal.AsBytes(packed),
+            out VmaAllocation allocation);
+        _pendingSparseMarkerUploads.Enqueue(new PendingSparseMarkerUpload(
+            staging,
+            allocation,
+            ByteSize.Of(TerrainAiVisionSettingsBytes),
+            ByteSize.Of(TerrainAiVisionSettingsOffsetBytes)));
+    }
+
+
 
     private VkBuffer CreateSparseUpdateStagingBuffer(
         ReadOnlySpan<byte> data,
@@ -359,7 +432,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 DstQueueFamilyIndex = -1,
                 Buffer = marker.Staging,
                 Offset = ByteSize.Zero,
-                Size = _benchMarkerSize
+                Size = marker.Size
             };
             _commandBuffer.PipelineBarrier(
                 VkPipelineStageFlags.HostBit,
@@ -371,8 +444,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkBufferCopy markerCopy = new()
             {
                 SrcOffset = ByteSize.Zero,
-                DstOffset = ByteSize.Zero,
-                Size = _benchMarkerSize
+                DstOffset = marker.DestinationOffset,
+                Size = marker.Size
             };
             _commandBuffer.CopyBuffer(marker.Staging, _benchMarkerBuffer, [markerCopy]);
             frame.PendingSparseMarkerUploads.Add(marker);
@@ -1121,7 +1194,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         byte[] attributeDeclaration = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=2,std430) readonly buffer BenchAttributeBuffer { uint benchAttributes[]; };\n");
         byte[] markerDeclaration = Encoding.UTF8.GetBytes(
-            "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n");
+            "layout(set=0,binding=3,std430) readonly buffer TerrainEditMarkerBuffer { vec4 terrainEditMarkers[]; };\n" +
+            $"const int TERRAIN_AI_VISION_SETTINGS_INDEX = {TerrainAiVisionSettingsVectorIndex};\n" +
+            $"const int TERRAIN_AI_VISION_TIME_INDEX = {TerrainAiVisionTimeVectorIndex};\n");
         byte[] terrainPbrTextureDeclarations = Encoding.UTF8.GetBytes(
             "layout(set=0,binding=4) uniform sampler2DArray terrainAlbedoArray;\n" +
             "layout(set=0,binding=5) uniform sampler2DArray terrainNormalArray;\n" +
