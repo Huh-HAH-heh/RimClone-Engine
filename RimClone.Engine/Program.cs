@@ -329,6 +329,7 @@ internal static class Program
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
+        var cameraToolPanel = new CameraToolPanel();
         var sectionPanel = new TerrainSectionPanel();
         var terrainEditorPanel = new TerrainEditorPanel();
         var terrainEditorInput = new TerrainEditorInput();
@@ -356,6 +357,9 @@ internal static class Program
             $"speedWheel={settings.CameraBindings.SpeedPrimaryButton}");
 
         using var terrainPhysics = new TerrainPhysicsWorld(worldScene.WorldForRaycast);
+        // TerrainPhysicsWorld currently caps dynamic debug/test bodies at 48.
+        // This buffer is reused instead of allocating or copying each frame.
+        var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
             new CameraState(
@@ -443,6 +447,11 @@ internal static class Program
             {
                 if (GlfwCameraInputAdapter.TryMapKey(key, out CameraKey capturedKey))
                     settingsPanel.AssignCapturedCameraKey(capturedKey, settings.CameraBindings);
+                return;
+            }
+            if (key == GlfwKey.F6 && !mainMenu.IsOpen && !settingsVisible)
+            {
+                settings.ShowCameraTool = !settings.ShowCameraTool;
                 return;
             }
 
@@ -633,6 +642,24 @@ internal static class Program
                 settings.CameraBindings,
                 Math.Max(1, window.Size.Y),
                 autoRotate && !keyboardBlocked && !mouseBlocked);
+            camera.MoveSpeed = settings.CameraMoveSpeed;
+            camera.YawSmoothTime = settings.CameraDampingSeconds * 0.80f;
+            camera.PitchSmoothTime = settings.CameraDampingSeconds * 1.20f;
+            camera.PanSmoothTime = settings.CameraDampingSeconds * 1.20f;
+            camera.ZoomSmoothTime = settings.CameraDampingSeconds;
+
+            // Follow mode keeps mouse look/orbit, but disables free movement and zoom.
+            if (settings.CameraMode != 0)
+            {
+                cameraInput = new CameraInput(
+                    Vector2.Zero,
+                    cameraInput.OrbitDeltaPixels,
+                    Vector2.Zero,
+                    0f,
+                    0f,
+                    cameraInput.ViewportHeight,
+                    false);
+            }
 
             CameraState panBasis = camera.Target;
             Vector3 stateTargetBefore = camera.State.Target;
@@ -796,6 +823,9 @@ internal static class Program
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
             ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
             ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
+            ImGui.SameLine();
+            if (ImGui.Button("Камера (F6)"u8))
+                settings.ShowCameraTool = !settings.ShowCameraTool;
             if (volumeBench is not null)
                 ImGui.Text($"Volume benchmark: {volumeBench.Status}");
             else if (volumeBenchRequested)
@@ -975,10 +1005,13 @@ internal static class Program
             }
 
             terrainPhysics.Update(camera.State, deltaTime);
+            int physicsDebugBodyCount = 0;
+            if (settings.ShowCameraTool || settings.CameraMode != 0)
+                physicsDebugBodyCount = terrainPhysics.CopyDebugBodies(physicsDebugBodies);
 
-            float aspectRatio =
-                Math.Max(1, window.Size.X) / (float)Math.Max(1, window.Size.Y);
-
+            ReadOnlySpan<TerrainPhysicsDebugBody> cameraTargets =
+                physicsDebugBodies.AsSpan(0, physicsDebugBodyCount);
+            cameraToolPanel.Update(camera, settings, cameraTargets);
 
             environment.SetRegionFrame(PlanetRegionFrame.Create(
                 settings.PlanetRadiusMeters,
@@ -988,6 +1021,16 @@ internal static class Program
                 deltaTime,
                 new Vector2(cameraState.Target.X, cameraState.Target.Z));
             DrawPlanetCompass(window.Size, cameraState.Yaw, cameraState.Target, environmentFrame);
+            if (settings.ShowCameraTool)
+            {
+                cameraToolPanel.Draw(
+                    window.Size,
+                    camera,
+                    settings,
+                    cameraTargets,
+                    worldScene.WorldForRaycast,
+                    deltaTime);
+            }
             DrawTerrainPhysicsDiagnostics(terrainPhysics, cameraState, window.Size);
 
             UiTheme.Pop();
@@ -1015,7 +1058,7 @@ internal static class Program
                 cameraState.Yaw,
                 cameraState.Pitch,
                 cameraState.Distance,
-                aspectRatio,
+                settings.CameraFovDegrees,
                 new float3(
                     cameraState.Target.X,
                     cameraState.Target.Y,
