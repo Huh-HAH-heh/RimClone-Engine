@@ -45,9 +45,11 @@ internal sealed class EntityBlueprint
         if (nodes.Length == 0)
             throw new ArgumentException("An entity blueprint must contain at least one node.", nameof(nodes));
 
+        bool hasAnchor = false;
         for (int i = 0; i < nodes.Length; i++)
         {
             BlueprintNode node = nodes[i];
+            hasAnchor |= node.IsAnchor;
             if (!IsFinite(node.LocalTransform.Position) ||
                 !IsFinite(node.LocalTransform.Scale) ||
                 !float.IsFinite(node.MaxHp) || node.MaxHp <= 0f ||
@@ -56,6 +58,9 @@ internal sealed class EntityBlueprint
                 node.MaterialId == 0)
                 throw new ArgumentOutOfRangeException(nameof(nodes), $"Blueprint node {i} contains invalid dimensions or properties.");
         }
+
+        if (!hasAnchor)
+            throw new ArgumentException("An entity blueprint must contain at least one structural anchor.", nameof(nodes));
 
         var adjacency = new List<int>[nodes.Length];
         for (int i = 0; i < adjacency.Length; i++)

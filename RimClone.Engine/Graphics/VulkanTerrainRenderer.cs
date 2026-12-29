@@ -334,6 +334,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
         InitializeGpuTimestampQueries();
+        EnsureEntityInstancedResources();
     }
 
     private static string GetPresentModeLabel(VkPresentModeKHR mode) =>
