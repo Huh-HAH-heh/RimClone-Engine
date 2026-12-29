@@ -5,7 +5,6 @@ namespace RimClone.Engine.Terrain;
 internal sealed class TerrainTileSnapshot : ITerrainDensityView
 {
     private readonly TerrainStorageBlock?[] _blocks;
-    private readonly TerrainBaseDensityPage?[] _baseDensityPages;
     private readonly TerrainBaseDensityPageCache _baseDensityCache;
     private readonly HashSet<TerrainSourceNodeKey> _storedNodeIndex;
     private readonly int _minBlockX, _minBlockY, _minBlockZ;
@@ -45,7 +44,6 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
         _blocksY = blocksY;
         _blocksZ = blocksZ;
         _blocks = blocks;
-        _baseDensityPages = new TerrainBaseDensityPage?[blocks.Length];
         _baseDensityCache = baseDensityCache;
         _storedNodeIndex = storedNodeIndex;
         _widthMeters = widthMeters;
@@ -76,22 +74,13 @@ internal sealed class TerrainTileSnapshot : ITerrainDensityView
             y / TerrainGrid.StorageBlockSize,
             z / TerrainGrid.StorageBlockSize);
 
-        if (blockIndex >= 0)
-        {
-            TerrainBaseDensityPage? page = _baseDensityPages[blockIndex];
-            if (page is null)
-            {
-                page = _baseDensityCache.Get(pageCoordinate);
-                _baseDensityPages[blockIndex] = page;
-            }
-
-            return page.GetDensity(localIndex, x, y, z);
-        }
-
-        // Global hierarchy ancestors probe outside the local tile snapshot.
-        // Reuse the same immutable base-density pages rather than rerunning
-        // procedural noise for every neighbouring tile traversal.
-        return _baseDensityCache.Get(pageCoordinate).GetDensity(localIndex, x, y, z);
+        // The cache leases each page for the duration of the read. Do not retain
+        // a raw page reference here: eviction may retire and pool its buffer.
+        // Local and ancestor reads therefore share the same safe access path.
+        return _baseDensityCache.GetDensity(
+            pageCoordinate,
+            localIndex,
+            x, y, z);
     }
 
     public ushort GetMaterialId(int x, int y, int z) =>
