@@ -330,7 +330,7 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - записи `VOLUME_PIPELINE_ACTIVE`, `VOLUME_DEBUG_STATE` — активные параметры raymarch и диагностический режим;
 - `TERRAIN_FRAME_ROUTE`, `GPU_TIMESTAMP_WINDOW` — маршрут кадра и средние GPU-времена sky/terrain/overlay/gui;
 - `FRAME_FENCE_WINDOW` и `FRAME_FENCE_STALL` — ожидание fence и возможные задержки синхронизации при FIFO;
-- `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, present mode/vsync, AI Vision settings, XYZ/высота камеры над SDF, pitch/yaw/FOV, max ray steps и far-field пороги;
+- `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, max ray steps и far-field пороги;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_WINDOW`, `PHYSICS_TEST_BODIES_SPAWNED` — состояние физики;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора.

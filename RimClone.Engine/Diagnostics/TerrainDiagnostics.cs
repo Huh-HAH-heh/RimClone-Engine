@@ -60,7 +60,15 @@ internal static class TerrainDiagnostics
         float Grid,
         float Contour,
         float Fov,
-        int DiagnosticMode);
+        int DiagnosticMode,
+        bool SliceEnabled,
+        float SliceHeight,
+        int TerrainR,
+        int TerrainG,
+        int TerrainB,
+        int BackgroundR,
+        int BackgroundG,
+        int BackgroundB);
 
     private static readonly double MillisecondsPerStopwatchTick = 1000d / Stopwatch.Frequency;
     private static readonly int[] _frameHistogram = new int[HistogramLimits.Length];
@@ -436,6 +444,14 @@ internal static class TerrainDiagnostics
         float yaw,
         float fov,
         int diagnosticMode,
+        bool sliceEnabled,
+        float sliceHeightMeters,
+        int terrainR,
+        int terrainG,
+        int terrainB,
+        int backgroundR,
+        int backgroundG,
+        int backgroundB,
         double terrainGpuMs,
         int maxRaySteps,
         float farStepBoost,
@@ -449,7 +465,10 @@ internal static class TerrainDiagnostics
 
         var key = new VolumeRenderProfileKey(
             width, height, presentMode, vsync, aiVision,
-            noise, grid, contour, fov, diagnosticMode);
+            noise, grid, contour, fov, diagnosticMode,
+            sliceEnabled, sliceHeightMeters,
+            terrainR, terrainG, terrainB,
+            backgroundR, backgroundG, backgroundB);
         bool settingsChanged = !_volumeProfileInitialized ||
                                key != _lastVolumeProfileKey;
         _volumeProfileFrameCounter++;
@@ -460,17 +479,29 @@ internal static class TerrainDiagnostics
                 ? cameraHeightAboveSdf.ToString("0.##", CultureInfo.InvariantCulture)
                 : "n/a";
 
-            Gpu(string.Create(
+            string gpuTime = double.IsFinite(terrainGpuMs)
+                ? terrainGpuMs.ToString("0.###", CultureInfo.InvariantCulture)
+                : "n/a";
+            Gpu(string.Format(
                 CultureInfo.InvariantCulture,
-                $"VOLUME_RENDER_PROFILE resolution={width}x{height} " +
-                $"presentMode={presentMode} vsync={vsync.ToString().ToLowerInvariant()} " +
-                $"aiVision={aiVision.ToString().ToLowerInvariant()} " +
-                $"noise={noise:0.###} grid={grid:0.###} contour={contour:0.###} " +
-                $"cameraPos={cameraPosition.X:0.##},{cameraPosition.Y:0.##},{cameraPosition.Z:0.##} " +
-                $"cameraHeightAboveSdf={cameraHeight} pitch={pitch:0.####} yaw={yaw:0.####} fov={fov:0.##} " +
-                $"diagnosticMode={diagnosticMode} maxRaySteps={maxRaySteps} " +
-                $"farStepBoost={farStepBoost:0.###} farStepRange={farStepStartMeters:0}..{farStepEndMeters:0} " +
-                $"farMinStepMax={farMinStepMaxMeters:0.##} farShadingDist={farShadingDistanceMeters:0}m"));
+                "VOLUME_RENDER_PROFILE resolution={0}x{1} presentMode={2} vsync={3} " +
+                "aiVision={4} noise={5:0.###} grid={6:0.###} contour={7:0.###} " +
+                "cameraPos={8:0.##},{9:0.##},{10:0.##} cameraHeightAboveSdf={11} " +
+                "pitch={12:0.####} yaw={13:0.####} fov={14:0.##} diagnosticMode={15} " +
+                "sliceEnabled={16} sliceHeight={17:0.##} terrainColor={18}/{19}/{20} " +
+                "background={21}/{22}/{23} terrainGpuMs={24} maxRaySteps={25} " +
+                "farStepBoost={26:0.###} farStepRange={27:0}..{28:0} " +
+                "farMinStepMax={29:0.##} farShadingDist={30:0}m",
+                width, height, presentMode, vsync ? "true" : "false",
+                aiVision ? "true" : "false", noise, grid, contour,
+                cameraPosition.X, cameraPosition.Y, cameraPosition.Z, cameraHeight,
+                pitch, yaw, fov, diagnosticMode,
+                sliceEnabled, sliceHeightMeters,
+                terrainR, terrainG, terrainB,
+                backgroundR, backgroundG, backgroundB,
+                gpuTime, maxRaySteps, farStepBoost,
+                farStepStartMeters, farStepEndMeters, farMinStepMaxMeters,
+                farShadingDistanceMeters));
 
             _volumeProfileInitialized = true;
             _lastVolumeProfileKey = key;
@@ -486,13 +517,17 @@ internal static class TerrainDiagnostics
                 string cameraHeight = float.IsFinite(cameraHeightAboveSdf)
                     ? cameraHeightAboveSdf.ToString("0.##", CultureInfo.InvariantCulture)
                     : "n/a";
-                Gpu(string.Create(
+                Gpu(string.Format(
                     CultureInfo.InvariantCulture,
-                    $"TERRAIN_GPU_BUDGET_EXCEEDED terrainMs={terrainGpuMs:0.###} " +
-                    $"resolution={width}x{height} aiVision={aiVision.ToString().ToLowerInvariant()} " +
-                    $"diagnosticMode={diagnosticMode} cameraHeightAboveSdf={cameraHeight} " +
-                    $"cameraPos={cameraPosition.X:0.##},{cameraPosition.Y:0.##},{cameraPosition.Z:0.##} " +
-                    $"presentMode={presentMode} vsync={vsync.ToString().ToLowerInvariant()}"));
+                    "TERRAIN_GPU_BUDGET_EXCEEDED terrainMs={0:0.###} resolution={1}x{2} " +
+                    "aiVision={3} noise={4:0.###} grid={5:0.###} contour={6:0.###} " +
+                    "diagnosticMode={7} cameraHeightAboveSdf={8} " +
+                    "cameraPos={9:0.##},{10:0.##},{11:0.##} presentMode={12} vsync={13}",
+                    terrainGpuMs, width, height,
+                    aiVision ? "true" : "false", noise, grid, contour,
+                    diagnosticMode, cameraHeight,
+                    cameraPosition.X, cameraPosition.Y, cameraPosition.Z,
+                    presentMode, vsync ? "true" : "false"));
             }
         }
     }

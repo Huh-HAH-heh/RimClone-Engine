@@ -28,17 +28,17 @@ float sparsePageExitDistance(
 
     if (rayDirection.x > 1e-6)
         boundaryCell.x += 1.0;
-    else if (rayDirection.x < -1e-6 && fract(pageCoordinate.x) < 1e-4)
+    else if (rayDirection.x < -1e-6 && abs(pageCoordinate.x - round(pageCoordinate.x)) <= 1e-5)
         boundaryCell.x -= 1.0;
 
     if (rayDirection.y > 1e-6)
         boundaryCell.y += 1.0;
-    else if (rayDirection.y < -1e-6 && fract(pageCoordinate.y) < 1e-4)
+    else if (rayDirection.y < -1e-6 && abs(pageCoordinate.y - round(pageCoordinate.y)) <= 1e-5)
         boundaryCell.y -= 1.0;
 
     if (rayDirection.z > 1e-6)
         boundaryCell.z += 1.0;
-    else if (rayDirection.z < -1e-6 && fract(pageCoordinate.z) < 1e-4)
+    else if (rayDirection.z < -1e-6 && abs(pageCoordinate.z - round(pageCoordinate.z)) <= 1e-5)
         boundaryCell.z -= 1.0;
 
     vec3 boundaryWorld =
