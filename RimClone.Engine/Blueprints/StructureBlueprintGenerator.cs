@@ -43,7 +43,7 @@ internal static class StructureBlueprintGenerator
             Node(new Vector3( 3.35f, 2.1f, 0f), new Vector3(0.12f, 1.2f, 3.05f),
                 BlueprintPrimitive.Box, 210f, false, 250f, 3, new Vector4(0.58f, 0.49f, 0.37f, 1f)),
             // 9: roof and 10: inner floor.
-            Node(new Vector3(0f, 4.35f, 0f), new Vector3(3.9f, 0.18f, 3.9f),
+            Node(new Vector3(0f, 4.08f, 0f), new Vector3(3.9f, 0.18f, 3.9f),
                 BlueprintPrimitive.Box, 460f, false, 520f, 2, new Vector4(0.31f, 0.34f, 0.38f, 1f)),
             Node(new Vector3(0f, 0.72f, 0f), new Vector3(3.12f, 0.12f, 3.12f),
                 BlueprintPrimitive.Box, 250f, false, 340f, 3, new Vector4(0.52f, 0.48f, 0.41f, 1f))

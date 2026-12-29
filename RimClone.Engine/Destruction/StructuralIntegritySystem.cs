@@ -190,6 +190,56 @@ internal sealed class StructuralIntegritySystem : IDisposable
         return affectedNodes;
     }
 
+    public bool ApplyNodeDamage(
+        int graphHandle,
+        int nodeIndex,
+        float damage,
+        Vector3 impulse)
+    {
+        if (graphHandle <= 0 || nodeIndex < 0 || damage <= 0f)
+            return false;
+
+        StructuralGraph? graph = null;
+        for (int i = 0; i < _graphs.Count; i++)
+        {
+            if (_graphs[i].Handle == graphHandle)
+            {
+                graph = _graphs[i];
+                break;
+            }
+        }
+
+        if (graph is null || (uint)nodeIndex >= (uint)graph.Blueprint.Nodes.Length ||
+            !graph.Active[nodeIndex])
+            return false;
+
+        _physics.GetBodyTransform(graph.BodyId, out Vector3 bodyPosition, out Quaternion bodyRotation);
+        Vector3 nodePosition = bodyPosition + Vector3.Transform(
+            graph.Blueprint.Nodes[nodeIndex].LocalTransform.Position,
+            bodyRotation);
+
+        bool destroyed = DamageNode(graph, nodeIndex, damage);
+        if (destroyed)
+        {
+            int fragments = DetachDisconnected(graph, nodePosition, impulse.Length());
+            TerrainDiagnostics.Sim(
+                $"STRUCTURAL_COLLAPSE graph={graph.Handle} blueprint={graph.Blueprint.Name} " +
+                $"node={nodeIndex} destroyed=1 detachedFragments={fragments} " +
+                $"activeNodes={graph.ActiveNodeCount}");
+        }
+        else if (impulse.LengthSquared() > 1e-5f)
+            _physics.ApplyBodyImpulse(graph.BodyId, impulse);
+
+        if (graph.ActiveNodeCount == 0)
+        {
+            int graphIndex = _graphs.IndexOf(graph);
+            if (graphIndex >= 0)
+                RemoveGraph(graphIndex);
+        }
+
+        return true;
+    }
+
     public bool ApplyHit(
         Vector3 hitPosition,
         float searchRadius,

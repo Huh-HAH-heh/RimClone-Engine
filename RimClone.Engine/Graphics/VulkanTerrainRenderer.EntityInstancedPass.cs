@@ -79,6 +79,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private bool _entityPipelineLayoutCreated;
     private bool _entityPipelineCreated;
     private bool _entityResourcesReady;
+    private int _entityPipelineWidth;
+    private int _entityPipelineHeight;
     private int _entityWindowFrames;
     private long _entityWindowInstances;
     private int _entityWindowDrawCalls;
@@ -184,7 +186,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private bool EnsureEntityInstancedResources()
     {
         if (_entityResourcesReady)
+        {
+            if (_entityPipelineWidth != _extent.Width ||
+                _entityPipelineHeight != _extent.Height)
+            {
+                if (_entityPipelineCreated)
+                    _device.DestroyPipeline(_entityPipeline, null);
+                _entityPipelineCreated = false;
+                if (_entityPipelineLayoutCreated)
+                    _device.DestroyPipelineLayout(_entityPipelineLayout, null);
+                _entityPipelineLayoutCreated = false;
+                CreateEntityPipeline();
+                TerrainDiagnostics.Gpu(
+                    $"INSTANCED_PASS_PIPELINE_RESIZED width={_extent.Width} height={_extent.Height}");
+            }
             return true;
+        }
 
         long started = Stopwatch.GetTimestamp();
         try
@@ -236,10 +253,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             out _entityGeometryBuffer,
             out _entityGeometryAllocation,
             out VmaAllocationInfo info);
-        if (result != VkResult.Success || info.PMappedData == null)
+        if (result != VkResult.Success)
             throw new InvalidOperationException($"Entity geometry VMA allocation failed: {result}.");
 
         _entityGeometryCreated = true;
+        if (info.PMappedData == null)
+            throw new InvalidOperationException("Entity geometry VMA allocation was not mapped.");
         Span<byte> mapped = new(info.PMappedData, totalBytes);
         MemoryMarshal.AsBytes(vertices.AsSpan()).CopyTo(mapped);
         MemoryMarshal.AsBytes(indices.AsSpan()).CopyTo(mapped[vertexBytes..]);
@@ -268,7 +287,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 out VkBuffer buffer,
                 out VmaAllocation allocation,
                 out VmaAllocationInfo info);
-            if (result != VkResult.Success || info.PMappedData == null)
+            if (result != VkResult.Success)
                 throw new InvalidOperationException($"Entity instance VMA allocation failed at frame {i}: {result}.");
 
             _entityInstanceBuffers[i] = new EntityFrameBuffer
@@ -277,6 +296,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Allocation = allocation,
                 Mapped = info.PMappedData
             };
+            if (info.PMappedData == null)
+                throw new InvalidOperationException($"Entity instance VMA allocation at frame {i} was not mapped.");
         }
     }
 
@@ -479,6 +500,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 }, null);
             _entityPipeline = pipeline;
             _entityPipelineCreated = true;
+            _entityPipelineWidth = _extent.Width;
+            _entityPipelineHeight = _extent.Height;
         }
         finally
         {

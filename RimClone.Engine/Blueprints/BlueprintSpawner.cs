@@ -126,6 +126,7 @@ internal sealed class BlueprintSpawner
         uint bodyId = uint.MaxValue;
         Entity root = default;
         bool rootCreated = false;
+        bool moduleOwnersTransferred = false;
 
         try
         {
@@ -151,6 +152,8 @@ internal sealed class BlueprintSpawner
                 handle, source.Blueprint, root, bodyId, shape,
                 modules, shapeIndices, hp, active);
 
+            _physics.ApplyBodyImpulse(bodyId, impulse);
+
             for (int i = 0; i < component.Length; i++)
             {
                 int nodeIndex = component[i];
@@ -158,13 +161,23 @@ internal sealed class BlueprintSpawner
                 ref RenderModuleInstance render = ref module.Get<RenderModuleInstance>();
                 render.Owner = root;
             }
+            moduleOwnersTransferred = true;
 
-            _physics.ApplyBodyImpulse(bodyId, impulse);
             _integrity.RegisterGraph(fragment);
             return fragment;
         }
         catch (Exception exception)
         {
+            if (moduleOwnersTransferred)
+            {
+                for (int i = 0; i < component.Length; i++)
+                {
+                    Entity module = source.ModuleEntities[component[i]];
+                    ref RenderModuleInstance render = ref module.Get<RenderModuleInstance>();
+                    render.Owner = source.Root;
+                }
+            }
+
             if (rootCreated)
                 _entities.Destroy(in root);
             if (bodyId != uint.MaxValue)

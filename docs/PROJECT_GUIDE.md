@@ -366,7 +366,7 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 
 В проект подключён `Arch 3.2.0`. `Arch.Core.World` владеет корневыми сущностями и дочерними render-module entities. Компоненты `WorldTransform`, `PhysicsBodyLink`, `StructuralGraphRef` и `RenderModuleInstance` — компактные `struct`; визуальные модули ссылаются на владельца и NodeIndex, а биты `Destroyed` / `Damaged` находятся в `RenderModuleInstance.Flags`.
 
-`EntityBlueprint` содержит `BlueprintNode` (локальный трансформ, primitive `Box` / `Capsule` / `Cylinder`, размеры как half-extents / half-height, HP, anchor, масса, MaterialId и BaseColor) и `BlueprintLink` (два индекса узлов). `StructureBlueprintGenerator` создаёт фундамент-anchor, опоры, стены и крышу. `UnitBlueprintGenerator` создаёт робота с torso-anchor, головой, руками и ногами. Все формы генерируются из процедурных примитивов.
+`EntityBlueprint` содержит `BlueprintNode` (локальный трансформ, primitive `Box` / `Capsule` / `Cylinder`, размеры как half-extents / half-height, HP, anchor, масса, MaterialId и BaseColor) и `BlueprintLink` (два индекса узлов). `StructureBlueprintGenerator` создаёт фундамент-anchor, опоры, стены и крышу. `UnitBlueprintGenerator` создаёт робота с torso-anchor, головой, цилиндрическими плечевыми шарнирами, руками и ногами. Все формы генерируются из процедурных примитивов.
 
 Физика использует **уже существующий `Brutal.JoltApi` и тот же `TerrainPhysicsWorld`**, который владеет terrain colliders. Второй независимый `JoltPhysicsSharp` world намеренно не создаётся: его bodies не столкнулись бы с terrain colliders без отдельной синхронизации. `MutableCompoundShape` хранит под-шейпы с `UserData = NodeIndex`; при потере HP удаляется соответствующий shape и вызывается `NotifyShapeChanged`. Масса тела масштабируется через Jolt `MassProperties` суммой масс активных узлов.
 
@@ -374,7 +374,7 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 
 ### 6.6. Vulkan instancing сущностей
 
-`VulkanTerrainRenderer.EntityInstancedPass.cs` один раз строит три procedural mesh (bevel-friendly box, шестигранную капсулу и трёхгранный цилиндр) и записывает их в общий combined VMA buffer: geometry SSBO + index section. Для каждого frame-in-flight есть свой mapped instance SSBO и descriptor set; CPU пишет только в buffer кадра после ожидания его fence. Специальный VRAM allocator или отдельный draw call на каждый модуль не создаются.
+`VulkanTerrainRenderer.EntityInstancedPass.cs` один раз строит три procedural mesh (bevel-friendly box, низкополигональную капсулу и трёхгранный цилиндр) и записывает их в общий combined VMA buffer: geometry SSBO + index section. Для каждого frame-in-flight есть свой mapped instance SSBO и descriptor set; CPU пишет только в buffer кадра после ожидания его fence. Специальный VRAM allocator или отдельный draw call на каждый модуль не создаются.
 
 Один `vkCmdDrawIndexed` отправляет все видимые модули за кадр. Vertex shader применяет transforms из instance SSBO и использует ту же yaw/pitch/FOV camera basis. Terrain raymarch пишет `gl_FragDepth` по расстоянию до SDF hit; depth attachment сохраняется, entity pipeline использует `LESS_OR_EQUAL` с отключённой записью depth. Поэтому terrain скрывает модули за холмами, а объекты не перезаписывают depth террейна. ImGui рисуется после entity pass.
 

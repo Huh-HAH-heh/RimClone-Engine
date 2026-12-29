@@ -41,13 +41,18 @@ internal static class UnitBlueprintGenerator
             Node(new Vector3(-0.2f, 0.08f, 0.1f), new Vector3(0.25f, 0.1f, 0.34f),
                 BlueprintPrimitive.Box, 75f, false, 7f, 3, new Vector4(0.16f, 0.22f, 0.26f, 1f)),
             Node(new Vector3( 0.2f, 0.08f, 0.1f), new Vector3(0.25f, 0.1f, 0.34f),
-                BlueprintPrimitive.Box, 75f, false, 7f, 3, new Vector4(0.16f, 0.22f, 0.26f, 1f))
+                BlueprintPrimitive.Box, 75f, false, 7f, 3, new Vector4(0.16f, 0.22f, 0.26f, 1f)),
+            Node(new Vector3(-0.48f, 1.62f, 0f), new Vector3(0.17f, 0.15f, 0.17f),
+                BlueprintPrimitive.Cylinder, 80f, false, 4f, 2, new Vector4(0.42f, 0.72f, 0.82f, 1f)),
+            Node(new Vector3(0.48f, 1.62f, 0f), new Vector3(0.17f, 0.15f, 0.17f),
+                BlueprintPrimitive.Cylinder, 80f, false, 4f, 2, new Vector4(0.42f, 0.72f, 0.82f, 1f))
         };
 
         var links = new[]
         {
             new BlueprintLink(0, 1),
-            new BlueprintLink(0, 2), new BlueprintLink(0, 3),
+            new BlueprintLink(0, 10), new BlueprintLink(0, 11),
+            new BlueprintLink(10, 2), new BlueprintLink(11, 3),
             new BlueprintLink(2, 4), new BlueprintLink(3, 5),
             new BlueprintLink(0, 6), new BlueprintLink(0, 7),
             new BlueprintLink(6, 8), new BlueprintLink(7, 9)

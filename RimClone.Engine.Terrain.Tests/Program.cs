@@ -31,7 +31,8 @@ Check(structureBlueprint.Nodes.Length >= 10 &&
 Check(robotBlueprint.Nodes.Length >= 8 &&
       robotBlueprint.Nodes.Count(static node => node.IsAnchor) == 1 &&
       robotBlueprint.Nodes[0].IsAnchor &&
-      robotBlueprint.Nodes.Any(static node => node.Primitive == BlueprintPrimitive.Capsule),
+      robotBlueprint.Nodes.Any(static node => node.Primitive == BlueprintPrimitive.Capsule) &&
+      robotBlueprint.Nodes.Any(static node => node.Primitive == BlueprintPrimitive.Cylinder),
     "Procedural robot blueprint has an anchored torso and capsule-based articulated modules");
 
 using (Arch.Core.World ecsWorld = Arch.Core.World.Create())
