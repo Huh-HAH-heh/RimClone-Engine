@@ -13,7 +13,6 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const int BrickSize = 8;
     public const int SampleStride = 4;
     public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters * SampleStride;
-    public const float PageSizeMeters = BrickSize * VoxelSizeMeters;
     public const float DistanceBandMeters = 8f;
 
     public const int RegionWidthMeters = TerrainWorldData.WorldSizeMeters;
@@ -383,11 +382,7 @@ internal sealed class TerrainVolumeBenchSnapshot
         ArgumentNullException.ThrowIfNull(active);
         ArgumentNullException.ThrowIfNull(changedBounds);
         if (changedBounds.Length == 0)
-        {
-            TerrainDiagnostics.Bench(
-                $"SPARSE_EDIT_PAGE_PATCH_EMPTY version={source.Version} reason=no-changed-bounds");
             return TerrainVolumePagePatchBatch.Empty(source.Version);
-        }
 
         byte[] dirtyPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, active.Tiles.Length));
         byte[] missingPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, PageTableLength));
@@ -452,23 +447,12 @@ internal sealed class TerrainVolumeBenchSnapshot
             }
 
             if (missingPageCount > 0)
-            {
-                TerrainDiagnostics.Bench(
-                    $"SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages version={source.Version} " +
-                    $"residentPages={dirtyPageCount} missingPages={missingPageCount} " +
-                    $"pageSizeM={PageSizeMeters:0.###} bounds={changedBounds.Length}");
                 throw new InvalidOperationException(
-                    $"SparseBrick edit touches {missingPageCount} unallocated 32 m pages. " +
-                    "The GPU page table and SSBO capacity must be expanded before this edit can be displayed.");
-            }
+                    $"SparseBrick edit touches {missingPageCount} unallocated pages. " +
+                    "The GPU page table must be expanded before this edit can be committed.");
 
             if (dirtyPageCount == 0)
-            {
-                TerrainDiagnostics.Bench(
-                    $"SPARSE_EDIT_PAGE_PATCH_EMPTY version={source.Version} " +
-                    $"reason=no-resident-pages missingPages=0 pageSizeM={PageSizeMeters:0.###}");
                 return TerrainVolumePagePatchBatch.Empty(source.Version);
-            }
 
             var pages = new int[dirtyPageCount];
             int pageWrite = 0;
@@ -508,11 +492,6 @@ internal sealed class TerrainVolumeBenchSnapshot
                 }
             }
 
-            TerrainDiagnostics.Bench(
-                $"SPARSE_EDIT_PAGE_PATCH_BUILT version={source.Version} pages={pages.Length} " +
-                $"pageSizeM={PageSizeMeters:0.###} samples={sampleCount} " +
-                $"sdfQ8Bytes={distances.Length * sizeof(short):N0} " +
-                $"materialFlagsBytes={attributes.Length * sizeof(uint):N0} bounds={changedBounds.Length}");
             return new TerrainVolumePagePatchBatch(
                 source.Version,
                 pages,

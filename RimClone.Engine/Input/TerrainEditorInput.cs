@@ -34,12 +34,6 @@ internal sealed class TerrainEditorInput
         return pressed;
     }
 
-    public void CancelPrimary()
-    {
-        PrimaryDown = false;
-        _primaryPressed = false;
-    }
-
     public void Reset()
     {
         PrimaryDown = false;
