@@ -7,9 +7,16 @@ using RimClone.Engine.WorldEnvironment;
 
 namespace RimClone.Engine.UI;
 
+internal enum EnginePresentMode : byte
+{
+    Mailbox,
+    Fifo,
+    Immediate
+}
+
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 27;
+    private const int CurrentSchemaVersion = 28;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -22,6 +29,7 @@ internal sealed class EngineSettings
 
     public int WindowWidth { get; set; } = 1600;
     public int WindowHeight { get; set; } = 900;
+    public EnginePresentMode PresentMode { get; set; } = EnginePresentMode.Mailbox;
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
@@ -156,6 +164,11 @@ internal sealed class EngineSettings
 
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
+        if (PresentMode is not (
+            EnginePresentMode.Mailbox or
+            EnginePresentMode.Fifo or
+            EnginePresentMode.Immediate))
+            PresentMode = EnginePresentMode.Mailbox;
 
         if (SchemaVersion < 2)
         {

@@ -70,13 +70,13 @@ uint sparsePageIndexAt(
 
     // Select the page entered by the ray when exactly on a page plane.
     const float boundaryEpsilon = 1e-5;
-    if (rayDirection.x < 0.0 &&
+    if (rayDirection.x < -1e-6 &&
         abs(pageCoordinate.x - round(pageCoordinate.x)) <= boundaryEpsilon)
         pagePosition.x--;
-    if (rayDirection.y < 0.0 &&
+    if (rayDirection.y < -1e-6 &&
         abs(pageCoordinate.y - round(pageCoordinate.y)) <= boundaryEpsilon)
         pagePosition.y--;
-    if (rayDirection.z < 0.0 &&
+    if (rayDirection.z < -1e-6 &&
         abs(pageCoordinate.z - round(pageCoordinate.z)) <= boundaryEpsilon)
         pagePosition.z--;
 

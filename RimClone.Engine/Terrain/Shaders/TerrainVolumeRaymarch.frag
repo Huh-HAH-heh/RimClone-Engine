@@ -4,22 +4,15 @@ vec3 sampleGradient(vec3 worldPosition);
 uint sampleMaterial(vec3 worldPosition);
 uint sampleMaterialAt(ivec3 samplePosition);
 
-const int TERRAIN_MAX_RAY_STEPS = 512;
-const float TERRAIN_FAR_STEP_START_METERS = 250.0;
-const float TERRAIN_FAR_STEP_END_METERS = 1200.0;
-const float TERRAIN_FAR_MIN_STEP_MAX_METERS = 16.0;
+const int TERRAIN_MAX_RAY_STEPS = 320;
+const bool TERRAIN_AIR_PAGE_DDA_ENABLED = true;
+const float TERRAIN_FAR_MIN_STEP_MAX_METERS = 2.5;
 const float TERRAIN_FAR_SHADING_BLEND_START_METERS = 220.0;
 const float TERRAIN_FAR_SHADING_DISTANCE_METERS = 300.0;
-const float TERRAIN_NEAR_STEP_SCALE = 0.45;
-const float TERRAIN_MID_STEP_SCALE = 0.80;
-const float TERRAIN_FAR_STEP_SCALE = 0.92;
 
-// Distance to the first face crossed when leaving the current 32 m page.
-// The negative-direction exact-boundary case mirrors sparsePageIndexAt().
-float sparsePageExitDistance(
-    vec3 worldPosition,
-    vec3 rayDirection,
-    out float exitAxisDirection)
+// Exact 3D DDA distance to the next 32 m page-table boundary.
+// Components near zero are ignored so no axis can divide by zero.
+float sparsePageDdaExitDistance(vec3 worldPosition, vec3 rayDirection)
 {
     vec3 pageCoordinate =
         (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
@@ -28,44 +21,35 @@ float sparsePageExitDistance(
 
     if (rayDirection.x > 1e-6)
         boundaryCell.x += 1.0;
-    else if (rayDirection.x < -1e-6 && abs(pageCoordinate.x - round(pageCoordinate.x)) <= 1e-5)
+    else if (rayDirection.x < -1e-6 &&
+             abs(pageCoordinate.x - round(pageCoordinate.x)) <= 1e-5)
         boundaryCell.x -= 1.0;
 
     if (rayDirection.y > 1e-6)
         boundaryCell.y += 1.0;
-    else if (rayDirection.y < -1e-6 && abs(pageCoordinate.y - round(pageCoordinate.y)) <= 1e-5)
+    else if (rayDirection.y < -1e-6 &&
+             abs(pageCoordinate.y - round(pageCoordinate.y)) <= 1e-5)
         boundaryCell.y -= 1.0;
 
     if (rayDirection.z > 1e-6)
         boundaryCell.z += 1.0;
-    else if (rayDirection.z < -1e-6 && abs(pageCoordinate.z - round(pageCoordinate.z)) <= 1e-5)
+    else if (rayDirection.z < -1e-6 &&
+             abs(pageCoordinate.z - round(pageCoordinate.z)) <= 1e-5)
         boundaryCell.z -= 1.0;
 
     vec3 boundaryWorld =
         pc.boundsMin.xyz + boundaryCell * SPARSE_PAGE_WORLD_SIZE;
-    float tx = abs(rayDirection.x) > 1e-6
-        ? max((boundaryWorld.x - worldPosition.x) / rayDirection.x, 0.0)
-        : 1e30;
-    float ty = abs(rayDirection.y) > 1e-6
-        ? max((boundaryWorld.y - worldPosition.y) / rayDirection.y, 0.0)
-        : 1e30;
-    float tz = abs(rayDirection.z) > 1e-6
-        ? max((boundaryWorld.z - worldPosition.z) / rayDirection.z, 0.0)
-        : 1e30;
+    float tx = abs(rayDirection.x) < 1e-6
+        ? 1e30
+        : max((boundaryWorld.x - worldPosition.x) / rayDirection.x, 0.0);
+    float ty = abs(rayDirection.y) < 1e-6
+        ? 1e30
+        : max((boundaryWorld.y - worldPosition.y) / rayDirection.y, 0.0);
+    float tz = abs(rayDirection.z) < 1e-6
+        ? 1e30
+        : max((boundaryWorld.z - worldPosition.z) / rayDirection.z, 0.0);
 
-    if (tx <= ty && tx <= tz)
-    {
-        exitAxisDirection = rayDirection.x;
-        return tx;
-    }
-    if (ty <= tz)
-    {
-        exitAxisDirection = rayDirection.y;
-        return ty;
-    }
-
-    exitAxisDirection = rayDirection.z;
-    return tz;
+    return min(tx, min(ty, tz));
 }
 
 bool intersectVolumeBounds(
@@ -615,28 +599,14 @@ void main()
         return;
     }
 
+    float maxRayDistance = tFar;
     float t = tNear;
     float previousT = t;
     vec3 initialPosition = rayOrigin + rayDirection * t;
     bool initialPageIsAir = sparseIsAirPage(initialPosition, rayDirection);
-    float initialDistance;
-    if (initialPageIsAir)
-    {
-        // If the starting point is safely inside an empty page, +8 m is the
-        // exact homogeneous value. Avoid the first eight-corner SDF lookup.
-        float initialExitAxisDirection;
-        float initialPageExit = sparsePageExitDistance(
-            initialPosition, rayDirection, initialExitAxisDirection);
-        float initialInterpolationHalo =
-            float(BENCH_SAMPLE_STRIDE) / max(abs(initialExitAxisDirection), 1e-4);
-        initialDistance = initialPageExit - initialInterpolationHalo > 0.05
-            ? 8.0
-            : sampleDistance(initialPosition);
-    }
-    else
-    {
-        initialDistance = sampleDistance(initialPosition);
-    }
+    float initialDistance = initialPageIsAir
+        ? 8.0
+        : sampleDistance(initialPosition);
 
     if (isnan(initialDistance) || isinf(initialDistance))
     {
@@ -665,25 +635,28 @@ void main()
             ? initialPageIsAir
             : sparseIsAirPage(currentPosition, rayDirection);
 
-        // Skip the interior of homogeneous +8 m pages without loading their
-        // eight SDF corners. Stop one source interval before the crossed face
-        // so trilinear interpolation can still see an occupied neighbour.
-        if (currentPageIsAir && (stepIndex != 0 || initialDistance >= 0.0))
+        // A sentinel AirPageIndex represents a homogeneous empty 32 m page.
+        // Jump to its exact exit face in one iteration; only the next page is
+        // sampled, and page-entry bracketing below recovers a boundary hit.
+        // A ray that started in solid must sample the first air page to detect
+        // its exit crossing; full-page skipping is only valid for air-origin rays.
+        if (TERRAIN_AIR_PAGE_DDA_ENABLED && currentPageIsAir && !startsInside)
         {
-            float exitAxisDirection;
-            float pageExitDistance = sparsePageExitDistance(
-                currentPosition, rayDirection, exitAxisDirection);
-            float interpolationHalo =
-                float(BENCH_SAMPLE_STRIDE) / max(abs(exitAxisDirection), 1e-4);
-            float safeAdvance = pageExitDistance - interpolationHalo;
-            if (safeAdvance > 0.05)
-            {
-                previousT = t;
-                previousDistance = 8.0;
-                previousPageWasAir = true;
-                t += safeAdvance;
-                continue;
-            }
+            float pageExitDistance = sparsePageDdaExitDistance(
+                currentPosition, rayDirection);
+            float ddaAdvance = min(
+                pageExitDistance + 0.05,
+                maxRayDistance - t);
+            if (ddaAdvance <= 0.0)
+                break;
+
+            previousT = t;
+            previousDistance = 8.0;
+            previousPageWasAir = true;
+            t += ddaAdvance;
+            if (t >= maxRayDistance)
+                break;
+            continue;
         }
 
         float sdfDistance = stepIndex == 0
@@ -694,33 +667,19 @@ void main()
 
         bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
 
-        // Near field stays conservative. Beyond 250 m, relax both the
-        // distance scale and minimum step toward the 4 m source-grid limit.
-        float nearDistanceBlend = smoothstep(140.0, 190.0, t);
-        float nearMinStep = mix(
+        float farStepBlend = smoothstep(20.0, 300.0, t);
+        float minStep = mix(
             0.15,
-            max(0.75, t * 0.012),
-            nearDistanceBlend);
-        float farStepBlend = smoothstep(
-            TERRAIN_FAR_STEP_START_METERS,
-            TERRAIN_FAR_STEP_END_METERS,
-            t);
-        float farMinStep = max(
-            nearMinStep,
-            min(TERRAIN_FAR_MIN_STEP_MAX_METERS, max(0.75, t * 0.02)));
-        float minStep = mix(nearMinStep, farMinStep, farStepBlend);
-        float nearStepScale = mix(
-            TERRAIN_NEAR_STEP_SCALE,
-            TERRAIN_MID_STEP_SCALE,
-            nearDistanceBlend);
-        float localStepScale = mix(
-            nearStepScale,
-            TERRAIN_FAR_STEP_SCALE,
+            min(2.5, max(0.5, t * 0.004)),
             farStepBlend);
+        float localStepScale = mix(
+            0.75,
+            0.85,
+            smoothstep(40.0, 400.0, t));
         float hitEpsilon = mix(
             0.015,
-            max(0.05, t * 0.0025),
-            max(nearDistanceBlend, farStepBlend));
+            min(0.12, max(0.03, t * 0.0005)),
+            farStepBlend);
 
         // A ray that starts in solid must march all the way to non-negative
         // SDF before accepting the exit surface. A ray from air can stop on
@@ -734,9 +693,9 @@ void main()
             float refineHighT = t;
             float refineLowDistance = previousDistance;
 
-            // If an empty-page skip landed inside a solid page, probe 4 m back
-            // to recover the near-side bracket before doing the two refinements.
-            if (enteredNonEmptyPage && sdfDistance < 0.0 && t < 350.0)
+            // If a full-page DDA skip landed inside a solid page, probe one
+            // 4 m source interval back to recover the near-side bracket.
+            if (enteredNonEmptyPage && sdfDistance < 0.0)
             {
                 float pageEntryBackT = max(tNear, t - 4.0);
                 float pageEntryBackDistance = sampleDistance(
@@ -750,13 +709,12 @@ void main()
 
             bool lowHasInitialSign = (refineLowDistance < 0.0) == startsInside;
             bool highHasInitialSign = (sdfDistance < 0.0) == startsInside;
-            if (t < TERRAIN_FAR_SHADING_DISTANCE_METERS &&
-                refineHighT > refineLowT &&
+            if (refineHighT > refineLowT &&
                 lowHasInitialSign != highHasInitialSign)
             {
-                // Five refinements preserve near-camera silhouettes; one is
-                // enough in the 150..300 m transition before fog dominates.
-                int refinementCount = t < 150.0 ? 5 : 1;
+                // Preserve a useful geometric bracket even after the far
+                // shading transition: four refinements near, three at range.
+                int refinementCount = t < 250.0 ? 4 : 3;
                 for (int refine = 0; refine < refinementCount; ++refine)
                 {
                     float middle = (refineLowT + refineHighT) * 0.5;
@@ -821,20 +779,6 @@ void main()
 
             hit = true;
             break;
-        }
-
-        // The interpolation halo is homogeneous too: move just beyond the
-        // current page face and let the next page decide whether to march.
-        if (currentPageIsAir && sdfDistance >= 7.9999)
-        {
-            float exitAxisDirection;
-            float pageExitDistance = sparsePageExitDistance(
-                currentPosition, rayDirection, exitAxisDirection);
-            previousT = t;
-            previousDistance = sdfDistance;
-            previousPageWasAir = true;
-            t += pageExitDistance + 0.05;
-            continue;
         }
 
         previousT = t;

@@ -134,15 +134,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             null);
     }
 
-    private VkFramebuffer[] CreateFramebuffers(VkImageView depthView)
+    private VkFramebuffer[] CreateFramebuffers(VkImageView depthView, VkImageView[] colorViews)
     {
-        VkFramebuffer[] framebuffers = new VkFramebuffer[_imageViews.Length];
+        VkFramebuffer[] framebuffers = new VkFramebuffer[colorViews.Length];
         VkImageView* attachments = stackalloc VkImageView[2];
         attachments[1] = depthView;
 
         for (int i = 0; i < framebuffers.Length; i++)
         {
-            attachments[0] = _imageViews[i];
+            attachments[0] = colorViews[i];
             framebuffers[i] = _device.CreateFramebuffer(
                 new VkFramebufferCreateInfo
                 {

@@ -454,9 +454,7 @@ internal static class TerrainDiagnostics
         int backgroundB,
         double terrainGpuMs,
         int maxRaySteps,
-        float farStepBoost,
-        float farStepStartMeters,
-        float farStepEndMeters,
+        bool airPageDda,
         float farMinStepMaxMeters,
         float farShadingDistanceMeters)
     {
@@ -490,8 +488,7 @@ internal static class TerrainDiagnostics
                 "pitch={12:0.####} yaw={13:0.####} fov={14:0.##} diagnosticMode={15} " +
                 "sliceEnabled={16} sliceHeight={17:0.##} terrainColor={18}/{19}/{20} " +
                 "background={21}/{22}/{23} terrainGpuMs={24} maxRaySteps={25} " +
-                "farStepBoost={26:0.###} farStepRange={27:0}..{28:0} " +
-                "farMinStepMax={29:0.##} farShadingDist={30:0}m",
+                "airPageDda={26} farMinStepMax={27:0.##} farShadingDist={28:0}m",
                 width, height, presentMode, vsync ? "true" : "false",
                 aiVision ? "true" : "false", noise, grid, contour,
                 cameraPosition.X, cameraPosition.Y, cameraPosition.Z, cameraHeight,
@@ -499,9 +496,8 @@ internal static class TerrainDiagnostics
                 sliceEnabled, sliceHeightMeters,
                 terrainR, terrainG, terrainB,
                 backgroundR, backgroundG, backgroundB,
-                gpuTime, maxRaySteps, farStepBoost,
-                farStepStartMeters, farStepEndMeters, farMinStepMaxMeters,
-                farShadingDistanceMeters));
+                gpuTime, maxRaySteps, airPageDda ? "true" : "false",
+                farMinStepMaxMeters, farShadingDistanceMeters));
 
             _volumeProfileInitialized = true;
             _lastVolumeProfileKey = key;

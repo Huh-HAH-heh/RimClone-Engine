@@ -296,7 +296,7 @@ internal static class Program
                     Size = new int2(settings.WindowWidth, settings.WindowHeight)
                 });
 
-            using var renderer = new VulkanTerrainRenderer(window);
+            using var renderer = new VulkanTerrainRenderer(window, settings.PresentMode);
             TerrainDiagnostics.Engine(
                 "STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0");
 
@@ -761,6 +761,7 @@ internal static class Program
             if (settingsVisible)
             {
                 bool previousView = settings.ShowHorizontalSlice;
+                EnginePresentMode previousPresentMode = settings.PresentMode;
                 settingsVisible = settingsPanel.Draw(
                     window.Size,
                     camera,
@@ -770,12 +771,21 @@ internal static class Program
                     worldScene.StorageStatistics,
                     supportedResolutions,
                     settings,
+                    renderer.PresentModeName,
                     volumeBenchMode,
                     volumeBenchRequested,
                     renderer.TerrainBenchSparseReady,
                     volumeBench?.Status ?? "Снимок стенда не создан",
                     volumeBenchError,
                     out TerrainVolumeBenchAction volumeBenchAction);
+
+                if (settings.PresentMode != previousPresentMode)
+                {
+                    bool recreated = renderer.ApplyPresentMode(settings.PresentMode);
+                    TerrainDiagnostics.Gpu(
+                        $"PRESENT_MODE_CHANGED requested={settings.PresentMode} " +
+                        $"active={renderer.PresentModeName} swapchainRecreated={recreated}");
+                }
 
                 switch (volumeBenchAction)
                 {
@@ -1169,9 +1179,7 @@ internal static class Program
                 settings.BackgroundB,
                 renderer.LastTerrainGpuMilliseconds,
                 VulkanTerrainRenderer.TerrainMaxRaySteps,
-                VulkanTerrainRenderer.TerrainFarStepBoost,
-                VulkanTerrainRenderer.TerrainFarStepStartMeters,
-                VulkanTerrainRenderer.TerrainFarStepEndMeters,
+                VulkanTerrainRenderer.TerrainAirPageDdaEnabled,
                 VulkanTerrainRenderer.TerrainFarMinStepMaxMeters,
                 VulkanTerrainRenderer.TerrainFarShadingDistanceMeters);
 

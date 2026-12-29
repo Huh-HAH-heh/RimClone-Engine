@@ -14,6 +14,7 @@ using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
+using RimClone.Engine.UI;
 
 namespace RimClone.Engine.Graphics;
 
@@ -32,24 +33,24 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly Queue _graphicsQueue;
     private readonly VmaAllocator _allocator;
 
-    private readonly VkSwapchainKHR _swapchain;
-    private readonly VkPresentModeKHR _presentMode;
+    private VkSwapchainKHR _swapchain;
+    private VkPresentModeKHR _presentMode;
     private readonly VkFormat _colorFormat;
+    private readonly VkColorSpaceKHR _colorSpace;
     private readonly VkExtent2D _extent;
-    private readonly VkImage[] _swapchainImages;
-    private readonly VkImageView[] _imageViews;
+    private VkImage[] _swapchainImages = [];
+    private VkImageView[] _imageViews = [];
+    private readonly VkPresentModeKHR[] _supportedPresentModes;
     private readonly VkRenderPass _renderPass;
     private readonly FrameContext[] _frames;
-    private readonly VkSemaphore[] _renderFinished;
+    private VkSemaphore[] _renderFinished = [];
     private readonly int _timestampValidBits;
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
 
-    internal const int TerrainMaxRaySteps = 512;
-    internal const float TerrainFarStepBoost = 1.15f;
-    internal const float TerrainFarStepStartMeters = 250f;
-    internal const float TerrainFarStepEndMeters = 1200f;
-    internal const float TerrainFarMinStepMaxMeters = 16f;
+    internal const int TerrainMaxRaySteps = 320;
+    internal const bool TerrainAirPageDdaEnabled = true;
+    internal const float TerrainFarMinStepMaxMeters = 2.5f;
     internal const float TerrainFarShadingDistanceMeters = 300f;
 
     private const int FramesInFlight = 2;
@@ -114,9 +115,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkPresentModeKHR.ImmediateKHR => "Immediate",
         _ => _presentMode.ToString()
     };
-    public bool VSyncEnabled => _presentMode == VkPresentModeKHR.FifoKHR;
+    public bool VSyncEnabled => _presentMode != VkPresentModeKHR.ImmediateKHR;
 
-    public VulkanTerrainRenderer(GlfwWindow window)
+    public VulkanTerrainRenderer(GlfwWindow window, EnginePresentMode requestedPresentMode)
     {
         _ = Vulkan.GetInstanceProcAddr;
 
@@ -199,6 +200,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
 
+        int presentModeCount = _physicalDevice.GetSurfacePresentModesKHR_Count(_surface);
+        _supportedPresentModes = new VkPresentModeKHR[presentModeCount];
+        _physicalDevice.GetSurfacePresentModesKHR_Write(_surface, _supportedPresentModes);
+        if (_supportedPresentModes.Length == 0)
+            throw new InvalidOperationException("The Vulkan surface exposes no presentation modes.");
+
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
         _gpuTimestampSupported =
@@ -252,7 +259,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
 
-        int imageCount = Math.Max(capabilities.MinImageCount, 2);
+        int imageCount = Math.Max(capabilities.MinImageCount, 3);
         if (capabilities.MaxImageCount > 0)
             imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
         MinImageCount = imageCount;
@@ -275,59 +282,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         VkSurfaceFormatKHR surfaceFormat = surfaceFormats[0];
         _colorFormat = surfaceFormat.Format;
+        _colorSpace = surfaceFormat.ColorSpace;
 
-        VkCompositeAlphaFlagsKHR[] alphaModes =
-        [
-            VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
-            VkCompositeAlphaFlagsKHR.PreMultipliedBitKHR,
-            VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
-            VkCompositeAlphaFlagsKHR.InheritBitKHR
-        ];
-        VkCompositeAlphaFlagsKHR compositeAlpha =
-            alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
-
-        _presentMode = VkPresentModeKHR.FifoKHR;
-        _swapchain = _device.CreateSwapchainKHR(
-            new VkSwapchainCreateInfoKHR
-            {
-                Surface = _surface,
-                MinImageCount = imageCount,
-                ImageFormat = _colorFormat,
-                ImageColorSpace = surfaceFormat.ColorSpace,
-                ImageExtent = _extent,
-                ImageArrayLayers = 1,
-                ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
-                ImageSharingMode = VkSharingMode.Exclusive,
-                PreTransform = capabilities.CurrentTransform,
-                CompositeAlpha = compositeAlpha,
-                PresentMode = _presentMode,
-                Clipped = true
-            },
-            null);
-
-        _swapchainImages = new VkImage[_device.GetSwapchainImagesKHR_Count(_swapchain)];
-        _device.GetSwapchainImagesKHR_Write(_swapchain, _swapchainImages);
-
-        VkImageSubresourceRange colorRange = new()
-        {
-            AspectMask = VkImageAspectFlags.ColorBit,
-            LevelCount = 1,
-            LayerCount = 1
-        };
-
-        _imageViews = new VkImageView[_swapchainImages.Length];
-        for (int i = 0; i < _swapchainImages.Length; i++)
-        {
-            _imageViews[i] = _device.CreateImageView(
-                new VkImageViewCreateInfo
-                {
-                    Image = _swapchainImages[i],
-                    ViewType = VkImageViewType._2D,
-                    Format = _colorFormat,
-                    SubresourceRange = colorRange
-                },
-                null);
-        }
+        _presentMode = ResolvePresentMode(requestedPresentMode);
+        _swapchain = CreateSwapchain(
+            _presentMode,
+            default,
+            out _swapchainImages,
+            out _imageViews);
 
         _renderPass = CreateRenderPass();
 
@@ -361,7 +323,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 depthImage,
                 depthAllocation,
                 depthView);
-            frame.Framebuffers = CreateFramebuffers(depthView);
+            frame.Framebuffers = CreateFramebuffers(depthView, _imageViews);
             _frames[i] = frame;
         }
 
@@ -370,6 +332,176 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
 
         InitializeGpuTimestampQueries();
+    }
+
+    private VkPresentModeKHR ResolvePresentMode(EnginePresentMode requested)
+    {
+        VkPresentModeKHR desired = requested switch
+        {
+            EnginePresentMode.Mailbox => VkPresentModeKHR.MailboxKHR,
+            EnginePresentMode.Fifo => VkPresentModeKHR.FifoKHR,
+            EnginePresentMode.Immediate => VkPresentModeKHR.ImmediateKHR,
+            _ => VkPresentModeKHR.MailboxKHR
+        };
+
+        bool supported = Array.IndexOf(_supportedPresentModes, desired) >= 0;
+        if (desired == VkPresentModeKHR.MailboxKHR && MinImageCount < 3)
+            supported = false;
+
+        if (supported)
+            return desired;
+
+        TerrainDiagnostics.Gpu(
+            $"PRESENT_MODE_UNSUPPORTED requested={requested} fallback=FIFO " +
+            $"mailboxRequiresThreeImages={MinImageCount < 3}");
+        return VkPresentModeKHR.FifoKHR;
+    }
+
+    public bool ApplyPresentMode(EnginePresentMode requested)
+    {
+        VkPresentModeKHR desired = ResolvePresentMode(requested);
+        if (desired == _presentMode)
+            return false;
+
+        RecreateSwapchain(desired);
+        return true;
+    }
+
+    private VkSwapchainKHR CreateSwapchain(
+        VkPresentModeKHR presentMode,
+        VkSwapchainKHR oldSwapchain,
+        out VkImage[] images,
+        out VkImageView[] imageViews)
+    {
+        VkSurfaceCapabilitiesKHR capabilities =
+            _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
+
+        int imageCount = Math.Max(MinImageCount, capabilities.MinImageCount);
+        if (capabilities.MaxImageCount > 0)
+            imageCount = Math.Min(imageCount, capabilities.MaxImageCount);
+        if (presentMode == VkPresentModeKHR.MailboxKHR && imageCount < 3)
+            throw new InvalidOperationException("Mailbox requires at least three swapchain images.");
+
+        VkCompositeAlphaFlagsKHR[] alphaModes =
+        [
+            VkCompositeAlphaFlagsKHR.OpaqueBitKHR,
+            VkCompositeAlphaFlagsKHR.PreMultipliedBitKHR,
+            VkCompositeAlphaFlagsKHR.PostMultipliedBitKHR,
+            VkCompositeAlphaFlagsKHR.InheritBitKHR
+        ];
+        VkCompositeAlphaFlagsKHR compositeAlpha =
+            alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
+
+        VkSwapchainKHR swapchain = _device.CreateSwapchainKHR(
+            new VkSwapchainCreateInfoKHR
+            {
+                Surface = _surface,
+                MinImageCount = imageCount,
+                ImageFormat = _colorFormat,
+                ImageColorSpace = _colorSpace,
+                ImageExtent = _extent,
+                ImageArrayLayers = 1,
+                ImageUsage = VkImageUsageFlags.ColorAttachmentBit,
+                ImageSharingMode = VkSharingMode.Exclusive,
+                PreTransform = capabilities.CurrentTransform,
+                CompositeAlpha = compositeAlpha,
+                PresentMode = presentMode,
+                Clipped = true,
+                OldSwapchain = oldSwapchain
+            },
+            null);
+
+        images = new VkImage[_device.GetSwapchainImagesKHR_Count(swapchain)];
+        _device.GetSwapchainImagesKHR_Write(swapchain, images);
+
+        VkImageSubresourceRange colorRange = new()
+        {
+            AspectMask = VkImageAspectFlags.ColorBit,
+            LevelCount = 1,
+            LayerCount = 1
+        };
+
+        imageViews = new VkImageView[images.Length];
+        for (int i = 0; i < images.Length; i++)
+        {
+            imageViews[i] = _device.CreateImageView(
+                new VkImageViewCreateInfo
+                {
+                    Image = images[i],
+                    ViewType = VkImageViewType._2D,
+                    Format = _colorFormat,
+                    SubresourceRange = colorRange
+                },
+                null);
+        }
+
+        return swapchain;
+    }
+
+    private void RecreateSwapchain(VkPresentModeKHR presentMode)
+    {
+        _device.WaitIdle();
+
+        VkSwapchainKHR oldSwapchain = _swapchain;
+        VkImageView[] oldImageViews = _imageViews;
+        VkSemaphore[] oldRenderFinished = _renderFinished;
+        VkFramebuffer[][] oldFramebuffers = new VkFramebuffer[_frames.Length][];
+        for (int i = 0; i < _frames.Length; i++)
+            oldFramebuffers[i] = _frames[i].Framebuffers;
+
+        VkSwapchainKHR newSwapchain = CreateSwapchain(
+            presentMode,
+            oldSwapchain,
+            out VkImage[] newImages,
+            out VkImageView[] newImageViews);
+
+        VkFramebuffer[][] newFramebuffers = new VkFramebuffer[_frames.Length][];
+        VkSemaphore[] newRenderFinished = new VkSemaphore[newImages.Length];
+        int createdSemaphoreCount = 0;
+        try
+        {
+            for (int i = 0; i < _frames.Length; i++)
+                newFramebuffers[i] = CreateFramebuffers(_frames[i].DepthView, newImageViews);
+            for (int i = 0; i < newRenderFinished.Length; i++)
+            {
+                newRenderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+                createdSemaphoreCount++;
+            }
+        }
+        catch
+        {
+            foreach (VkFramebuffer[]? framebuffers in newFramebuffers)
+                if (framebuffers is not null)
+                    foreach (VkFramebuffer framebuffer in framebuffers)
+                        _device.DestroyFramebuffer(framebuffer, null);
+            for (int i = 0; i < createdSemaphoreCount; i++)
+                _device.DestroySemaphore(newRenderFinished[i], null);
+            foreach (VkImageView imageView in newImageViews)
+                _device.DestroyImageView(imageView, null);
+            _device.DestroySwapchainKHR(newSwapchain, null);
+            throw;
+        }
+
+        foreach (VkFramebuffer[] framebuffers in oldFramebuffers)
+            foreach (VkFramebuffer framebuffer in framebuffers)
+                _device.DestroyFramebuffer(framebuffer, null);
+        foreach (VkSemaphore semaphore in oldRenderFinished)
+            _device.DestroySemaphore(semaphore, null);
+        foreach (VkImageView imageView in oldImageViews)
+            _device.DestroyImageView(imageView, null);
+        _device.DestroySwapchainKHR(oldSwapchain, null);
+
+        _swapchain = newSwapchain;
+        _swapchainImages = newImages;
+        _imageViews = newImageViews;
+        _renderFinished = newRenderFinished;
+        _presentMode = presentMode;
+        for (int i = 0; i < _frames.Length; i++)
+            _frames[i].Framebuffers = newFramebuffers[i];
+
+        TerrainDiagnostics.Gpu(
+            $"SWAPCHAIN_RECREATED presentMode={PresentModeName} imageCount={ImageCount} " +
+            $"extent={RenderWidth}x{RenderHeight}");
     }
 
 }

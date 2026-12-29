@@ -109,6 +109,7 @@ internal sealed class SettingsPanel
         TerrainStorageStatistics storageStats,
         ScreenResolution[] supportedResolutions,
         EngineSettings settings,
+        string activePresentMode,
         TerrainVolumeBenchMode volumeBenchMode,
         bool volumeBenchRequested,
         bool sparseReady,
@@ -153,7 +154,7 @@ internal sealed class SettingsPanel
                 switch (_section)
                 {
                     case Section.Display:
-                        DrawDisplay(settings, supportedResolutions);
+                        DrawDisplay(settings, supportedResolutions, activePresentMode);
                         break;
                     case Section.Camera:
                         DrawCamera(camera, ref autoRotate, settings);
@@ -289,7 +290,8 @@ internal sealed class SettingsPanel
 
     private static void DrawDisplay(
         EngineSettings settings,
-        ScreenResolution[] supportedResolutions)
+        ScreenResolution[] supportedResolutions,
+        string activePresentMode)
     {
         ImGui.Text("Разрешение окна"u8);
 
@@ -329,10 +331,40 @@ internal sealed class SettingsPanel
                 supportedResolutions.Length));
         }
 
-        ImGui.Text("Изменения применяются после перезапуска."u8);
+        ImGui.Text("Изменения разрешения применяются после перезапуска."u8);
         ImGui.Separator();
         ImGui.Text("Режим окна: оконный"u8);
-        ImGui.Text("VSync: FIFO"u8);
+        ImGui.Text("РЕЖИМ ПРЕЗЕНТАЦИИ VULKAN"u8);
+
+        string presentModePreview = settings.PresentMode switch
+        {
+            EnginePresentMode.Mailbox => "Mailbox",
+            EnginePresentMode.Fifo => "FIFO",
+            EnginePresentMode.Immediate => "Immediate",
+            _ => "Mailbox"
+        };
+        if (ImGui.BeginCombo("Present Mode"u8, presentModePreview))
+        {
+            foreach (EnginePresentMode mode in Enum.GetValues<EnginePresentMode>())
+            {
+                string label = mode switch
+                {
+                    EnginePresentMode.Mailbox => "Mailbox",
+                    EnginePresentMode.Fifo => "FIFO",
+                    EnginePresentMode.Immediate => "Immediate",
+                    _ => mode.ToString()
+                };
+                bool selected = settings.PresentMode == mode;
+                if (ImGui.Selectable(label, selected))
+                    settings.PresentMode = mode;
+                if (selected)
+                    ImGui.SetItemDefaultFocus();
+            }
+            ImGui.EndCombo();
+        }
+
+        ImGui.Text($"Активный режим swapchain: {activePresentMode}");
+        ImGui.Text("Если режим не поддерживается GPU, используется FIFO."u8);
         ImGui.Text("MSAA: 1x"u8);
     }
 
