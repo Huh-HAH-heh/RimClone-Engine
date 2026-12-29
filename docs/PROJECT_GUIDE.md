@@ -1,0 +1,333 @@
+# RimClone Engine — справочник разработчика
+
+> Сверено с кодом ветки \`sandbox/main-clone\` на 29 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
+
+## 1. Быстрая схема проекта
+
+У проекта есть один авторитетный источник рельефа и два независимых потребителя этого источника: GPU-рендерер и физика Jolt.
+
+\`\`\`text
+TerrainWorldScene
+  └─ TerrainWorldData             1 м, единое редактируемое поле плотности
+       ├─ TerrainDensitySnapshot  неизменяемый снимок для фоновых работ
+       │    ├─ TerrainVolumeBenchSnapshot  4 м, SparseBrick 8³, Q8
+       │    │    └─ VulkanTerrainRenderer  постоянные SSBO + PBR texture arrays
+       │    │         └─ TerrainVolumeRaymarch.frag
+       │    │              └─ TerrainVolumeSparseBrick.frag
+       │    └─ TerrainPhysicsWorld  Jolt MeshShape коллайдеры 16 м
+       └─ Brush edits → commit в TerrainWorldData → точечные GPU page patches
+\`\`\`
+
+Это не три независимых генератора ландшафта. \`TerrainWorldData\` остаётся источником истины. GPU snapshot и физические коллайдеры — производные представления, которые пересобираются по мере необходимости.
+
+### 1.1. Авторитетное поле: \`TerrainWorldData\`
+
+Файл: \`RimClone.Engine/Terrain/TerrainWorldData.cs\`.
+
+- Размер стандартного мира: **4608 × 4608 × 100 м**.
+- Шаг исходной сетки: **1 м** (\`TerrainGrid.SampleSpacingMeters\`).
+- Знак исходной плотности: **положительное значение — внутри твёрдого тела, отрицательное — воздух**.
+- Хранилище разреженное: явные изменённые блоки имеют размер **16³**; невыделенные отсчёты вычисляются детерминированным процедурным источником и обслуживаются базовым page cache.
+- Каналы блока независимы: плотность (\`short\`), ID материала (\`ushort\`), флаги (\`ushort\`). Отсутствие канала не требует выделять плотный массив для всего мира.
+
+Процедурная форма создаётся через \`TerrainDensitySource\`, \`TerrainLandform\`, \`TerrainCaveField\` и \`TerrainNoise\`. В поле есть центральный горный массив, северный хребет, mesa, бассейн/впадина, вулканическая кальдера и пещерный компонент. Это всё части одной функции плотности, а не отдельные карты высот.
+
+### 1.2. Снимок для GPU: \`TerrainVolumeBenchSnapshot\`
+
+Файл: \`RimClone.Engine/Terrain/TerrainVolumeBenchSnapshot.cs\`.
+
+- Обзорная сетка берёт каждый четвёртый отсчёт источника: **4 м** (\`SampleStride = 4\`).
+- GPU page/brick имеет размер **8 × 8 × 8** отсчётов. При шаге 4 м одна страница покрывает **32 м** по каждой оси.
+- Полная таблица страниц индексируется по X/Y/Z. В таблице может находиться индекс загруженного brick либо один из специальных маркеров: \`SolidPageIndex = 0xfffffffe\` и \`AirPageIndex = 0xffffffff\`.
+- Snapshot хранит только выбранные страницы, но таблица адресации покрывает всё пространство рендера.
+- Снимок строится в фоне в \`TerrainVolumeBenchRuntime\`; GPU-буферы и pipeline создаются на render thread в \`VulkanTerrainRenderer\`.
+- После первоначальной загрузки большие CPU payload-массивы снимка освобождаются. При редактировании строятся только затронутые 8³ page patches, а не весь GPU SSBO.
+
+**Не путать разрешения:** 1 м — источник и редактирование; 4 м — текущий обзорный GPU SparseBrick snapshot; 32 м — размер одной GPU-страницы. 32 м — не шаг выборки и не размер вокселя.
+
+### 1.3. Рендер: Vulkan + два GLSL-фрагмента
+
+Основная точка сборки shader source — \`VulkanTerrainRenderer.VolumeBench.BuildTerrainVolumeFragmentShader()\`.
+
+Метод склеивает:
+1. \`#version 450\` и размеры сетки/страниц;
+2. объявления SSBO page table, расстояний, атрибутов и edit markers;
+3. PBR sampler2DArray и push constants;
+4. \`TerrainVolumeSparseBrick.frag\`;
+5. \`TerrainVolumeRaymarch.frag\`.
+
+Затем \`CreateTerrainVolumePipeline()\` компилирует собранный фрагментный shader через ShaderC в SPIR-V и создаёт Vulkan pipeline.
+
+- \`TerrainVolumeSparseBrick.frag\` отвечает за чтение SparseBrick, трилинейную интерполяцию плотности, page-table lookup и выборку материала.
+- \`TerrainVolumeRaymarch.frag\` отвечает за камеру, пересечение луча с bounds, adaptive sphere tracing, уточнение hit, нормаль, диагностические виды, освещение, туман и финальный цвет.
+- Для поверхности нормаль вычисляется по отфильтрованной центральной разности поля; это не normal map из материала.
+- PBR-текстуры хранятся отдельно от SDF в трёх GPU texture arrays.
+
+FOV камеры передаётся через существующий компонент \`camera.w\` push constants как масштаб проекции. Размер push-constant блока остаётся 32 float (128 байт).
+
+### 1.4. Физика: \`TerrainPhysicsWorld\` и Brutal.Jolt
+
+Файл: \`RimClone.Engine/Terrain/TerrainPhysicsWorld.cs\`.
+
+- Физический backend — \`Ahwoo.Brutal.Jolt\` (\`Brutal.JoltApi\`).
+- Статические коллайдеры террейна строятся блоками **16 м** (\`ChunkSizeMeters = 16\`).
+- Горизонтальный радиус активной области — 2 блока от центрального блока камеры: это до **5 × 5 колонок** по X/Z. Вертикальные блоки выбираются по всей высоте мира.
+- Один физический chunk состоит из 2 × 2 × 2 существующих 8-метровых render tiles. Для них вызывается \`TerrainChunkMesher.Build\`, затем создаётся Jolt \`MeshShape\`.
+- Снятие density snapshot и cooking формы выполняются фоновым заданием по одному chunk за раз. Установка/замена Jolt body и симуляция выполняются на frame thread.
+- Гравитация: (0, -9.81, 0). Фиксированный шаг: 1/60 с; до четырёх подшагов за кадр.
+- После commit кисти \`Program\` вызывает \`TerrainPhysicsWorld.MarkDirty\` для изменённых sample bounds. Обновляются только затронутые активные физические chunks.
+
+F5 вызывает \`SpawnTestPair\`: рядом с камерой создаются динамическая сфера и коробка. Список тестовых тел ограничен 48 элементами. Камера Follow Target использует существующий \`CopyDebugBodies(Span<TerrainPhysicsDebugBody>)\`, который возвращает позиции/вращения и тип/размер формы; физическая симуляция для камеры не менялась.
+
+## 2. Карта исходников
+
+### Запуск, UI и камера
+
+| Файл | Ответственность |
+|---|---|
+| \`RimClone.Engine/Program.cs\` | Composition root и игровой цикл: инициализация GLFW/Vulkan/ImGui, обработка горячих клавиш, обновление камеры, физики, редактора, SparseBrick edits и вызов рендера. |
+| \`RimClone.Engine/UI/EngineSettings.cs\` | Сохранение настроек в LocalAppData, миграции SchemaVersion и нормализация диапазонов. Здесь находятся настройки камеры, материалов кисти и AI Vision. |
+| \`RimClone.Engine/UI/SettingsPanel.cs\` | Основное окно настроек: экран, камера и bindings, террейн, планета, цвета, интерфейс, производительность, диагностика и AI Vision. |
+| \`RimClone.Engine/UI/CameraToolPanel.cs\` | Самостоятельное окно камеры: free/first/third person, выбор динамического Jolt body, FOV/speed/damping, bookmarks и высота над SDF. |
+| \`RimClone.Engine/UI/TerrainEditorPanel.cs\` | Панель редактора: выбор кисти, радиус, сила, материал для Paint, состояние редактирования и информация о попадании. |
+| \`RimClone.Engine/UI/TerrainSectionPanel.cs\` | Отдельная панель горизонтального среза и высоты сечения. |
+| \`RimClone.Engine/UI/MainMenuPanel.cs\` | Главное меню и переходы Resume / Settings / Exit. |
+| \`RimClone.Engine/UI/UiTheme.cs\` | Единая тема ImGui. |
+| \`Camera.Core/CameraController.cs\` | Независимая от GLFW/Vulkan математика камеры: состояние, движение, орбита, панорама, zoom и SmoothDamp. |
+| \`Camera.Core/CameraState.cs\` | Контракт CameraState и CameraInput. |
+| \`Camera.Core/CameraBindings.cs\` | Настраиваемые WASD-клавиши, кнопки мыши и модификаторы. |
+| \`RimClone.Engine/Input/GlfwCameraInputAdapter.cs\` | Перевод GLFW-событий в семантический CameraInput; хранит состояние клавиш/мыши и bindings. |
+| \`RimClone.Engine/Input/TerrainEditorInput.cs\` | Ввод курсора и кнопок мыши для редактора террейна. |
+
+### Террейн и данные
+
+| Файл | Ответственность |
+|---|---|
+| \`RimClone.Engine/Terrain/TerrainWorldData.cs\` | Единственный авторитетный редактируемый источник SDF, размеры мира, разреженные 16³ storage blocks и чтение процедурных отсчётов. |
+| \`RimClone.Engine/Terrain/TerrainWorldData.Editing.cs\` | Применение кистей, изменение density/material/flags и формирование изменённых sample bounds. |
+| \`RimClone.Engine/Terrain/TerrainStorageBlock.cs\` | Физическое хранение каналов блока 16³ и copy-on-write builder. |
+| \`RimClone.Engine/Terrain/TerrainBaseDensityPageCache.cs\` | Кэширование вычисляемых базовых density pages для ещё не изменённых областей. |
+| \`RimClone.Engine/Terrain/TerrainDensitySource.cs\` | Сведение базовой плотности, surface detail, cliff и cave-поля в общий скалярный источник; процедурный MaterialId. |
+| \`RimClone.Engine/Terrain/TerrainLandform.cs\` | Основная форма поверхности: высоты, горы, хребты, mesa, basin и вулканический рельеф. |
+| \`RimClone.Engine/Terrain/TerrainCaveField.cs\` | Cave-компонент исходного поля. |
+| \`RimClone.Engine/Terrain/TerrainNoise.cs\` | Процедурные noise-функции, используемые источником формы. |
+| \`RimClone.Engine/Terrain/TerrainTypes.cs\` | Основные типы координат/границ и константы сетки (\`TerrainGrid\`). |
+| \`RimClone.Engine/Terrain/TerrainDensitySnapshot.cs\` | Неизменяемое versioned-представление источника для фонового построения GPU pages и физики. |
+| \`RimClone.Engine/Terrain/TerrainVolumeBenchRuntime.cs\` | Фоновый выбор страниц, capture density snapshot и построение SparseBrick snapshot. |
+| \`RimClone.Engine/Terrain/TerrainVolumeBenchSnapshot.cs\` | 4-метровая выборка источника, Q8 encoding, page table, MaterialFlags и incremental page patches. |
+| \`RimClone.Engine/Terrain/TerrainWorldScene.cs\` | Владение TerrainWorldData, очередь brush edits, copy-on-write обработка и commit по версии источника. |
+| \`RimClone.Engine/Terrain/TerrainEditorController.cs\` | Raycast под курсором, запуск диагностических проб и выполнение мазков кисти. |
+| \`RimClone.Engine/Terrain/TerrainRaycaster.cs\` | Пересечение луча камеры с поверхностью/снимком террейна для редактора. |
+| \`RimClone.Engine/Terrain/TerrainBrush.cs\` | Интерфейс кисти, stroke-данные и каталог \`TerrainBrushCatalog\`. |
+| \`RimClone.Engine/Terrain/TerrainDensityOperations.cs\` | Математика операций Raise/Lower/Carve/Fill/Smooth/Flatten над density. |
+| \`RimClone.Engine/Terrain/TerrainDiagnosticBrush.cs\` | Неразрушающие пробы density, gradient и GPU page table. |
+| \`RimClone.Engine/Terrain/RaiseTerrainBrush.cs\`, \`LowerTerrainBrush.cs\`, \`CarveTerrainBrush.cs\`, \`FillTerrainBrush.cs\`, \`SmoothTerrainBrush.cs\`, \`FlattenTerrainBrush.cs\`, \`PaintTerrainBrush.cs\` | Отдельные небольшие реализации пользовательских кистей, каждая делегирует соответствующей операции мира. |
+| \`RimClone.Engine/Terrain/TerrainPhysicsWorld.cs\` | Jolt world, streamed static terrain colliders, fixed-step simulation и тестовые динамические тела F5. |
+
+### Рендер, шейдеры и PBR
+
+| Файл | Ответственность |
+|---|---|
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.cs\` | Создание Vulkan instance/device/swapchain, frame resources и владение основным renderer. |
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.Frame.cs\` | Запись/submit frame, вызов SparseBrick draw и GUI render. |
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.VolumeBench.cs\` | SparseBrick SSBO, descriptor set, push constants, сборка фрагментного GLSL и создание ShaderC pipeline. |
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.PbrTextures.cs\` | Загрузка трёх PBR texture arrays в Vulkan и sampler. |
+| \`RimClone.Engine/Graphics/TerrainPbrTextureGenerator.cs\` | Генерация/загрузка семи PBR layers и mipmaps. |
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.GpuTimestamps.cs\` | GPU timestamp query и измерения стадий frame. |
+| \`RimClone.Engine/Graphics/VulkanTerrainRenderer.Resources.cs\`, \`VulkanTerrainRenderer.Lifetime.cs\` | Создание и освобождение renderer resources. |
+| \`RimClone.Engine/Terrain/Shaders/TerrainVolumeSparseBrick.frag\` | GPU-адресация страниц, unpack Q8, trilinear SDF, material lookup и SDF gradient. |
+| \`RimClone.Engine/Terrain/Shaders/TerrainVolumeRaymarch.frag\` | Camera rays, raymarch, hit refinement, lighting/PBR/fog, diagnostics и optional AI Vision overlay. |
+
+### Диагностика и окружение
+
+| Файл | Ответственность |
+|---|---|
+| \`RimClone.Engine/Diagnostics/TerrainDiagnostics.cs\` | Структурированные логи и профилирование террейна/камеры/GPU. |
+| \`RimClone.Engine/Environment/EnvironmentSimulation.cs\` | Обновление погодного и солнечного состояния на кадр. |
+| \`RimClone.Engine/Environment/SolarModel.cs\` | Положение Солнца и параметры солнечного света. |
+| \`RimClone.Engine/Environment/PlanetRegionFrame.cs\` | Геодезические координаты региона, радиус и преобразование координат. |
+| \`RimClone.Engine/Environment/EnvironmentClock.cs\`, \`RegionalWeatherField.cs\` | Модель времени и региональной погоды. |
+
+В \`RimClone.Engine/Terrain/Transvoxel/\` остался набор классов адаптивной mesh/Transvoxel и LOD-селекции. Это отдельная подсистема; текущий основной fullscreen SparseBrick raymarch не строит и не рисует обычный mesh для каждого GPU brick.
+
+## 3. Инструменты и управление
+
+### 3.1. Горячие клавиши
+
+| Клавиша | Действие |
+|---|---|
+| **F1** | Вернуться к виду всей поверхности мира. |
+| **F2** | Переключиться на горизонтальное GPU-сечение. |
+| **F3** | Показать/скрыть панель сечения. |
+| **F4** | Показать/скрыть редактор террейна. Включается, когда SparseBrick backend и его storage готовы. |
+| **F5** | Создать пару динамических Jolt-тел: сферу и коробку перед камерой. |
+| **F6** | Показать/скрыть окно «Инструмент камеры». Есть также кнопка \`Камера (F6)\` в HUD. |
+| **Esc** | Во время переназначения клавиши отменяет захват; иначе закрывает окно настроек либо переключает главное меню. |
+
+### 3.2. Свободная камера
+
+Начальное состояние и скорость сохраняются в \`EngineSettings\`. По умолчанию:
+- WASD — перемещение камеры в горизонтальной плоскости, ориентированной по yaw.
+- Shift + ПКМ — основная орбита.
+- Shift + СКМ — альтернативная орбита.
+- СКМ без модификатора — панорамирование.
+- Колесо — приближение/отдаление.
+- ПКМ + колесо — изменение скорости перемещения.
+
+Клавиши движения, мышиные кнопки и модификаторы переназначаются в «Настройки → Камера и управление». \`GlfwCameraInputAdapter\` переводит физические события в \`CameraInput\`; \`CameraController\` обрабатывает движение и демпфирование. UI Camera Tool также позволяет изменять FOV (25–110°), скорость полёта и damping.
+
+### 3.3. Окно «Инструмент камеры»
+
+Управляется F6 или кнопкой HUD. Режимы:
+- **Свободный облёт (RTS / Orbit)** — текущая орбитальная камера.
+- **От первого лица (Follow Target)** — позиция камеры привязывается к точке глаза выбранного динамического тела.
+- **От третьего лица (Follow Target)** — камера сохраняет орбитальное положение вокруг выбранного тела; дистанция задаётся ползунком.
+
+Список целей берётся из \`TerrainPhysicsWorld.CopyDebugBodies\`. На текущий момент это динамические тестовые тела, созданные F5 (сфера и коробка), а не произвольные тела игрового мира. В первом лице направление взгляда регулируется мышью; позиция следует за телом.
+
+В окне показываются XYZ-координаты камеры и высота над поверхностью. Высота вычисляется редким запросом к исходному 1-метровому \`TerrainWorldData.GetDensity\` по вертикальной колонке под камерой, а не по 4-метровому GPU snapshot.
+
+### 3.4. Bookmarks / Presets
+
+Пять слотов хранятся в настройках:
+1. Центральная гора.
+2. Вулканический кратер.
+3. Mesa / полигон.
+4. Вид с высоты.
+5. Пользовательская точка.
+
+Для каждого слота есть «Сохранить» и, если он заполнен, «Перелететь». Перелёт переключает камеру в свободный режим и задаёт целевое состояние; существующий CameraController сглаживает движение к нему.
+
+### 3.5. Сечения и кисти
+
+- F2 выбирает surface slice view; F3 управляет окном сечения и его высотой.
+- F4 управляет окном редактора.
+- В редакторе ЛКМ запускает одиночное применение кисти, удержание ЛКМ продолжает мазок. Радиус сейчас ограничен 0.5–6 м, сила — 0.1–20.
+- Порядок каталога \`TerrainBrushCatalog.All\`:
+  1. **Поднять** — увеличить плотность.
+  2. **Опустить** — уменьшить плотность.
+  3. **Выкопать** — вычесть сферический объём.
+  4. **Заполнить** — добавить сферический объём.
+  5. **Сгладить** — смешать плотность с шестью соседними отсчётами.
+  6. **Выровнять** — приблизить плотность к плоскости через точку контакта.
+  7. **Материал** — назначить MaterialId твёрдым отсчётам.
+  8. **Пробник плотности** — сравнить исходные 1 м и GPU 4 м значения.
+  9. **Пробник нормали** — сравнить градиенты/нормали.
+  10. **Пробник GPU-страниц** — посмотреть page table вокруг позиции.
+
+Последние три — диагностические кисти; они не меняют мир. После commit реального изменения обновляются затронутые SparseBrick pages и dirty Jolt colliders.
+
+## 4. Диагностические режимы рендера
+
+Выбор доступен в HUD-комбо «GPU диагностика» и настройках Sparse Brick. Режимы в \`Program.cs\` / shader \`diagnosticMode\`:
+
+| Значение | Название в UI | Что показывает |
+|---:|---|---|
+| 0 | Beauty / Обычный рендер | Базовый материал, PBR/дальний упрощённый свет, фон и атмосфера. |
+| 1 | Material ID / ID материала | Дискретный MaterialId как диагностический цвет. |
+| 2 | Unlit albedo / Материал без освещения | Цвет альбедо без PBR-освещения. |
+| 3 | SDF normal / Нормали SDF | Отфильтрованную геометрическую нормаль поля. |
+| 4 | Lighting only / Только освещение | Геометрическое скалярное освещение без текстурных PBR выборок. |
+| 5 | Sample grid 4m / Ячейки выборки 4 м | Ближайшие 4-метровые ячейки и их границы. |
+| 6 | Raw SDF Q8 / Значение SDF Q8 | Ближайший сохранённый Q8-образец до трилинейной интерполяции. |
+| 7 | Raymarch steps / Шаги raymarch | Heatmap количества итераций луча. |
+
+Режим 0 — нормальный рендер; семь диагностических режимов — 1–7.
+
+## 5. PBR и «Цифровое зрение ИИ»
+
+### 5.1. PBR-текстуры
+
+\`TerrainPbrTextureGenerator\` создаёт три массива размером 512×512, по 7 слоёв и 10 mip levels каждый:
+- Albedo: \`R8G8B8A8SRGB\`.
+- Normal: \`R8G8B8A8UNorm\`.
+- Surface (roughness/AO/metallic): \`R8G8B8A8UNorm\`.
+
+Опциональные PNG overrides находятся в \`RimClone.Engine/Assets/Terrain/Pbr/\`:
+- \`albedo_0.png\` … \`albedo_6.png\`
+- \`normal_0.png\` … \`normal_6.png\`
+- \`surface_0.png\` … \`surface_6.png\`
+
+Изображения приводятся к 512×512; недостающие текстуры генерируются процедурно. Mipmaps также строятся в генераторе. В текущем UI нет самостоятельных ползунков roughness/AO/metallic/normal strength: физические базовые значения находятся в \`TerrainPbrTextureGenerator.GetPreset(layer)\`; UI редактирует общий цвет грунта и фон в разделе «Цвета окружения».
+
+### 5.2. Опциональное «Цифровое зрение ИИ»
+
+Раздел настроек «Цифровое зрение ИИ» содержит:
+- чекбокс включения (по умолчанию **выключено**);
+- интенсивность сенсорного шума;
+- яркость координатной сетки;
+- силу изолиний высот.
+
+При включении поверх уже вычисленного базового цвета шейдер рисует динамический цифровой шум (15 Гц), координатную микросетку, топографические изолинии с \`fwidth()\` и подсветку граней/нормалей. Когда флаг выключен, шейдер проверяет только флаг в заголовке уже используемого marker SSBO; параметры, время, сетка, контуры и шум не вычисляются. Это отдельный overlay, не часть SDF или PBR расчёта.
+
+## 6. Формат данных и ограничения
+
+### 6.1. Density и Q8
+
+В исходном поле \`TerrainWorldData\` density хранится как \`short\` с коэффициентом \`TerrainGrid.DensityQuantization = 256\`: один шаг соответствует 1/256 единицы плотности. Для 4-метровой SparseBrick выборки знак меняется на GPU-конвенцию:
+- источник: **плюс внутри**, минус снаружи;
+- GPU: **минус внутри**, плюс в воздухе.
+
+\`EncodeSignedDistanceFromMainDensity\` вычисляет \`-mainDensity\`, ограничивает диапазон ±8 м (\`DistanceBandMeters = 8\`) и квантует тем же коэффициентом 256. Это ограниченное Q8 signed scalar поле, используемое raymarch; не следует трактовать его как неограниченное точное евклидово расстояние для любых координат.
+
+В shader два 16-битных signed значения упакованы в один \`uint\` в distance SSBO. Декодирование умножает signed int16 на 1/256. Между узлами \`sampleDistance\` выполняется трилинейная интерполяция.
+
+### 6.2. MaterialFlags
+
+В CPU snapshot атрибуты представлены массивом \`uint MaterialFlags\`, по одному слову на GPU sample:
+- биты 0–15: \`MaterialId\`;
+- биты 16–31: \`Flags\` (\`ushort\`).
+
+Упаковка в коде: \`material | ((uint)flags << 16)\`. Источники материалов и flags — отдельные \`ushort\` каналы в \`TerrainStorageBlock\` / \`TerrainDensitySnapshot\`.
+
+**На текущий момент отдельного именованного enum или таблицы семантики битов Flags в проекте нет.** Не назначайте этим битам значения по догадке. Перед введением флагов определите централизованную маску/enum и обновите producer, storage, snapshot и shader consumers.
+
+### 6.3. Материалы: текущие ID и PBR layers
+
+GPU shader извлекает нижние 16 бит и допускает ID 0–6; неизвестный ID сводится к слою 0. PBR preset layers в \`TerrainPbrTextureGenerator.GetPreset\`:
+
+| ID / layer | Подпись preset в генераторе |
+|---:|---|
+| 0 | fallback preset (серо-каменный базовый слой) |
+| 1 | snow / ice |
+| 2 | sand / soil |
+| 3 | rock |
+| 4 | oxidized ore |
+| 5 | gold ore |
+| 6 | crystal |
+
+Процедурное назначение материала сейчас находится в \`TerrainDensitySource.GetMaterialId\`: ID 2 назначается части центрального массива в диапазоне высот 29–48 м; ID 3 — части центрального массива в диапазоне 54–92 м; в остальных случаях возвращается ID 1.
+
+**Есть реальное несоответствие подписей:** \`TerrainEditorPanel\` называет paint ID 1 «Камень», ID 2 «Почва», ID 3 «Скала», тогда как PBR preset для слоя 1 подписан «snow / ice». Для корректной семантики материалов эти названия и назначение ID нужно согласовать отдельным изменением; данный справочник не скрывает расхождение.
+
+### 6.4. Как добавить новый материал
+
+Если нужен новый материал, изменение не ограничивается добавлением одного PNG:
+
+1. Расширить поддерживаемый диапазон \`terrainMaterialLayer()\` в \`TerrainVolumeRaymarch.frag\`, если layer выходит за текущие 0–6.
+2. Увеличить \`TerrainPbrTextureGenerator.LayerCount\`, добавить preset в \`GetPreset(layer)\` и сохранить порядок mip/array layers.
+3. Добавить \`albedo_N.png\`, \`normal_N.png\`, \`surface_N.png\` в \`RimClone.Engine/Assets/Terrain/Pbr/\` либо оставить процедурную генерацию для отсутствующих файлов.
+4. Назначить ID в \`TerrainDensitySource.GetMaterialId\` или в соответствующей brush операции.
+5. Добавить новое значение в paint combo \`TerrainEditorPanel.SelectMaterial\` и расширить проверку \`TerrainBrushMaterialId\` в \`EngineSettings.Normalize\` (сейчас UI и настройки разрешают только ID 1–3).
+6. Добавить цвет/название в диагностический режим Material ID и обновить документацию.
+
+Не меняйте packed layout \`MaterialFlags\` ради добавления нового ID: текущий формат уже резервирует 16 бит под MaterialId.
+
+## 7. Сборка, запуск и проверка
+
+Проект \`RimClone.Engine/RimClone.Engine.csproj\` таргетирует **.NET 10**, использует C# preview и unsafe code. Основная команда сборки из корня репозитория:
+
+\`\`\`powershell
+dotnet build .\RimClone.Engine\RimClone.Engine.csproj -c Release
+\`\`\`
+
+Shader resources включены в сборку как EmbeddedResource. Полный фрагментный shader собирается при создании SparseBrick pipeline и компилируется ShaderC в SPIR-V во время запуска. Поэтому успешный C# build сам по себе ещё не подтверждает успешную компиляцию runtime shader: для полной проверки нужно запустить приложение, дождаться создания SparseBrick pipeline и убедиться, что в логе есть \`PIPELINE_CREATE_READY name=terrain-sparse-brick\` / \`SPARSE_DESCRIPTOR_CREATE_DONE\`, а ошибок ShaderC нет.
+
+Полезные источники диагностики:
+- \`events.log\` — общий поток диагностических событий;
+- записи \`VOLUME_PIPELINE_ACTIVE\`, \`VOLUME_DEBUG_STATE\` — активные параметры raymarch и диагностический режим;
+- записи \`TERRAIN_FRAME_ROUTE\`, GPU timestamp — маршрут и длительности frame;
+- \`PHYSICS_JOLT_READY\`, \`PHYSICS_WINDOW\`, \`PHYSICS_TEST_BODIES_SPAWNED\` — состояние физики;
+- \`CAMERA\` и \`RAYCAST\` — ввод камеры и попадания редактора.
+
+При изменении render path сначала проверьте обычный Beauty mode, затем сравните Material ID, Unlit albedo, Lighting only, SDF normal и Sample grid. При изменении источника данных отдельно проверяйте edit commit, GPU page patch и пересоздание dirty Jolt chunks.
