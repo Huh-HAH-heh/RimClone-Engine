@@ -329,6 +329,14 @@ internal static class TerrainDiagnostics
     public static void Meshing(string message) => Write("MESH", message);
     public static void Gpu(string message) => Write("GPU", message);
     public static void Bench(string message) => Write("BENCH", message);
+    public static void SparsePagesAllocated(
+        int newlyAllocated,
+        int totalAllocated,
+        int capacity,
+        bool resizedBuffers) =>
+        Bench(
+            $"SPARSE_PAGES_ALLOCATED newlyAllocated={newlyAllocated} totalAllocated={totalAllocated} " +
+            $"capacity={capacity} resizedBuffers={resizedBuffers.ToString().ToLowerInvariant()}");
     public static void Camera(string message) => Write("CAMERA", message);
     public static void Probe(string message) => Write("PROBE", message);
 

@@ -77,6 +77,12 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"SparseBrick snapshot ready: {snapshot.Tiles.Length:N0} pages, " +
                     $"{snapshot.CpuPayloadBytes / (1024d * 1024d):0.0} MiB, {totalMs:0} ms.");
 
+                int reservePages = Math.Max(
+                    TerrainVolumeBenchSnapshot.InitialPageReserveCount,
+                    (int)Math.Ceiling(snapshot.Tiles.Length * 0.10d));
+                TerrainDiagnostics.Bench(
+                    $"SPARSE_PAGE_RESERVE_REQUESTED allocated={snapshot.Tiles.Length:N0} " +
+                    $"reservePages={reservePages:N0} recommendedCapacity={checked(snapshot.Tiles.Length + reservePages):N0}");
                 TerrainDiagnostics.Bench(
                     $"SPARSE_SNAPSHOT_READY sourceVersion={snapshot.SourceVersion} pages={snapshot.Tiles.Length:N0} " +
                     $"cpuBytes={snapshot.CpuPayloadBytes:N0} pageSelectionMs={pageSelectionMs:0.###} " +

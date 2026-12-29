@@ -69,6 +69,8 @@ TerrainWorldScene
 
 FOV камеры передаётся через существующий компонент `camera.w` push constants как масштаб проекции. Размер push-constant блока остаётся 32 float (128 байт).
 
+Page table и два page SSBO имеют разную ёмкость: page table фиксирована на полную координатную сетку, а distance/MaterialFlags SSBO держат логический `allocatedPageCount` и резервный `pageCapacity`. При аллокации sentinel-ячейки её новая запись page-table загружается отдельной 4-байтовой копией в тот же transfer pass, что и 8³ Q8/MaterialFlags данные. При редком расширении capacity старые страницы сохраняются GPU→GPU, descriptor set обновляется после `WaitIdle`, и старые буферы уничтожаются только после переназначения descriptor bindings.
+
 ### 1.4. Физика: `TerrainPhysicsWorld` и Brutal.Jolt
 
 Файл: `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs`.
@@ -284,6 +286,8 @@ HUD-комбо «GPU диагностика» в `Program.cs` содержит B
 `EncodeSignedDistanceFromMainDensity` вычисляет `-mainDensity`, ограничивает диапазон ±8 м (`DistanceBandMeters = 8`) и квантует тем же коэффициентом 256. Это ограниченное Q8 signed scalar поле, используемое raymarch; не следует трактовать его как неограниченное точное евклидово расстояние для любых координат.
 
 В shader два 16-битных signed значения упакованы в один `uint` в distance SSBO. Декодирование умножает signed int16 на 1/256. Между узлами `sampleDistance` выполняется трилинейная интерполяция.
+
+Динамическая аллокация страниц не меняет размер полной page table: запись таблицы занимает 4 байта на каждую потенциальную ячейку. При переходе ячейки из sentinel `AirPageIndex` / `SolidPageIndex` в реальное состояние renderer выдаёт следующий последовательный индекс, пересчитывает 512 Q8 значений и 512 слов `MaterialFlags`, затем копирует данные в соответствующие offsets двух SSBO и индекс в page-table SSBO. Начальная ёмкость page SSBO резервирует минимум 1024 свободных страниц или 10% от исходного числа (что больше), с ограничением по `maxStorageBufferRange`. При исчерпании резерва distance/attribute buffers расширяются минимум до ×1.5 или +256 страниц; старые страницы сохраняются GPU→GPU, descriptor set перепривязывается после `WaitIdle`, и только потом старые buffers освобождаются. CPU worker лишь формирует предложения новых allocations; фактическое обновление CPU page-table/tile map выполняется на render thread после успешного enqueue GPU upload.
 
 ### 6.2. MaterialFlags
 

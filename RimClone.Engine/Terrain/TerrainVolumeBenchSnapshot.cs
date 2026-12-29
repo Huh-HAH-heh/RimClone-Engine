@@ -12,6 +12,7 @@ internal sealed class TerrainVolumeBenchSnapshot
 {
     public const int BrickSize = 8;
     public const int SampleStride = 4;
+    public const int InitialPageReserveCount = 1024;
     public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters * SampleStride;
     public const float PageSizeMeters = BrickSize * VoxelSizeMeters;
     public const float DistanceBandMeters = 8f;
@@ -37,8 +38,9 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const int FineTilesPerPageY = FineTilesPerPage;
     public const int PageTableLength = PageCountX * PageCountY * PageCountZ;
 
-    public TerrainVolumeBenchTile[] Tiles { get; }
+    public TerrainVolumeBenchTile[] Tiles { get; private set; }
     public uint[] PageTable { get; }
+    public int AllocatedPageCount => Tiles.Length;
     public short[] SignedDistanceQ8 { get; private set; }
     public uint[] MaterialFlags { get; private set; }
     public long SourceVersion { get; }
@@ -370,6 +372,50 @@ internal sealed class TerrainVolumeBenchSnapshot
         position.Y >= BoundsMin.Y && position.Y <= BoundsMax.Y &&
         position.Z >= BoundsMin.Z && position.Z <= BoundsMax.Z;
 
+    // Called on the render thread only after the page-patch worker completed and
+    // the matching GPU upload was queued. Workers never mutate this metadata.
+    public void ApplyPageAllocations(in TerrainVolumePagePatchBatch batch)
+    {
+        if (batch.NewPages.Length == 0)
+        {
+            if (batch.TotalAllocatedPageCount != Tiles.Length)
+                throw new InvalidOperationException("Sparse page allocation count changed without allocation records.");
+            return;
+        }
+
+        if (batch.TotalAllocatedPageCount != checked(Tiles.Length + batch.NewPages.Length))
+            throw new InvalidOperationException("Sparse page allocation result is not contiguous.");
+
+        // Validate the complete allocation set before mutating the live CPU page table.
+        // If one mapping is stale, the snapshot remains fully unchanged.
+        for (int i = 0; i < batch.NewPages.Length; i++)
+        {
+            TerrainVolumePageAllocation allocation = batch.NewPages[i];
+            int expectedPage = Tiles.Length + i;
+            if (allocation.PageIndex != expectedPage)
+                throw new InvalidOperationException(
+                    $"Sparse page allocation is not sequential: expected {expectedPage}, got {allocation.PageIndex}.");
+            if ((uint)allocation.PageTableIndex >= (uint)PageTable.Length)
+                throw new ArgumentOutOfRangeException(nameof(batch), "New SparseBrick page-table index is outside the table.");
+
+            uint previous = PageTable[allocation.PageTableIndex];
+            if (previous != AirPageIndex && previous != SolidPageIndex)
+                throw new InvalidOperationException(
+                    $"SparseBrick page-table entry {allocation.PageTableIndex} was already allocated.");
+        }
+
+        var expandedTiles = new TerrainVolumeBenchTile[batch.TotalAllocatedPageCount];
+        Tiles.CopyTo(expandedTiles, 0);
+        for (int i = 0; i < batch.NewPages.Length; i++)
+        {
+            TerrainVolumePageAllocation allocation = batch.NewPages[i];
+            expandedTiles[allocation.PageIndex] = allocation.Tile;
+            PageTable[allocation.PageTableIndex] = checked((uint)allocation.PageIndex);
+        }
+
+        Tiles = expandedTiles;
+    }
+
     /// <summary>
     /// Rebuilds only 8^3 pages touched by an edit. The immutable source snapshot
     /// is captured after the edit commit, so worker sampling never reads live blocks.
@@ -386,21 +432,21 @@ internal sealed class TerrainVolumeBenchSnapshot
         {
             TerrainDiagnostics.Bench(
                 $"SPARSE_EDIT_PAGE_PATCH_EMPTY version={source.Version} reason=no-changed-bounds");
-            return TerrainVolumePagePatchBatch.Empty(source.Version);
+            return TerrainVolumePagePatchBatch.Empty(source.Version, active.AllocatedPageCount);
         }
 
         byte[] dirtyPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, active.Tiles.Length));
-        byte[] missingPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, PageTableLength));
+        byte[] newPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, PageTableLength));
         Array.Clear(dirtyPageMask, 0, active.Tiles.Length);
-        Array.Clear(missingPageMask, 0, PageTableLength);
+        Array.Clear(newPageMask, 0, PageTableLength);
 
         try
         {
             int dirtyPageCount = 0;
-            int missingPageCount = 0;
+            int newPageCount = 0;
 
-            // Separate brush bounds avoid merging distant strokes into a large
-            // rectangle. A bitmap deduplicates pages without per-edit HashSet nodes.
+            // The worker only reads snapshot metadata. New page-table mappings are
+            // returned in the batch and applied later by the render thread.
             foreach (TerrainSampleBounds bounds in changedBounds)
             {
                 if (bounds.IsEmpty)
@@ -420,16 +466,15 @@ internal sealed class TerrainVolumeBenchSnapshot
                 int maxPageY = Math.Min(PageCountY - 1, maxY / SampleStride / BrickSize);
                 int maxPageZ = Math.Min(PageCountZ - 1, maxZ / SampleStride / BrickSize - active.StartTileZForSnapshot);
 
-                if (minPageX > maxPageX ||
-                    minPageY > maxPageY ||
-                    minPageZ > maxPageZ)
+                if (minPageX > maxPageX || minPageY > maxPageY || minPageZ > maxPageZ)
                     continue;
 
                 for (int z = minPageZ; z <= maxPageZ; z++)
                 for (int y = minPageY; y <= maxPageY; y++)
                 for (int x = minPageX; x <= maxPageX; x++)
                 {
-                    uint page = active.PageTable[PageTableIndex(x, y, z)];
+                    int tableIndex = PageTableIndex(x, y, z);
+                    uint page = active.PageTable[tableIndex];
                     if (page < active.Tiles.Length)
                     {
                         int pageIndex = checked((int)page);
@@ -439,51 +484,72 @@ internal sealed class TerrainVolumeBenchSnapshot
                             dirtyPageCount++;
                         }
                     }
+                    else if (page == AirPageIndex || page == SolidPageIndex)
+                    {
+                        if (newPageMask[tableIndex] == 0)
+                        {
+                            newPageMask[tableIndex] = 1;
+                            newPageCount++;
+                        }
+                    }
                     else
                     {
-                        int missingIndex = EncodePage(x, y, z);
-                        if (missingPageMask[missingIndex] == 0)
-                        {
-                            missingPageMask[missingIndex] = 1;
-                            missingPageCount++;
-                        }
+                        throw new InvalidOperationException(
+                            $"SparseBrick page-table entry {tableIndex} contains invalid page index {page}.");
                     }
                 }
             }
 
-            if (missingPageCount > 0)
-            {
-                TerrainDiagnostics.Bench(
-                    $"SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages version={source.Version} " +
-                    $"residentPages={dirtyPageCount} missingPages={missingPageCount} " +
-                    $"pageSizeM={PageSizeMeters:0.###} bounds={changedBounds.Length}");
-                throw new InvalidOperationException(
-                    $"SparseBrick edit touches {missingPageCount} unallocated 32 m pages. " +
-                    "The GPU page table and SSBO capacity must be expanded before this edit can be displayed.");
-            }
-
-            if (dirtyPageCount == 0)
+            int patchPageCount = checked(dirtyPageCount + newPageCount);
+            if (patchPageCount == 0)
             {
                 TerrainDiagnostics.Bench(
                     $"SPARSE_EDIT_PAGE_PATCH_EMPTY version={source.Version} " +
-                    $"reason=no-resident-pages missingPages=0 pageSizeM={PageSizeMeters:0.###}");
-                return TerrainVolumePagePatchBatch.Empty(source.Version);
+                    $"reason=no-touched-pages pageSizeM={PageSizeMeters:0.###}");
+                return TerrainVolumePagePatchBatch.Empty(source.Version, active.AllocatedPageCount);
             }
 
-            var pages = new int[dirtyPageCount];
+            int totalAllocatedPageCount = checked(active.AllocatedPageCount + newPageCount);
+            var pageIndices = new int[patchPageCount];
+            var pageTiles = new TerrainVolumeBenchTile[patchPageCount];
+            var newPages = new TerrainVolumePageAllocation[newPageCount];
+
             int pageWrite = 0;
             for (int page = 0; page < active.Tiles.Length; page++)
-                if (dirtyPageMask[page] != 0)
-                    pages[pageWrite++] = page;
+            {
+                if (dirtyPageMask[page] == 0)
+                    continue;
+                pageIndices[pageWrite] = page;
+                pageTiles[pageWrite] = active.Tiles[page];
+                pageWrite++;
+            }
 
-            int sampleCount = checked(pages.Length * ValuesPerBrick);
+            int newPageWrite = 0;
+            for (int tableIndex = 0; tableIndex < PageTableLength; tableIndex++)
+            {
+                if (newPageMask[tableIndex] == 0)
+                    continue;
+
+                DecodePage(tableIndex, out int x, out int y, out int z);
+                int pageIndex = checked(active.AllocatedPageCount + newPageWrite);
+                var tile = new TerrainVolumeBenchTile(x, y, z);
+                newPages[newPageWrite] = new TerrainVolumePageAllocation(tableIndex, pageIndex, tile);
+                pageIndices[pageWrite] = pageIndex;
+                pageTiles[pageWrite] = tile;
+                newPageWrite++;
+                pageWrite++;
+            }
+
+            if (pageWrite != patchPageCount || newPageWrite != newPageCount)
+                throw new InvalidOperationException("Sparse page patch allocation count mismatch.");
+
+            int sampleCount = checked(patchPageCount * ValuesPerBrick);
             var distances = new short[sampleCount];
             var attributes = new uint[sampleCount];
 
-            for (int patch = 0; patch < pages.Length; patch++)
+            for (int patch = 0; patch < patchPageCount; patch++)
             {
-                int pageIndex = pages[patch];
-                TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
+                TerrainVolumeBenchTile tile = pageTiles[patch];
                 int startX = (active.StartTileXForSnapshot + tile.X) * BrickSize * SampleStride;
                 int startY = tile.Y * BrickSize * SampleStride;
                 int startZ = (active.StartTileZForSnapshot + tile.Z) * BrickSize * SampleStride;
@@ -509,20 +575,19 @@ internal sealed class TerrainVolumeBenchSnapshot
             }
 
             TerrainDiagnostics.Bench(
-                $"SPARSE_EDIT_PAGE_PATCH_BUILT version={source.Version} pages={pages.Length} " +
+                $"SPARSE_EDIT_PAGE_PATCH_BUILT version={source.Version} pages={patchPageCount} " +
+                $"newPages={newPageCount} totalAllocated={totalAllocatedPageCount} " +
                 $"pageSizeM={PageSizeMeters:0.###} samples={sampleCount} " +
                 $"sdfQ8Bytes={distances.Length * sizeof(short):N0} " +
                 $"materialFlagsBytes={attributes.Length * sizeof(uint):N0} bounds={changedBounds.Length}");
             return new TerrainVolumePagePatchBatch(
-                source.Version,
-                pages,
-                distances,
-                attributes);
+                source.Version, pageIndices, pageTiles, newPages,
+                distances, attributes, totalAllocatedPageCount);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(dirtyPageMask, clearArray: false);
-            ArrayPool<byte>.Shared.Return(missingPageMask, clearArray: false);
+            ArrayPool<byte>.Shared.Return(newPageMask, clearArray: false);
         }
     }
 
@@ -571,16 +636,25 @@ internal sealed record TerrainVolumePageSelection(
 
 internal readonly record struct TerrainVolumeBenchTile(int X, int Y, int Z);
 
+internal readonly record struct TerrainVolumePageAllocation(
+    int PageTableIndex,
+    int PageIndex,
+    TerrainVolumeBenchTile Tile);
+
 internal readonly record struct TerrainVolumePagePatchBatch(
     long SourceVersion,
     int[] PageIndices,
+    TerrainVolumeBenchTile[] PageTiles,
+    TerrainVolumePageAllocation[] NewPages,
     short[] SignedDistanceQ8,
-    uint[] MaterialFlags)
+    uint[] MaterialFlags,
+    int TotalAllocatedPageCount)
 {
-    public static TerrainVolumePagePatchBatch Empty(long sourceVersion) =>
-        new(sourceVersion, [], [], []);
+    public static TerrainVolumePagePatchBatch Empty(long sourceVersion, int totalAllocatedPageCount) =>
+        new(sourceVersion, [], [], [], [], [], totalAllocatedPageCount);
 
     public int PageCount => PageIndices.Length;
+    public int NewPageCount => NewPages.Length;
 }
 
 internal enum TerrainVolumeBenchMode

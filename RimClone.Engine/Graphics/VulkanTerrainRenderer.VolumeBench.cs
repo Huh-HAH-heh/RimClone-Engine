@@ -51,7 +51,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private long _benchSourceVersion = -1;
     private long _benchGpuBytes;
     private int _benchPageCount;
+    private int _benchPageCapacity;
     private long _benchMarkerBytes;
+    private const int SparsePageReserveMinimum = TerrainVolumeBenchSnapshot.InitialPageReserveCount;
 
     private const int TerrainEditMarkerCapacity = 12;
     private const int TerrainEditMarkerHeaderVectors = 1;
@@ -91,9 +93,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         VmaAllocation DistanceAllocation,
         VkBuffer AttributeStaging,
         VmaAllocation AttributeAllocation,
+        VkBuffer PageTableStaging,
+        VmaAllocation PageTableAllocation,
         VkBufferCopy[] DistanceCopies,
         VkBufferCopy[] AttributeCopies,
+        VkBufferCopy[] PageTableCopies,
         int PageCount,
+        int PageTableUpdateCount,
         long SourceVersion);
 
     public bool TerrainBenchSparseReady => _benchStorageReady && _benchSparsePipelineCreated;
@@ -114,22 +120,33 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return;
 
         int expectedSamples = checked(batch.PageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick);
-        if (batch.SignedDistanceQ8.Length != expectedSamples ||
-            batch.MaterialFlags.Length != expectedSamples)
-            throw new ArgumentException("Sparse page patch payload has an invalid sample count.", nameof(batch));
+        if (batch.PageTiles.Length != batch.PageCount ||
+            batch.SignedDistanceQ8.Length != expectedSamples ||
+            batch.MaterialFlags.Length != expectedSamples ||
+            batch.TotalAllocatedPageCount < _benchPageCount)
+            throw new ArgumentException("Sparse page patch payload has an invalid shape.", nameof(batch));
 
+        bool resizedBuffers = EnsureSparsePageCapacity(batch.TotalAllocatedPageCount);
         const int samplesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick;
         int distanceBytesPerPage = checked(samplesPerPage * sizeof(short));
         int attributeBytesPerPage = checked(samplesPerPage * sizeof(uint));
 
-        VkBuffer distanceStaging = CreateSparseUpdateStagingBuffer(
-            MemoryMarshal.AsBytes(batch.SignedDistanceQ8.AsSpan()),
-            out VmaAllocation distanceAllocation);
+        VkBuffer distanceStaging = default;
+        VmaAllocation distanceAllocation = default;
         VkBuffer attributeStaging = default;
         VmaAllocation attributeAllocation = default;
+        VkBuffer pageTableStaging = default;
+        VmaAllocation pageTableAllocation = default;
+        bool distanceStagingCreated = false;
         bool attributeStagingCreated = false;
+        bool pageTableStagingCreated = false;
+
         try
         {
+            distanceStaging = CreateSparseUpdateStagingBuffer(
+                MemoryMarshal.AsBytes(batch.SignedDistanceQ8.AsSpan()),
+                out distanceAllocation);
+            distanceStagingCreated = true;
             attributeStaging = CreateSparseUpdateStagingBuffer(
                 MemoryMarshal.AsBytes(batch.MaterialFlags.AsSpan()),
                 out attributeAllocation);
@@ -140,8 +157,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             for (int i = 0; i < batch.PageCount; i++)
             {
                 int page = batch.PageIndices[i];
-                if ((uint)page >= (uint)_benchPageCount)
-                    throw new ArgumentOutOfRangeException(nameof(batch), "Sparse page index is outside the active page table.");
+                if ((uint)page >= (uint)batch.TotalAllocatedPageCount ||
+                    page >= _benchPageCapacity)
+                    throw new ArgumentOutOfRangeException(nameof(batch),
+                        "Sparse page index exceeds the allocated SSBO page capacity.");
 
                 distanceCopies[i] = new VkBufferCopy
                 {
@@ -157,27 +176,74 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 };
             }
 
+            VkBufferCopy[] pageTableCopies = [];
+            if (batch.NewPageCount > 0)
+            {
+                uint[] pageTableValues = new uint[batch.NewPageCount];
+                pageTableCopies = new VkBufferCopy[batch.NewPageCount];
+                for (int i = 0; i < batch.NewPageCount; i++)
+                {
+                    TerrainVolumePageAllocation allocation = batch.NewPages[i];
+                    if ((uint)allocation.PageTableIndex >= TerrainVolumeBenchSnapshot.PageTableLength ||
+                        allocation.PageIndex < _benchPageCount ||
+                        allocation.PageIndex >= batch.TotalAllocatedPageCount)
+                        throw new ArgumentOutOfRangeException(nameof(batch),
+                            "New SparseBrick page-table mapping is invalid.");
+
+                    pageTableValues[i] = checked((uint)allocation.PageIndex);
+                    pageTableCopies[i] = new VkBufferCopy
+                    {
+                        SrcOffset = ByteSize.Of(checked(i * sizeof(uint))),
+                        DstOffset = ByteSize.Of(checked(allocation.PageTableIndex * sizeof(uint))),
+                        Size = ByteSize.Of(sizeof(uint))
+                    };
+                }
+
+                pageTableStaging = CreateSparseUpdateStagingBuffer(
+                    MemoryMarshal.AsBytes(pageTableValues.AsSpan()),
+                    out pageTableAllocation);
+                pageTableStagingCreated = true;
+            }
+
             _pendingSparsePageUploads.Enqueue(new PendingSparsePageUpload(
                 distanceStaging,
                 distanceAllocation,
                 attributeStaging,
                 attributeAllocation,
+                pageTableStaging,
+                pageTableAllocation,
                 distanceCopies,
                 attributeCopies,
+                pageTableCopies,
                 batch.PageCount,
+                batch.NewPageCount,
                 batch.SourceVersion));
+
+            _benchPageCount = batch.TotalAllocatedPageCount;
             _benchSourceVersion = batch.SourceVersion;
+            if (batch.NewPageCount > 0)
+            {
+                TerrainDiagnostics.SparsePagesAllocated(
+                    batch.NewPageCount,
+                    _benchPageCount,
+                    _benchPageCapacity,
+                    resizedBuffers);
+            }
 
             TerrainDiagnostics.Bench(
                 $"SPARSE_EDIT_UPLOAD_QUEUED version={batch.SourceVersion} pages={batch.PageCount} " +
+                $"newPages={batch.NewPageCount} pageTableEntries={batch.NewPageCount} capacity={_benchPageCapacity} " +
                 $"distanceBytes={batch.SignedDistanceQ8.Length * sizeof(short):N0} " +
                 $"attributeBytes={batch.MaterialFlags.Length * sizeof(uint):N0}");
         }
         catch
         {
-            _allocator.DestroyBuffer(distanceStaging, distanceAllocation);
+            if (distanceStagingCreated)
+                _allocator.DestroyBuffer(distanceStaging, distanceAllocation);
             if (attributeStagingCreated)
                 _allocator.DestroyBuffer(attributeStaging, attributeAllocation);
+            if (pageTableStagingCreated)
+                _allocator.DestroyBuffer(pageTableStaging, pageTableAllocation);
             throw;
         }
     }
@@ -346,10 +412,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int uploadCount = 0;
         int uploadedPages = 0;
+        int uploadedPageTableEntries = 0;
         bool uploadMarkers = _pendingSparseMarkerUploads.Count > 0;
+        bool uploadPageTable = false;
+        foreach (PendingSparsePageUpload queued in _pendingSparsePageUploads)
+            uploadPageTable |= queued.PageTableUpdateCount > 0;
 
-        VkBufferMemoryBarrier* destinationReadBarriers = stackalloc VkBufferMemoryBarrier[3];
-        destinationReadBarriers[0] = new VkBufferMemoryBarrier
+        VkBufferMemoryBarrier* destinationReadBarriers = stackalloc VkBufferMemoryBarrier[4];
+        int destinationBarrierCount = 0;
+        destinationReadBarriers[destinationBarrierCount++] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.ShaderReadBit,
             DstAccessMask = VkAccessFlags.TransferWriteBit,
@@ -359,7 +430,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchDistanceSize
         };
-        destinationReadBarriers[1] = new VkBufferMemoryBarrier
+        destinationReadBarriers[destinationBarrierCount++] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.ShaderReadBit,
             DstAccessMask = VkAccessFlags.TransferWriteBit,
@@ -369,10 +440,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchAttributesSize
         };
-        int destinationBarrierCount = 2;
+        if (uploadPageTable)
+        {
+            destinationReadBarriers[destinationBarrierCount++] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.ShaderReadBit,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = _benchPageTableBuffer,
+                Offset = ByteSize.Zero,
+                Size = _benchPageTableSize
+            };
+        }
         if (uploadMarkers)
         {
-            destinationReadBarriers[2] = new VkBufferMemoryBarrier
+            destinationReadBarriers[destinationBarrierCount++] = new VkBufferMemoryBarrier
             {
                 SrcAccessMask = VkAccessFlags.ShaderReadBit,
                 DstAccessMask = VkAccessFlags.TransferWriteBit,
@@ -382,8 +465,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Offset = ByteSize.Zero,
                 Size = _benchMarkerSize
             };
-            destinationBarrierCount++;
         }
+
         _commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.FragmentShaderBit,
             VkPipelineStageFlags.TransferBit,
@@ -392,10 +475,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             new ReadOnlySpan<VkBufferMemoryBarrier>(destinationReadBarriers, destinationBarrierCount),
             []);
 
-        VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[2];
+        VkBufferMemoryBarrier* hostBarriers = stackalloc VkBufferMemoryBarrier[3];
         while (_pendingSparsePageUploads.Count > 0)
         {
             PendingSparsePageUpload upload = _pendingSparsePageUploads.Dequeue();
+            int hostBarrierCount = 2;
             hostBarriers[0] = new VkBufferMemoryBarrier
             {
                 SrcAccessMask = VkAccessFlags.HostWriteBit,
@@ -416,22 +500,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Offset = ByteSize.Zero,
                 Size = ByteSize.Of(upload.PageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint))
             };
+            if (upload.PageTableUpdateCount > 0)
+            {
+                hostBarriers[hostBarrierCount++] = new VkBufferMemoryBarrier
+                {
+                    SrcAccessMask = VkAccessFlags.HostWriteBit,
+                    DstAccessMask = VkAccessFlags.TransferReadBit,
+                    SrcQueueFamilyIndex = -1,
+                    DstQueueFamilyIndex = -1,
+                    Buffer = upload.PageTableStaging,
+                    Offset = ByteSize.Zero,
+                    Size = ByteSize.Of(upload.PageTableUpdateCount * sizeof(uint))
+                };
+            }
+
             _commandBuffer.PipelineBarrier(
                 VkPipelineStageFlags.HostBit,
                 VkPipelineStageFlags.TransferBit,
                 VkDependencyFlags.None,
                 [],
-                new ReadOnlySpan<VkBufferMemoryBarrier>(hostBarriers, 2),
+                new ReadOnlySpan<VkBufferMemoryBarrier>(hostBarriers, hostBarrierCount),
                 []);
 
-            _commandBuffer.CopyBuffer(
-                upload.DistanceStaging,
-                _benchDistanceBuffer,
-                upload.DistanceCopies);
-            _commandBuffer.CopyBuffer(
-                upload.AttributeStaging,
-                _benchAttributesBuffer,
-                upload.AttributeCopies);
+            _commandBuffer.CopyBuffer(upload.DistanceStaging, _benchDistanceBuffer, upload.DistanceCopies);
+            _commandBuffer.CopyBuffer(upload.AttributeStaging, _benchAttributesBuffer, upload.AttributeCopies);
+            if (upload.PageTableUpdateCount > 0)
+            {
+                _commandBuffer.CopyBuffer(upload.PageTableStaging, _benchPageTableBuffer, upload.PageTableCopies);
+                uploadedPageTableEntries += upload.PageTableUpdateCount;
+            }
+
             frame.PendingSparseUploads.Add(upload);
             uploadCount++;
             uploadedPages += upload.PageCount;
@@ -469,8 +567,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             uploadedMarkers++;
         }
 
-        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[3];
-        barriers[0] = new VkBufferMemoryBarrier
+        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[4];
+        int shaderBarrierCount = 0;
+        barriers[shaderBarrierCount++] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.TransferWriteBit,
             DstAccessMask = VkAccessFlags.ShaderReadBit,
@@ -480,7 +579,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchDistanceSize
         };
-        barriers[1] = new VkBufferMemoryBarrier
+        barriers[shaderBarrierCount++] = new VkBufferMemoryBarrier
         {
             SrcAccessMask = VkAccessFlags.TransferWriteBit,
             DstAccessMask = VkAccessFlags.ShaderReadBit,
@@ -490,10 +589,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset = ByteSize.Zero,
             Size = _benchAttributesSize
         };
-        int shaderBarrierCount = 2;
+        if (uploadedPageTableEntries > 0)
+        {
+            barriers[shaderBarrierCount++] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = _benchPageTableBuffer,
+                Offset = ByteSize.Zero,
+                Size = _benchPageTableSize
+            };
+        }
         if (uploadedMarkers > 0)
         {
-            barriers[2] = new VkBufferMemoryBarrier
+            barriers[shaderBarrierCount++] = new VkBufferMemoryBarrier
             {
                 SrcAccessMask = VkAccessFlags.TransferWriteBit,
                 DstAccessMask = VkAccessFlags.ShaderReadBit,
@@ -503,7 +614,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Offset = ByteSize.Zero,
                 Size = _benchMarkerSize
             };
-            shaderBarrierCount++;
         }
         _commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.TransferBit,
@@ -514,7 +624,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             []);
 
         TerrainDiagnostics.Bench(
-            $"SPARSE_EDIT_UPLOAD_RECORDED batches={uploadCount} pages={uploadedPages} markers={uploadedMarkers}");
+            $"SPARSE_EDIT_UPLOAD_RECORDED batches={uploadCount} pages={uploadedPages} " +
+            $"pageTableEntries={uploadedPageTableEntries} markers={uploadedMarkers}");
     }
 
     private void ReleaseCompletedSparsePageUploads(FrameContext frame)
@@ -523,6 +634,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
             _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
+            if (upload.PageTableUpdateCount > 0)
+                _allocator.DestroyBuffer(upload.PageTableStaging, upload.PageTableAllocation);
         }
         frame.PendingSparseUploads.Clear();
 
@@ -570,23 +683,30 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         try
         {
             int pageTableBytes = checked(snapshot.PageTable.Length * sizeof(uint));
-            int distanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
-            int attributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
-            // Vulkan exposes this limit as uint32_t. BRUTAL currently maps it to int,
-            // so 0xFFFFFFFF appears as -1 and must be reinterpreted, not compared as signed.
+            int logicalDistanceBytes = checked(snapshot.SignedDistanceQ8.Length * sizeof(short));
+            int logicalAttributeBytes = checked(snapshot.MaterialFlags.Length * sizeof(uint));
             uint maxStorageBufferRange = unchecked(
                 (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
-            SetTerrainBenchBufferSizes(pageTableBytes, distanceBytes, attributeBytes);
+            int pageCapacity = CalculateInitialSparsePageCapacity(
+                snapshot.Tiles.Length, maxStorageBufferRange);
+            int distanceCapacityBytes = checked(
+                pageCapacity * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short));
+            int attributeCapacityBytes = checked(
+                pageCapacity * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint));
+
+            SetTerrainBenchBufferSizes(pageTableBytes, distanceCapacityBytes, attributeCapacityBytes);
             TerrainDiagnostics.Bench(
                 $"SPARSE_SSBO_LIMIT maxRange={maxStorageBufferRange:N0} " +
-                $"pageTableBytes={pageTableBytes:N0} distanceBytes={distanceBytes:N0} " +
-                $"attributeBytes={attributeBytes:N0}");
+                $"pageTableBytes={pageTableBytes:N0} logicalDistanceBytes={logicalDistanceBytes:N0} " +
+                $"logicalAttributeBytes={logicalAttributeBytes:N0} " +
+                $"distanceCapacityBytes={distanceCapacityBytes:N0} " +
+                $"attributeCapacityBytes={attributeCapacityBytes:N0}");
 
             if (checked((uint)pageTableBytes) > maxStorageBufferRange ||
-                checked((uint)distanceBytes) > maxStorageBufferRange ||
-                checked((uint)attributeBytes) > maxStorageBufferRange)
+                checked((uint)distanceCapacityBytes) > maxStorageBufferRange ||
+                checked((uint)attributeCapacityBytes) > maxStorageBufferRange)
                 throw new NotSupportedException(
-                    $"Terrain benchmark SSBO exceeds maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
+                    $"Terrain SparseBrick SSBO exceeds maxStorageBufferRange={maxStorageBufferRange:N0} bytes.");
 
             _benchPageTableBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.PageTable.AsSpan()),
@@ -597,13 +717,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchDistanceBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.SignedDistanceQ8.AsSpan()),
                 out _benchDistanceAllocation,
-                "signed-distance-q8");
+                "signed-distance-q8",
+                distanceCapacityBytes);
             _benchDistanceCreated = true;
 
             _benchAttributesBuffer = UploadStorageBuffer(
                 MemoryMarshal.AsBytes(snapshot.MaterialFlags.AsSpan()),
                 out _benchAttributesAllocation,
-                "material-flags");
+                "material-flags",
+                attributeCapacityBytes);
             _benchAttributesCreated = true;
 
             uint[] emptyGrid = new uint[TerrainEditMarkerBytes / sizeof(uint)];
@@ -618,8 +740,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _benchBoundsMin = snapshot.BoundsMin;
             _benchBoundsMax = snapshot.BoundsMax;
             _benchSourceVersion = snapshot.SourceVersion;
-            _benchPageCount = snapshot.Tiles.Length;
-            _benchGpuBytes = pageTableBytes + distanceBytes + attributeBytes;
+            _benchPageCount = snapshot.AllocatedPageCount;
+            _benchPageCapacity = pageCapacity;
+            _benchGpuBytes = pageTableBytes + distanceCapacityBytes + attributeCapacityBytes;
             _benchMarkerBytes = TerrainEditMarkerBytes;
 
             long descriptorStarted = Stopwatch.GetTimestamp();
@@ -636,15 +759,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
             TerrainDiagnostics.Bench(
+                $"SPARSE_PAGE_CAPACITY allocated={_benchPageCount} capacity={_benchPageCapacity} " +
+                $"reserve={_benchPageCapacity - _benchPageCount} resizedBuffers=false");
+            TerrainDiagnostics.Bench(
                 $"SPARSE_INIT_READY sourceVersion={_benchSourceVersion} pages={snapshot.Tiles.Length:N0} " +
                 $"gpuBytes={TerrainBenchGpuBytes:N0} pbrGpuBytes={_terrainPbrGpuBytes:N0} " +
-                $"totalMs={totalMs:0.###} " +
-                $"bounds={_benchBoundsMin}..{_benchBoundsMax}");
+                $"totalMs={totalMs:0.###} bounds={_benchBoundsMin}..{_benchBoundsMax}");
             TerrainDiagnostics.Gpu(
                 $"VOLUME_BENCH_STORAGE_READY sourceVersion={_benchSourceVersion} " +
                 $"pages={snapshot.Tiles.Length} pageTableBytes={pageTableBytes} " +
-                $"distanceBytes={distanceBytes} attributeBytes={attributeBytes} " +
-                $"pbrBytes={_terrainPbrGpuBytes} gpuBytes={TerrainBenchGpuBytes} " +
+                $"distanceBytes={distanceCapacityBytes} attributeBytes={attributeCapacityBytes} " +
+                $"pageCapacity={pageCapacity} pbrBytes={_terrainPbrGpuBytes} gpuBytes={TerrainBenchGpuBytes} " +
                 $"region={_benchBoundsMin}..{_benchBoundsMax}");
         }
         catch (Exception exception)
@@ -759,7 +884,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private VkBuffer UploadStorageBuffer(
         ReadOnlySpan<byte> data,
         out VmaAllocation destinationAllocation,
-        string bufferName)
+        string bufferName,
+        int destinationCapacityBytes = 0)
     {
         if (data.IsEmpty)
             throw new ArgumentException("Storage buffer payload cannot be empty.", nameof(data));
@@ -768,7 +894,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         TerrainDiagnostics.Bench(
             $"GPU_BUFFER_UPLOAD_BEGIN backend=volume buffer={bufferName} bytes={data.Length:N0}");
 
+        int destinationBytes = destinationCapacityBytes == 0 ? data.Length : destinationCapacityBytes;
+        if (destinationBytes < data.Length)
+            throw new ArgumentOutOfRangeException(nameof(destinationCapacityBytes));
+
         ByteSize size = ByteSize.Of(data.Length);
+        ByteSize destinationSize = ByteSize.Of(destinationBytes);
         VkBuffer stagingBuffer = default;
         VmaAllocation stagingAllocation = default;
         VkBuffer destinationBuffer = default;
@@ -807,8 +938,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkResult destinationResult = _allocator.CreateBuffer(
                 new VkBufferCreateInfo
                 {
-                    Size = size,
-                    Usage = VkBufferUsageFlags.TransferDstBit |
+                    Size = destinationSize,
+                    Usage = VkBufferUsageFlags.TransferSrcBit |
+                            VkBufferUsageFlags.TransferDstBit |
                             VkBufferUsageFlags.StorageBufferBit,
                     SharingMode = VkSharingMode.Exclusive
                 },
@@ -873,7 +1005,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 DstQueueFamilyIndex = -1,
                 Buffer = destinationBuffer,
                 Offset = ByteSize.Zero,
-                Size = size
+                Size = destinationSize
             };
             upload.PipelineBarrier(
                 VkPipelineStageFlags.TransferBit,
@@ -912,6 +1044,326 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _device.DestroyFence(fence, null);
             if (stagingCreated)
                 _allocator.DestroyBuffer(stagingBuffer, stagingAllocation);
+        }
+    }
+
+    private static int CalculateInitialSparsePageCapacity(
+        int allocatedPages,
+        uint maxStorageBufferRange)
+    {
+        int distanceBytesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short);
+        int attributeBytesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint);
+        ulong maxPages = Math.Min(
+            maxStorageBufferRange / (uint)distanceBytesPerPage,
+            maxStorageBufferRange / (uint)attributeBytesPerPage);
+        if (maxPages < (ulong)allocatedPages)
+            throw new NotSupportedException(
+                $"Initial SparseBrick snapshot needs {allocatedPages} pages, but maxStorageBufferRange " +
+                $"supports only {maxPages} paired distance/attribute pages.");
+
+        int reservePages = Math.Max(
+            SparsePageReserveMinimum,
+            checked((int)Math.Ceiling(allocatedPages * 0.10d)));
+        long requested = (long)allocatedPages + reservePages;
+        return checked((int)Math.Min((ulong)requested, Math.Min(maxPages, (ulong)int.MaxValue)));
+    }
+
+    private bool EnsureSparsePageCapacity(int requiredPages)
+    {
+        if (requiredPages <= _benchPageCapacity)
+            return false;
+
+        // QueueTerrainVolumePageUpdates is called once per main-thread frame before
+        // RenderFrame drains this queue. Growing with unrecorded page copies would
+        // otherwise discard their staging payloads.
+        if (_pendingSparsePageUploads.Count != 0)
+            throw new InvalidOperationException(
+                "SparseBrick page storage cannot grow while page uploads are waiting to be recorded.");
+
+        uint maxStorageBufferRange = unchecked(
+            (uint)_physicalDevice.GetProperties().Limits.MaxStorageBufferRange);
+        int distanceBytesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short);
+        int attributeBytesPerPage = TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint);
+        ulong maxPages = Math.Min(
+            maxStorageBufferRange / (uint)distanceBytesPerPage,
+            maxStorageBufferRange / (uint)attributeBytesPerPage);
+        if ((ulong)requiredPages > maxPages)
+            throw new NotSupportedException(
+                $"SparseBrick needs {requiredPages} pages, but this device supports at most {maxPages} " +
+                "pages within maxStorageBufferRange.");
+
+        long grown = Math.Max(
+            requiredPages,
+            Math.Max((long)_benchPageCapacity + 256L,
+                (long)Math.Ceiling(_benchPageCapacity * 1.5d)));
+        int newCapacity = checked((int)Math.Min((ulong)grown, Math.Min(maxPages, (ulong)int.MaxValue)));
+        if (newCapacity < requiredPages)
+            throw new NotSupportedException("SparseBrick SSBO page capacity cannot be increased enough.");
+
+        int previousCapacity = _benchPageCapacity;
+        int newDistanceBytes = checked(newCapacity * distanceBytesPerPage);
+        int newAttributeBytes = checked(newCapacity * attributeBytesPerPage);
+        VkBuffer newDistance = default;
+        VmaAllocation newDistanceAllocation = default;
+        VkBuffer newAttributes = default;
+        VmaAllocation newAttributesAllocation = default;
+        bool newDistanceCreated = false;
+        bool newAttributesCreated = false;
+
+        long started = Stopwatch.GetTimestamp();
+        _device.WaitIdle();
+        foreach (FrameContext frame in _frames)
+            ReleaseCompletedSparsePageUploads(frame);
+
+        VkBuffer oldDistance = _benchDistanceBuffer;
+        VmaAllocation oldDistanceAllocation = _benchDistanceAllocation;
+        VkBuffer oldAttributes = _benchAttributesBuffer;
+        VmaAllocation oldAttributesAllocation = _benchAttributesAllocation;
+        ByteSize oldDistanceSize = _benchDistanceSize;
+        ByteSize oldAttributesSize = _benchAttributesSize;
+        int oldPageCapacity = _benchPageCapacity;
+        long oldGpuBytes = _benchGpuBytes;
+
+        try
+        {
+            newDistance = CreateSparsePageStorageBuffer(
+                newDistanceBytes, out newDistanceAllocation, "signed-distance-q8");
+            newDistanceCreated = true;
+            newAttributes = CreateSparsePageStorageBuffer(
+                newAttributeBytes, out newAttributesAllocation, "material-flags");
+            newAttributesCreated = true;
+
+            CopySparsePageStorage(
+                oldDistance, oldAttributes,
+                newDistance, newAttributes,
+                _benchPageCount);
+
+            _benchDistanceBuffer = newDistance;
+            _benchDistanceAllocation = newDistanceAllocation;
+            _benchAttributesBuffer = newAttributes;
+            _benchAttributesAllocation = newAttributesAllocation;
+            _benchDistanceSize = ByteSize.Of(newDistanceBytes);
+            _benchAttributesSize = ByteSize.Of(newAttributeBytes);
+            _benchPageCapacity = newCapacity;
+            _benchGpuBytes = checked(
+                TerrainVolumeBenchSnapshot.PageTableLength * sizeof(uint) +
+                (long)newDistanceBytes +
+                newAttributeBytes);
+
+            // No frame references the old buffers after WaitIdle. Re-point the
+            // existing descriptor set before destroying those buffers. Roll the
+            // fields and descriptors back if the update wrapper reports a failure.
+            try
+            {
+                UpdateTerrainBenchDescriptors();
+            }
+            catch
+            {
+                _benchDistanceBuffer = oldDistance;
+                _benchDistanceAllocation = oldDistanceAllocation;
+                _benchAttributesBuffer = oldAttributes;
+                _benchAttributesAllocation = oldAttributesAllocation;
+                _benchDistanceSize = oldDistanceSize;
+                _benchAttributesSize = oldAttributesSize;
+                _benchPageCapacity = oldPageCapacity;
+                _benchGpuBytes = oldGpuBytes;
+                try
+                {
+                    UpdateTerrainBenchDescriptors();
+                }
+                catch
+                {
+                    // Keep the new allocations alive if descriptor rollback failed;
+                    // freeing a possibly-referenced buffer would create a dangling binding.
+                    newDistanceCreated = false;
+                    newAttributesCreated = false;
+                }
+                throw;
+            }
+
+            newDistanceCreated = false;
+            newAttributesCreated = false;
+            _allocator.DestroyBuffer(oldDistance, oldDistanceAllocation);
+            _allocator.DestroyBuffer(oldAttributes, oldAttributesAllocation);
+
+            TerrainDiagnostics.Bench(
+                $"SPARSE_SSBO_RESIZED previousCapacity={previousCapacity} newCapacity={newCapacity} " +
+                $"preservedPages={_benchPageCount} distanceBytes={newDistanceBytes:N0} " +
+                $"materialFlagsBytes={newAttributeBytes:N0} " +
+                $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+            return true;
+        }
+        catch
+        {
+            if (newDistanceCreated)
+                _allocator.DestroyBuffer(newDistance, newDistanceAllocation);
+            if (newAttributesCreated)
+                _allocator.DestroyBuffer(newAttributes, newAttributesAllocation);
+            throw;
+        }
+    }
+
+    private VkBuffer CreateSparsePageStorageBuffer(
+        int byteCount,
+        out VmaAllocation allocation,
+        string bufferName)
+    {
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = ByteSize.Of(byteCount),
+                Usage = VkBufferUsageFlags.TransferSrcBit |
+                        VkBufferUsageFlags.TransferDstBit |
+                        VkBufferUsageFlags.StorageBufferBit,
+                SharingMode = VkSharingMode.Exclusive
+            },
+            new VmaAllocationCreateInfo { Usage = VmaMemoryUsage.Auto },
+            out VkBuffer buffer,
+            out allocation,
+            out _);
+        if (result != VkResult.Success)
+            throw new InvalidOperationException(
+                $"SparseBrick {bufferName} growth allocation failed: {result}.");
+        return buffer;
+    }
+
+    private void CopySparsePageStorage(
+        VkBuffer oldDistance,
+        VkBuffer oldAttributes,
+        VkBuffer newDistance,
+        VkBuffer newAttributes,
+        int preservedPageCount)
+    {
+        if (preservedPageCount <= 0)
+            return;
+
+        int distanceBytes = checked(
+            preservedPageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(short));
+        int attributeBytes = checked(
+            preservedPageCount * TerrainVolumeBenchSnapshot.ValuesPerBrick * sizeof(uint));
+
+        CommandBuffer[] commandBuffers = new CommandBuffer[1];
+        _device.AllocateCommandBuffers(
+            new VkCommandBufferAllocateInfo
+            {
+                CommandPool = _commandPool,
+                Level = VkCommandBufferLevel.Primary
+            },
+            commandBuffers);
+
+        CommandBuffer upload = commandBuffers[0];
+        VkFence fence = default;
+        bool fenceCreated = false;
+        try
+        {
+            upload.Begin(new VkCommandBufferBeginInfo
+            {
+                Flags = VkCommandBufferUsageFlags.OneTimeSubmitBit
+            });
+
+            VkBufferMemoryBarrier* before = stackalloc VkBufferMemoryBarrier[4];
+            before[0] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.ShaderReadBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = oldDistance,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(distanceBytes)
+            };
+            before[1] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.ShaderReadBit,
+                DstAccessMask = VkAccessFlags.TransferReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = oldAttributes,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(attributeBytes)
+            };
+            before[2] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.None,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = newDistance,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(distanceBytes)
+            };
+            before[3] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.None,
+                DstAccessMask = VkAccessFlags.TransferWriteBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = newAttributes,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(attributeBytes)
+            };
+            upload.PipelineBarrier(
+                VkPipelineStageFlags.FragmentShaderBit,
+                VkPipelineStageFlags.TransferBit,
+                VkDependencyFlags.None,
+                [],
+                new ReadOnlySpan<VkBufferMemoryBarrier>(before, 4),
+                []);
+
+            VkBufferCopy distanceCopy = new()
+            {
+                SrcOffset = ByteSize.Zero,
+                DstOffset = ByteSize.Zero,
+                Size = ByteSize.Of(distanceBytes)
+            };
+            VkBufferCopy attributeCopy = new()
+            {
+                SrcOffset = ByteSize.Zero,
+                DstOffset = ByteSize.Zero,
+                Size = ByteSize.Of(attributeBytes)
+            };
+            upload.CopyBuffer(oldDistance, newDistance, [distanceCopy]);
+            upload.CopyBuffer(oldAttributes, newAttributes, [attributeCopy]);
+
+            VkBufferMemoryBarrier* after = stackalloc VkBufferMemoryBarrier[2];
+            after[0] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = newDistance,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(distanceBytes)
+            };
+            after[1] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.TransferWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = newAttributes,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(attributeBytes)
+            };
+            upload.PipelineBarrier(
+                VkPipelineStageFlags.TransferBit,
+                VkPipelineStageFlags.FragmentShaderBit,
+                VkDependencyFlags.None,
+                [],
+                new ReadOnlySpan<VkBufferMemoryBarrier>(after, 2),
+                []);
+            upload.End();
+
+            fence = _device.CreateFence(VkFenceCreateFlags.None, null);
+            fenceCreated = true;
+            _graphicsQueue.Submit([], [], [upload], [], fence);
+            _device.WaitForFence(fence, -1);
+        }
+        finally
+        {
+            if (fenceCreated)
+                _device.DestroyFence(fence, null);
         }
     }
 
@@ -1288,6 +1740,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             PendingSparsePageUpload upload = _pendingSparsePageUploads.Dequeue();
             _allocator.DestroyBuffer(upload.DistanceStaging, upload.DistanceAllocation);
             _allocator.DestroyBuffer(upload.AttributeStaging, upload.AttributeAllocation);
+            if (upload.PageTableUpdateCount > 0)
+                _allocator.DestroyBuffer(upload.PageTableStaging, upload.PageTableAllocation);
         }
 
         while (_pendingSparseMarkerUploads.Count > 0)
@@ -1350,6 +1804,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _benchDescriptorSet = default;
         _benchSourceVersion = -1;
         _benchPageCount = 0;
+        _benchPageCapacity = 0;
         _benchGpuBytes = 0;
         _benchMarkerBytes = 0;
         _terrainPbrGpuBytes = 0;

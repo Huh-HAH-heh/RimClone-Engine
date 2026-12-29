@@ -1023,7 +1023,10 @@ internal static class Program
                     {
                         TerrainVolumePagePatchBatch patch = completedPatchTask.GetAwaiter().GetResult();
                         if (patch.PageCount > 0)
+                        {
                             renderer.QueueTerrainVolumePageUpdates(patch);
+                            volumeSnapshot.ApplyPageAllocations(patch);
+                        }
                         else
                             TerrainDiagnostics.Bench(
                                 $"SPARSE_EDIT_PATCH_EMPTY version={patch.SourceVersion} reason=no-resident-pages");
@@ -1031,6 +1034,7 @@ internal static class Program
                         sparsePatchRetryBlocked = false;
                         TerrainDiagnostics.Bench(
                             $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount} " +
+                            $"newPages={patch.NewPageCount} totalAllocated={patch.TotalAllocatedPageCount} " +
                             $"pageSizeM={TerrainVolumeBenchSnapshot.PageSizeMeters:0.###}");
                     }
                     catch (Exception exception)
