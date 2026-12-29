@@ -862,9 +862,9 @@ void main()
 
     // Optional AI digital-vision overlay. No grid, contour, edge or noise
     // calculations execute unless this single SSBO flag is enabled.
-    vec4 aiVisionSettings = terrainEditMarkers[TERRAIN_AI_VISION_SETTINGS_INDEX];
-    if (aiVisionSettings.x > 0.5)
+    if (terrainEditMarkers[0].y > 0.5)
     {
+        vec4 aiVisionSettings = terrainEditMarkers[TERRAIN_AI_VISION_SETTINGS_INDEX];
         float aiTimeSeconds = terrainEditMarkers[TERRAIN_AI_VISION_TIME_INDEX].x;
         float aiFrameSeed = floor(aiTimeSeconds * 15.0);
         float noiseValue =
