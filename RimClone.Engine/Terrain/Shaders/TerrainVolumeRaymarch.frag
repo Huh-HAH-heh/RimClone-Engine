@@ -68,6 +68,13 @@ vec3 skyColor(vec3 rayDirection)
 }
 
 const float TERRAIN_PI = 3.14159265359;
+float terrainPixelHash(vec2 pixel, float seed)
+{
+    vec3 p = fract(vec3(pixel.xyx) * vec3(0.1031, 0.1030, 0.0973) + seed * 0.11369);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
 
 vec3 raymarchStepColor(int steps)
 {
@@ -651,8 +658,8 @@ void main()
 
     vec3 color = vec3(0.012, 0.018, 0.029);
 
-    // Far terrain avoids 8-corner material blending, surface maps and normal maps.
-    // Near terrain retains the complete material/PBR path.
+    // Base rendering transitions smoothly from full PBR to distant diffuse.
+    // Pixel dithering is strongest in the middle and fades to zero at both ends.
     if (diagnosticMode == 0 || diagnosticMode == 2)
     {
         vec3 materialDx = dFdx(materialPosition);
@@ -664,7 +671,45 @@ void main()
             ? normalize(pc.sun.xyz)
             : vec3(0.0, 1.0, 0.0);
 
-        if (hitT > 300.0)
+        float transitionBase = smoothstep(220.0, 360.0, hitT);
+        float transitionNoise = terrainPixelHash(floor(gl_FragCoord.xy), 0.0) - 0.5;
+        float transitionDither = transitionNoise * 0.12 *
+            (4.0 * transitionBase * (1.0 - transitionBase));
+        float farBlend = clamp(transitionBase + transitionDither, 0.0, 1.0);
+
+        vec3 nearColor = vec3(0.0);
+        vec3 farColor = vec3(0.0);
+
+        // At and beyond 360 m, this branch is skipped entirely:
+        // no 8-corner material blend, normal map or surface map.
+        if (farBlend < 1.0)
+        {
+            float pbrTextureBlend = smoothstep(90.0, 300.0, hitT);
+            TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
+                materialPosition,
+                normal,
+                materialDx,
+                materialDy,
+                pbrTextureBlend);
+
+            if (diagnosticMode == 0)
+            {
+                pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+                nearColor = evaluateTerrainPbr(
+                    pbrMaterial,
+                    normalize(-rayDirection),
+                    lightDirection,
+                    clamp(pc.sun.w, 0.0, 1.0));
+            }
+            else
+            {
+                nearColor = pbrMaterial.albedo;
+            }
+        }
+
+        // At and below 220 m, this branch is skipped. In the transition
+        // band it is blended with PBR; after 360 m it is the only shading path.
+        if (farBlend > 0.0)
         {
             uint farMaterialId = sampleMaterial(materialPosition) & 0xffffu;
             int farLayer = terrainMaterialLayer(farMaterialId);
@@ -685,53 +730,29 @@ void main()
 
                 float nDotL = max(dot(normal, lightDirection), 0.0);
                 float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-                float directIntensity = clamp(pc.sun.w, 0.0, 1.0);
-                vec3 ambient = mix(
-                    vec3(0.11, 0.13, 0.17),
-                    vec3(0.34, 0.43, 0.55),
+                vec3 skyRadiance = mix(
+                    vec3(0.035, 0.045, 0.065),
+                    vec3(0.38, 0.49, 0.65),
                     skyFactor);
-                vec3 direct = vec3(1.0, 0.93, 0.82) *
-                    (nDotL * directIntensity * 0.78);
-                vec3 farLinearColor = farAlbedo * (ambient + direct);
-                vec3 farColor = farLinearColor / (farLinearColor + vec3(1.0));
+                float directIntensity = clamp(pc.sun.w, 0.0, 1.0);
 
-                // Atmospheric scattering smoothly merges distant slopes into the sky.
-                float fogEnd = max(900.0, tFar);
-                float fogAmount = smoothstep(300.0, fogEnd, hitT);
-                color = mix(farColor, skyColor(rayDirection), fogAmount);
+                // Match near PBR diffuse: sun radiance / PI, same sky ambient
+                // scale, and the same filmic compression.
+                vec3 directDiffuse = vec3(4.0, 3.82, 3.55) *
+                    (directIntensity * nDotL / TERRAIN_PI);
+                vec3 ambientDiffuse = skyRadiance * 0.48;
+                vec3 farLinearColor = farAlbedo *
+                    (directDiffuse + ambientDiffuse);
+                farColor = farLinearColor / (farLinearColor + vec3(1.0));
             }
             else
             {
-                // Preserve the unlit-albedo diagnostic's original meaning.
-                color = farAlbedo;
+                // Preserve the unlit-albedo diagnostic.
+                farColor = farAlbedo;
             }
         }
-        else
-        {
-            float farBlend = smoothstep(90.0, 300.0, hitT);
-            TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
-                materialPosition,
-                normal,
-                materialDx,
-                materialDy,
-                farBlend);
 
-            vec3 unlitMaterialColor = pbrMaterial.albedo;
-            if (diagnosticMode == 0)
-            {
-                pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
-                color = evaluateTerrainPbr(
-                    pbrMaterial,
-                    normalize(-rayDirection),
-                    lightDirection,
-                    clamp(pc.sun.w, 0.0, 1.0));
-            }
-            else
-            {
-                // Textured albedo only: no sunlight, sky ambient or PBR lighting.
-                color = unlitMaterialColor;
-            }
-        }
+        color = mix(nearColor, farColor, farBlend);
     }
     else if (diagnosticMode == 4)
     {
@@ -748,7 +769,6 @@ void main()
             1.0);
         color = vec3(lighting);
     }
-
     // SparseBrick diagnostic views intentionally retain their previous meanings.
     if (diagnosticMode == 1)
     {
@@ -838,6 +858,63 @@ void main()
             : vec3(0.92, 0.48, 0.16);
         color = mix(color, brushColor, ring * 0.95);
         color = mix(color, brushColor * 0.55, inner * 0.10);
+    }
+
+    // Optional AI digital-vision overlay. No grid, contour, edge or noise
+    // calculations execute unless this single SSBO flag is enabled.
+    vec4 aiVisionSettings = terrainEditMarkers[TERRAIN_AI_VISION_SETTINGS_INDEX];
+    if (aiVisionSettings.x > 0.5)
+    {
+        float aiTimeSeconds = terrainEditMarkers[TERRAIN_AI_VISION_TIME_INDEX].x;
+        float aiFrameSeed = floor(aiTimeSeconds * 15.0);
+        float noiseValue =
+            terrainPixelHash(floor(gl_FragCoord.xy), aiFrameSeed) * 2.0 - 1.0;
+
+        vec2 gridCoordinate = hitPosition.xz * 0.25;
+        vec2 gridFraction = fract(gridCoordinate);
+        vec2 gridDistance = min(gridFraction, 1.0 - gridFraction);
+        vec2 gridAa = max(fwidth(gridCoordinate), vec2(1e-4));
+        float gridX = 1.0 - smoothstep(
+            gridAa.x * 0.40, gridAa.x * 1.45, gridDistance.x);
+        float gridZ = 1.0 - smoothstep(
+            gridAa.y * 0.40, gridAa.y * 1.45, gridDistance.y);
+        float coordinateGrid = max(gridX, gridZ);
+
+        float contourCoordinate = hitPosition.y * 0.25;
+        float contourFraction = fract(contourCoordinate);
+        float contourDistance = min(contourFraction, 1.0 - contourFraction);
+        float contourAa = max(fwidth(contourCoordinate), 1e-4);
+        float heightContours = 1.0 - smoothstep(
+            contourAa * 0.40, contourAa * 1.50, contourDistance);
+
+        float normalGradient = length(fwidth(normal));
+        float grazingAngle = 1.0 -
+            abs(dot(normal, normalize(-rayDirection)));
+        float normalEdges = clamp(
+            normalGradient * 4.0 + smoothstep(0.78, 0.98, grazingAngle) * 0.55,
+            0.0,
+            1.0);
+
+        float noiseIntensity = clamp(aiVisionSettings.y, 0.0, 1.0);
+        float gridBrightness = clamp(aiVisionSettings.z, 0.0, 1.0);
+        float contourStrength = clamp(aiVisionSettings.w, 0.0, 1.0);
+
+        color = mix(
+            color,
+            vec3(0.035, 0.76, 1.0),
+            coordinateGrid * gridBrightness * 0.42);
+        color = mix(
+            color,
+            vec3(0.16, 1.0, 0.72),
+            heightContours * contourStrength * 0.48);
+        color = mix(
+            color,
+            vec3(0.46, 0.94, 1.0),
+            normalEdges * 0.30);
+        color = clamp(
+            color + vec3(noiseValue * noiseIntensity * 0.075),
+            0.0,
+            1.0);
     }
 
     outColor = vec4(color, 1.0);
