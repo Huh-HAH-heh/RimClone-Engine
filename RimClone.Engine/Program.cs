@@ -571,6 +571,7 @@ internal static class Program
         };
 
         double previousTime = Glfw.Time;
+        long renderedFrameSequence = 0;
         double nextCameraHeightQueryTime = previousTime;
         float cameraHeightAboveSdf = float.NaN;
 
@@ -859,8 +860,15 @@ internal static class Program
             settings.AutoRotate = autoRotate;
             settings.ShowHorizontalSlice = showHorizontalSlice;
 
-            if (settings.ShowFps)
-                ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
+            ImGui.SetNextWindowPos(new float2(12f, 18f), ImGuiCond.Always);
+            if (ImGui.Begin(
+                    "Sparse Brick / Vulkan raymarch"u8,
+                    ImGuiWindowFlags.NoCollapse |
+                    ImGuiWindowFlags.NoSavedSettings |
+                    ImGuiWindowFlags.AlwaysAutoResize))
+            {
+                if (settings.ShowFps)
+                    ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
             string diagnosticLabel = settings.TerrainVisualDiagnosticMode switch
             {
@@ -888,8 +896,11 @@ internal static class Program
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
-            ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
-            ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
+                ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
+                ImGui.Text(settings.ShowTerrainEditor
+                    ? "Панель кистей (F4): ОТКРЫТА"
+                    : "Панель кистей (F4): ЗАКРЫТА (нажмите F4 для настройки кисти)");
+                ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
             ImGui.SameLine();
             if (ImGui.Button("Камера (F6)"u8))
                 settings.ShowCameraTool = !settings.ShowCameraTool;
@@ -920,8 +931,10 @@ internal static class Program
                 $"SDF source revision: {worldScene.WorldForRaycast.Version} | " +
                 $"edit queue: {sparseCommittedEdits.Count + (worldScene.IsSynchronizingEdits ? 1 : 0)} | " +
                 $"uploaded GPU revision: {renderer.TerrainBenchSourceVersion}");
-            if (showHorizontalSlice)
-                ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
+                if (showHorizontalSlice)
+                    ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
+            }
+            ImGui.End();
 
             bool previousSectionView = showHorizontalSlice;
             float sectionHeight = settings.HorizontalSliceHeightMeters;
@@ -1164,6 +1177,9 @@ internal static class Program
                 ImGui.GetDrawData(),
                 volumeBenchMode);
 
+            // Exactly one diagnostics record for this completed RenderFrame.
+            TerrainDiagnostics.RecordFrame(++renderedFrameSequence, frameIntervalMs);
+
             if (volumeBench is not null)
             {
                 double renderCpuMs =
@@ -1216,7 +1232,6 @@ internal static class Program
                 VulkanTerrainRenderer.TerrainFarMinStepMaxMeters,
                 VulkanTerrainRenderer.TerrainFarShadingDistanceMeters);
 
-            TerrainDiagnostics.RecordFrame(frameIntervalMs);
         }
 
         // The snapshot worker reads the world cache. Finish it before Main disposes

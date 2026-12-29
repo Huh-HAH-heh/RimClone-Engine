@@ -508,16 +508,31 @@ vec3 evaluateTerrainPbr(
                   sunRadiance * nDotL;
 
     float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 skyRadiance = mix(
-        vec3(0.035, 0.045, 0.065),
-        vec3(0.38, 0.49, 0.65),
-        skyFactor);
-    vec3 ambientDiffuse = diffuseWeight * material.albedo *
-                          skyRadiance * material.ao * 0.48;
-    vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * skyRadiance *
-                           material.ao * (0.045 + (1.0 - material.roughness) * 0.13);
+    vec3 skyIrradiance = vec3(0.62, 0.73, 0.88);
+    vec3 groundIrradiance = vec3(0.34, 0.27, 0.22);
+    vec3 hemisphereRadiance = mix(groundIrradiance, skyIrradiance, skyFactor);
 
-    vec3 linearColor = direct + ambientDiffuse + ambientSpecular;
+    // Do not let the material AO map extinguish all indirect light in cavities.
+    // The ambient floor keeps inverted/underside faces readable when N.L is zero.
+    float indirectAo = mix(0.58, 1.0, material.ao);
+    vec3 ambientDiffuse = diffuseWeight * material.albedo *
+                          hemisphereRadiance * indirectAo * 0.82;
+    vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * hemisphereRadiance *
+                           indirectAo * (0.055 + (1.0 - material.roughness) * 0.12);
+
+    // Soft wrap extends illumination slightly around grazing surfaces. The
+    // back-scatter term is view-weighted and remains separate from direct N.L.
+    float signedNdotL = dot(normal, lightDirection);
+    float wrappedNdotL = clamp((signedNdotL + 0.45) / 1.45, 0.0, 1.0);
+    float backFacingLight = max(-signedNdotL, 0.0);
+    float viewToBackLight = max(dot(viewDirection, -lightDirection), 0.0);
+    float backScatter = backFacingLight *
+                        viewToBackLight * viewToBackLight;
+    vec3 wrapBackScatter = diffuseWeight * material.albedo *
+        (sunRadiance / TERRAIN_PI) * indirectAo *
+        (wrappedNdotL * 0.045 + backScatter * 0.11);
+
+    vec3 linearColor = direct + ambientDiffuse + ambientSpecular + wrapBackScatter;
     // Compact filmic compression keeps bright snow, gold and crystal albedo in range.
     return linearColor / (linearColor + vec3(1.0));
 }
@@ -1083,7 +1098,7 @@ void main()
             float contourFraction = fract(contourCoordinate);
             float contourDistance = min(contourFraction, 1.0 - contourFraction);
             float contourFootprint = fwidth(contourCoordinate);
-            float contourAa = max(contourFootprint, 0.015);
+            float contourAa = clamp(contourFootprint, 0.018, 0.065);
             float heightContours = 1.0 - smoothstep(
                 contourAa * 0.40, contourAa * 1.50, contourDistance);
 
@@ -1091,8 +1106,12 @@ void main()
                 0.08,
                 0.28,
                 1.0 - abs(normal.y));
+            float contourViewFactor = smoothstep(
+                0.10,
+                0.32,
+                max(dot(normal, -rayDirection), 0.0));
             float contourDistanceFade = 1.0 - smoothstep(220.0, 350.0, hitT);
-            heightContours *= slopeFactor * contourDistanceFade;
+            heightContours *= slopeFactor * contourDistanceFade * contourViewFactor;
             color = mix(
                 color,
                 vec3(0.16, 1.0, 0.72),

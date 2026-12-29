@@ -148,6 +148,8 @@ internal static class TerrainDiagnostics
     private static double _benchRenderCpuMax;
 
     private static long _frameCount;
+    private static long _lastRecordedFrameId;
+    private static long _duplicateFrameRecords;
     private static double _frameSum;
     private static double _frameMax;
     private static long _mainUpdateCount;
@@ -411,12 +413,32 @@ internal static class TerrainDiagnostics
     /// Counts every successfully rendered frame independently from the optional
     /// benchmark subsystem. This is the source for summary.txt frame/FPS/p95.
     /// </summary>
-    public static void RecordFrame(double frameIntervalMs)
+    public static void RecordFrame(long frameId, double frameIntervalMs)
     {
-        if (Volatile.Read(ref _channel) is null ||
+        if (frameId <= 0 ||
+            Volatile.Read(ref _channel) is null ||
             !double.IsFinite(frameIntervalMs) ||
             frameIntervalMs <= 0d)
             return;
+
+        long previousFrameId = Volatile.Read(ref _lastRecordedFrameId);
+        while (true)
+        {
+            if (frameId <= previousFrameId)
+            {
+                Interlocked.Increment(ref _duplicateFrameRecords);
+                return;
+            }
+
+            long observedFrameId = Interlocked.CompareExchange(
+                ref _lastRecordedFrameId,
+                frameId,
+                previousFrameId);
+            if (observedFrameId == previousFrameId)
+                break;
+
+            previousFrameId = observedFrameId;
+        }
 
         _frameCount++;
         _frameSum += frameIntervalMs;
@@ -662,6 +684,8 @@ internal static class TerrainDiagnostics
         _benchRenderCpuSum = 0d;
         _benchRenderCpuMax = 0d;
         _frameCount = 0;
+        _lastRecordedFrameId = 0;
+        _duplicateFrameRecords = 0;
         _frameSum = 0d;
         _frameMax = 0d;
         _mainUpdateCount = 0;
@@ -938,6 +962,7 @@ internal static class TerrainDiagnostics
         report.AppendLine();
         report.AppendLine("[FRAME]");
         report.AppendLine($"Frames: {_frameCount:N0}");
+        report.AppendLine($"Duplicate frame records suppressed: {Interlocked.Read(ref _duplicateFrameRecords):N0}");
         report.AppendLine($"Average FPS: {averageFps:0.0}");
         report.AppendLine($"Frame interval ms: avg={averageFrameMs:0.###}, p95<={Percentile95(_frameHistogram, _frameCount)}, max={_frameMax:0.###}");
         report.AppendLine();
