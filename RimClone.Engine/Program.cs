@@ -1002,6 +1002,13 @@ internal static class Program
                     ? new Vector4(terrainEditor.HitPosition,
                         activeToolIsDiagnostic ? -settings.TerrainBrushRadiusMeters : settings.TerrainBrushRadiusMeters)
                     : Vector4.Zero;
+            renderer.QueueTerrainAiVisionSettings(
+                settings.EnableAiVision,
+                settings.AiVisionNoiseIntensity,
+                settings.AiVisionGridBrightness,
+                settings.AiVisionContourStrength,
+                (float)Glfw.Time);
+
 
             long renderStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             renderer.RenderFrame(
