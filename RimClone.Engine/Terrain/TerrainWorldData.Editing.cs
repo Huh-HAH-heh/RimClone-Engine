@@ -173,6 +173,9 @@ internal sealed partial class TerrainWorldData
         if (materialId == 0)
             throw new ArgumentOutOfRangeException(nameof(materialId));
 
+        var stroke = new TerrainBrushStroke(centerMeters, radiusMeters, 1f, materialId);
+        ValidateBrush(stroke);
+
         long brushApplyStarted = TerrainDiagnostics.BeginStage();
         long started = Stopwatch.GetTimestamp();
         const float propagationBandMeters = TerrainVolumeBenchSnapshot.DistanceBandMeters;
