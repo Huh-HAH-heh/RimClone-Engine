@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Text;
 
 using Arch.Core;
+using Arch.Core.Extensions;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Simulation;
 

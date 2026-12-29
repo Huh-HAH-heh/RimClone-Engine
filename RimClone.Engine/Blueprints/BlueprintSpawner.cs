@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arch.Core;
+using Arch.Core.Extensions;
 using Brutal.JoltApi;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Simulation;
@@ -154,6 +155,7 @@ internal sealed class BlueprintSpawner
 
             _physics.ApplyBodyImpulse(bodyId, impulse);
 
+            moduleOwnersTransferred = true;
             for (int i = 0; i < component.Length; i++)
             {
                 int nodeIndex = component[i];
@@ -161,8 +163,6 @@ internal sealed class BlueprintSpawner
                 ref RenderModuleInstance render = ref module.Get<RenderModuleInstance>();
                 render.Owner = root;
             }
-            moduleOwnersTransferred = true;
-
             _integrity.RegisterGraph(fragment);
             return fragment;
         }
