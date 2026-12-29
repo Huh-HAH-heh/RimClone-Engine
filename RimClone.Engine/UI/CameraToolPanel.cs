@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
+using Brutal.Strings;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Terrain;
