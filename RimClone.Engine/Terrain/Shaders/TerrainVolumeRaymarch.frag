@@ -68,7 +68,6 @@ vec3 skyColor(vec3 rayDirection)
 }
 
 const float TERRAIN_PI = 3.14159265359;
-const float TERRAIN_RAY_STEP_SCALE = 0.80;
 
 vec3 raymarchStepColor(int steps)
 {
@@ -512,8 +511,19 @@ void main()
         if (isnan(sdfDistance) || isinf(sdfDistance))
             break;
 
-        float minStep = max(0.75, t * 0.012);
-        float hitEpsilon = max(0.05, t * 0.0025);
+        float distanceLodBlend = smoothstep(20.0, 140.0, t);
+        float minStep = mix(
+            0.15,
+            max(0.75, t * 0.012),
+            distanceLodBlend);
+        float localStepScale = mix(
+            0.45,
+            0.80,
+            smoothstep(30.0, 140.0, t));
+        float hitEpsilon = mix(
+            0.015,
+            max(0.05, t * 0.0025),
+            distanceLodBlend);
         bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
         bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
 
@@ -546,7 +556,11 @@ void main()
                 refineHighT > refineLowT &&
                 lowHasInitialSign != highHasInitialSign)
             {
-                for (int refine = 0; refine < 2; ++refine)
+                // Keep the initial-side endpoint as the bracket anchor.
+                // For a ray coming from air, refineLowT always has SDF >= 0;
+                // choose it so the hit position and normal are outside terrain.
+                int refinementCount = t < 150.0 ? 5 : 2;
+                for (int refine = 0; refine < refinementCount; ++refine)
                 {
                     float middle = (refineLowT + refineHighT) * 0.5;
                     float middleDistance = sampleDistance(
@@ -554,11 +568,19 @@ void main()
                     bool midpointHasInitialSign =
                         (middleDistance < 0.0) == startsInside;
                     if (midpointHasInitialSign)
+                    {
                         refineLowT = middle;
+                        refineLowDistance = middleDistance;
+                    }
                     else
+                    {
                         refineHighT = middle;
+                    }
                 }
-                hitT = (refineLowT + refineHighT) * 0.5;
+
+                // Select the endpoint on the air side of the zero crossing.
+                // A ray starting inside uses the opposite endpoint (outside).
+                hitT = startsInside ? refineHighT : refineLowT;
             }
             else
             {
@@ -585,7 +607,7 @@ void main()
         previousDistance = sdfDistance;
         previousPageWasAir = currentPageIsAir;
 
-        float stepDist = max(abs(sdfDistance) * TERRAIN_RAY_STEP_SCALE, minStep);
+        float stepDist = max(abs(sdfDistance) * localStepScale, minStep);
         t += stepDist;
     }
 
