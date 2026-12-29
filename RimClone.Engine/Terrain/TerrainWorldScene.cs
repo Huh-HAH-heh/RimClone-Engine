@@ -114,6 +114,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 TerrainDiagnostics.Editor(
                     $"BRUSH_EDIT_FAILED id={_activeBrushEdit.Id} " +
                     $"brush={_activeBrushEdit.Brush.Name} error={exception}");
+                TerrainDiagnostics.Editor(
+                    $"STROKE_REJECTED reason=worker-exception brush={_activeBrushEdit.Brush.Name} " +
+                    $"hit={_activeBrushEdit.Stroke.Center} affectedBlocks=0");
             }
 
             if (hasResult)
@@ -129,6 +132,9 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 {
                     TerrainDiagnostics.Editor(
                         $"BRUSH_EDIT_NO_CHANGE id={result.Id} brush={_activeBrushEdit.Brush.Name}");
+                    TerrainDiagnostics.Editor(
+                        $"STROKE_REJECTED reason=no-sample-change brush={_activeBrushEdit.Brush.Name} " +
+                        $"hit={_activeBrushEdit.Stroke.Center} affectedBlocks={result.AffectedBlockCount}");
                 }
                 else if (!_world.TryCommitEditFork(
                     result.Fork,
@@ -160,7 +166,12 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
 
                     _editMarkerRevision++;
                     TerrainDiagnostics.Editor(
+                        $"STROKE_APPLY brush={_activeBrushEdit.Brush.Name} " +
+                        $"hit={_activeBrushEdit.Stroke.Center} affectedBlocks={result.AffectedBlockCount} " +
+                        $"bounds={result.ChangedBounds} version={committedVersion}");
+                    TerrainDiagnostics.Editor(
                         $"SPARSE_EDIT_COMMITTED id={result.Id} brush={_activeBrushEdit.Brush.Name} " +
+                        $"affectedBlocks={result.AffectedBlockCount} " +
                         $"version={result.ExpectedVersion}->{committedVersion} " +
                         $"bounds={result.ChangedBounds}");
                 }
@@ -179,11 +190,15 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
         TerrainWorldData fork = _world.CreateEditFork();
         TerrainPendingBrushEdit operation = _activeBrushEdit;
         _pendingBrushBuild = Task.Run(() =>
-            new TerrainBrushEditBuildResult(
+        {
+            TerrainSampleBounds changedBounds = operation.Brush.Apply(fork, operation.Stroke);
+            return new TerrainBrushEditBuildResult(
                 operation.Id,
                 expectedVersion,
                 fork,
-                operation.Brush.Apply(fork, operation.Stroke)));
+                changedBounds,
+                fork.EditedStorageBlockCount);
+        });
     }
 
     public bool TryDequeueCommittedEdit(out TerrainCommittedEdit edit)

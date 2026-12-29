@@ -223,6 +223,13 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 
 Последние три — диагностические кисти; они не меняют мир. После commit реального изменения обновляются затронутые SparseBrick pages и dirty Jolt colliders.
 
+- Видимость панели редактора и включение инструмента независимы. Закрытие панели (F4) не выключает кисть и не сбрасывает положение курсора; при включённом инструменте SDF-raycast обновляется каждый кадр, даже когда панель скрыта.
+- Штрих принимается, если кисть включена, курсор не захвачен ImGui, не открыты главное меню/настройки и SparseBrick storage готов. Захват GUI блокирует изменение мира, но не сам raycast. 3D-маркер кисти отображается независимо от видимости панели.
+- `STROKE_REJECTED reason=...` объясняет отказ; `STROKE_QUEUED` означает постановку операции в worker queue; `STROKE_APPLY brush=... hit=... affectedBlocks=...` появляется только после успешного commit и содержит фактическое число изменённых `TerrainStorageBlock`.
+- GPU SparseBrick page — это 8³ отсчётов с шагом 4 м, то есть физический объём 32×32×32 м. После commit `BuildPagePatches` расширяет bounds на один 4-метровый sample, определяет затронутые резидентные страницы, пересчитывает для всех 512 отсчётов каждой страницы Q8 signed distance и `MaterialFlags` (MaterialId в младших 16 битах, Flags в старших 16 битах). Immutable `TerrainDensitySnapshot` читает committed `TerrainStorageBlock` и базовую плотность через leased `TerrainBaseDensityPageCache`.
+- Последовательность успешного изменения: `STROKE_APPLY` → `SPARSE_EDIT_COMMIT_OBSERVED` → `SPARSE_EDIT_PAGE_PATCH_BUILT` → `SPARSE_EDIT_UPLOAD_QUEUED` → `SPARSE_EDIT_UPLOAD_RECORDED batches>0 pages>0`. Поле `markers` — отдельная передача маркеров и не заменяет обновление страниц.
+- Для геометрических операций committed bounds также передаются в `TerrainPhysicsWorld.MarkDirty`; затронутые резидентные 16-метровые Jolt chunks ставятся в очередь на перестройку. Старый collider остаётся активным до установки нового; событие `PHYSICS_CHUNK_INSTALLED` подтверждает замену. Paint не меняет форму SDF, но проходит тот же commit и GPU attribute update pipeline.
+
 ## 4. Диагностические режимы рендера
 
 HUD-комбо «GPU диагностика» в `Program.cs` содержит Beauty и все семь режимов 1–7. В окне настроек Sparse Brick список сейчас включает Beauty и режимы 1–6; Raymarch steps (7) выбирается через HUD-комбо. Режимы в `Program.cs` / shader `diagnosticMode`:
@@ -337,7 +344,10 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и максимальный `farMinStepMax=4` у горизонта;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_WINDOW`, `PHYSICS_TEST_BODIES_SPAWNED` — состояние физики;
-- `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора.
+- `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора; при включённой кисти raycast выполняется каждый кадр.
+- `RAW_LMB_DOWN` фиксирует видимость панели, включение кисти, GUI capture и причину блокировки; затем проверяйте `STROKE_REJECTED`, `STROKE_BEGIN` / `STROKE_END`, `STROKE_QUEUED` и `STROKE_APPLY`.
+- `SPARSE_EDIT_COMMIT_OBSERVED ... joltDirtyChunks=...` подтверждает передачу dirty bounds в Jolt; `PHYSICS_CHUNK_INSTALLED` фиксирует завершение пересборки collider.
+- `SPARSE_EDIT_PAGE_PATCH_BUILT` содержит число 32-метровых страниц и объём пересчитанных SDF/MaterialFlags; `SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages` означает, что кисть затронула область, которой нет в SparseBrick page table (для неё нужен рост page table/SSBO), а не проблему raycast или worker commit.
 
 `summary.txt` использует общий счётчик каждого успешно отрисованного кадра, а не benchmark-only `FRAME_WINDOW`: `Frames`, `Average FPS`, среднее/p95/max frame interval заполняются и в SparseBrick без активного окна benchmark.
 

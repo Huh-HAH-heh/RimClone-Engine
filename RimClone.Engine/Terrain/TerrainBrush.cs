@@ -35,7 +35,8 @@ internal readonly record struct TerrainBrushEditBuildResult(
     long Id,
     long ExpectedVersion,
     TerrainWorldData Fork,
-    TerrainSampleBounds ChangedBounds);
+    TerrainSampleBounds ChangedBounds,
+    int AffectedBlockCount);
 
 internal interface ITerrainBrush
 {

@@ -140,11 +140,12 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         StartNextChunkBuild();
     }
 
-    public void MarkDirty(in TerrainSampleBounds changedBounds)
+    public int MarkDirty(in TerrainSampleBounds changedBounds)
     {
         if (_disposed || changedBounds.IsEmpty)
-            return;
+            return 0;
 
+        int dirtyChunkCount = 0;
         int halo = TerrainGrid.MesherHalo;
         int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
         int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
@@ -165,11 +166,14 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             if (!_desiredChunks.Contains(chunk))
                 continue;
 
+            dirtyChunkCount++;
             if (_hasBuildingChunk && _buildingChunk == chunk)
                 _dirtyChunks.Add(chunk);
             else
                 QueueBuild(chunk);
         }
+
+        return dirtyChunkCount;
     }
 
     public void SpawnTestPair(in CameraState camera)
@@ -354,6 +358,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 result.Coordinate,
                 new TerrainCollider(newBodyId, result.Shape, result.TriangleCount));
             result.MarkShapeTransferred();
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_CHUNK_INSTALLED chunk={result.Coordinate} triangles={result.TriangleCount} " +
+                $"resident={_terrainBodies.Count}");
         }
         catch (Exception exception)
         {
