@@ -63,7 +63,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     public int ActiveRegionChunkCount => _desiredChunks.Count;
     public int PendingTerrainChunkCount =>
         _buildQueue.Count + (_buildTask is null ? 0 : 1);
-    public int DynamicBodyCount => _testBodies.Count + _blueprintBodies.Count;
+    public int DynamicBodyCount => _testBodies.Count;
+    public int TotalDynamicBodyCount => _testBodies.Count + _blueprintBodies.Count;
     public Vector3 Gravity => new(0f, -9.81f, 0f);
 
     public TerrainPhysicsWorld(TerrainWorldData world)

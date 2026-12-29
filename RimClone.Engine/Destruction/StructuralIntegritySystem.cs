@@ -447,9 +447,10 @@ internal sealed class StructuralIntegritySystem : IDisposable
             camera.Distance * MathF.Sin(camera.Pitch),
             camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
         Vector3 forward = Vector3.Normalize(camera.Target - cameraPosition);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
-        if (right.LengthSquared() < 1e-6f)
-            right = Vector3.UnitX;
+        Vector3 rightCandidate = Vector3.Cross(forward, Vector3.UnitY);
+        Vector3 right = rightCandidate.LengthSquared() > 1e-6f
+            ? Vector3.Normalize(rightCandidate)
+            : Vector3.UnitX;
         Vector3 up = Vector3.Normalize(Vector3.Cross(right, forward));
         float aspect = viewport.X / Math.Max(1f, viewport.Y);
         int count = 0;
@@ -488,7 +489,9 @@ internal sealed class StructuralIntegritySystem : IDisposable
                     transform.Scale,
                     render.BaseColor,
                     render.MeshType,
-                    render.Flags);
+                    render.Flags,
+                    unchecked((uint)render.Owner.Id),
+                    checked((uint)render.NodeIndex));
             }
         }
 

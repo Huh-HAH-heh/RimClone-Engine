@@ -10,6 +10,8 @@ using Brutal.VulkanApi;
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.WorldEnvironment;
+using RimClone.Engine.Blueprints;
+using RimClone.Engine.Simulation;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Terrain;
@@ -394,8 +396,9 @@ internal static class Program
             $"speedWheel={settings.CameraBindings.SpeedPrimaryButton}");
 
         using var terrainPhysics = new TerrainPhysicsWorld(worldScene.WorldForRaycast);
-        // TerrainPhysicsWorld currently caps dynamic debug/test bodies at 48.
-        // This buffer is reused instead of allocating or copying each frame.
+        using var simulation = new EntitySimulation(terrainPhysics);
+        // Reused staging arrays avoid allocating a per-frame entity collection.
+        var entityRenderInstances = new EntityRenderData[4096];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
@@ -988,6 +991,79 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
+            if (ImGui.Begin("Entity Sandbox"u8))
+            {
+                ImGui.Text($"Graphs: {simulation.StructuralIntegrity.GraphCount} | " +
+                           $"nodes: {simulation.StructuralIntegrity.ActiveNodeCount} | " +
+                           $"dynamic bodies: {terrainPhysics.TotalDynamicBodyCount}");
+                bool hasSurfaceHit = terrainEditor.HasHit;
+                ImGui.Text(hasSurfaceHit
+                    ? $"SDF target: {terrainEditor.HitPosition}"
+                    : "Move the cursor over the SDF surface to choose a target.");
+
+                if (ImGui.Button("Spawn structure"u8))
+                {
+                    if (hasSurfaceHit)
+                    {
+                        Vector3 position = terrainEditor.HitPosition + Vector3.UnitY * 0.24f;
+                        simulation.Spawner.Spawn(
+                            StructureBlueprintGenerator.CreateDefault(),
+                            position,
+                            Quaternion.Identity);
+                    }
+                    else
+                        TerrainDiagnostics.Sim("BLUEPRINT_SPAWN_REJECTED reason=no-sdf-hit type=structure");
+                }
+
+                ImGui.SameLine();
+                if (ImGui.Button("Spawn robot squad"u8))
+                {
+                    if (hasSurfaceHit)
+                    {
+                        EntityBlueprint robot = UnitBlueprintGenerator.CreateRobot();
+                        Vector3 center = terrainEditor.HitPosition + Vector3.UnitY * 0.10f;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            Vector3 offset = new((i - 1) * 2.4f, 0f, 2.2f);
+                            simulation.Spawner.Spawn(robot, center + offset, Quaternion.Identity);
+                        }
+                    }
+                    else
+                        TerrainDiagnostics.Sim("BLUEPRINT_SPAWN_REJECTED reason=no-sdf-hit type=robot-squad");
+                }
+
+                if (ImGui.Button("Explosion at cursor"u8))
+                {
+                    if (hasSurfaceHit)
+                    {
+                        int affected = simulation.StructuralIntegrity.ApplyExplosion(
+                            terrainEditor.HitPosition, radius: 5.5f,
+                            damage: 260f, impulseStrength: 220f);
+                        TerrainDiagnostics.Sim(
+                            $"SANDBOX_EXPLOSION affectedNodes={affected} position={terrainEditor.HitPosition}");
+                    }
+                    else
+                        TerrainDiagnostics.Sim("EXPLOSION_REJECTED reason=no-sdf-hit");
+                }
+
+                ImGui.SameLine();
+                if (ImGui.Button("Shot at cursor"u8))
+                {
+                    if (hasSurfaceHit)
+                    {
+                        Vector3 impulse = terrainEditor.HitNormal * 110f + Vector3.UnitY * 24f;
+                        bool hit = simulation.StructuralIntegrity.ApplyHit(
+                            terrainEditor.HitPosition, searchRadius: 3.0f,
+                            damage: 115f, impulse: impulse);
+                        TerrainDiagnostics.Sim(
+                            $"SANDBOX_SHOT hit={hit} position={terrainEditor.HitPosition}");
+                    }
+                    else
+                        TerrainDiagnostics.Sim("SHOT_REJECTED reason=no-sdf-hit");
+                }
+            }
+            ImGui.End();
+
             bool guiCapture = ImGui.GetIO().WantCaptureMouse;
             string? brushInputBlockReason = !settings.TerrainEditingEnabled ? "brush-disabled" :
                 mainMenu.IsOpen ? "main-menu-open" :
@@ -1109,6 +1185,7 @@ internal static class Program
             }
 
             terrainPhysics.Update(camera.State, deltaTime);
+            simulation.Update();
             int physicsDebugBodyCount = 0;
             if (settings.ShowCameraTool || settings.CameraMode != 0)
                 physicsDebugBodyCount = terrainPhysics.CopyDebugBodies(physicsDebugBodies);
@@ -1160,6 +1237,14 @@ internal static class Program
 
 
             long renderStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            int visibleEntityCount = simulation.CollectRenderInstances(
+                cameraState,
+                new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                settings.CameraFovDegrees,
+                entityRenderInstances);
+            ReadOnlySpan<EntityRenderData> visibleEntities =
+                entityRenderInstances.AsSpan(0, visibleEntityCount);
+
             renderer.RenderFrame(
                 cameraState.Yaw,
                 cameraState.Pitch,
@@ -1178,7 +1263,9 @@ internal static class Program
                 environmentFrame,
                 guiBackend,
                 ImGui.GetDrawData(),
-                volumeBenchMode);
+                volumeBenchMode,
+                visibleEntities,
+                settings.EnableAiVision);
 
             // Exactly one diagnostics record for this completed RenderFrame.
             TerrainDiagnostics.RecordFrame(++renderedFrameSequence);

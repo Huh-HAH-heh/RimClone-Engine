@@ -76,6 +76,8 @@ internal struct EntityRenderData
     public Vector4 BaseColor;
     public int MeshType;
     public uint Flags;
+    public uint OwnerId;
+    public uint NodeIndex;
 
     public EntityRenderData(
         Vector3 position,
@@ -83,7 +85,9 @@ internal struct EntityRenderData
         Vector3 scale,
         Vector4 baseColor,
         int meshType,
-        uint flags)
+        uint flags,
+        uint ownerId,
+        uint nodeIndex)
     {
         Position = position;
         Rotation = rotation;
@@ -91,5 +95,7 @@ internal struct EntityRenderData
         BaseColor = baseColor;
         MeshType = meshType;
         Flags = flags;
+        OwnerId = ownerId;
+        NodeIndex = nodeIndex;
     }
 }
