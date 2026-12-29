@@ -674,6 +674,8 @@ vec3 sampleTerrainFarAlbedo(
 
 void main()
 {
+    // Misses and early-out diagnostics remain behind all scene geometry.
+    gl_FragDepth = 1.0;
     initVolumeSampler();
     int diagnosticMode = int(pc.section.z + 0.5);
     int raymarchSteps = 0;
@@ -920,6 +922,13 @@ void main()
     }
 
     vec3 hitPosition = rayOrigin + rayDirection * hitT;
+    vec3 cameraForwardDepth = normalize(pc.target.xyz - rayOrigin);
+    float viewDepth = max(dot(hitPosition - rayOrigin, cameraForwardDepth), 0.1);
+    const float depthNearPlane = 0.1;
+    const float depthFarPlane = 20000.0;
+    gl_FragDepth = depthFarPlane / (depthFarPlane - depthNearPlane) -
+        (depthFarPlane * depthNearPlane) /
+        ((depthFarPlane - depthNearPlane) * viewDepth);
     vec3 normal;
     if (sectionCut)
     {

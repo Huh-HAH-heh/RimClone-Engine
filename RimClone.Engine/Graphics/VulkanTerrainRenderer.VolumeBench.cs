@@ -1609,8 +1609,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         };
         VkPipelineDepthStencilStateCreateInfo depthState = new()
         {
-            DepthTestEnable = false,
-            DepthWriteEnable = false,
+            // The fullscreen raymarch always shades the pixel; gl_FragDepth stores
+            // the SDF hit distance for the later instanced geometry pass.
+            DepthTestEnable = true,
+            DepthWriteEnable = true,
+            DepthCompareOp = VkCompareOp.Always,
             DepthBoundsTestEnable = false,
             StencilTestEnable = false
         };

@@ -77,7 +77,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Format = VkFormat.D32SFloat,
             Samples = VkSampleCountFlags._1Bit,
             LoadOp = VkAttachmentLoadOp.Clear,
-            StoreOp = VkAttachmentStoreOp.DontCare,
+            StoreOp = VkAttachmentStoreOp.Store,
             StencilLoadOp = VkAttachmentLoadOp.DontCare,
             StencilStoreOp = VkAttachmentStoreOp.DontCare,
             InitialLayout = VkImageLayout.Undefined,

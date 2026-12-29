@@ -30,7 +30,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         EnvironmentFrameState environment,
         VulkanBackend guiBackend,
         ImDrawDataPtr drawData,
-        TerrainVolumeBenchMode volumeBenchMode)
+        TerrainVolumeBenchMode volumeBenchMode,
+        ReadOnlySpan<EntityRenderData> entityInstances,
+        bool aiVisionEnabled)
     {
         FrameContext frame = _frames[_frameIndex];
         long fenceStarted = Stopwatch.GetTimestamp();
@@ -145,6 +147,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 $"diagnosticMode={terrainVisualDiagnosticMode} " +
                 $"volumeStorageReady={TerrainBenchSparseReady}");
         }
+
+        DrawEntityInstancedPass(
+            _commandBuffer,
+            _frameIndex,
+            yaw,
+            pitch,
+            cameraDistance,
+            cameraFovDegrees,
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+            entityInstances,
+            aiVisionEnabled);
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
