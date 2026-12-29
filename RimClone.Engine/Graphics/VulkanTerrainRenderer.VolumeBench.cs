@@ -663,7 +663,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float yaw,
         float pitch,
         float cameraDistance,
-        float aspectRatio,
+        float cameraFovDegrees,
         Vector3 cameraTarget,
         float sectionHeightMeters,
         bool showHorizontalSlice,
@@ -710,9 +710,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             descriptorSets,
             []);
 
+        float halfFovRadians = Math.Clamp(cameraFovDegrees, 25f, 110f) *
+                                (MathF.PI / 360f);
+        float projectionScale = 1f / MathF.Tan(halfFovRadians);
+
         Span<float> pushConstants = stackalloc float[32]
         {
-            yaw, pitch, cameraDistance, aspectRatio,
+            yaw, pitch, cameraDistance, projectionScale,
             cameraTarget.X, cameraTarget.Y, cameraTarget.Z, terrainColor.Z,
             _benchBoundsMin.X, _benchBoundsMin.Y, _benchBoundsMin.Z, backgroundColor.X,
             _benchBoundsMax.X, _benchBoundsMax.Y, _benchBoundsMax.Z, backgroundColor.Y,
