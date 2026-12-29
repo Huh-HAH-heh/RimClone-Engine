@@ -83,7 +83,8 @@ internal static class Program
     private static void DrawTerrainPhysicsDiagnostics(
         TerrainPhysicsWorld physics,
         in CameraState camera,
-        int2 viewportSize)
+        int2 viewportSize,
+        float cameraFovDegrees)
     {
         ImGui.SetNextWindowPos(new float2(12f, 18f), ImGuiCond.Always);
         if (ImGui.Begin(
@@ -109,7 +110,7 @@ internal static class Program
         for (int i = 0; i < count; i++)
         {
             TerrainPhysicsDebugBody body = bodies[i];
-            if (!TryProjectPhysicsPoint(body.Position, camera, viewport, out Vector2 center))
+            if (!TryProjectPhysicsPoint(body.Position, camera, viewport, cameraFovDegrees, out Vector2 center))
                 continue;
 
             if (body.Shape == TerrainPhysicsTestShape.Sphere)
@@ -120,10 +121,10 @@ internal static class Program
                 Vector2 edgeY = default;
                 bool projected = TryProjectPhysicsPoint(
                                      body.Position + right * body.HalfExtent.X,
-                                     camera, viewport, out edgeX) &&
+                                     camera, viewport, cameraFovDegrees, out edgeX) &&
                                  TryProjectPhysicsPoint(
                                      body.Position + up * body.HalfExtent.Y,
-                                     camera, viewport, out edgeY);
+                                     camera, viewport, cameraFovDegrees, out edgeY);
                 if (!projected)
                     continue;
 
@@ -149,7 +150,7 @@ internal static class Program
                     (corner & 2) == 0 ? -body.HalfExtent.Y : body.HalfExtent.Y,
                     (corner & 4) == 0 ? -body.HalfExtent.Z : body.HalfExtent.Z);
                 Vector3 world = body.Position + Vector3.Transform(local, body.Rotation);
-                if (!TryProjectPhysicsPoint(world, camera, viewport, out corners[corner]))
+                if (!TryProjectPhysicsPoint(world, camera, viewport, cameraFovDegrees, out corners[corner]))
                 {
                     visible = false;
                     break;
@@ -173,6 +174,7 @@ internal static class Program
         Vector3 worldPosition,
         in CameraState camera,
         Vector2 viewport,
+        float cameraFovDegrees,
         out Vector2 screen)
     {
         Vector3 cameraOffset = new(
@@ -194,8 +196,11 @@ internal static class Program
         }
 
         float aspect = viewport.X / viewport.Y;
-        float ndcX = Vector3.Dot(relative, right) * 2.25f / (depth * aspect);
-        float ndcY = Vector3.Dot(relative, up) * 2.25f / depth;
+        float halfFovRadians = Math.Clamp(cameraFovDegrees, 25f, 110f) *
+                               (MathF.PI / 360f);
+        float projectionScale = 1f / MathF.Tan(halfFovRadians);
+        float ndcX = Vector3.Dot(relative, right) * projectionScale / (depth * aspect);
+        float ndcY = Vector3.Dot(relative, up) * projectionScale / depth;
         if (MathF.Abs(ndcX) > 1.5f || MathF.Abs(ndcY) > 1.5f)
         {
             screen = default;
@@ -1031,7 +1036,8 @@ internal static class Program
                     worldScene.WorldForRaycast,
                     deltaTime);
             }
-            DrawTerrainPhysicsDiagnostics(terrainPhysics, cameraState, window.Size);
+            DrawTerrainPhysicsDiagnostics(
+                terrainPhysics, cameraState, window.Size, settings.CameraFovDegrees);
 
             UiTheme.Pop();
             ImGui.Render();
