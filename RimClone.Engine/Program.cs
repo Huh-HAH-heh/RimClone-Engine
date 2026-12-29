@@ -523,7 +523,7 @@ internal static class Program
                     volumeBenchStorageInitialized &&
                     !settings.ShowTerrainEditor;
                 if (!settings.ShowTerrainEditor)
-                    terrainEditorInput.Reset();
+                    terrainEditorInput.CancelPrimary();
             }
         };
 
@@ -535,10 +535,20 @@ internal static class Program
 
             if (button == GlfwMouseButton.Left && down)
             {
+                bool guiCapture = ImGui.GetIO().WantCaptureMouse;
+                string? rejectReason = !settings.TerrainEditingEnabled ? "brush-disabled" :
+                    mainMenu.IsOpen ? "main-menu-open" :
+                    settingsVisible ? "settings-open" :
+                    guiCapture ? "gui-capture" :
+                    volumeBenchRequested || !volumeBenchStorageInitialized
+                        ? "sparse-storage-not-ready"
+                        : null;
+
                 TerrainDiagnostics.Editor(
                     $"RAW_LMB_DOWN editorVisible={settings.ShowTerrainEditor} " +
                     $"brushEnabled={settings.TerrainEditingEnabled} " +
-                    $"guiCapture={ImGui.GetIO().WantCaptureMouse} " +
+                    $"guiCapture={guiCapture} inputBlockReason={rejectReason ?? "none"} " +
+                    $"storageReady={volumeBenchStorageInitialized} " +
                     $"cursor={terrainEditorInput.CursorPosition}");
             }
         };
@@ -571,7 +581,7 @@ internal static class Program
                 !worldScene.IsSynchronizingEdits)
             {
                 volumeBenchRequested = false;
-                terrainEditorInput.Reset();
+                terrainEditorInput.CancelPrimary();
                 settings.ShowTerrainEditor = false;
                 TerrainDiagnostics.Bench(
                     $"REQUEST_ACCEPTED editPainting={terrainEditor.IsPainting} " +
@@ -964,9 +974,16 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
-            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
-                volumeBenchStorageInitialized &&
-                volumeSnapshot is not null)
+            bool guiCapture = ImGui.GetIO().WantCaptureMouse;
+            string? brushInputBlockReason = !settings.TerrainEditingEnabled ? "brush-disabled" :
+                mainMenu.IsOpen ? "main-menu-open" :
+                settingsVisible ? "settings-open" :
+                guiCapture ? "gui-capture" :
+                volumeBenchRequested || !volumeBenchStorageInitialized || volumeSnapshot is null
+                    ? "sparse-storage-not-ready"
+                    : null;
+
+            if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick)
             {
                 terrainEditor.Update(
                     worldScene,
@@ -978,15 +995,11 @@ internal static class Program
                     settings.TerrainBrushStrength,
                     settings.TerrainBrushMaterialId,
                     deltaTime,
-                    settings.ShowTerrainEditor &&
-                    settings.TerrainEditingEnabled &&
-                    !volumeBenchRequested &&
-                    !mainMenu.IsOpen &&
-                    !settingsVisible &&
-                    !ImGui.GetIO().WantCaptureMouse,
+                    settings.TerrainEditingEnabled,
+                    brushInputBlockReason,
                     showHorizontalSlice,
                     settings.HorizontalSliceHeightMeters,
-                    volumeSnapshot);
+                    volumeBenchStorageInitialized ? volumeSnapshot : null);
             }
 
             if (volumeBenchMode == TerrainVolumeBenchMode.SparseBrick &&
@@ -997,10 +1010,10 @@ internal static class Program
                 while (worldScene.TryDequeueCommittedEdit(out TerrainCommittedEdit committedEdit))
                 {
                     sparseCommittedEdits.Enqueue(committedEdit);
-                    terrainPhysics.MarkDirty(committedEdit.ChangedBounds);
+                    int dirtyJoltChunks = terrainPhysics.MarkDirty(committedEdit.ChangedBounds);
                     TerrainDiagnostics.Bench(
                         $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
-                        $"bounds={committedEdit.ChangedBounds}");
+                        $"bounds={committedEdit.ChangedBounds} joltDirtyChunks={dirtyJoltChunks}");
                 }
 
                 if (sparsePagePatchTask is { IsCompleted: true } completedPatchTask)
@@ -1010,9 +1023,13 @@ internal static class Program
                         TerrainVolumePagePatchBatch patch = completedPatchTask.GetAwaiter().GetResult();
                         if (patch.PageCount > 0)
                             renderer.QueueTerrainVolumePageUpdates(patch);
+                        else
+                            TerrainDiagnostics.Bench(
+                                $"SPARSE_EDIT_PATCH_EMPTY version={patch.SourceVersion} reason=no-resident-pages");
                         sparsePatchBounds.Clear();
                         TerrainDiagnostics.Bench(
-                            $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount}");
+                            $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount} " +
+                            $"pageSizeM={TerrainVolumeBenchSnapshot.PageSizeMeters:0.###}");
                     }
                     catch (Exception exception)
                     {
@@ -1094,9 +1111,10 @@ internal static class Program
             ImGui.Render();
 
             Vector4 brushPreview =
-                settings.ShowTerrainEditor &&
                 settings.TerrainEditingEnabled &&
+                brushInputBlockReason is null &&
                 terrainEditor.HasHit &&
+                volumeBenchStorageInitialized &&
                 volumeSnapshot is not null &&
                 volumeSnapshot.ContainsWorldPosition(terrainEditor.HitPosition)
                     ? new Vector4(terrainEditor.HitPosition,

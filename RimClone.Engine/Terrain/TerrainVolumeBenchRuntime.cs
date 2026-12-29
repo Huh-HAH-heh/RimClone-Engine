@@ -52,6 +52,7 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"columns={selection.SolidTopPageY.Length:N0} " +
                     $"pageTable={TerrainVolumeBenchSnapshot.PageCountX}x{TerrainVolumeBenchSnapshot.PageCountY}x{TerrainVolumeBenchSnapshot.PageCountZ} " +
                     $"sampleStride={TerrainVolumeBenchSnapshot.SampleStride} " +
+                    $"pageSizeM={TerrainVolumeBenchSnapshot.PageSizeMeters:0.###} " +
                     $"elapsedMs={pageSelectionMs:0.###}");
 
                 phaseStarted = Stopwatch.GetTimestamp();

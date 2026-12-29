@@ -34,6 +34,7 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     public Vector3 OriginMeters { get; }
     public long Version => Interlocked.Read(ref _version);
     public int StoredBlockCount => _blocks.Count;
+    internal int EditedStorageBlockCount => _editForkBase is null ? 0 : _blocks.Count;
     public TerrainBaseDensityCacheStatistics BaseDensityCacheStatistics =>
         _baseDensityCache.GetStatistics();
 
