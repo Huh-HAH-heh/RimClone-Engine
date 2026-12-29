@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 26;
+    private const int CurrentSchemaVersion = 27;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -27,6 +27,14 @@ internal sealed class EngineSettings
     public float CameraPitch { get; set; } = 0.92f;
     public float CameraDistance { get; set; } = 32f;
     public float CameraMoveSpeed { get; set; } = 60f;
+    public float CameraFovDegrees { get; set; } = 47.924976f;
+    public float CameraDampingSeconds { get; set; } = 0.20f;
+    public float CameraFollowDistance { get; set; } = 12f;
+    public bool ShowCameraTool { get; set; }
+    public int CameraMode { get; set; }
+    public int CameraFollowBodyIndex { get; set; }
+    public CameraBookmarkSettings[] CameraBookmarks { get; set; } =
+        CameraBookmarkSettings.CreateDefaults();
     public CameraBindings CameraBindings { get; set; } = new();
     public float CameraTargetX { get; set; }
     public float CameraTargetY { get; set; } = 55f;
@@ -358,6 +366,17 @@ internal sealed class EngineSettings
             AiVisionContourStrength = 0.55f;
             SchemaVersion = 26;
         }
+        if (SchemaVersion < 27)
+        {
+            CameraFovDegrees = 47.924976f;
+            CameraDampingSeconds = 0.20f;
+            CameraFollowDistance = 12f;
+            ShowCameraTool = false;
+            CameraMode = 0;
+            CameraFollowBodyIndex = 0;
+            CameraBookmarks = CameraBookmarkSettings.CreateDefaults();
+            SchemaVersion = 27;
+        }
 
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
@@ -370,6 +389,12 @@ internal sealed class EngineSettings
             CameraDistance = 32f;
         if (!float.IsFinite(CameraMoveSpeed))
             CameraMoveSpeed = 60f;
+        if (!float.IsFinite(CameraFovDegrees))
+            CameraFovDegrees = 47.924976f;
+        if (!float.IsFinite(CameraDampingSeconds))
+            CameraDampingSeconds = 0.20f;
+        if (!float.IsFinite(CameraFollowDistance))
+            CameraFollowDistance = 12f;
         if (!float.IsFinite(TerrainLodTargetErrorPixels))
             TerrainLodTargetErrorPixels = 1.0f;
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
@@ -393,6 +418,34 @@ internal sealed class EngineSettings
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
         CameraMoveSpeed = Math.Clamp(CameraMoveSpeed, 1f, 2000f);
+        CameraFovDegrees = Math.Clamp(CameraFovDegrees, 25f, 110f);
+        CameraDampingSeconds = Math.Clamp(CameraDampingSeconds, 0.02f, 1f);
+        CameraFollowDistance = Math.Clamp(CameraFollowDistance, 3f, 100f);
+        CameraMode = Math.Clamp(CameraMode, 0, 2);
+        CameraFollowBodyIndex = Math.Clamp(CameraFollowBodyIndex, 0, 47);
+
+        CameraBookmarks ??= CameraBookmarkSettings.CreateDefaults();
+        if (CameraBookmarks.Length != 5 ||
+            CameraBookmarks.Any(static bookmark => bookmark is null))
+        {
+            CameraBookmarks = CameraBookmarkSettings.CreateDefaults();
+        }
+        foreach (CameraBookmarkSettings bookmark in CameraBookmarks)
+        {
+            if (!float.IsFinite(bookmark.Yaw)) bookmark.Yaw = 0.45f;
+            if (!float.IsFinite(bookmark.Pitch)) bookmark.Pitch = 0.92f;
+            if (!float.IsFinite(bookmark.Distance)) bookmark.Distance = 240f;
+            if (!float.IsFinite(bookmark.TargetX)) bookmark.TargetX = 0f;
+            if (!float.IsFinite(bookmark.TargetY)) bookmark.TargetY = 55f;
+            if (!float.IsFinite(bookmark.TargetZ)) bookmark.TargetZ = 0f;
+            bookmark.Pitch = Math.Clamp(bookmark.Pitch, 0.35f, 1.48f);
+            bookmark.Distance = Math.Clamp(bookmark.Distance, 2f, 9000f);
+            bookmark.TargetX = Math.Clamp(bookmark.TargetX, -TerrainWorldData.WorldHalfSizeMeters, TerrainWorldData.WorldHalfSizeMeters);
+            bookmark.TargetY = Math.Clamp(bookmark.TargetY, -50f, TerrainWorldData.WorldHeightMeters);
+            bookmark.TargetZ = Math.Clamp(bookmark.TargetZ, -TerrainWorldData.WorldHalfSizeMeters, TerrainWorldData.WorldHalfSizeMeters);
+            if (string.IsNullOrWhiteSpace(bookmark.Name))
+                bookmark.Name = "Пользовательская точка";
+        }
 
         if (!float.IsFinite(CameraTargetX))
             CameraTargetX = 0f;
@@ -497,4 +550,70 @@ internal sealed class EngineSettings
 
         return Path.Combine(root, "RimClone", "engine-settings.json");
     }
+}
+
+
+internal sealed class CameraBookmarkSettings
+{
+    public string Name { get; set; } = "Пользовательская точка";
+    public bool IsSaved { get; set; }
+    public float Yaw { get; set; } = 0.45f;
+    public float Pitch { get; set; } = 0.92f;
+    public float Distance { get; set; } = 240f;
+    public float TargetX { get; set; }
+    public float TargetY { get; set; } = 55f;
+    public float TargetZ { get; set; }
+
+    public static CameraBookmarkSettings[] CreateDefaults() =>
+    [
+        new()
+        {
+            Name = "Центральная гора",
+            IsSaved = true,
+            Yaw = -0.65f,
+            Pitch = 0.82f,
+            Distance = 300f,
+            TargetX = 0f,
+            TargetY = 55f,
+            TargetZ = 0f
+        },
+        new()
+        {
+            Name = "Вулканический кратер",
+            IsSaved = true,
+            Yaw = -0.75f,
+            Pitch = 0.78f,
+            Distance = 260f,
+            TargetX = -1567f,
+            TargetY = 38f,
+            TargetZ = 1106f
+        },
+        new()
+        {
+            Name = "Mesa / полигон",
+            IsSaved = true,
+            Yaw = -0.45f,
+            Pitch = 0.88f,
+            Distance = 220f,
+            TargetX = -1290f,
+            TargetY = 46f,
+            TargetZ = -1014f
+        },
+        new()
+        {
+            Name = "Вид с высоты",
+            IsSaved = true,
+            Yaw = -0.65f,
+            Pitch = 1.34f,
+            Distance = 1800f,
+            TargetX = 0f,
+            TargetY = 40f,
+            TargetZ = 0f
+        },
+        new()
+        {
+            Name = "Пользовательская точка",
+            IsSaved = false
+        }
+    ];
 }
