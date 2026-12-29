@@ -50,7 +50,7 @@ internal sealed class CameraToolPanel
         if (settings.CameraMode == 1)
         {
             Vector3 eyePosition = body.Position +
-                Vector3.UnitY * Math.Max(0.18f, body.HalfExtent.Y * 0.45f);
+                Vector3.UnitY * (body.HalfExtent.Y + 0.10f);
             Vector3 cameraOffset = OrbitOffset(
                 target.Yaw, target.Pitch, FirstPersonDistance);
             camera.Target = new CameraState(
