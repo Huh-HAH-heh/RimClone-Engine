@@ -1,0 +1,653 @@
+using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+using Brutal;
+using Brutal.Memory;
+using Brutal.ShaderCApi;
+using Brutal.Strings;
+using Brutal.VulkanApi;
+using Brutal.VulkanApi.Abstractions;
+using Brutal.VulkanApi.Vma;
+
+using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Simulation;
+
+namespace RimClone.Engine.Graphics;
+
+internal sealed unsafe partial class VulkanTerrainRenderer
+{
+    private const int EntityInstanceCapacity = 4096;
+    private const int EntityVerticesPerMesh = 36;
+    private const int EntityMeshCount = 3;
+    private const float EntityNearPlane = 0.1f;
+    private const float EntityFarPlane = 20_000f;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EntityGpuVertex
+    {
+        public Vector4 Position;
+        public Vector4 Normal;
+
+        public EntityGpuVertex(Vector3 position, Vector3 normal)
+        {
+            Position = new Vector4(position, 1f);
+            Normal = new Vector4(normal, 0f);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EntityGpuInstance
+    {
+        public Vector4 Position;
+        public Vector4 Rotation;
+        public Vector4 Scale;
+        public Vector4 BaseColor;
+        public uint MeshType;
+        public uint Flags;
+        public uint OwnerId;
+        public uint NodeIndex;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EntityPushConstants
+    {
+        public Vector4 Camera;
+        public Vector4 Target;
+        public Vector4 Viewport;
+        public Vector4 Effects;
+    }
+
+    private struct EntityFrameBuffer
+    {
+        public VkBuffer Buffer;
+        public VmaAllocation Allocation;
+        public void* Mapped;
+    }
+
+    private VkBuffer _entityGeometryBuffer;
+    private VmaAllocation _entityGeometryAllocation;
+    private bool _entityGeometryCreated;
+    private EntityFrameBuffer[] _entityInstanceBuffers = [];
+    private VkDescriptorSetLayout _entityDescriptorSetLayout;
+    private VkDescriptorPool _entityDescriptorPool;
+    private VkDescriptorSet[] _entityDescriptorSets = [];
+    private VkPipelineLayout _entityPipelineLayout;
+    private VkPipeline _entityPipeline;
+    private bool _entityDescriptorSetLayoutCreated;
+    private bool _entityDescriptorPoolCreated;
+    private bool _entityPipelineLayoutCreated;
+    private bool _entityPipelineCreated;
+    private bool _entityResourcesReady;
+    private int _entityWindowFrames;
+    private long _entityWindowInstances;
+    private int _entityWindowDrawCalls;
+    private long _entityWindowStartTimestamp;
+
+    private static EntityGpuVertex[] BuildEntityGeometry()
+    {
+        var vertices = new EntityGpuVertex[EntityVerticesPerMesh * EntityMeshCount];
+        int cursor = 0;
+
+        static void AddTriangle(
+            Span<EntityGpuVertex> output,
+            ref int index,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c)
+        {
+            Vector3 cross = Vector3.Cross(b - a, c - a);
+            Vector3 normal = cross.LengthSquared() > 1e-10f
+                ? Vector3.Normalize(cross)
+                : Vector3.UnitY;
+            output[index++] = new EntityGpuVertex(a, normal);
+            output[index++] = new EntityGpuVertex(b, normal);
+            output[index++] = new EntityGpuVertex(c, normal);
+        }
+
+        static void AddQuad(
+            Span<EntityGpuVertex> output,
+            ref int index,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d)
+        {
+            AddTriangle(output, ref index, a, b, c);
+            AddTriangle(output, ref index, a, c, d);
+        }
+
+        // 0: bevel-friendly cube; shader scale supplies the node half extents.
+        Span<EntityGpuVertex> box = vertices.AsSpan(0, EntityVerticesPerMesh);
+        Vector3 nnn = new(-1f, -1f, -1f), pnn = new(1f, -1f, -1f);
+        Vector3 ppn = new(1f, 1f, -1f), npn = new(-1f, 1f, -1f);
+        Vector3 nnp = new(-1f, -1f, 1f), pnp = new(1f, -1f, 1f);
+        Vector3 ppp = new(1f, 1f, 1f), npp = new(-1f, 1f, 1f);
+        AddQuad(box, ref cursor, nnn, pnn, ppn, npn);
+        AddQuad(box, ref cursor, pnp, nnp, npp, ppp);
+        AddQuad(box, ref cursor, nnp, nnn, npn, npp);
+        AddQuad(box, ref cursor, pnn, pnp, ppp, ppn);
+        AddQuad(box, ref cursor, npn, ppn, ppp, npp);
+        AddQuad(box, ref cursor, nnp, pnp, pnn, nnn);
+
+        // 1: six-sided capsule envelope made from two rounded caps.
+        cursor = EntityVerticesPerMesh;
+        Span<EntityGpuVertex> capsule = vertices.AsSpan(cursor, EntityVerticesPerMesh);
+        const int ringSegments = 6;
+        Span<Vector3> ring = stackalloc Vector3[ringSegments];
+        for (int i = 0; i < ringSegments; i++)
+        {
+            float angle = i * (MathF.Tau / ringSegments);
+            ring[i] = new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle));
+        }
+        Vector3 top = new(0f, 1f, 0f);
+        Vector3 bottom = new(0f, -1f, 0f);
+        int capsuleCursor = 0;
+        for (int i = 0; i < ringSegments; i++)
+        {
+            int next = (i + 1) % ringSegments;
+            AddTriangle(capsule, ref capsuleCursor, ring[i], ring[next], top);
+            AddTriangle(capsule, ref capsuleCursor, ring[next], ring[i], bottom);
+        }
+
+        // 2: triangular-prism cylinder with closed caps; exactly 12 triangles.
+        cursor = EntityVerticesPerMesh * 2;
+        Span<EntityGpuVertex> cylinder = vertices.AsSpan(cursor, EntityVerticesPerMesh);
+        Span<Vector3> lower = stackalloc Vector3[3];
+        Span<Vector3> upper = stackalloc Vector3[3];
+        for (int i = 0; i < 3; i++)
+        {
+            float angle = (i + 0.5f) * (MathF.Tau / 3f);
+            float x = MathF.Cos(angle);
+            float z = MathF.Sin(angle);
+            lower[i] = new Vector3(x, -1f, z);
+            upper[i] = new Vector3(x, 1f, z);
+        }
+
+        int cylinderCursor = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            int next = (i + 1) % 3;
+            AddQuad(cylinder, ref cylinderCursor,
+                lower[i], lower[next], upper[next], upper[i]);
+            AddTriangle(cylinder, ref cylinderCursor,
+                Vector3.UnitY, upper[i], upper[next]);
+            AddTriangle(cylinder, ref cylinderCursor,
+                -Vector3.UnitY, lower[next], lower[i]);
+        }
+
+        if (capsuleCursor != EntityVerticesPerMesh || cylinderCursor != EntityVerticesPerMesh)
+            throw new InvalidOperationException("Procedural entity mesh topology is not 12 triangles per primitive.");
+        return vertices;
+    }
+
+    private bool EnsureEntityInstancedResources()
+    {
+        if (_entityResourcesReady)
+            return true;
+
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            CreateEntityGeometryBuffer();
+            CreateEntityInstanceBuffers();
+            CreateEntityDescriptorResources();
+            CreateEntityPipeline();
+            _entityResourcesReady = true;
+            TerrainDiagnostics.Gpu(
+                $"INSTANCED_PASS_READY meshes={EntityMeshCount} vertices={EntityVerticesPerMesh * EntityMeshCount} " +
+                $"instanceCapacity={EntityInstanceCapacity} framesInFlight={FramesInFlight} depth=shared-terrain");
+            return true;
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Gpu(
+                $"INSTANCED_PASS_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} " +
+                $"error={exception.GetBaseException().Message}");
+            DestroyEntityInstancedPass();
+            return false;
+        }
+    }
+
+    private void CreateEntityGeometryBuffer()
+    {
+        EntityGpuVertex[] vertices = BuildEntityGeometry();
+        uint[] indices = new uint[EntityVerticesPerMesh];
+        for (uint i = 0; i < indices.Length; i++)
+            indices[i] = i;
+
+        int vertexBytes = checked(MemoryMarshal.AsBytes(vertices.AsSpan()).Length);
+        int indexBytes = checked(MemoryMarshal.AsBytes(indices.AsSpan()).Length);
+        int totalBytes = checked(vertexBytes + indexBytes);
+
+        VkResult result = _allocator.CreateBuffer(
+            new VkBufferCreateInfo
+            {
+                Size = ByteSize.Of(totalBytes),
+                Usage = VkBufferUsageFlags.StorageBufferBit | VkBufferUsageFlags.IndexBufferBit,
+                SharingMode = VkSharingMode.Exclusive
+            },
+            new VmaAllocationCreateInfo
+            {
+                Usage = VmaMemoryUsage.Auto,
+                Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                        VmaAllocationCreateFlags.MappedBit
+            },
+            out _entityGeometryBuffer,
+            out _entityGeometryAllocation,
+            out VmaAllocationInfo info);
+        if (result != VkResult.Success || info.PMappedData == null)
+            throw new InvalidOperationException($"Entity geometry VMA allocation failed: {result}.");
+
+        _entityGeometryCreated = true;
+        Span<byte> mapped = new(info.PMappedData, totalBytes);
+        MemoryMarshal.AsBytes(vertices.AsSpan()).CopyTo(mapped);
+        MemoryMarshal.AsBytes(indices.AsSpan()).CopyTo(mapped[vertexBytes..]);
+        _allocator.FlushAllocation(_entityGeometryAllocation, ByteSize.Zero, ByteSize.Of(totalBytes));
+    }
+
+    private void CreateEntityInstanceBuffers()
+    {
+        _entityInstanceBuffers = new EntityFrameBuffer[FramesInFlight];
+        int bytes = checked(EntityInstanceCapacity * sizeof(EntityGpuInstance));
+        for (int i = 0; i < FramesInFlight; i++)
+        {
+            VkResult result = _allocator.CreateBuffer(
+                new VkBufferCreateInfo
+                {
+                    Size = ByteSize.Of(bytes),
+                    Usage = VkBufferUsageFlags.StorageBufferBit,
+                    SharingMode = VkSharingMode.Exclusive
+                },
+                new VmaAllocationCreateInfo
+                {
+                    Usage = VmaMemoryUsage.Auto,
+                    Flags = VmaAllocationCreateFlags.HostAccessSequentialWriteBit |
+                            VmaAllocationCreateFlags.MappedBit
+                },
+                out VkBuffer buffer,
+                out VmaAllocation allocation,
+                out VmaAllocationInfo info);
+            if (result != VkResult.Success || info.PMappedData == null)
+                throw new InvalidOperationException($"Entity instance VMA allocation failed at frame {i}: {result}.");
+
+            _entityInstanceBuffers[i] = new EntityFrameBuffer
+            {
+                Buffer = buffer,
+                Allocation = allocation,
+                Mapped = info.PMappedData
+            };
+        }
+    }
+
+    private void CreateEntityDescriptorResources()
+    {
+        VkDescriptorSetLayoutBinding* bindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        for (int i = 0; i < 2; i++)
+        {
+            bindings[i] = new VkDescriptorSetLayoutBinding
+            {
+                Binding = i,
+                DescriptorType = VkDescriptorType.StorageBuffer,
+                DescriptorCount = 1,
+                StageFlags = VkShaderStageFlags.VertexBit
+            };
+        }
+
+        _entityDescriptorSetLayout = _device.CreateDescriptorSetLayout(
+            new VkDescriptorSetLayoutCreateInfo
+            {
+                BindingCount = 2,
+                Bindings = bindings
+            }, null);
+        _entityDescriptorSetLayoutCreated = true;
+
+        VkDescriptorPoolSize* sizes = stackalloc VkDescriptorPoolSize[1];
+        sizes[0] = new VkDescriptorPoolSize
+        {
+            Type = VkDescriptorType.StorageBuffer,
+            DescriptorCount = FramesInFlight * 2
+        };
+        _entityDescriptorPool = _device.CreateDescriptorPool(
+            new VkDescriptorPoolCreateInfo
+            {
+                MaxSets = FramesInFlight,
+                PoolSizeCount = 1,
+                PoolSizes = sizes
+            }, null);
+        _entityDescriptorPoolCreated = true;
+
+        VkDescriptorSetLayout layout = _entityDescriptorSetLayout;
+        _entityDescriptorSets = new VkDescriptorSet[FramesInFlight];
+        _device.AllocateDescriptorSets(
+            new VkDescriptorSetAllocateInfo
+            {
+                DescriptorPool = _entityDescriptorPool,
+                DescriptorSetCount = FramesInFlight,
+                SetLayouts = &layout
+            },
+            _entityDescriptorSets);
+
+        VkDescriptorBufferInfo* infos = stackalloc VkDescriptorBufferInfo[FramesInFlight * 2];
+        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[FramesInFlight * 2];
+        int instanceRange = checked(EntityInstanceCapacity * sizeof(EntityGpuInstance));
+        for (int frame = 0; frame < FramesInFlight; frame++)
+        {
+            infos[frame * 2] = new VkDescriptorBufferInfo
+            {
+                Buffer = _entityGeometryBuffer,
+                Offset = ByteSize.Zero,
+                Range = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex))
+            };
+            infos[frame * 2 + 1] = new VkDescriptorBufferInfo
+            {
+                Buffer = _entityInstanceBuffers[frame].Buffer,
+                Offset = ByteSize.Zero,
+                Range = ByteSize.Of(instanceRange)
+            };
+
+            for (int binding = 0; binding < 2; binding++)
+            {
+                int index = frame * 2 + binding;
+                writes[index] = new VkWriteDescriptorSet
+                {
+                    DstSet = _entityDescriptorSets[frame],
+                    DstBinding = binding,
+                    DescriptorCount = 1,
+                    DescriptorType = VkDescriptorType.StorageBuffer,
+                    BufferInfo = &infos[index]
+                };
+            }
+        }
+
+        _device.UpdateDescriptorSets(
+            new ReadOnlySpan<VkWriteDescriptorSet>(writes, FramesInFlight * 2), []);
+    }
+
+    private void CreateEntityPipeline()
+    {
+        using var compiler = ShaderC.CreateCompiler();
+        using var options = ShaderC.CreateCompilerOptions();
+        byte[] vertexSource = ReadEmbeddedResource(
+            "RimClone.Engine.Graphics.Shaders.EntityInstanced.vert");
+        byte[] fragmentSource = ReadEmbeddedResource(
+            "RimClone.Engine.Graphics.Shaders.EntityInstanced.frag");
+
+        using var vertexSpirv = compiler.Compile(
+            vertexSource, ShaderKind.VertexShader,
+            "entity-instanced-vertex"u8, "main"u8, options);
+        using var fragmentSpirv = compiler.Compile(
+            fragmentSource, ShaderKind.FragmentShader,
+            "entity-instanced-fragment"u8, "main"u8, options);
+
+        VkShaderModule vertexModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(vertexSpirv.GetBytes(), checked((int)vertexSpirv.GetLength())),
+            null);
+        VkShaderModule fragmentModule = ShaderModuleExtensions.FromSpirv(
+            _device,
+            new ReadOnlySpan<byte>(fragmentSpirv.GetBytes(), checked((int)fragmentSpirv.GetLength())),
+            null);
+
+        try
+        {
+            using var stages = new ShaderStages(
+                _device,
+                [
+                    Presets.ShaderStage.Vertex(vertexModule),
+                    Presets.ShaderStage.Fragment(fragmentModule)
+                ], null);
+
+            VkPushConstantRange pushRange = new()
+            {
+                StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                Offset = (ByteSize32)0,
+                Size = (ByteSize32)64
+            };
+            VkDescriptorSetLayout setLayout = _entityDescriptorSetLayout;
+            _entityPipelineLayout = _device.CreatePipelineLayout(
+                new VkPipelineLayoutCreateInfo
+                {
+                    SetLayoutCount = 1,
+                    SetLayouts = &setLayout,
+                    PushConstantRangeCount = 1,
+                    PushConstantRanges = &pushRange
+                }, null);
+            _entityPipelineLayoutCreated = true;
+
+            VkPipelineVertexInputStateCreateInfo vertexInput = new();
+            VkViewport viewport = new()
+            {
+                Width = _extent.Width,
+                Height = _extent.Height,
+                MinDepth = 0f,
+                MaxDepth = 1f
+            };
+            VkRect2D scissor = new(_extent);
+            VkPipelineViewportStateCreateInfo viewportState = new()
+            {
+                ViewportCount = 1,
+                Viewports = &viewport,
+                ScissorCount = 1,
+                Scissors = &scissor
+            };
+            VkPipelineDepthStencilStateCreateInfo depthState = new()
+            {
+                DepthTestEnable = true,
+                DepthWriteEnable = false,
+                DepthCompareOp = VkCompareOp.LessOrEqual,
+                DepthBoundsTestEnable = false,
+                StencilTestEnable = false
+            };
+            VkPipelineColorBlendAttachmentState blendAttachment = new()
+            {
+                BlendEnable = false,
+                ColorWriteMask = VkColorComponentFlags.RBit |
+                                 VkColorComponentFlags.GBit |
+                                 VkColorComponentFlags.BBit |
+                                 VkColorComponentFlags.ABit
+            };
+            VkPipelineColorBlendStateCreateInfo blendState = new()
+            {
+                AttachmentCount = 1,
+                Attachments = &blendAttachment
+            };
+            using var rasterization = new PtrOwner<VkPipelineRasterizationStateCreateInfo>(
+                new VkPipelineRasterizationStateCreateInfo
+                {
+                    CullMode = VkCullModeFlags.None,
+                    LineWidth = 1f,
+                    FrontFace = VkFrontFace.Clockwise
+                });
+
+            VkPipeline pipeline = _device.CreateGraphicsPipeline(
+                VkPipelineCache.NullHandle,
+                new VkGraphicsPipelineCreateInfo
+                {
+                    StageCount = stages.Count,
+                    Stages = stages,
+                    VertexInputState = &vertexInput,
+                    InputAssemblyState = Presets.InputAssembly.TriangleList,
+                    ViewportState = &viewportState,
+                    RasterizationState = rasterization,
+                    MultisampleState = Presets.Multisample.None,
+                    DepthStencilState = &depthState,
+                    ColorBlendState = &blendState,
+                    Layout = _entityPipelineLayout,
+                    RenderPass = _renderPass,
+                    Subpass = 0
+                }, null);
+            _entityPipeline = pipeline;
+            _entityPipelineCreated = true;
+        }
+        finally
+        {
+            _device.DestroyShaderModule(vertexModule, null);
+            _device.DestroyShaderModule(fragmentModule, null);
+        }
+    }
+
+    private void DrawEntityInstancedPass(
+        CommandBuffer commandBuffer,
+        int frameIndex,
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float cameraFovDegrees,
+        Vector3 cameraTarget,
+        ReadOnlySpan<EntityRenderData> entities,
+        bool aiVision)
+    {
+        if (!EnsureEntityInstancedResources())
+            return;
+
+        int instanceCount = Math.Min(entities.Length, EntityInstanceCapacity);
+        EntityFrameBuffer frame = _entityInstanceBuffers[frameIndex];
+        Span<EntityGpuInstance> gpuInstances = new((EntityGpuInstance*)frame.Mapped, instanceCount);
+        for (int i = 0; i < instanceCount; i++)
+        {
+            EntityRenderData source = entities[i];
+            gpuInstances[i] = new EntityGpuInstance
+            {
+                Position = new Vector4(source.Position, 1f),
+                Rotation = new Vector4(
+                    source.Rotation.X, source.Rotation.Y, source.Rotation.Z, source.Rotation.W),
+                Scale = new Vector4(source.Scale, 0f),
+                BaseColor = source.BaseColor,
+                MeshType = (uint)Math.Clamp(source.MeshType, 0, EntityMeshCount - 1),
+                Flags = source.Flags,
+                OwnerId = source.OwnerId,
+                NodeIndex = source.NodeIndex
+            };
+        }
+
+        if (instanceCount > 0)
+        {
+            int bytes = checked(instanceCount * sizeof(EntityGpuInstance));
+            _allocator.FlushAllocation(frame.Allocation, ByteSize.Zero, ByteSize.Of(bytes));
+
+            VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[2];
+            barriers[0] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = frame.Buffer,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(bytes)
+            };
+            barriers[1] = new VkBufferMemoryBarrier
+            {
+                SrcAccessMask = VkAccessFlags.HostWriteBit,
+                DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.IndexReadBit,
+                SrcQueueFamilyIndex = -1,
+                DstQueueFamilyIndex = -1,
+                Buffer = _entityGeometryBuffer,
+                Offset = ByteSize.Zero,
+                Size = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex) +
+                                   EntityVerticesPerMesh * sizeof(uint))
+            };
+            commandBuffer.PipelineBarrier(
+                VkPipelineStageFlags.HostBit,
+                VkPipelineStageFlags.VertexShaderBit | VkPipelineStageFlags.VertexInputBit,
+                VkDependencyFlags.None, [],
+                new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, 2), []);
+
+            float fov = Math.Clamp(cameraFovDegrees, 25f, 110f) * MathF.PI / 360f;
+            EntityPushConstants push = new()
+            {
+                Camera = new Vector4(yaw, pitch, cameraDistance, 1f / MathF.Tan(fov)),
+                Target = new Vector4(cameraTarget, 1f),
+                Viewport = new Vector4(
+                    _extent.Width, _extent.Height,
+                    _extent.Width / Math.Max(1f, _extent.Height), 0f),
+                Effects = new Vector4(
+                    aiVision ? 1f : 0f, EntityNearPlane, EntityFarPlane, 0f)
+            };
+
+            commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _entityPipeline);
+            commandBuffer.BindDescriptorSets(
+                VkPipelineBindPoint.Graphics,
+                _entityPipelineLayout,
+                0,
+                [_entityDescriptorSets[frameIndex]],
+                []);
+            commandBuffer.PushConstants(
+                _entityPipelineLayout,
+                VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
+                ByteSize.Zero,
+                push);
+
+            int indexOffset = checked(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex));
+            commandBuffer.PInvoke.vkCmdBindIndexBuffer.Invoke(
+                commandBuffer.Handle,
+                _entityGeometryBuffer,
+                ByteSize.Of(indexOffset),
+                VkIndexType.UInt32);
+            commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
+                commandBuffer.Handle,
+                EntityVerticesPerMesh,
+                checked((uint)instanceCount),
+                0,
+                0,
+                0);
+        }
+
+        _entityWindowFrames++;
+        _entityWindowInstances += instanceCount;
+        if (instanceCount > 0)
+            _entityWindowDrawCalls++;
+        if (_entityWindowFrames >= 120)
+        {
+            double elapsedMs = _entityWindowStartTimestamp == 0
+                ? 0d
+                : Stopwatch.GetElapsedTime(_entityWindowStartTimestamp).TotalMilliseconds;
+            TerrainDiagnostics.Gpu(
+                $"INSTANCED_PASS_WINDOW frames={_entityWindowFrames} instances={_entityWindowInstances} " +
+                $"avgInstances={_entityWindowInstances / (double)_entityWindowFrames:0.##} " +
+                $"drawCalls={_entityWindowDrawCalls} depth=terrain-loaded aiVision={aiVision} " +
+                $"elapsedMs={elapsedMs:0.###}");
+            _entityWindowFrames = 0;
+            _entityWindowInstances = 0;
+            _entityWindowDrawCalls = 0;
+            _entityWindowStartTimestamp = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private void DestroyEntityInstancedPass()
+    {
+        if (_entityPipelineCreated)
+            _device.DestroyPipeline(_entityPipeline, null);
+        _entityPipelineCreated = false;
+
+        if (_entityPipelineLayoutCreated)
+            _device.DestroyPipelineLayout(_entityPipelineLayout, null);
+        _entityPipelineLayoutCreated = false;
+
+        if (_entityDescriptorPoolCreated)
+            _device.DestroyDescriptorPool(_entityDescriptorPool, null);
+        _entityDescriptorPoolCreated = false;
+        _entityDescriptorSets = [];
+
+        if (_entityDescriptorSetLayoutCreated)
+            _device.DestroyDescriptorSetLayout(_entityDescriptorSetLayout, null);
+        _entityDescriptorSetLayoutCreated = false;
+
+        if (_entityInstanceBuffers.Length > 0)
+        {
+            for (int i = 0; i < _entityInstanceBuffers.Length; i++)
+            {
+                EntityFrameBuffer frame = _entityInstanceBuffers[i];
+                if (!frame.Buffer.IsNull())
+                    _allocator.DestroyBuffer(frame.Buffer, frame.Allocation);
+            }
+        }
+        _entityInstanceBuffers = [];
+
+        if (_entityGeometryCreated)
+            _allocator.DestroyBuffer(_entityGeometryBuffer, _entityGeometryAllocation);
+        _entityGeometryCreated = false;
+        _entityResourcesReady = false;
+    }
+}
