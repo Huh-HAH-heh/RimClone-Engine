@@ -33,7 +33,8 @@ vec3 makeCameraRay(vec2 ndc)
     float yaw = pc.camera.x;
     float pitch = pc.camera.y;
     float cameraDistance = pc.camera.z;
-    float aspectRatio = pc.camera.w;
+    float projectionScale = max(pc.camera.w, 1e-3);
+    float aspectRatio = pc.viewport.x / max(pc.viewport.y, 1.0);
 
     vec3 cameraOffset = vec3(
         -cameraDistance * cos(pitch) * sin(yaw),
@@ -46,8 +47,8 @@ vec3 makeCameraRay(vec2 ndc)
 
     return normalize(
         forward +
-        right * (ndc.x * aspectRatio / 2.25) +
-        cameraUp * (ndc.y / 2.25));
+        right * (ndc.x * aspectRatio / projectionScale) +
+        cameraUp * (ndc.y / projectionScale));
 }
 
 vec3 skyColor(vec3 rayDirection)
