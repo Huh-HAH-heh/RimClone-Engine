@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Text;
 
+using Arch.Core;
+using RimClone.Engine.Blueprints;
+using RimClone.Engine.Simulation;
+
 using RimClone.Camera.Core;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Terrain;
@@ -16,6 +20,41 @@ void Check(bool condition, string name)
 
     passed++;
     Console.WriteLine($"PASS {name}");
+}
+
+var structureBlueprint = StructureBlueprintGenerator.CreateDefault();
+var robotBlueprint = UnitBlueprintGenerator.CreateRobot();
+Check(structureBlueprint.Nodes.Length >= 10 &&
+      structureBlueprint.Nodes.Count(static node => node.IsAnchor) == 1 &&
+      structureBlueprint.Links.Any(static link => link.NodeA == 0 || link.NodeB == 0),
+    "Procedural structure blueprint has one foundation anchor and connected structural nodes");
+Check(robotBlueprint.Nodes.Length >= 8 &&
+      robotBlueprint.Nodes.Count(static node => node.IsAnchor) == 1 &&
+      robotBlueprint.Nodes[0].IsAnchor &&
+      robotBlueprint.Nodes.Any(static node => node.Primitive == BlueprintPrimitive.Capsule),
+    "Procedural robot blueprint has an anchored torso and capsule-based articulated modules");
+
+using (Arch.Core.World ecsWorld = Arch.Core.World.Create())
+{
+    Entity rootEntity = ecsWorld.Create(
+        new WorldTransform(Vector3.Zero, Quaternion.Identity, Vector3.One),
+        new PhysicsBodyLink(123u, true),
+        new StructuralGraphRef(7));
+    Entity childEntity = ecsWorld.Create(
+        new WorldTransform(Vector3.UnitY, Quaternion.Identity, Vector3.One),
+        new RenderModuleInstance(
+            rootEntity, 3, (int)BlueprintPrimitive.Capsule, Vector4.One));
+
+    ref RenderModuleInstance module = ref childEntity.Get<RenderModuleInstance>();
+    module.Flags |= RenderModuleInstance.Damaged;
+    Check(childEntity.Get<RenderModuleInstance>().Owner.Id == rootEntity.Id &&
+          childEntity.Get<RenderModuleInstance>().NodeIndex == 3 &&
+          (childEntity.Get<RenderModuleInstance>().Flags & RenderModuleInstance.Damaged) != 0 &&
+          rootEntity.Get<PhysicsBodyLink>().BodyId == 123u &&
+          rootEntity.Get<StructuralGraphRef>().GraphHandle == 7,
+        "Arch stores transform, Jolt link, graph ref and render-module components");
+    ecsWorld.Destroy(in childEntity);
+    ecsWorld.Destroy(in rootEntity);
 }
 
 int diagnosticToolCount = 0;

@@ -15,7 +15,12 @@ TerrainWorldScene
        │    │         └─ TerrainVolumeRaymarch.frag
        │    │              └─ TerrainVolumeSparseBrick.frag
        │    └─ TerrainPhysicsWorld  Jolt MeshShape коллайдеры 16 м
-       └─ Brush edits → commit в TerrainWorldData → точечные GPU page patches
+       ├─ Brush edits → commit в TerrainWorldData → точечные GPU page patches
+       └─ EntitySimulation (Arch.Core)
+            ├─ EntityBlueprint → procedural structure / robot
+            ├─ StructuralIntegritySystem → HP, anchor BFS, detached fragments
+            └─ shared TerrainPhysicsWorld → Jolt MutableCompoundShape bodies
+                 └─ Vulkan EntityInstancedPass → one indexed instanced draw
 ```
 
 Это не три независимых генератора ландшафта. `TerrainWorldData` остаётся источником истины. GPU snapshot и физические коллайдеры — производные представления, которые пересобираются по мере необходимости.
@@ -132,7 +137,12 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | `RimClone.Engine/Terrain/TerrainDensityOperations.cs` | Математика операций Raise/Lower/Carve/Fill/Smooth/Flatten над density. |
 | `RimClone.Engine/Terrain/TerrainDiagnosticBrush.cs` | Неразрушающие пробы density, gradient и GPU page table. |
 | `RimClone.Engine/Terrain/RaiseTerrainBrush.cs`, `LowerTerrainBrush.cs`, `CarveTerrainBrush.cs`, `FillTerrainBrush.cs`, `SmoothTerrainBrush.cs`, `FlattenTerrainBrush.cs`, `PaintTerrainBrush.cs` | Отдельные небольшие реализации пользовательских кистей, каждая делегирует соответствующей операции мира. |
-| `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs` | Jolt world, streamed static terrain colliders, fixed-step simulation и тестовые динамические тела F5. |
+| `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs` | Единый Jolt world: streamed static terrain colliders, mutable compound bodies сущностей, fixed-step simulation и тестовые динамические тела F5. |
+| `RimClone.Engine/Simulation/EntityComponents.cs`, `EntitySimulation.cs` | Arch.Core ECS: unmanaged transforms, Jolt body links, structural graph refs и дочерние render-module entities. |
+| `RimClone.Engine/Blueprints/EntityBlueprint.cs`, `StructureBlueprintGenerator.cs`, `UnitBlueprintGenerator.cs`, `BlueprintSpawner.cs` | Декларативные blueprint nodes/links, процедурные постройки и роботы, compound-body spawning. |
+| `RimClone.Engine/Destruction/StructuralIntegritySystem.cs` | HP узлов, damage flags, удаление mutable sub-shapes, anchor BFS и detached dynamic fragments. |
+| `RimClone.Engine/Graphics/VulkanTerrainRenderer.EntityInstancedPass.cs` | Общая procedural geometry, frame-local instance SSBO/descriptor sets и indexed instanced draw. |
+| `RimClone.Engine/Graphics/Shaders/EntityInstanced.vert`, `EntityInstanced.frag` | Transform/projection, depth-aware entity shading, повреждения и AI Vision silhouette rim. |
 
 ### Рендер, шейдеры и PBR
 
@@ -234,6 +244,15 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 - Последовательность успешного изменения: `STROKE_APPLY` → `SPARSE_EDIT_COMMIT_OBSERVED` → `SPARSE_EDIT_PAGE_PATCH_BUILT` → `SPARSE_EDIT_UPLOAD_QUEUED` → `SPARSE_EDIT_UPLOAD_RECORDED batches>0 pages>0`. Поле `markers` — отдельная передача маркеров и не заменяет обновление страниц.
 - Для геометрических операций committed bounds также передаются в `TerrainPhysicsWorld.MarkDirty`; затронутые резидентные 16-метровые Jolt chunks ставятся в очередь на перестройку. Старый collider остаётся активным до установки нового; событие `PHYSICS_CHUNK_INSTALLED` подтверждает замену. Paint не меняет форму SDF и не помечает Jolt collider dirty; оно обновляет GPU attribute pages с 8-метровым halo.
 
+### 3.3. Песочница сущностей
+
+Окно **Entity Sandbox** доступно в игровом кадре. Оно использует текущее попадание SDF-raycast редактора:
+- `Spawn structure` создаёт процедурный фундамент, колонны, стены и крышу;
+- `Spawn robot squad` создаёт три процедурных robot units;
+- `Explosion at cursor` наносит радиальный урон узлам и передаёт импульс отделившимся фрагментам;
+- `Shot at cursor` выбирает ближайший модуль в заданном радиусе, снижает HP и может оторвать часть конструкции.
+
+Панель показывает число структурных графов, активных узлов и dynamic Jolt bodies. Успешный spawn пишет `[SIM] BLUEPRINT_SPAWNED`, а потеря связности — `[SIM] STRUCTURAL_COLLAPSE`. Отсутствие SDF hit отклоняет действие, а не использует случайную позицию.
 ## 4. Диагностические режимы рендера
 
 HUD-комбо «GPU диагностика» в `Program.cs` содержит Beauty и все семь режимов 1–7. В окне настроек Sparse Brick список сейчас включает Beauty и режимы 1–6; Raymarch steps (7) выбирается через HUD-комбо. Режимы в `Program.cs` / shader `diagnosticMode`:
@@ -343,6 +362,25 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 
 Не меняйте packed layout `MaterialFlags` ради добавления нового ID: текущий формат уже резервирует 16 бит под MaterialId.
 
+### 6.5. Сущности, чертежи и структурное разрушение
+
+В проект подключён `Arch 3.2.0`. `Arch.Core.World` владеет корневыми сущностями и дочерними render-module entities. Компоненты `WorldTransform`, `PhysicsBodyLink`, `StructuralGraphRef` и `RenderModuleInstance` — компактные `struct`; визуальные модули ссылаются на владельца и NodeIndex, а биты `Destroyed` / `Damaged` находятся в `RenderModuleInstance.Flags`.
+
+`EntityBlueprint` содержит `BlueprintNode` (локальный трансформ, primitive `Box` / `Capsule` / `Cylinder`, размеры как half-extents / half-height, HP, anchor, масса, MaterialId и BaseColor) и `BlueprintLink` (два индекса узлов). `StructureBlueprintGenerator` создаёт фундамент-anchor, опоры, стены и крышу. `UnitBlueprintGenerator` создаёт робота с torso-anchor, головой, руками и ногами. Все формы генерируются из процедурных примитивов.
+
+Физика использует **уже существующий `Brutal.JoltApi` и тот же `TerrainPhysicsWorld`**, который владеет terrain colliders. Второй независимый `JoltPhysicsSharp` world намеренно не создаётся: его bodies не столкнулись бы с terrain colliders без отдельной синхронизации. `MutableCompoundShape` хранит под-шейпы с `UserData = NodeIndex`; при потере HP удаляется соответствующий shape и вызывается `NotifyShapeChanged`. Масса тела масштабируется через Jolt `MassProperties` суммой масс активных узлов.
+
+`StructuralIntegritySystem` запускает BFS от всех уцелевших `IsAnchor`-узлов. Компоненты, до которых anchor BFS не дошёл, становятся отдельными dynamic root entities с новым `MutableCompoundShape` и импульсом. Render-module entity передаётся новому fragment graph без повторного создания, так что каждый визуальный узел имеет ровно одного владельца. Фрагменты продолжают сталкиваться с terrain в общей Jolt simulation.
+
+### 6.6. Vulkan instancing сущностей
+
+`VulkanTerrainRenderer.EntityInstancedPass.cs` один раз строит три procedural mesh (bevel-friendly box, шестигранную капсулу и трёхгранный цилиндр) и записывает их в общий combined VMA buffer: geometry SSBO + index section. Для каждого frame-in-flight есть свой mapped instance SSBO и descriptor set; CPU пишет только в buffer кадра после ожидания его fence. Специальный VRAM allocator или отдельный draw call на каждый модуль не создаются.
+
+Один `vkCmdDrawIndexed` отправляет все видимые модули за кадр. Vertex shader применяет transforms из instance SSBO и использует ту же yaw/pitch/FOV camera basis. Terrain raymarch пишет `gl_FragDepth` по расстоянию до SDF hit; depth attachment сохраняется, entity pipeline использует `LESS_OR_EQUAL` с отключённой записью depth. Поэтому terrain скрывает модули за холмами, а объекты не перезаписывают depth террейна. ImGui рисуется после entity pass.
+
+`EnableAiVision` включает cyan Fresnel silhouette rim для сущностей; бит `Damaged` задаёт отдельный тёплый tint. Каждые 120 кадров `[GPU] INSTANCED_PASS_WINDOW` показывает число instance records, draw calls, состояние depth и AI Vision.
+
+FPS в `summary.txt` считает только вызовы `RecordFrame`, расположенные после возврата из `RenderFrame` (submit/present). `Average FPS` вычисляется по `Frames - 1` реальным межкадровым интервалам между первым и последним завершёнными кадрами; benchmark samples остаются независимыми.
 ## 7. Сборка, запуск и проверка
 
 Проект `RimClone.Engine/RimClone.Engine.csproj` таргетирует **.NET 10**, использует C# preview и unsafe code. Основная команда сборки из корня репозитория:
@@ -366,6 +404,6 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `SPARSE_EDIT_COMMIT_OBSERVED ... joltDirtyChunks=...` подтверждает передачу dirty bounds в Jolt; `PHYSICS_CHUNK_INSTALLED` фиксирует завершение пересборки collider.
 - `SPARSE_EDIT_PAGE_PATCH_BUILT` содержит число 32-метровых страниц и объём пересчитанных SDF/MaterialFlags; `SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages` означает, что кисть затронула область, которой нет в SparseBrick page table (для неё нужен рост page table/SSBO), а не проблему raycast или worker commit.
 
-`summary.txt` использует общий счётчик каждого успешно отправленного в present кадра, а не benchmark-only `FRAME_WINDOW`. После возврата из `renderer.RenderFrame` главный цикл передаёт монотонный `renderedFrameSequence` в `TerrainDiagnostics.RecordFrame(frameId, frameIntervalMs)`; повторный или устаревший ID атомарно отклоняется и учитывается в `Duplicate frame records suppressed`. `RecordBenchFrame` ведёт отдельные benchmark-метрики и не увеличивает `Frames` в summary. `Average FPS` вычисляется из CPU frame interval главного цикла; `GPU_TIMESTAMP_WINDOW avgFrame` — отдельная GPU-длительность, их нельзя считать одним и тем же таймером.
+`summary.txt` использует счётчик завершённых вызовов `renderer.RenderFrame`, а не benchmark-only `FRAME_WINDOW` и не количество итераций игрового цикла. После возврата из `renderer.RenderFrame` главный цикл передаёт монотонный `renderedFrameSequence` в `TerrainDiagnostics.RecordFrame(frameId)`; timestamp берётся в момент записи, повторный или устаревший ID отклоняется и учитывается в `Duplicate frame records suppressed`. `Average FPS` вычисляется по числу межкадровых интервалов (`Frames - 1`) и реальному времени между первым и последним завершёнными кадрами. `RecordBenchFrame` остаётся отдельной benchmark-метрикой.
 
 При изменении render path сначала проверьте обычный Beauty mode, затем сравните Material ID, Unlit albedo, Lighting only, SDF normal и Sample grid. При изменении источника данных отдельно проверяйте edit commit, GPU page patch и пересоздание dirty Jolt chunks.

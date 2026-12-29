@@ -213,8 +213,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         EntityGpuVertex[] vertices = BuildEntityGeometry();
         uint[] indices = new uint[EntityVerticesPerMesh];
-        for (uint i = 0; i < indices.Length; i++)
-            indices[i] = i;
+        for (int i = 0; i < indices.Length; i++)
+            indices[i] = (uint)i;
 
         int vertexBytes = checked(MemoryMarshal.AsBytes(vertices.AsSpan()).Length);
         int indexBytes = checked(MemoryMarshal.AsBytes(indices.AsSpan()).Length);
@@ -588,7 +588,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
                 commandBuffer.Handle,
                 EntityVerticesPerMesh,
-                checked((uint)instanceCount),
+                instanceCount,
                 0,
                 0,
                 0);
