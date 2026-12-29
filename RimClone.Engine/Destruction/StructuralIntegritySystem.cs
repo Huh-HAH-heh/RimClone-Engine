@@ -277,12 +277,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
         RemoveNodeShape(graph, nodeIndex);
         graph.Active[nodeIndex] = false;
         graph.ActiveNodeCount--;
-        if (graph.OwnsModule[nodeIndex])
-        {
-            _entities.Destroy(in module);
-            graph.ModuleEntities[nodeIndex] = default;
-            graph.OwnsModule[nodeIndex] = false;
-        }
+        // Keep the child entity with its Destroyed bit set until its owning graph
+        // is released; the renderer filters inactive nodes and diagnostics can inspect it.
 
         TerrainDiagnostics.Sim(
             $"NODE_DESTROYED graph={graph.Handle} node={nodeIndex} " +
@@ -378,7 +374,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
             return;
 
         if (!_physics.RemoveCompoundSubShape(graph.BodyId, graph.Shape, checked((uint)shapeIndex)))
-            return;
+            throw new InvalidOperationException(
+                $"Jolt refused to remove graph {graph.Handle} node shape {shapeIndex}.");
 
         for (int i = 0; i < graph.ShapeIndices.Length; i++)
         {

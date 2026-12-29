@@ -40,7 +40,8 @@ internal sealed class BlueprintSpawner
         uint bodyId;
         try
         {
-            bodyId = _physics.CreateDynamicCompoundBody(shape, worldPosition, worldRotation);
+            bodyId = _physics.CreateDynamicCompoundBody(
+                shape, blueprint, indices, worldPosition, worldRotation);
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a blueprint body.");
         }
@@ -51,10 +52,21 @@ internal sealed class BlueprintSpawner
         }
 
         int graphHandle = _integrity.AllocateGraphHandle();
-        Entity root = _entities.Create(
-            new WorldTransform(worldPosition, worldRotation, Vector3.One),
-            new PhysicsBodyLink(bodyId, true),
-            new StructuralGraphRef(graphHandle));
+        Entity root = default;
+        bool rootCreated = false;
+        try
+        {
+            root = _entities.Create(
+                new WorldTransform(worldPosition, worldRotation, Vector3.One),
+                new PhysicsBodyLink(bodyId, true),
+                new StructuralGraphRef(graphHandle));
+            rootCreated = true;
+        }
+        catch
+        {
+            _physics.DestroyDynamicCompoundBody(bodyId, shape);
+            throw;
+        }
 
         var moduleEntities = new Entity[nodeCount];
         int createdModules = 0;
@@ -87,7 +99,8 @@ internal sealed class BlueprintSpawner
                 _entities.Destroy(in module);
             }
 
-            _entities.Destroy(in root);
+            if (rootCreated)
+                _entities.Destroy(in root);
             _physics.DestroyDynamicCompoundBody(bodyId, shape);
             throw;
         }
@@ -112,10 +125,12 @@ internal sealed class BlueprintSpawner
             source.Blueprint, component, out int[] shapeIndices);
         uint bodyId = uint.MaxValue;
         Entity root = default;
+        bool rootCreated = false;
 
         try
         {
-            bodyId = _physics.CreateDynamicCompoundBody(shape, worldPosition, worldRotation);
+            bodyId = _physics.CreateDynamicCompoundBody(
+                shape, source.Blueprint, component, worldPosition, worldRotation);
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a detached compound body.");
 
@@ -124,6 +139,7 @@ internal sealed class BlueprintSpawner
                 new WorldTransform(worldPosition, worldRotation, Vector3.One),
                 new PhysicsBodyLink(bodyId, true),
                 new StructuralGraphRef(handle));
+            rootCreated = true;
 
             var modules = (Entity[])source.ModuleEntities.Clone();
             var hp = (float[])source.HitPoints.Clone();
@@ -149,7 +165,7 @@ internal sealed class BlueprintSpawner
         }
         catch (Exception exception)
         {
-            if (root.WorldId != 0 || root.Id != 0)
+            if (rootCreated)
                 _entities.Destroy(in root);
             if (bodyId != uint.MaxValue)
                 _physics.DestroyDynamicCompoundBody(bodyId, shape);
