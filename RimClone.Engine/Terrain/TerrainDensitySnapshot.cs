@@ -61,27 +61,86 @@ internal sealed class TerrainDensitySnapshot : ITerrainDensityView
         return _baseDensityCache.GetDensity(coordinate, localIndex, x, y, z);
     }
 
-    public ushort GetMaterialId(int x, int y, int z, bool knownSolid)
+    public ushort GetMaterialId(int x, int y, int z, bool knownSolid) =>
+        GetMaterialId(x, y, z, knownSolid, out _);
+
+    public ushort GetMaterialId(
+        int x,
+        int y,
+        int z,
+        bool knownSolid,
+        out bool projected)
     {
+        _ = knownSolid;
+        projected = false;
         if ((uint)x >= (uint)WidthSamples ||
             (uint)y >= (uint)HeightSamples ||
             (uint)z >= (uint)DepthSamples)
             return 0;
 
-        // Material is an attribute field, not an occupancy mask. Air samples in
-        // resident SparseBrick pages retain the base material so interpolation
-        // cannot blend a valid surface material toward ID 0 at every air/solid
-        // boundary. Explicit paint overrides remain attached to solid samples.
-        if (knownSolid)
+        ushort material = GetStoredOrSourceMaterialId(x, y, z);
+        if (material != 0)
+            return material;
+
+        projected = true;
+        ushort nearest = FindNearestValidMaterialId(x, y, z);
+        return nearest != 0 ? nearest : (ushort)1;
+    }
+
+    private ushort GetStoredOrSourceMaterialId(int x, int y, int z)
+    {
+        TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
+        if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
+            block.Materials is not null)
         {
-            TerrainStorageCoord coordinate = StorageCoordinate(x, y, z);
-            if (_blocks.TryGetValue(coordinate, out TerrainStorageBlock? block) &&
-                block.Materials is not null)
-                return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+            ushort stored = block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+            if (stored != 0)
+                return stored;
         }
 
         return TerrainDensitySource.GetMaterialId(
             x, y, z, OriginMeters, WidthMeters, DepthMeters);
+    }
+
+    private ushort FindNearestValidMaterialId(int x, int y, int z)
+    {
+        const int searchStep = TerrainVolumeBenchSnapshot.SampleStride;
+        const int searchRadius = searchStep * 2;
+        int centerX = x / searchStep * searchStep;
+        int centerY = y / searchStep * searchStep;
+        int centerZ = z / searchStep * searchStep;
+        ushort bestMaterial = 0;
+        float bestSurfaceDistance = float.PositiveInfinity;
+        int bestSpatialDistance = int.MaxValue;
+
+        for (int dz = -searchRadius; dz <= searchRadius; dz += searchStep)
+        for (int dy = -searchRadius; dy <= searchRadius; dy += searchStep)
+        for (int dx = -searchRadius; dx <= searchRadius; dx += searchStep)
+        {
+            int sampleX = centerX + dx;
+            int sampleY = centerY + dy;
+            int sampleZ = centerZ + dz;
+            if ((uint)sampleX >= (uint)WidthSamples ||
+                (uint)sampleY >= (uint)HeightSamples ||
+                (uint)sampleZ >= (uint)DepthSamples)
+                continue;
+
+            ushort candidate = GetStoredOrSourceMaterialId(sampleX, sampleY, sampleZ);
+            if (candidate == 0)
+                continue;
+
+            float surfaceDistance = MathF.Abs(GetDensity(sampleX, sampleY, sampleZ));
+            int spatialDistance = dx * dx + dy * dy + dz * dz;
+            if (surfaceDistance < bestSurfaceDistance ||
+                (surfaceDistance == bestSurfaceDistance && spatialDistance < bestSpatialDistance))
+            {
+                bestMaterial = candidate;
+                bestSurfaceDistance = surfaceDistance;
+                bestSpatialDistance = spatialDistance;
+            }
+        }
+
+        return bestMaterial;
     }
 
     public ushort GetFlags(int x, int y, int z)

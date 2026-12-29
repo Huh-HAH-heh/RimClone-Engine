@@ -41,6 +41,8 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"fourSampleLimitCyclesPerM={conservativeFrequency:0.###} " +
                     $"noiseSamplesPerPeriod={1f / (noiseFrequency * sampleSpacing):0.###} " +
                     $"aliasSafe={noiseFrequency <= conservativeFrequency} " +
+                    $"materialField=source-backed-all-inbounds fallbackRadiusSteps=2 " +
+                    $"materialPatchHaloM={TerrainVolumeBenchSnapshot.PagePatchHaloSamples * TerrainGrid.SampleSpacingMeters:0.###} " +
                     "interpolation=trilinear normal=central-difference-near,tetrahedral-4tap-after-300m");
 
                 long phaseStarted = Stopwatch.GetTimestamp();

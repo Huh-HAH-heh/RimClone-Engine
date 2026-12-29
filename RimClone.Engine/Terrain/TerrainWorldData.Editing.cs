@@ -175,14 +175,16 @@ internal sealed partial class TerrainWorldData
 
         long brushApplyStarted = TerrainDiagnostics.BeginStage();
         long started = Stopwatch.GetTimestamp();
-        var stroke = new TerrainBrushStroke(centerMeters, radiusMeters, 1f, materialId);
-        ValidateBrush(stroke);
-        GetBrushBounds(centerMeters, radiusMeters,
+        const float propagationBandMeters = TerrainVolumeBenchSnapshot.DistanceBandMeters;
+        float propagationRadiusMeters = radiusMeters + propagationBandMeters;
+        GetBrushBounds(centerMeters, propagationRadiusMeters,
             out int minX, out int minY, out int minZ,
             out int maxX, out int maxY, out int maxZ);
 
-        float radiusSquared = radiusMeters * radiusMeters;
+        float coreRadiusSquared = radiusMeters * radiusMeters;
+        float propagationRadiusSquared = propagationRadiusMeters * propagationRadiusMeters;
         int scannedSamples = 0, changedSamples = 0;
+        int coreChangedSamples = 0, q8BandChangedSamples = 0;
         int changedMinX = int.MaxValue, changedMinY = int.MaxValue, changedMinZ = int.MaxValue;
         int changedMaxX = int.MinValue, changedMaxY = int.MinValue, changedMaxZ = int.MinValue;
         var builders = new Dictionary<TerrainStorageCoord, TerrainStorageBlock.Builder>();
@@ -194,9 +196,17 @@ internal sealed partial class TerrainWorldData
             scannedSamples++;
             Vector3 position = OriginMeters +
                 new Vector3(x, y, z) * TerrainGrid.SampleSpacingMeters;
-            if (Vector3.DistanceSquared(position, centerMeters) > radiusSquared ||
-                GetDensity(x, y, z) <= 0f ||
-                GetMaterialId(x, y, z) == materialId)
+            float distanceSquared = Vector3.DistanceSquared(position, centerMeters);
+            if (distanceSquared > propagationRadiusSquared)
+                continue;
+
+            float density = GetDensity(x, y, z);
+            bool coreSolidSample = distanceSquared <= coreRadiusSquared && density > 0f;
+            bool q8SurfaceBandSample = MathF.Abs(density) <= propagationBandMeters;
+            if (!coreSolidSample && !q8SurfaceBandSample)
+                continue;
+
+            if (GetMaterialId(x, y, z) == materialId)
                 continue;
 
             TerrainStorageCoord key = GetStorageCoord(x, y, z);
@@ -209,6 +219,11 @@ internal sealed partial class TerrainWorldData
 
             builder.SetMaterial(TerrainStorageBlock.GetLocalIndex(x, y, z), materialId);
             changedSamples++;
+            if (coreSolidSample)
+                coreChangedSamples++;
+            else
+                q8BandChangedSamples++;
+
             changedMinX = Math.Min(changedMinX, x);
             changedMinY = Math.Min(changedMinY, y);
             changedMinZ = Math.Min(changedMinZ, z);
@@ -221,7 +236,8 @@ internal sealed partial class TerrainWorldData
         {
             TerrainDiagnostics.World(
                 $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
-                $"scanned={scannedSamples} changed=0 blocks=0 " +
+                $"propagationRadius={propagationRadiusMeters:0.###}m q8Band=±{propagationBandMeters:0.###}m " +
+                $"scanned={scannedSamples} changed=0 coreChanged=0 q8BandChanged=0 blocks=0 " +
                 $"elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
             TerrainDiagnostics.RecordStage(
                 TerrainProfileStage.BrushApply,
@@ -239,7 +255,9 @@ internal sealed partial class TerrainWorldData
 
         TerrainDiagnostics.World(
             $"material-edit material={materialId} center={centerMeters} radius={radiusMeters:0.###}m " +
-            $"scanned={scannedSamples} changed={changedSamples} blocks={builders.Count} " +
+            $"propagationRadius={propagationRadiusMeters:0.###}m q8Band=±{propagationBandMeters:0.###}m " +
+            $"scanned={scannedSamples} changed={changedSamples} coreChanged={coreChangedSamples} " +
+            $"q8BandChanged={q8BandChangedSamples} blocks={builders.Count} " +
             $"version={revision} bounds={result} elapsed={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}ms");
         TerrainDiagnostics.RecordStage(
             TerrainProfileStage.BrushApply,

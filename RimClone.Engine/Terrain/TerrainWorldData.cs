@@ -365,17 +365,65 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
 
     internal ushort GetMaterialId(int x, int y, int z, bool knownSolid)
     {
-        if (!knownSolid ||
-            (uint)x >= (uint)WidthSamples ||
+        _ = knownSolid; // MaterialId is an attribute field, not an occupancy mask.
+        if ((uint)x >= (uint)WidthSamples ||
             (uint)z >= (uint)DepthSamples ||
             (uint)y >= (uint)HeightSamples)
             return 0;
 
         TerrainStorageCoord key = GetStorageCoord(x, y, z);
         if (TryGetBlock(key, out TerrainStorageBlock? block) && block?.Materials is not null)
-            return block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+        {
+            ushort stored = block.Materials.AsSpan()[TerrainStorageBlock.GetLocalIndex(x, y, z)];
+            if (stored != 0)
+                return stored;
+        }
 
-        return TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters);
+        ushort sourceMaterial = TerrainDensitySource.GetMaterialId(
+            x, y, z, OriginMeters, WidthMeters, DepthMeters);
+        return sourceMaterial != 0 ? sourceMaterial : FindNearestBaseMaterialId(x, y, z);
+    }
+
+    private ushort FindNearestBaseMaterialId(int x, int y, int z)
+    {
+        const int searchStep = TerrainVolumeBenchSnapshot.SampleStride;
+        const int searchRadius = searchStep * 2;
+        int centerX = x / searchStep * searchStep;
+        int centerY = y / searchStep * searchStep;
+        int centerZ = z / searchStep * searchStep;
+        ushort bestMaterial = 0;
+        float bestSurfaceDistance = float.PositiveInfinity;
+        int bestSpatialDistance = int.MaxValue;
+
+        for (int dz = -searchRadius; dz <= searchRadius; dz += searchStep)
+        for (int dy = -searchRadius; dy <= searchRadius; dy += searchStep)
+        for (int dx = -searchRadius; dx <= searchRadius; dx += searchStep)
+        {
+            int sampleX = centerX + dx;
+            int sampleY = centerY + dy;
+            int sampleZ = centerZ + dz;
+            if ((uint)sampleX >= (uint)WidthSamples ||
+                (uint)sampleY >= (uint)HeightSamples ||
+                (uint)sampleZ >= (uint)DepthSamples)
+                continue;
+
+            ushort candidate = TerrainDensitySource.GetMaterialId(
+                sampleX, sampleY, sampleZ, OriginMeters, WidthMeters, DepthMeters);
+            if (candidate == 0)
+                continue;
+
+            float surfaceDistance = MathF.Abs(GetDensity(sampleX, sampleY, sampleZ));
+            int spatialDistance = dx * dx + dy * dy + dz * dz;
+            if (surfaceDistance < bestSurfaceDistance ||
+                (surfaceDistance == bestSurfaceDistance && spatialDistance < bestSpatialDistance))
+            {
+                bestMaterial = candidate;
+                bestSurfaceDistance = surfaceDistance;
+                bestSpatialDistance = spatialDistance;
+            }
+        }
+
+        return bestMaterial != 0 ? bestMaterial : (ushort)1;
     }
 
     internal ushort GetFlags(int x, int y, int z)
@@ -404,7 +452,9 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
     }
 
     internal ushort GetBaseMaterialId(int x, int y, int z) =>
-        GetCachedBaseDensity(x, y, z) > 0f
+        (uint)x < (uint)WidthSamples &&
+        (uint)y < (uint)HeightSamples &&
+        (uint)z < (uint)DepthSamples
             ? TerrainDensitySource.GetMaterialId(x, y, z, OriginMeters, WidthMeters, DepthMeters)
             : (ushort)0;
 

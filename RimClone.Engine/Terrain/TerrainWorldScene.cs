@@ -149,11 +149,13 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                 }
                 else
                 {
+                    bool affectsGeometry = _activeBrushEdit.Brush is not PaintTerrainBrush;
                     _committedEdits.Enqueue(new TerrainCommittedEdit(
                         result.Id,
                         _activeBrushEdit.Brush.Name,
                         result.ChangedBounds,
-                        committedVersion));
+                        committedVersion,
+                        affectsGeometry));
 
                     _recentEditMarkers.Add(new TerrainEditMarker(
                         _activeBrushEdit.Stroke.Center,
@@ -233,4 +235,5 @@ internal readonly record struct TerrainCommittedEdit(
     long Id,
     string BrushName,
     TerrainSampleBounds ChangedBounds,
-    long SourceVersion);
+    long SourceVersion,
+    bool AffectsGeometry);

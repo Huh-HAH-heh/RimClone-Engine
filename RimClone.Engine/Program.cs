@@ -1024,9 +1024,12 @@ internal static class Program
                 while (worldScene.TryDequeueCommittedEdit(out TerrainCommittedEdit committedEdit))
                 {
                     sparseCommittedEdits.Enqueue(committedEdit);
-                    int dirtyJoltChunks = terrainPhysics.MarkDirty(committedEdit.ChangedBounds);
+                    int dirtyJoltChunks = committedEdit.AffectsGeometry
+                        ? terrainPhysics.MarkDirty(committedEdit.ChangedBounds)
+                        : 0;
                     TerrainDiagnostics.Bench(
                         $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
+                        $"affectsGeometry={committedEdit.AffectsGeometry} " +
                         $"bounds={committedEdit.ChangedBounds} joltDirtyChunks={dirtyJoltChunks}");
                 }
 

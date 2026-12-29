@@ -16,6 +16,8 @@ internal sealed class TerrainVolumeBenchSnapshot
     public const float VoxelSizeMeters = TerrainGrid.SampleSpacingMeters * SampleStride;
     public const float PageSizeMeters = BrickSize * VoxelSizeMeters;
     public const float DistanceBandMeters = 8f;
+    public const int DistanceBandQ8 = 8 * 256;
+    public const int PagePatchHaloSamples = SampleStride * 2;
 
     public const int RegionWidthMeters = TerrainWorldData.WorldSizeMeters;
     public const int RegionDepthMeters = TerrainWorldData.WorldSizeMeters;
@@ -236,6 +238,9 @@ internal sealed class TerrainVolumeBenchSnapshot
         int[] pageZeroMaterialSolidSamples = ArrayPool<int>.Shared.Rent(scratchLength);
         int[] pageAirSamples = ArrayPool<int>.Shared.Rent(scratchLength);
         int[] pageAirMaterialSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageZeroMaterialSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageProjectedMaterialSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageQ8SaturatedSamples = ArrayPool<int>.Shared.Rent(scratchLength);
 
         try
         {
@@ -259,6 +264,9 @@ internal sealed class TerrainVolumeBenchSnapshot
                 int zeroMaterialSolidSamples = 0;
                 int airSamples = 0;
                 int airMaterialSamples = 0;
+                int zeroMaterialSamples = 0;
+                int projectedMaterialSamples = 0;
+                int q8SaturatedSamples = 0;
 
                 for (int z = 0; z < BrickSize; z++)
                 for (int y = 0; y < BrickSize; y++)
@@ -288,12 +296,23 @@ internal sealed class TerrainVolumeBenchSnapshot
                         airSamples++;
 
                     ushort material = source.GetMaterialId(
-                        globalX, globalY, globalZ, knownSolid);
+                        globalX, globalY, globalZ, knownSolid, out bool materialProjected);
                     if (knownSolid && material == 0)
                         zeroMaterialSolidSamples++;
+                    if (inSourceBounds)
+                    {
+                        if (material == 0)
+                            zeroMaterialSamples++;
+                        if (materialProjected)
+                            projectedMaterialSamples++;
+                        if (Math.Abs((int)signedDistance) == DistanceBandQ8)
+                            q8SaturatedSamples++;
+                    }
                     if (!knownSolid && inSourceBounds && material != 0)
                         airMaterialSamples++;
 
+                    if (inSourceBounds && material == 0)
+                        material = 1;
                     ushort flags = source.GetFlags(globalX, globalY, globalZ);
                     attributes[index] = material | ((uint)flags << 16);
                 }
@@ -304,6 +323,9 @@ internal sealed class TerrainVolumeBenchSnapshot
                 pageZeroMaterialSolidSamples[page] = zeroMaterialSolidSamples;
                 pageAirSamples[page] = airSamples;
                 pageAirMaterialSamples[page] = airMaterialSamples;
+                pageZeroMaterialSamples[page] = zeroMaterialSamples;
+                pageProjectedMaterialSamples[page] = projectedMaterialSamples;
+                pageQ8SaturatedSamples[page] = q8SaturatedSamples;
             });
 
             int mixedSignPages = 0;
@@ -314,6 +336,9 @@ internal sealed class TerrainVolumeBenchSnapshot
             long zeroMaterialSolidSamplesTotal = 0;
             long airSamplesTotal = 0;
             long airMaterialSamplesTotal = 0;
+            long zeroMaterialSamplesTotal = 0;
+            long projectedMaterialSamplesTotal = 0;
+            long q8SaturatedSamplesTotal = 0;
 
             for (int page = 0; page < selectedPages.Length; page++)
             {
@@ -326,6 +351,9 @@ internal sealed class TerrainVolumeBenchSnapshot
                 zeroMaterialSolidSamplesTotal += pageZeroMaterialSolidSamples[page];
                 airSamplesTotal += pageAirSamples[page];
                 airMaterialSamplesTotal += pageAirMaterialSamples[page];
+                zeroMaterialSamplesTotal += pageZeroMaterialSamples[page];
+                projectedMaterialSamplesTotal += pageProjectedMaterialSamples[page];
+                q8SaturatedSamplesTotal += pageQ8SaturatedSamples[page];
 
                 if (pageMinimum[page] < 0 && pageMaximum[page] > 0)
                     mixedSignPages++;
@@ -347,7 +375,9 @@ internal sealed class TerrainVolumeBenchSnapshot
                 $"solidSamples={solidSamplesTotal} solidMaterialZero={zeroMaterialSolidSamplesTotal} " +
                 $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##} " +
                 $"airSamples={airSamplesTotal} airMaterialSamples={airMaterialSamplesTotal} " +
-                $"airMaterialFillPct={(airSamplesTotal == 0 ? 0d : airMaterialSamplesTotal * 100d / airSamplesTotal):0.##}");
+                $"airMaterialFillPct={(airSamplesTotal == 0 ? 0d : airMaterialSamplesTotal * 100d / airSamplesTotal):0.##} " +
+                $"materialZeroInBounds={zeroMaterialSamplesTotal} materialProjected={projectedMaterialSamplesTotal} " +
+                $"q8Saturated={q8SaturatedSamplesTotal}");
 
             return new TerrainVolumeBenchSnapshot(
                 (TerrainVolumeBenchTile[])selectedPages.Clone(),
@@ -364,6 +394,9 @@ internal sealed class TerrainVolumeBenchSnapshot
             ArrayPool<int>.Shared.Return(pageZeroMaterialSolidSamples, clearArray: false);
             ArrayPool<int>.Shared.Return(pageAirSamples, clearArray: false);
             ArrayPool<int>.Shared.Return(pageAirMaterialSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageZeroMaterialSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageProjectedMaterialSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageQ8SaturatedSamples, clearArray: false);
         }
     }
 
@@ -452,12 +485,12 @@ internal sealed class TerrainVolumeBenchSnapshot
                 if (bounds.IsEmpty)
                     continue;
 
-                int minX = Math.Clamp(bounds.MinX - SampleStride, 0, source.WidthSamples - 1);
-                int minY = Math.Clamp(bounds.MinY - SampleStride, 0, source.HeightSamples - 1);
-                int minZ = Math.Clamp(bounds.MinZ - SampleStride, 0, source.DepthSamples - 1);
-                int maxX = Math.Clamp(bounds.MaxX + SampleStride, 0, source.WidthSamples - 1);
-                int maxY = Math.Clamp(bounds.MaxY + SampleStride, 0, source.HeightSamples - 1);
-                int maxZ = Math.Clamp(bounds.MaxZ + SampleStride, 0, source.DepthSamples - 1);
+                int minX = Math.Clamp(bounds.MinX - PagePatchHaloSamples, 0, source.WidthSamples - 1);
+                int minY = Math.Clamp(bounds.MinY - PagePatchHaloSamples, 0, source.HeightSamples - 1);
+                int minZ = Math.Clamp(bounds.MinZ - PagePatchHaloSamples, 0, source.DepthSamples - 1);
+                int maxX = Math.Clamp(bounds.MaxX + PagePatchHaloSamples, 0, source.WidthSamples - 1);
+                int maxY = Math.Clamp(bounds.MaxY + PagePatchHaloSamples, 0, source.HeightSamples - 1);
+                int maxZ = Math.Clamp(bounds.MaxZ + PagePatchHaloSamples, 0, source.DepthSamples - 1);
 
                 int minPageX = Math.Max(0, minX / SampleStride / BrickSize - active.StartTileXForSnapshot);
                 int minPageY = Math.Max(0, minY / SampleStride / BrickSize);
@@ -546,6 +579,9 @@ internal sealed class TerrainVolumeBenchSnapshot
             int sampleCount = checked(patchPageCount * ValuesPerBrick);
             var distances = new short[sampleCount];
             var attributes = new uint[sampleCount];
+            int materialZeroSamples = 0;
+            int materialProjectedSamples = 0;
+            int q8SaturatedSamples = 0;
 
             for (int patch = 0; patch < patchPageCount; patch++)
             {
@@ -564,10 +600,26 @@ internal sealed class TerrainVolumeBenchSnapshot
                     int globalZ = startZ + z * SampleStride;
                     float density = source.GetDensity(globalX, globalY, globalZ);
                     int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
-                    distances[destination + localIndex] =
-                        EncodeSignedDistanceFromMainDensity(density);
+                    short signedDistance = EncodeSignedDistanceFromMainDensity(density);
+                    distances[destination + localIndex] = signedDistance;
+                    bool inSourceBounds =
+                        (uint)globalX < (uint)source.WidthSamples &&
+                        (uint)globalY < (uint)source.HeightSamples &&
+                        (uint)globalZ < (uint)source.DepthSamples;
                     ushort material = source.GetMaterialId(
-                        globalX, globalY, globalZ, knownSolid: density > 0f);
+                        globalX, globalY, globalZ, knownSolid: density > 0f,
+                        out bool materialProjected);
+                    if (inSourceBounds)
+                    {
+                        if (material == 0)
+                            materialZeroSamples++;
+                        if (materialProjected)
+                            materialProjectedSamples++;
+                        if (Math.Abs((int)signedDistance) == DistanceBandQ8)
+                            q8SaturatedSamples++;
+                        if (material == 0)
+                            material = 1;
+                    }
                     ushort flags = source.GetFlags(globalX, globalY, globalZ);
                     attributes[destination + localIndex] =
                         material | ((uint)flags << 16);
@@ -577,9 +629,11 @@ internal sealed class TerrainVolumeBenchSnapshot
             TerrainDiagnostics.Bench(
                 $"SPARSE_EDIT_PAGE_PATCH_BUILT version={source.Version} pages={patchPageCount} " +
                 $"newPages={newPageCount} totalAllocated={totalAllocatedPageCount} " +
-                $"pageSizeM={PageSizeMeters:0.###} samples={sampleCount} " +
-                $"sdfQ8Bytes={distances.Length * sizeof(short):N0} " +
-                $"materialFlagsBytes={attributes.Length * sizeof(uint):N0} bounds={changedBounds.Length}");
+                $"pageSizeM={PageSizeMeters:0.###} patchHaloM={PagePatchHaloSamples * TerrainGrid.SampleSpacingMeters:0.###} " +
+                $"samples={sampleCount} sdfQ8Bytes={distances.Length * sizeof(short):N0} " +
+                $"materialFlagsBytes={attributes.Length * sizeof(uint):N0} " +
+                $"materialZeroInBounds={materialZeroSamples} materialProjected={materialProjectedSamples} " +
+                $"q8Saturated={q8SaturatedSamples} bounds={changedBounds.Length}");
             return new TerrainVolumePagePatchBatch(
                 source.Version, pageIndices, pageTiles, newPages,
                 distances, attributes, totalAllocatedPageCount);

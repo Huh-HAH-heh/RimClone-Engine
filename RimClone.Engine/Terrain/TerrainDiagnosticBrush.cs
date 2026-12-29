@@ -136,9 +136,63 @@ internal sealed class TerrainDiagnosticBrush(TerrainDiagnosticBrushKind kind) : 
     {
         float density1m = SampleDensity(source, stroke.Center, 1);
         float density4m = SampleDensity(source, stroke.Center, TerrainVolumeBenchSnapshot.SampleStride);
+        Vector3 grid = (stroke.Center - source.OriginMeters) /
+                       (TerrainGrid.SampleSpacingMeters * TerrainVolumeBenchSnapshot.SampleStride);
+        int baseX = (int)MathF.Floor(grid.X);
+        int baseY = (int)MathF.Floor(grid.Y);
+        int baseZ = (int)MathF.Floor(grid.Z);
+        Span<ushort> cornerMaterials = stackalloc ushort[8];
+        int zeroMaterialCorners = 0;
+        int projectedMaterialCorners = 0;
+        int saturatedQ8Corners = 0;
+        int inBoundsCorners = 0;
+
+        for (int corner = 0; corner < 8; corner++)
+        {
+            int x = (baseX + (corner & 1)) * TerrainVolumeBenchSnapshot.SampleStride;
+            int y = (baseY + ((corner >> 1) & 1)) * TerrainVolumeBenchSnapshot.SampleStride;
+            int z = (baseZ + ((corner >> 2) & 1)) * TerrainVolumeBenchSnapshot.SampleStride;
+            bool inBounds =
+                (uint)x < (uint)source.WidthSamples &&
+                (uint)y < (uint)source.HeightSamples &&
+                (uint)z < (uint)source.DepthSamples;
+            float density = source.GetDensity(x, y, z);
+            cornerMaterials[corner] = source.GetMaterialId(
+                x, y, z, density > 0f, out bool projected);
+
+            if (!inBounds)
+                continue;
+
+            inBoundsCorners++;
+            if (cornerMaterials[corner] == 0)
+                zeroMaterialCorners++;
+            if (projected)
+                projectedMaterialCorners++;
+            short q8 = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(density);
+            if (Math.Abs((int)q8) == TerrainVolumeBenchSnapshot.DistanceBandQ8)
+                saturatedQ8Corners++;
+        }
+
+        int centerX = Math.Clamp((int)MathF.Round(grid.X), 0,
+            (source.WidthSamples - 1) / TerrainVolumeBenchSnapshot.SampleStride) *
+            TerrainVolumeBenchSnapshot.SampleStride;
+        int centerY = Math.Clamp((int)MathF.Round(grid.Y), 0,
+            (source.HeightSamples - 1) / TerrainVolumeBenchSnapshot.SampleStride) *
+            TerrainVolumeBenchSnapshot.SampleStride;
+        int centerZ = Math.Clamp((int)MathF.Round(grid.Z), 0,
+            (source.DepthSamples - 1) / TerrainVolumeBenchSnapshot.SampleStride) *
+            TerrainVolumeBenchSnapshot.SampleStride;
+        float centerDensity = source.GetDensity(centerX, centerY, centerZ);
+        ushort surfaceMaterial = source.GetMaterialId(
+            centerX, centerY, centerZ, centerDensity > 0f, out bool centerProjected);
+
         return
             $"probe=pages sourceV={source.Version} renderV={volume?.SourceVersion ?? -1} " +
             $"pos={Format(stroke.Center)} density1m={density1m:0.###} density4m={density4m:0.###} " +
+            $"cornerOrigin=({baseX},{baseY},{baseZ}) materialCorners=[{string.Join(",", cornerMaterials.ToArray())}] " +
+            $"inBoundsCorners={inBoundsCorners} materialZeroCorners={zeroMaterialCorners} " +
+            $"materialProjectedCorners={projectedMaterialCorners} q8SaturatedCorners={saturatedQ8Corners} " +
+            $"surfaceMaterial={surfaceMaterial} surfaceProjected={centerProjected} " +
             DescribePage(volume, stroke.Center);
     }
 

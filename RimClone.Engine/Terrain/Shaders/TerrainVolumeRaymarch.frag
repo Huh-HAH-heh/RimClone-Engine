@@ -360,6 +360,48 @@ TerrainPbrSample sampleTerrainPbrForLayer(
     return result;
 }
 
+uint sampleNearestResidentMaterialAt(ivec3 centerSample)
+{
+    const int searchRadius = 2;
+    uint bestMaterial = 0u;
+    float bestSurfaceDistance = 1e30;
+    float bestSpatialDistance = 1e30;
+
+    for (int z = -searchRadius; z <= searchRadius; ++z)
+    for (int y = -searchRadius; y <= searchRadius; ++y)
+    for (int x = -searchRadius; x <= searchRadius; ++x)
+    {
+        ivec3 candidate = centerSample + ivec3(x, y, z);
+        uint packedMaterial = sampleMaterialAt(candidate);
+        if ((packedMaterial & 0xffffu) == 0u)
+            continue;
+
+        float surfaceDistance = abs(sparseValueAt(candidate));
+        float spatialDistance = float(x * x + y * y + z * z);
+        if (surfaceDistance < bestSurfaceDistance ||
+            (abs(surfaceDistance - bestSurfaceDistance) <= 1e-5 &&
+             spatialDistance < bestSpatialDistance))
+        {
+            bestMaterial = packedMaterial;
+            bestSurfaceDistance = surfaceDistance;
+            bestSpatialDistance = spatialDistance;
+        }
+    }
+
+    return bestMaterial != 0u ? bestMaterial : 1u;
+}
+
+uint sampleSurfaceMaterial(vec3 worldPosition)
+{
+    ivec3 samplePosition = ivec3(round(
+        (worldPosition - pc.boundsMin.xyz) / float(BENCH_SAMPLE_STRIDE)));
+    uint packedMaterial = sampleMaterialAt(samplePosition);
+    if ((packedMaterial & 0xffffu) != 0u)
+        return packedMaterial;
+
+    return sampleNearestResidentMaterialAt(samplePosition);
+}
+
 TerrainPbrSample sampleBlendedTerrainPbr(
     vec3 worldPosition,
     vec3 geometricNormal,
@@ -381,6 +423,51 @@ TerrainPbrSample sampleBlendedTerrainPbr(
     cornerIds[5] = sampleMaterialAt(base + ivec3(1, 0, 1));
     cornerIds[6] = sampleMaterialAt(base + ivec3(0, 1, 1));
     cornerIds[7] = sampleMaterialAt(base + ivec3(1, 1, 1));
+
+    bool hasMissingMaterial = false;
+    for (int corner = 0; corner < 8; ++corner)
+        hasMissingMaterial = hasMissingMaterial || ((cornerIds[corner] & 0xffffu) == 0u);
+
+    if (hasMissingMaterial)
+    {
+        const ivec3 cornerOffsets[8] = ivec3[8](
+            ivec3(0, 0, 0), ivec3(1, 0, 0),
+            ivec3(0, 1, 0), ivec3(1, 1, 0),
+            ivec3(0, 0, 1), ivec3(1, 0, 1),
+            ivec3(0, 1, 1), ivec3(1, 1, 1));
+        uint nearestMaterial = 0u;
+        float nearestSurfaceDistance = 1e30;
+        float nearestSpatialDistance = 1e30;
+
+        for (int corner = 0; corner < 8; ++corner)
+        {
+            uint candidateMaterial = cornerIds[corner];
+            if ((candidateMaterial & 0xffffu) == 0u)
+                continue;
+
+            ivec3 candidate = base + cornerOffsets[corner];
+            float surfaceDistance = abs(sparseValueAt(candidate));
+            vec3 delta = vec3(cornerOffsets[corner]) - fraction;
+            float spatialDistance = dot(delta, delta);
+            if (surfaceDistance < nearestSurfaceDistance ||
+                (abs(surfaceDistance - nearestSurfaceDistance) <= 1e-5 &&
+                 spatialDistance < nearestSpatialDistance))
+            {
+                nearestMaterial = candidateMaterial;
+                nearestSurfaceDistance = surfaceDistance;
+                nearestSpatialDistance = spatialDistance;
+            }
+        }
+
+        if ((nearestMaterial & 0xffffu) == 0u)
+            nearestMaterial = sampleNearestResidentMaterialAt(ivec3(round(localPosition)));
+        if ((nearestMaterial & 0xffffu) == 0u)
+            nearestMaterial = 1u;
+
+        for (int corner = 0; corner < 8; ++corner)
+            if ((cornerIds[corner] & 0xffffu) == 0u)
+                cornerIds[corner] = nearestMaterial;
+    }
 
     uint firstId = cornerIds[0] & 0xffffu;
     bool sameMaterial = true;
@@ -850,12 +937,10 @@ void main()
             : normalize(-rayDirection);
     }
 
-    vec3 materialPosition = sectionCut
-        ? hitPosition - normal * 0.5
-        : hitPosition;
+    vec3 materialPosition = hitPosition - normal * 0.5;
     uint materialId = 0u;
     if (diagnosticMode == 1)
-        materialId = sampleMaterial(materialPosition) & 0xffffu;
+        materialId = sampleSurfaceMaterial(materialPosition) & 0xffffu;
 
     vec3 color = vec3(0.012, 0.018, 0.029);
 
@@ -911,7 +996,7 @@ void main()
         // no normal-map fetch and no surface-map fetch in the far path.
         if (farBlend > 0.0)
         {
-            uint farMaterialId = sampleMaterial(materialPosition) & 0xffffu;
+            uint farMaterialId = sampleSurfaceMaterial(materialPosition) & 0xffffu;
             int farLayer = terrainMaterialLayer(farMaterialId);
             float farScale = terrainMaterialTextureScale(farLayer) * 0.21;
 
