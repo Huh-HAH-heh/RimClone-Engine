@@ -41,7 +41,7 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"fourSampleLimitCyclesPerM={conservativeFrequency:0.###} " +
                     $"noiseSamplesPerPeriod={1f / (noiseFrequency * sampleSpacing):0.###} " +
                     $"aliasSafe={noiseFrequency <= conservativeFrequency} " +
-                    "interpolation=trilinear normal=filtered-central-difference");
+                    "interpolation=trilinear normal=central-difference-near,tetrahedral-4tap-after-300m");
 
                 long phaseStarted = Stopwatch.GetTimestamp();
                 TerrainVolumePageSelection selection = TerrainVolumeBenchSnapshot.SelectPages(world);

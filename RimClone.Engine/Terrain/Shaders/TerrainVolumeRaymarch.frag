@@ -723,8 +723,8 @@ void main()
             if (refineHighT > refineLowT &&
                 lowHasInitialSign != highHasInitialSign)
             {
-                // Preserve a useful geometric bracket even after the far
-                // shading transition: four refinements near, three at range.
+                // Preserve the geometric bracket with a distance-scaled budget:
+                // four refinements near, three at mid-range, and one after 900 m.
                 int refinementCount = t > TERRAIN_HORIZON_BISECTION_DISTANCE_METERS
                     ? 1
                     : (t < 250.0 ? 4 : 3);
