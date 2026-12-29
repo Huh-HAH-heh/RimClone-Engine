@@ -3,6 +3,7 @@ using Arch.Core;
 using Arch.Core.Extensions;
 using Brutal.JoltApi;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Destruction;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
 
