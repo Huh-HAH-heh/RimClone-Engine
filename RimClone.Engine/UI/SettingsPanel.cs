@@ -32,7 +32,8 @@ internal sealed class SettingsPanel
         Colors,
         Interface,
         Performance,
-        VolumeBench
+        VolumeBench,
+        AiVision
     }
 
     private static readonly CameraMouseButton[] MouseButtons =
@@ -141,6 +142,7 @@ internal sealed class SettingsPanel
                 DrawSectionButton("Интерфейс"u8, Section.Interface);
                 DrawSectionButton("Производительность"u8, Section.Performance);
                 DrawSectionButton("Sparse Brick renderer"u8, Section.VolumeBench);
+                DrawSectionButton("Цифровое зрение ИИ"u8, Section.AiVision);
             }
             ImGui.EndChild();
 
@@ -180,6 +182,9 @@ internal sealed class SettingsPanel
                             volumeBenchStatus,
                             volumeBenchError,
                             settings);
+                        break;
+                    case Section.AiVision:
+                        DrawAiVision(settings);
                         break;
                 }
             }
@@ -597,6 +602,35 @@ internal sealed class SettingsPanel
         bool showFps = settings.ShowFps;
         if (ImGui.Checkbox("Показывать FPS"u8, ref showFps))
             settings.ShowFps = showFps;
+    }
+
+    private static void DrawAiVision(EngineSettings settings)
+    {
+        ImGui.Text("ЦИФРОВОЕ ЗРЕНИЕ ИИ"u8);
+        ImGui.TextWrapped(
+            "Опциональная визуализация сенсора поверх готового изображения террейна. " +
+            "При выключенном режиме шейдер не вычисляет шум, сетку, изолинии и границы нормалей.");
+        ImGui.Separator();
+
+        bool enabled = settings.EnableAiVision;
+        if (ImGui.Checkbox("Цифровое зрение ИИ"u8, ref enabled))
+            settings.EnableAiVision = enabled;
+
+        float noise = settings.AiVisionNoiseIntensity;
+        if (ImGui.SliderFloat("Интенсивность шума"u8, ref noise, 0f, 1f, "%.2f"u8))
+            settings.AiVisionNoiseIntensity = noise;
+
+        float grid = settings.AiVisionGridBrightness;
+        if (ImGui.SliderFloat("Яркость координатной сетки"u8, ref grid, 0f, 1f, "%.2f"u8))
+            settings.AiVisionGridBrightness = grid;
+
+        float contours = settings.AiVisionContourStrength;
+        if (ImGui.SliderFloat("Контуры рельефа"u8, ref contours, 0f, 1f, "%.2f"u8))
+            settings.AiVisionContourStrength = contours;
+
+        ImGui.Separator();
+        ImGui.Text("Сетка: шаг 4 м | изолинии высот: шаг 4 м | шум сенсора: 15 Гц."u8);
+        ImGui.Text("Эффект независим от базового PBR/SDF-рендера и по умолчанию выключен."u8);
     }
 
     private static void DrawPerformance(
