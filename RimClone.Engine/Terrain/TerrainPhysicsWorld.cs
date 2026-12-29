@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Brutal.JoltApi;
 using Brutal.Numerics;
+using RimClone.Engine.Blueprints;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
@@ -39,6 +40,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly HashSet<TerrainPhysicsChunkCoord> _dirtyChunks = new();
     private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
     private readonly List<TestBody> _testBodies = new(16);
+    private readonly HashSet<uint> _blueprintBodies = new();
 
     private Task<ChunkBuildResult>? _buildTask;
     private TerrainPhysicsChunkCoord _buildingChunk;
@@ -61,7 +63,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     public int ActiveRegionChunkCount => _desiredChunks.Count;
     public int PendingTerrainChunkCount =>
         _buildQueue.Count + (_buildTask is null ? 0 : 1);
-    public int DynamicBodyCount => _testBodies.Count;
+    public int DynamicBodyCount => _testBodies.Count + _blueprintBodies.Count;
     public Vector3 Gravity => new(0f, -9.81f, 0f);
 
     public TerrainPhysicsWorld(TerrainWorldData world)
@@ -470,6 +472,168 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             shape.Dispose();
             throw;
         }
+    }
+
+    internal MutableCompoundShape CreateMutableCompoundShape(
+        EntityBlueprint blueprint,
+        ReadOnlySpan<int> nodeIndices,
+        out int[] shapeIndices)
+    {
+        ArgumentNullException.ThrowIfNull(blueprint);
+        var compound = MutableCompoundShape.Create();
+        shapeIndices = new int[blueprint.Nodes.Length];
+        Array.Fill(shapeIndices, -1);
+
+        try
+        {
+            for (int i = 0; i < nodeIndices.Length; i++)
+            {
+                int nodeIndex = nodeIndices[i];
+                if ((uint)nodeIndex >= (uint)blueprint.Nodes.Length)
+                    throw new ArgumentOutOfRangeException(nameof(nodeIndices));
+
+                BlueprintNode node = blueprint.Nodes[nodeIndex];
+                Vector3 scale = node.LocalTransform.Scale;
+                float sx = MathF.Abs(node.Size.X * scale.X);
+                float sy = MathF.Abs(node.Size.Y * scale.Y);
+                float sz = MathF.Abs(node.Size.Z * scale.Z);
+                Shape child;
+                switch (node.Primitive)
+                {
+                    case BlueprintPrimitive.Box:
+                    {
+                        using var settings = BoxShapeSettings.Create(
+                            new float3(sx, sy, sz), 0.035f, default);
+                        child = settings.CreateShape();
+                        break;
+                    }
+                    case BlueprintPrimitive.Capsule:
+                    {
+                        float radius = MathF.Max(sx, sz);
+                        using var settings = CapsuleShapeSettings.Create(
+                            MathF.Max(0f, sy - radius), radius, default);
+                        child = settings.CreateShape();
+                        break;
+                    }
+                    case BlueprintPrimitive.Cylinder:
+                    {
+                        using var settings = CylinderShapeSettings.Create(
+                            sy, MathF.Max(sx, sz), 0.035f, default);
+                        child = settings.CreateShape();
+                        break;
+                    }
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(node.Primitive));
+                }
+
+                try
+                {
+                    Quaternion localRotation = Quaternion.Normalize(node.LocalTransform.Rotation);
+                    uint shapeIndex = compound.AddShape(
+                        new float3(node.LocalTransform.Position.X,
+                            node.LocalTransform.Position.Y,
+                            node.LocalTransform.Position.Z),
+                        new floatQuat(localRotation.X, localRotation.Y,
+                            localRotation.Z, localRotation.W),
+                        child,
+                        checked((uint)nodeIndex));
+                    shapeIndices[nodeIndex] = checked((int)shapeIndex);
+                }
+                finally
+                {
+                    child.Dispose();
+                }
+            }
+
+            return compound;
+        }
+        catch
+        {
+            compound.Dispose();
+            throw;
+        }
+    }
+
+    internal uint CreateDynamicCompoundBody(
+        MutableCompoundShape compound,
+        EntityBlueprint blueprint,
+        ReadOnlySpan<int> nodeIndices,
+        Vector3 position,
+        Quaternion rotation)
+    {
+        ArgumentNullException.ThrowIfNull(blueprint);
+        float totalMass = 0f;
+        for (int i = 0; i < nodeIndices.Length; i++)
+            totalMass += blueprint.Nodes[nodeIndices[i]].Mass;
+
+        Quaternion normalized = Quaternion.Normalize(rotation);
+        using var settings = BodyCreationSettings.Create(
+            (Shape)compound,
+            new float3(position.X, position.Y, position.Z),
+            new floatQuat(normalized.X, normalized.Y, normalized.Z, normalized.W),
+            MotionType.Dynamic,
+            DynamicObjectLayer);
+
+        using (MassProperties massProperties = settings.GetMassProperties())
+        {
+            massProperties.ScaleToMass(MathF.Max(0.05f, totalMass));
+            settings.SetOverrideMassProperties(OverrideMassProperties.CalculateInertia);
+            settings.SetMassPropertiesOverride(massProperties);
+        }
+
+        uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
+        if (bodyId == uint.MaxValue)
+            return uint.MaxValue;
+
+        _blueprintBodies.Add(bodyId);
+        return bodyId;
+    }
+
+    internal bool RemoveCompoundSubShape(
+        uint bodyId,
+        MutableCompoundShape compound,
+        uint subShapeIndex)
+    {
+        using (BodyLockWrite bodyLock = BodyLockWrite.Create(
+                   _physicsSystem.GetBodyLockInterface(), bodyId))
+        {
+            if (!bodyLock.Succeeded())
+                return false;
+            compound.RemoveShape(subShapeIndex);
+        }
+
+        _bodyInterface.NotifyShapeChanged(
+            bodyId, new float3(0f, 0f, 0f), true, Activation.Activate);
+        return true;
+    }
+
+    internal void GetBodyTransform(
+        uint bodyId,
+        out Vector3 position,
+        out Quaternion rotation)
+    {
+        _bodyInterface.GetPositionAndRotation(bodyId, out float3 p, out floatQuat q);
+        position = new Vector3(p.X, p.Y, p.Z);
+        rotation = new Quaternion(q.X, q.Y, q.Z, q.W);
+    }
+
+    internal void ApplyBodyImpulse(uint bodyId, Vector3 impulse)
+    {
+        using BodyLockWrite bodyLock = BodyLockWrite.Create(
+            _physicsSystem.GetBodyLockInterface(), bodyId);
+        if (!bodyLock.Succeeded())
+            return;
+        bodyLock.GetBody().AddImpulse(new float3(impulse.X, impulse.Y, impulse.Z));
+    }
+
+    internal void DestroyDynamicCompoundBody(uint bodyId, MutableCompoundShape compound)
+    {
+        if (_blueprintBodies.Remove(bodyId))
+        {
+            _bodyInterface.RemoveBody(bodyId);
+            _bodyInterface.DestroyBody(bodyId);
+        }
+        compound.Dispose();
     }
 
     private float FindSurfaceHeight(float worldX, float worldZ)

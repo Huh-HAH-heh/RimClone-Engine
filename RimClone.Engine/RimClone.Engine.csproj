@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Camera.Core/Camera.Core.csproj" />
+    <PackageReference Include="Arch" Version="3.2.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -20,6 +21,10 @@
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag" />
     <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeSparseBrick.frag"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeSparseBrick.frag" />
+    <EmbeddedResource Include="Graphics/Shaders/EntityInstanced.vert"
+                      LogicalName="RimClone.Engine.Graphics.Shaders.EntityInstanced.vert" />
+    <EmbeddedResource Include="Graphics/Shaders/EntityInstanced.frag"
+                      LogicalName="RimClone.Engine.Graphics.Shaders.EntityInstanced.frag" />
   </ItemGroup>
 
   <ItemGroup>

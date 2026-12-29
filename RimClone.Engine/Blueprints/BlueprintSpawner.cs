@@ -57,6 +57,7 @@ internal sealed class BlueprintSpawner
             new StructuralGraphRef(graphHandle));
 
         var moduleEntities = new Entity[nodeCount];
+        int createdModules = 0;
         try
         {
             for (int i = 0; i < nodeCount; i++)
@@ -70,6 +71,7 @@ internal sealed class BlueprintSpawner
                         scale),
                     new RenderModuleInstance(
                         root, i, (int)node.Primitive, node.BaseColor));
+                createdModules++;
             }
 
             var graph = new StructuralGraph(
@@ -79,11 +81,10 @@ internal sealed class BlueprintSpawner
         }
         catch
         {
-            for (int i = 0; i < moduleEntities.Length; i++)
+            for (int i = 0; i < createdModules; i++)
             {
                 Entity module = moduleEntities[i];
-                if (module.Id != 0)
-                    _entities.Destroy(in module);
+                _entities.Destroy(in module);
             }
 
             _entities.Destroy(in root);
@@ -142,13 +143,13 @@ internal sealed class BlueprintSpawner
                 render.Owner = root;
             }
 
-            _integrity.RegisterGraph(fragment);
             _physics.ApplyBodyImpulse(bodyId, impulse);
+            _integrity.RegisterGraph(fragment);
             return fragment;
         }
         catch (Exception exception)
         {
-            if (root.Id != 0)
+            if (root.WorldId != 0 || root.Id != 0)
                 _entities.Destroy(in root);
             if (bodyId != uint.MaxValue)
                 _physics.DestroyDynamicCompoundBody(bodyId, shape);

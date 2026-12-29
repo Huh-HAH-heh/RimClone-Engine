@@ -118,7 +118,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
                     continue;
 
                 Entity module = graph.ModuleEntities[nodeIndex];
-                if (module.Id == 0)
+                if (!graph.OwnsModule[nodeIndex])
                     continue;
 
                 BlueprintNode node = nodes[nodeIndex];
@@ -262,7 +262,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
 
         graph.HitPoints[nodeIndex] = MathF.Max(0f, graph.HitPoints[nodeIndex] - damage);
         Entity module = graph.ModuleEntities[nodeIndex];
-        if (module.Id != 0)
+        if (graph.OwnsModule[nodeIndex])
         {
             ref RenderModuleInstance render = ref module.Get<RenderModuleInstance>();
             if (graph.HitPoints[nodeIndex] <= 0f)
@@ -277,7 +277,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
         RemoveNodeShape(graph, nodeIndex);
         graph.Active[nodeIndex] = false;
         graph.ActiveNodeCount--;
-        if (graph.OwnsModule[nodeIndex] && module.Id != 0)
+        if (graph.OwnsModule[nodeIndex])
         {
             _entities.Destroy(in module);
             graph.ModuleEntities[nodeIndex] = default;
@@ -408,7 +408,12 @@ internal sealed class StructuralIntegritySystem : IDisposable
 
             if (selectedNode < 0)
                 break;
+
             RemoveNodeShape(graph, selectedNode);
+            graph.Active[selectedNode] = false;
+            graph.ActiveNodeCount--;
+            graph.OwnsModule[selectedNode] = false;
+            graph.ModuleEntities[selectedNode] = default;
         }
     }
 
@@ -423,8 +428,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
             if (!graph.OwnsModule[node])
                 continue;
             Entity module = graph.ModuleEntities[node];
-            if (module.Id != 0)
-                _entities.Destroy(in module);
+            _entities.Destroy(in module);
             graph.OwnsModule[node] = false;
         }
         _graphs.RemoveAt(index);
@@ -462,9 +466,6 @@ internal sealed class StructuralIntegritySystem : IDisposable
                     continue;
 
                 Entity entity = graph.ModuleEntities[node];
-                if (entity.Id == 0)
-                    continue;
-
                 ref RenderModuleInstance render = ref entity.Get<RenderModuleInstance>();
                 if ((render.Flags & RenderModuleInstance.Destroyed) != 0)
                     continue;

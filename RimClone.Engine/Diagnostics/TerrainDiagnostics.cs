@@ -341,6 +341,7 @@ internal static class TerrainDiagnostics
             $"capacity={capacity} resizedBuffers={resizedBuffers.ToString().ToLowerInvariant()}");
     public static void Camera(string message) => Write("CAMERA", message);
     public static void Probe(string message) => Write("PROBE", message);
+    public static void Sim(string message) => Write("SIM", message);
 
     /// <summary>
     /// Aggregates benchmark frame timings on the render thread and emits one
