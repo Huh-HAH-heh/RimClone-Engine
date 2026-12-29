@@ -68,6 +68,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private const int TerrainAiVisionSettingsBytes = 8 * sizeof(float);
     private const int TerrainAiVisionSettingsOffsetBytes =
         TerrainAiVisionSettingsVectorIndex * 4 * sizeof(float);
+    private const int TerrainAiVisionEnableBytes = sizeof(float);
+    private const int TerrainAiVisionEnableOffsetBytes = sizeof(float);
 
     private Vector4 _aiVisionSettings;
     private float _aiVisionTimeSeconds;
@@ -193,6 +195,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Span<float> packed = stackalloc float[TerrainEditMarkerFloatCount];
         packed.Clear();
         packed[0] = markers.Length;
+        packed[1] = _aiVisionSettings.X;
 
         for (int i = 0; i < markers.Length; i++)
         {
@@ -238,6 +241,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (!_benchStorageReady)
             return;
 
+        bool wasEnabled = _aiVisionSettings.X > 0.5f;
         Vector4 nextSettings = enabled
             ? new Vector4(
                 1f,
@@ -257,6 +261,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         _aiVisionSettings = nextSettings;
         if (enabled)
             _aiVisionTimeSeconds = nextTime;
+
+        if (enabled != wasEnabled)
+        {
+            Span<float> enabledValue = stackalloc float[1] { enabled ? 1f : 0f };
+            VkBuffer enableStaging = CreateSparseUpdateStagingBuffer(
+                MemoryMarshal.AsBytes(enabledValue),
+                out VmaAllocation enableAllocation);
+            _pendingSparseMarkerUploads.Enqueue(new PendingSparseMarkerUpload(
+                enableStaging,
+                enableAllocation,
+                ByteSize.Of(TerrainAiVisionEnableBytes),
+                ByteSize.Of(TerrainAiVisionEnableOffsetBytes)));
+        }
 
         Span<float> packed = stackalloc float[8]
         {
