@@ -519,7 +519,9 @@ void main()
         if (isnan(sdfDistance) || isinf(sdfDistance))
             break;
 
-        float distanceLodBlend = smoothstep(20.0, 140.0, t);
+        // Preserve conservative tracing in the near field. Both the minimum
+        // step and distance scale begin growing only after 140 m.
+        float distanceLodBlend = smoothstep(140.0, 190.0, t);
         float minStep = mix(
             0.15,
             max(0.75, t * 0.012),
@@ -527,7 +529,7 @@ void main()
         float localStepScale = mix(
             0.45,
             0.80,
-            smoothstep(30.0, 140.0, t));
+            distanceLodBlend);
         float hitEpsilon = mix(
             0.015,
             max(0.05, t * 0.0025),
@@ -535,8 +537,11 @@ void main()
         bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
         bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
 
+        // A ray that starts in solid must march all the way to non-negative
+        // SDF before accepting the exit surface. A ray from air can stop on
+        // the non-negative side within the normal hit tolerance.
         bool reachedSurface = startsInside
-            ? sdfDistance >= -hitEpsilon
+            ? sdfDistance >= 0.0
             : sdfDistance <= hitEpsilon;
         if (reachedSurface)
         {
@@ -586,9 +591,44 @@ void main()
                     }
                 }
 
-                // Select the endpoint on the air side of the zero crossing.
-                // A ray starting inside uses the opposite endpoint (outside).
+                // Keep the endpoint on the air side of the zero crossing:
+                // refineLowT is outside for rays entering from air, while
+                // refineHighT is outside for rays exiting from solid.
                 hitT = startsInside ? refineHighT : refineLowT;
+
+                // Re-sample the selected endpoint rather than assuming the
+                // bracket survived interpolation/quantization unchanged.
+                // If it is still negative, move half a bracket-width outward.
+                float exteriorDistance = sampleDistance(
+                    rayOrigin + rayDirection * hitT);
+                if (exteriorDistance < 0.0)
+                {
+                    float outwardDirection = startsInside ? 1.0 : -1.0;
+                    float outwardStep = max(
+                        (refineHighT - refineLowT) * 0.5,
+                        0.025);
+                    for (int correction = 0;
+                         correction < 6 && exteriorDistance < 0.0;
+                         ++correction)
+                    {
+                        float correctedT = clamp(
+                            hitT + outwardDirection * outwardStep,
+                            tNear,
+                            tFar);
+                        if (abs(correctedT - hitT) <= 1e-5)
+                            break;
+
+                        hitT = correctedT;
+                        exteriorDistance = sampleDistance(
+                            rayOrigin + rayDirection * hitT);
+                        outwardStep *= 2.0;
+                    }
+
+                    // For a ray that began in air, tNear is a known-safe
+                    // fallback because initialDistance was non-negative.
+                    if (!startsInside && exteriorDistance < 0.0)
+                        hitT = tNear;
+                }
             }
             else
             {
@@ -659,8 +699,9 @@ void main()
 
     vec3 color = vec3(0.012, 0.018, 0.029);
 
-    // Base rendering transitions smoothly from full PBR to distant diffuse.
-    // Pixel dithering is strongest in the middle and fades to zero at both ends.
+    // Near and far terrain share the same PBR lighting function. The far
+    // path drops the normal/surface maps and material-corner blending only;
+    // atmospheric fog then dissolves the distant silhouette into the sky.
     if (diagnosticMode == 0 || diagnosticMode == 2)
     {
         vec3 materialDx = dFdx(materialPosition);
@@ -672,21 +713,16 @@ void main()
             ? normalize(pc.sun.xyz)
             : vec3(0.0, 1.0, 0.0);
 
-        float transitionBase = smoothstep(220.0, 360.0, hitT);
-        float transitionNoise = terrainPixelHash(floor(gl_FragCoord.xy), 0.0) - 0.5;
-        float transitionDither = transitionNoise * 0.12 *
-            (4.0 * transitionBase * (1.0 - transitionBase));
-        float farBlend = clamp(transitionBase + transitionDither, 0.0, 1.0);
-
+        float farBlend = smoothstep(650.0, 1000.0, hitT);
         vec3 nearColor = vec3(0.0);
         vec3 farColor = vec3(0.0);
 
-        // At and beyond 360 m, this branch is skipped entirely:
-        // no 8-corner material blend, normal map or surface map.
+        // Detailed PBR is kept through the transition band. It is no longer
+        // evaluated after 1000 m, where only the inexpensive far sample runs.
         if (farBlend < 1.0)
         {
             float pbrTextureBlend = smoothstep(90.0, 300.0, hitT);
-            TerrainPbrSample pbrMaterial = sampleBlendedTerrainPbr(
+            TerrainPbrSample nearMaterial = sampleBlendedTerrainPbr(
                 materialPosition,
                 normal,
                 materialDx,
@@ -695,27 +731,29 @@ void main()
 
             if (diagnosticMode == 0)
             {
-                pbrMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+                nearMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
                 nearColor = evaluateTerrainPbr(
-                    pbrMaterial,
+                    nearMaterial,
                     normalize(-rayDirection),
                     lightDirection,
                     clamp(pc.sun.w, 0.0, 1.0));
             }
             else
             {
-                nearColor = pbrMaterial.albedo;
+                nearColor = nearMaterial.albedo;
             }
         }
 
-        // At and below 220 m, this branch is skipped. In the transition
-        // band it is blended with PBR; after 360 m it is the only shading path.
+        // One material/albedo lookup: no eight-corner categorical blend,
+        // no normal-map fetch and no surface-map fetch in the far path.
         if (farBlend > 0.0)
         {
             uint farMaterialId = sampleMaterial(materialPosition) & 0xffffu;
             int farLayer = terrainMaterialLayer(farMaterialId);
             float farScale = terrainMaterialTextureScale(farLayer) * 0.21;
-            vec3 farAlbedo = sampleTerrainTriplanar(
+
+            TerrainPbrSample farMaterial;
+            farMaterial.albedo = sampleTerrainTriplanar(
                 terrainAlbedoArray,
                 farLayer,
                 materialPosition,
@@ -724,36 +762,34 @@ void main()
                 materialDy,
                 farScale,
                 true).rgb;
+            farMaterial.normal = normal;
+            farMaterial.roughness = 0.82;
+            farMaterial.ao = 0.94;
+            farMaterial.metallic = 0.0;
 
             if (diagnosticMode == 0)
             {
-                farAlbedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
-
-                float nDotL = max(dot(normal, lightDirection), 0.0);
-                float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-                vec3 skyRadiance = mix(
-                    vec3(0.035, 0.045, 0.065),
-                    vec3(0.38, 0.49, 0.65),
-                    skyFactor);
-                float directIntensity = clamp(pc.sun.w, 0.0, 1.0);
-
-                // Match near PBR diffuse: sun radiance / PI, same sky ambient
-                // scale, and the same filmic compression.
-                vec3 directDiffuse = vec3(4.0, 3.82, 3.55) *
-                    (directIntensity * nDotL / TERRAIN_PI);
-                vec3 ambientDiffuse = skyRadiance * 0.48;
-                vec3 farLinearColor = farAlbedo *
-                    (directDiffuse + ambientDiffuse);
-                farColor = farLinearColor / (farLinearColor + vec3(1.0));
+                farMaterial.albedo *= mix(vec3(1.0), terrainTint * 2.0, 0.35);
+                farColor = evaluateTerrainPbr(
+                    farMaterial,
+                    normalize(-rayDirection),
+                    lightDirection,
+                    clamp(pc.sun.w, 0.0, 1.0));
             }
             else
             {
-                // Preserve the unlit-albedo diagnostic.
-                farColor = farAlbedo;
+                // Keep the unlit-albedo diagnostic unlit.
+                farColor = farMaterial.albedo;
             }
         }
 
         color = mix(nearColor, farColor, farBlend);
+
+        if (diagnosticMode == 0)
+        {
+            float fogAmount = smoothstep(650.0, 1400.0, hitT);
+            color = mix(color, skyColor(rayDirection), fogAmount);
+        }
     }
     else if (diagnosticMode == 4)
     {
