@@ -595,16 +595,21 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         MutableCompoundShape compound,
         uint subShapeIndex)
     {
+        float3 previousCenterOfMass;
         using (BodyLockWrite bodyLock = BodyLockWrite.Create(
                    _physicsSystem.GetBodyLockInterface(), bodyId))
         {
             if (!bodyLock.Succeeded())
                 return false;
+
+            // Jolt needs the old local COM to preserve the body's world transform
+            // when removing a child shifts the compound shape's center of mass.
+            previousCenterOfMass = bodyLock.GetBody().GetShape().GetCenterOfMass();
             compound.RemoveShape(subShapeIndex);
         }
 
         _bodyInterface.NotifyShapeChanged(
-            bodyId, new float3(0f, 0f, 0f), true, Activation.Activate);
+            bodyId, previousCenterOfMass, true, Activation.Activate);
         return true;
     }
 
