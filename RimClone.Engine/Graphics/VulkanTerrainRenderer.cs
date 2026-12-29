@@ -41,6 +41,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private VkImage[] _swapchainImages = [];
     private VkImageView[] _imageViews = [];
     private readonly VkPresentModeKHR[] _supportedPresentModes;
+    private readonly string _supportedPresentModesText;
     private readonly VkRenderPass _renderPass;
     private readonly FrameContext[] _frames;
     private VkSemaphore[] _renderFinished = [];
@@ -50,7 +51,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
     internal const int TerrainMaxRaySteps = 320;
     internal const bool TerrainAirPageDdaEnabled = true;
-    internal const float TerrainFarMinStepMaxMeters = 2.5f;
+    internal const float TerrainFarMinStepMaxMeters = 4.0f;
     internal const float TerrainFarShadingDistanceMeters = 300f;
 
     private const int FramesInFlight = 2;
@@ -108,13 +109,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     public int ImageCount => _swapchainImages.Length;
     public int RenderWidth => checked((int)_extent.Width);
     public int RenderHeight => checked((int)_extent.Height);
-    public string PresentModeName => _presentMode switch
-    {
-        VkPresentModeKHR.FifoKHR => "FIFO",
-        VkPresentModeKHR.MailboxKHR => "Mailbox",
-        VkPresentModeKHR.ImmediateKHR => "Immediate",
-        _ => _presentMode.ToString()
-    };
+    public string PresentModeName => GetPresentModeLabel(_presentMode);
     public bool VSyncEnabled => _presentMode != VkPresentModeKHR.ImmediateKHR;
 
     public VulkanTerrainRenderer(GlfwWindow window, EnginePresentMode requestedPresentMode)
@@ -205,6 +200,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _physicalDevice.GetSurfacePresentModesKHR_Write(_surface, _supportedPresentModes);
         if (_supportedPresentModes.Length == 0)
             throw new InvalidOperationException("The Vulkan surface exposes no presentation modes.");
+
+        _supportedPresentModesText = string.Join(
+            ",",
+            _supportedPresentModes.Select(static mode => GetPresentModeLabel(mode)));
+        if (Array.IndexOf(_supportedPresentModes, VkPresentModeKHR.FifoKHR) < 0)
+            throw new InvalidOperationException(
+                $"The Vulkan surface does not expose mandatory FIFO present mode. Supported: [{_supportedPresentModesText}]");
 
         _timestampValidBits = selectedQueueTimestampValidBits;
         _timestampPeriodNanoseconds = selectedProperties.Limits.TimestampPeriod;
@@ -334,27 +336,82 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         InitializeGpuTimestampQueries();
     }
 
-    private VkPresentModeKHR ResolvePresentMode(EnginePresentMode requested)
-    {
-        VkPresentModeKHR desired = requested switch
+    private static string GetPresentModeLabel(VkPresentModeKHR mode) =>
+        mode switch
         {
-            EnginePresentMode.Mailbox => VkPresentModeKHR.MailboxKHR,
-            EnginePresentMode.Fifo => VkPresentModeKHR.FifoKHR,
-            EnginePresentMode.Immediate => VkPresentModeKHR.ImmediateKHR,
-            _ => VkPresentModeKHR.MailboxKHR
+            VkPresentModeKHR.FifoKHR => "FIFO",
+            VkPresentModeKHR.MailboxKHR => "Mailbox",
+            VkPresentModeKHR.ImmediateKHR => "Immediate",
+            _ => mode.ToString()
         };
 
-        bool supported = Array.IndexOf(_supportedPresentModes, desired) >= 0;
-        if (desired == VkPresentModeKHR.MailboxKHR && MinImageCount < 3)
-            supported = false;
+    private bool SupportsPresentMode(VkPresentModeKHR mode) =>
+        Array.IndexOf(_supportedPresentModes, mode) >= 0 &&
+        (mode != VkPresentModeKHR.MailboxKHR || MinImageCount >= 3);
 
-        if (supported)
-            return desired;
+    private VkPresentModeKHR ResolvePresentMode(EnginePresentMode requested)
+    {
+        VkPresentModeKHR selected;
+        VkPresentModeKHR rejected = default;
+        bool unsupported = false;
+
+        if (requested == EnginePresentMode.AutoLowLatency)
+        {
+            if (SupportsPresentMode(VkPresentModeKHR.MailboxKHR))
+            {
+                selected = VkPresentModeKHR.MailboxKHR;
+            }
+            else if (SupportsPresentMode(VkPresentModeKHR.ImmediateKHR))
+            {
+                selected = VkPresentModeKHR.ImmediateKHR;
+                rejected = VkPresentModeKHR.MailboxKHR;
+                unsupported = true;
+            }
+            else
+            {
+                selected = VkPresentModeKHR.FifoKHR;
+                rejected = VkPresentModeKHR.MailboxKHR;
+                unsupported = true;
+            }
+        }
+        else
+        {
+            VkPresentModeKHR desired = requested switch
+            {
+                EnginePresentMode.Mailbox => VkPresentModeKHR.MailboxKHR,
+                EnginePresentMode.Fifo => VkPresentModeKHR.FifoKHR,
+                EnginePresentMode.Immediate => VkPresentModeKHR.ImmediateKHR,
+                _ => VkPresentModeKHR.MailboxKHR
+            };
+
+            if (SupportsPresentMode(desired))
+            {
+                selected = desired;
+            }
+            else
+            {
+                selected = VkPresentModeKHR.FifoKHR;
+                rejected = desired;
+                unsupported = true;
+            }
+        }
+
+        if (unsupported)
+        {
+            TerrainDiagnostics.Gpu(
+                $"PRESENT_MODE_UNSUPPORTED requested={requested} " +
+                $"rejected={GetPresentModeLabel(rejected)} " +
+                $"selected={GetPresentModeLabel(selected)} " +
+                $"supportedModes=[{_supportedPresentModesText}] " +
+                $"mailboxImageCountAllowed={MinImageCount >= 3}");
+        }
 
         TerrainDiagnostics.Gpu(
-            $"PRESENT_MODE_UNSUPPORTED requested={requested} fallback=FIFO " +
-            $"mailboxRequiresThreeImages={MinImageCount < 3}");
-        return VkPresentModeKHR.FifoKHR;
+            $"PRESENT_MODE_SELECTED requested={requested} " +
+            $"selected={GetPresentModeLabel(selected)} " +
+            $"supportedModes=[{_supportedPresentModesText}] " +
+            $"swapchainMinImageCount={MinImageCount}");
+        return selected;
     }
 
     public bool ApplyPresentMode(EnginePresentMode requested)

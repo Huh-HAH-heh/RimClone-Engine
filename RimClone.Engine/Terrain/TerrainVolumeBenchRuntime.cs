@@ -24,6 +24,7 @@ internal sealed class TerrainVolumeBenchRuntime
         BuildTask = Task.Run(() =>
         {
             long totalStarted = Stopwatch.GetTimestamp();
+            long managedAllocationStart = GC.GetTotalAllocatedBytes(precise: false);
             try
             {
                 float sampleSpacing = TerrainVolumeBenchSnapshot.VoxelSizeMeters;
@@ -67,6 +68,9 @@ internal sealed class TerrainVolumeBenchRuntime
                 TerrainVolumeBenchSnapshot snapshot = TerrainVolumeBenchSnapshot.Build(source, selection);
                 double snapshotBuildMs = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
                 double totalMs = Stopwatch.GetElapsedTime(totalStarted).TotalMilliseconds;
+                long managedAllocatedProcessBytes =
+                    GC.GetTotalAllocatedBytes(precise: false) - managedAllocationStart;
+                TerrainBaseDensityCacheStatistics baseCache = world.BaseDensityCacheStatistics;
                 Volatile.Write(
                     ref _status,
                     $"SparseBrick snapshot ready: {snapshot.Tiles.Length:N0} pages, " +
@@ -76,7 +80,10 @@ internal sealed class TerrainVolumeBenchRuntime
                     $"SPARSE_SNAPSHOT_READY sourceVersion={snapshot.SourceVersion} pages={snapshot.Tiles.Length:N0} " +
                     $"cpuBytes={snapshot.CpuPayloadBytes:N0} pageSelectionMs={pageSelectionMs:0.###} " +
                     $"sourceCaptureMs={sourceCaptureMs:0.###} snapshotBuildMs={snapshotBuildMs:0.###} " +
-                    $"totalMs={totalMs:0.###}");
+                    $"totalMs={totalMs:0.###} managedAllocatedProcessBytes={managedAllocatedProcessBytes:N0} " +
+                    $"baseCachePages={baseCache.Pages}/{baseCache.Capacity} " +
+                    $"baseCacheMisses={baseCache.Misses} baseCacheEvictions={baseCache.Evictions} " +
+                    $"baseCacheSamplesComputed={baseCache.SamplesComputed}");
                 return snapshot;
             }
             catch (Exception exception)

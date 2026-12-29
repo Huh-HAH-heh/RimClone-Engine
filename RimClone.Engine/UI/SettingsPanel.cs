@@ -338,10 +338,11 @@ internal sealed class SettingsPanel
 
         string presentModePreview = settings.PresentMode switch
         {
+            EnginePresentMode.AutoLowLatency => "Auto (Low Latency)",
             EnginePresentMode.Mailbox => "Mailbox",
             EnginePresentMode.Fifo => "FIFO",
             EnginePresentMode.Immediate => "Immediate",
-            _ => "Mailbox"
+            _ => "Auto (Low Latency)"
         };
         if (ImGui.BeginCombo("Present Mode"u8, presentModePreview))
         {
@@ -349,6 +350,7 @@ internal sealed class SettingsPanel
             {
                 string label = mode switch
                 {
+                    EnginePresentMode.AutoLowLatency => "Auto (Low Latency)",
                     EnginePresentMode.Mailbox => "Mailbox",
                     EnginePresentMode.Fifo => "FIFO",
                     EnginePresentMode.Immediate => "Immediate",
@@ -364,7 +366,7 @@ internal sealed class SettingsPanel
         }
 
         ImGui.Text($"Активный режим swapchain: {activePresentMode}");
-        ImGui.Text("Если режим не поддерживается GPU, используется FIFO."u8);
+        ImGui.Text("Auto: Mailbox → Immediate → FIFO. Ручной режим при отсутствии поддержки откатывается в FIFO."u8);
         ImGui.Text("MSAA: 1x"u8);
     }
 

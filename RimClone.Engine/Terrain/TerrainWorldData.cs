@@ -417,9 +417,10 @@ internal sealed partial class TerrainWorldData : ITerrainDensityView
             return -1f;
 
         TerrainStorageCoord coordinate = GetStorageCoord(x, y, z);
-        TerrainBaseDensityPage page = _baseDensityCache.Get(coordinate);
-        return page.GetDensity(
-            TerrainStorageBlock.GetLocalIndex(x, y, z), x, y, z);
+        return _baseDensityCache.GetDensity(
+            coordinate,
+            TerrainStorageBlock.GetLocalIndex(x, y, z),
+            x, y, z);
     }
 
     /// <summary>

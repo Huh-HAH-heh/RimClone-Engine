@@ -58,7 +58,7 @@ internal sealed class TerrainDensitySnapshot : ITerrainDensityView
             return block.Density.AsSpan()[localIndex] /
                    TerrainGrid.DensityQuantization;
 
-        return _baseDensityCache.Get(coordinate).GetDensity(localIndex, x, y, z);
+        return _baseDensityCache.GetDensity(coordinate, localIndex, x, y, z);
     }
 
     public ushort GetMaterialId(int x, int y, int z, bool knownSolid)

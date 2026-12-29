@@ -687,11 +687,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 "pipeline=SparseBrick-SSBO " +
                 "draw=fullscreen-triangle vertices=3 legacyMeshDrawCalls=0 " +
                 "rayStep=adaptive-sphere-tracing stepScale=mix(0.75,0.85,smoothstep(40,400,t)) " +
-                "minStep=mix(0.15,min(2.5,max(0.5,t*0.004)),smoothstep(20,300,t)) " +
+                "minStep=mix(0.15,min(2.5,max(0.5,t*0.004)),smoothstep(20,300,t)); " +
+                "horizonMinStep=mix(base,4.0,smoothstep(1050,1250,t)) " +
                 "hitEpsilon=mix(0.015,min(0.12,max(0.03,t*0.0005)),smoothstep(20,300,t)) " +
-                "bisection=4<250m,3>=250m airPageDda=true pageSize=32m pageExitEpsilon=0.05m " +
-                "maxRaySteps=320 farMinStepMax=2.5m farShading=single-material-no-normalmap-after-300m " +
-                "normalSource=filtered-central-difference");
+                "bisection=4<250m,3=250..900m,1>900m airPageDda=true pageSize=32m pageExitEpsilon=0.05m " +
+                "maxRaySteps=320 farMinStepMax=4m farShading=single-material-no-normalmap-after-300m " +
+                "normalSource=central-difference-near,tetrahedral-4tap-far-after-300m");
         }
 
         int debugFlags = terrainVisualDiagnosticMode;
@@ -700,9 +701,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _lastLoggedVolumeDebugFlags = debugFlags;
             TerrainDiagnostics.Gpu(
                 $"VOLUME_DEBUG_STATE backend={mode} view={GetTerrainDiagnosticViewName(debugFlags)} " +
-                $"viewMode={debugFlags} normalSource=filtered-central-difference " +
-                "rayStep=adaptive-sphere-tracing stepScaleMax=0.85 minStepMax=2.5m " +
-                "airPageDda=true maxRaySteps=320 sampleStride=4m sdfFormat=Q8");
+                $"viewMode={debugFlags} normalSource=central-difference-near,tetrahedral-4tap-after-300m " +
+                "rayStep=adaptive-sphere-tracing stepScaleMax=0.85 minStepMax=4m horizonStart=1050m " +
+                "bisectionOneStepAfter=900m airPageDda=true maxRaySteps=320 sampleStride=4m sdfFormat=Q8");
         }
 
         commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, pipeline);

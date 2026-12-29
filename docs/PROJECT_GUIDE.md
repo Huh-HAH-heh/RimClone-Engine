@@ -60,11 +60,12 @@ TerrainWorldScene
 
 - `TerrainVolumeSparseBrick.frag` отвечает за чтение SparseBrick, трилинейную интерполяцию плотности, page-table lookup и выборку материала.
 - `TerrainVolumeRaymarch.frag` отвечает за камеру, пересечение луча с bounds, conservative sphere tracing, уточнение hit, нормаль, диагностические виды, единый PBR `evaluateTerrainPbr` для ближнего и дальнего террейна, атмосферный туман и AI-overlay.
-- Шаг поверхности остаётся безопасным на всех дистанциях: `stepScale = mix(0.75, 0.85, smoothstep(40, 400, t))`, поэтому коэффициент не превышает 0.85. Минимальный шаг мягко растёт по `mix(0.15, min(2.5, max(0.5, t * 0.004)), smoothstep(20, 300, t))` и никогда не превышает 2.5 м; hit epsilon ограничен 0.12 м. Для уточнения пересечения выполняется 4 итерации бисекции до 250 м и 3 итерации начиная с 250 м.
-- Ускорение дальнего пролёта выполняется не увеличением шага по рельефу, а 3D DDA: если page table возвращает `AirPageIndex`, луч одним переходом пересекает границу пустой страницы 32 × 32 × 32 м и добавляет 0.05 м epsilon. Для компонент направления с `abs(rayDirection) < 1e-6` деление не выполняется; переход ограничивается `maxRayDistance`. Лимит raymarch — 320 итераций.
-- Для поверхности нормаль вычисляется по отфильтрованной центральной разности поля; это не normal map из материала.
+- Консервативная поверхность сохраняет `stepScale = mix(0.75, 0.85, smoothstep(40, 400, t))` (максимум 0.85). Базовый `minStep` не меняется: `mix(0.15, min(2.5, max(0.5, t * 0.004)), smoothstep(20, 300, t))`. Только в зоне атмосферного горизонта после 1050 м он плавно растёт до 4 м к 1250 м; это не меняет шаг на ближней поверхности. Hit epsilon по-прежнему ограничен 0.12 м.
+- Уточнение пересечения использует 4 шага бисекции до 250 м, 3 шага в диапазоне 250–900 м и 1 шаг после 900 м. DDA пустой 32 × 32 × 32 м страницы остаётся отдельным ускорением пролёта; для компонент направления с `abs(rayDirection) < 1e-6` деление не выполняется, переход ограничивается `maxRayDistance`. Лимит raymarch — 320 итераций.
+- Нормаль ближе 300 м вычисляется шеститочечной центральной разностью; дальше используется четырёхточечный тетраэдральный градиент `sampleGradientFar`. Он требует на две выборки SDF/page-table меньше для каждого дальнего попадания. Это геометрическая нормаль поля, а не normal map материала.
 - PBR-текстуры хранятся отдельно от SDF в трёх GPU texture arrays.
-- `EngineSettings.PresentMode` хранит режим swapchain: `Mailbox` по умолчанию, `FIFO` или `Immediate`. Если выбранный режим отсутствует в списке возможностей физического устройства, используется обязательный `FIFO`. Выбор режима пересоздаёт swapchain-зависимые image views, framebuffers и семафоры; Vulkan Device и RenderPass остаются прежними.
+- `EngineSettings.PresentMode` поддерживает `Auto (Low Latency)` и ручные `Mailbox`, `FIFO`, `Immediate`. Auto выбирает `Mailbox → Immediate → FIFO`; для ручного режима, отсутствующего в capabilities, применяется FIFO. `PRESENT_MODE_UNSUPPORTED` показывает отклонённый запрос и fallback, а `PRESENT_MODE_SELECTED` — реально выбранный режим и полный список поддерживаемых режимов. Смена режима пересоздаёт swapchain-зависимые image views, framebuffers и семафоры; Vulkan Device и RenderPass остаются прежними.
+- При сборке/обновлении SparseBrick snapshot временные маски выбора и dirty pages, а также массивы page diagnostics берутся из `ArrayPool<T>.Shared` и возвращаются после завершения параллельных читателей. Выходные `PageTable`, SDF и MaterialFlags остаются собственностью immutable snapshot до GPU-upload. Кэш базовой плотности также переиспользует pooled 16³ backing arrays; evicted page помечается retired и возвращает буфер только после release последнего reader lease.
 
 FOV камеры передаётся через существующий компонент `camera.w` push constants как масштаб проекции. Размер push-constant блока остаётся 32 float (128 байт).
 
@@ -91,7 +92,7 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | Файл | Ответственность |
 |---|---|
 | `RimClone.Engine/Program.cs` | Composition root и игровой цикл: инициализация GLFW/Vulkan/ImGui, обработка горячих клавиш, обновление камеры, физики, редактора, SparseBrick edits и вызов рендера. |
-| `RimClone.Engine/UI/EngineSettings.cs` | Сохранение настроек в LocalAppData, миграции SchemaVersion и нормализация диапазонов. Здесь находятся настройки камеры, материалов кисти, AI Vision и `PresentMode` swapchain. |
+| `RimClone.Engine/UI/EngineSettings.cs` | Сохранение настроек в LocalAppData, миграции SchemaVersion и нормализация диапазонов. Здесь находятся настройки камеры, материалов кисти, AI Vision и Auto/ручной `PresentMode` swapchain. |
 | `RimClone.Engine/UI/SettingsPanel.cs` | Основное окно настроек: экран, камера и bindings, террейн, планета, цвета, интерфейс, производительность, диагностика и AI Vision. |
 | `RimClone.Engine/UI/CameraToolPanel.cs` | Самостоятельное окно камеры: free/first/third person, выбор динамического Jolt body, FOV/speed/damping, bookmarks и высота над SDF. |
 | `RimClone.Engine/UI/TerrainEditorPanel.cs` | Панель редактора: выбор кисти, радиус, сила, материал для Paint, состояние редактирования и информация о попадании. |
@@ -330,10 +331,10 @@ Shader resources включены в сборку как EmbeddedResource. По�
 
 Полезные источники диагностики:
 - `events.log` — общий поток диагностических событий;
-- записи `VOLUME_PIPELINE_ACTIVE`, `VOLUME_DEBUG_STATE` — активные параметры raymarch; ожидаемые значения: `airPageDda=true`, `maxSteps=320`, безопасный `stepScaleMax=0.85`, `minStepMax=2.5m`;
+- записи `VOLUME_PIPELINE_ACTIVE`, `VOLUME_DEBUG_STATE` — активные параметры raymarch; ожидаемые значения: `airPageDda=true`, `maxSteps=320`, `stepScaleMax=0.85`, `horizonMinStepMax=4m`, одна итерация бисекции после 900 м и тетраэдральная нормаль после 300 м;
 - `TERRAIN_FRAME_ROUTE`, `GPU_TIMESTAMP_WINDOW` — маршрут кадра и средние GPU-времена sky/terrain/overlay/gui;
 - `FRAME_FENCE_WINDOW` и `FRAME_FENCE_STALL` — ожидание fence и возможные задержки синхронизации при FIFO;
-- `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и `farMinStepMax=2.5`;
+- `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и максимальный `farMinStepMax=4` у горизонта;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_WINDOW`, `PHYSICS_TEST_BODIES_SPAWNED` — состояние физики;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора.

@@ -9,6 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal enum EnginePresentMode : byte
 {
+    AutoLowLatency,
     Mailbox,
     Fifo,
     Immediate
@@ -16,7 +17,7 @@ internal enum EnginePresentMode : byte
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 28;
+    private const int CurrentSchemaVersion = 29;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -29,7 +30,7 @@ internal sealed class EngineSettings
 
     public int WindowWidth { get; set; } = 1600;
     public int WindowHeight { get; set; } = 900;
-    public EnginePresentMode PresentMode { get; set; } = EnginePresentMode.Mailbox;
+    public EnginePresentMode PresentMode { get; set; } = EnginePresentMode.AutoLowLatency;
 
     public float CameraRotation { get; set; } = 0.45f;
     public float CameraPitch { get; set; } = 0.92f;
@@ -165,10 +166,11 @@ internal sealed class EngineSettings
         WindowWidth = Math.Clamp(WindowWidth, 640, 16384);
         WindowHeight = Math.Clamp(WindowHeight, 480, 16384);
         if (PresentMode is not (
+            EnginePresentMode.AutoLowLatency or
             EnginePresentMode.Mailbox or
             EnginePresentMode.Fifo or
             EnginePresentMode.Immediate))
-            PresentMode = EnginePresentMode.Mailbox;
+            PresentMode = EnginePresentMode.AutoLowLatency;
 
         if (SchemaVersion < 2)
         {
@@ -389,6 +391,15 @@ internal sealed class EngineSettings
             CameraFollowBodyIndex = 0;
             CameraBookmarks = CameraBookmarkSettings.CreateDefaults();
             SchemaVersion = 27;
+        }
+
+        if (SchemaVersion < 29)
+        {
+            // Schema 28 used Mailbox as its default even when a surface did not
+            // support it. Upgrade that legacy default to the portable auto chain.
+            if (PresentMode == EnginePresentMode.Mailbox)
+                PresentMode = EnginePresentMode.AutoLowLatency;
+            SchemaVersion = 29;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)

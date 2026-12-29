@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using RimClone.Engine.Diagnostics;
 
@@ -99,61 +100,81 @@ internal sealed class TerrainVolumeBenchSnapshot
         int fineTileCountY = (world.HeightCells + TerrainGrid.RenderTileCells - 1) /
                              TerrainGrid.RenderTileCells;
 
-        var selected = new HashSet<int>(PageCountX * PageCountY * PageCountZ);
-        var solidTopPageY = new byte[PageCountX * PageCountZ];
-        Array.Fill(solidTopPageY, byte.MaxValue);
+        int pageTableLength = PageTableLength;
+        byte[] selectedPageMask = ArrayPool<byte>.Shared.Rent(pageTableLength);
+        Array.Clear(selectedPageMask, 0, pageTableLength);
 
-        for (int localZ = 0; localZ < PageCountZ; localZ++)
+        try
         {
-            int fineBaseZ = localZ * FineTilesPerPage;
-            for (int localX = 0; localX < PageCountX; localX++)
+            int selectedCount = 0;
+            var solidTopPageY = new byte[PageCountX * PageCountZ];
+            Array.Fill(solidTopPageY, byte.MaxValue);
+
+            for (int localZ = 0; localZ < PageCountZ; localZ++)
             {
-                int fineBaseX = localX * FineTilesPerPage;
-                ulong coarseMask = 0UL;
-
-                // Every 32 m render page aggregates the existing selector over 4x4 of its 8 m columns.
-                for (int fineZ = 0; fineZ < FineTilesPerPage; fineZ++)
-                for (int fineX = 0; fineX < FineTilesPerPage; fineX++)
+                int fineBaseZ = localZ * FineTilesPerPage;
+                for (int localX = 0; localX < PageCountX; localX++)
                 {
-                    int tileX = Math.Min(fineBaseX + fineX, fineTileCountX - 1);
-                    int tileZ = Math.Min(fineBaseZ + fineZ, fineTileCountZ - 1);
-                    TerrainVerticalTileSelection childSelection =
-                        world.GetProceduralVerticalTileSelection(tileX, tileZ, fineTileCountY);
+                    int fineBaseX = localX * FineTilesPerPage;
+                    ulong coarseMask = 0UL;
 
-                    ulong fineMask = childSelection.TileMask |
-                                     world.GetEditedVerticalTileMask(tileX, tileZ);
-                    while (fineMask != 0UL)
+                    // Every 32 m render page aggregates the existing selector over 4x4 of its 8 m columns.
+                    for (int fineZ = 0; fineZ < FineTilesPerPage; fineZ++)
+                    for (int fineX = 0; fineX < FineTilesPerPage; fineX++)
                     {
-                        int fineY = BitOperations.TrailingZeroCount(fineMask);
-                        fineMask &= fineMask - 1UL;
-                        coarseMask |= 1UL << (fineY / FineTilesPerPageY);
+                        int tileX = Math.Min(fineBaseX + fineX, fineTileCountX - 1);
+                        int tileZ = Math.Min(fineBaseZ + fineZ, fineTileCountZ - 1);
+                        TerrainVerticalTileSelection childSelection =
+                            world.GetProceduralVerticalTileSelection(tileX, tileZ, fineTileCountY);
+
+                        ulong fineMask = childSelection.TileMask |
+                                         world.GetEditedVerticalTileMask(tileX, tileZ);
+                        while (fineMask != 0UL)
+                        {
+                            int fineY = BitOperations.TrailingZeroCount(fineMask);
+                            fineMask &= fineMask - 1UL;
+                            coarseMask |= 1UL << (fineY / FineTilesPerPageY);
+                        }
+                    }
+
+                    if (coarseMask == 0UL)
+                        continue;
+
+                    // Child columns may have different elevations. Keep the full
+                    // interval between their lowest and highest candidate pages.
+                    int firstPageY = BitOperations.TrailingZeroCount(coarseMask);
+                    int lastPageY = BitOperations.Log2(coarseMask);
+                    solidTopPageY[localZ * PageCountX + localX] = (byte)lastPageY;
+
+                    for (int pageY = firstPageY; pageY <= lastPageY; pageY++)
+                    {
+                        int pageIndex = EncodePage(localX, pageY, localZ);
+                        if (selectedPageMask[pageIndex] == 0)
+                        {
+                            selectedPageMask[pageIndex] = 1;
+                            selectedCount++;
+                        }
                     }
                 }
+            }
 
-                if (coarseMask == 0UL)
+            var pages = new TerrainVolumeBenchTile[selectedCount];
+            int pageWrite = 0;
+            for (int pageIndex = 0; pageIndex < pageTableLength; pageIndex++)
+            {
+                if (selectedPageMask[pageIndex] == 0)
                     continue;
 
-                // Child columns may have different elevations. Keep the full
-                // interval between their lowest and highest candidate pages.
-                int firstPageY = BitOperations.TrailingZeroCount(coarseMask);
-                int lastPageY = BitOperations.Log2(coarseMask);
-                solidTopPageY[localZ * PageCountX + localX] = (byte)lastPageY;
-
-                for (int pageY = firstPageY; pageY <= lastPageY; pageY++)
-                    selected.Add(EncodePage(localX, pageY, localZ));
+                DecodePage(pageIndex, out int x, out int y, out int z);
+                pages[pageWrite++] = new TerrainVolumeBenchTile(x, y, z);
             }
-        }
 
-        int[] ordered = selected.ToArray();
-        Array.Sort(ordered);
-        var pages = new TerrainVolumeBenchTile[ordered.Length];
-        for (int i = 0; i < ordered.Length; i++)
+            return new TerrainVolumePageSelection(pages, solidTopPageY);
+        }
+        finally
         {
-            DecodePage(ordered[i], out int x, out int y, out int z);
-            pages[i] = new TerrainVolumeBenchTile(x, y, z);
+            ArrayPool<byte>.Shared.Return(selectedPageMask, clearArray: false);
         }
-
-        return new TerrainVolumePageSelection(pages, solidTopPageY);
     }
 
     public static TerrainVolumeBenchSnapshot Build(
@@ -203,131 +224,144 @@ internal sealed class TerrainVolumeBenchSnapshot
             pageTable[tableIndex] = checked((uint)page);
         }
 
-        // Per-page diagnostics are written by the same worker that fills each page.
-        // This avoids global atomics and adds no per-sample allocation.
-        var pageMinimum = new short[selectedPages.Length];
-        var pageMaximum = new short[selectedPages.Length];
-        var pageSolidSamples = new int[selectedPages.Length];
-        var pageZeroMaterialSolidSamples = new int[selectedPages.Length];
-        var pageAirSamples = new int[selectedPages.Length];
-        var pageAirMaterialSamples = new int[selectedPages.Length];
+        // Per-page diagnostic scratch is pooled; the page payload arrays below are
+        // snapshot-owned and remain resident until the GPU upload completes.
+        int scratchLength = Math.Max(1, selectedPages.Length);
+        short[] pageMinimum = ArrayPool<short>.Shared.Rent(scratchLength);
+        short[] pageMaximum = ArrayPool<short>.Shared.Rent(scratchLength);
+        int[] pageSolidSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageZeroMaterialSolidSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageAirSamples = ArrayPool<int>.Shared.Rent(scratchLength);
+        int[] pageAirMaterialSamples = ArrayPool<int>.Shared.Rent(scratchLength);
 
-        var options = new ParallelOptions
+        try
         {
-            MaxDegreeOfParallelism = maxDegreeOfParallelism > 0
-                ? maxDegreeOfParallelism
-                : Math.Max(1, Environment.ProcessorCount - 1)
-        };
-
-        Parallel.For(0, selectedPages.Length, options, page =>
-        {
-            TerrainVolumeBenchTile tile = selectedPages[page];
-            int startX = (StartTileX + tile.X) * BrickSize * SampleStride;
-            int startY = tile.Y * BrickSize * SampleStride;
-            int startZ = (StartTileZ + tile.Z) * BrickSize * SampleStride;
-            int destination = page * ValuesPerBrick;
-            short minimum = short.MaxValue;
-            short maximum = short.MinValue;
-            int solidSamples = 0;
-            int zeroMaterialSolidSamples = 0;
-            int airSamples = 0;
-            int airMaterialSamples = 0;
-
-            for (int z = 0; z < BrickSize; z++)
-            for (int y = 0; y < BrickSize; y++)
-            for (int x = 0; x < BrickSize; x++)
+            var options = new ParallelOptions
             {
-                int globalX = startX + x * SampleStride;
-                int globalY = startY + y * SampleStride;
-                int globalZ = startZ + z * SampleStride;
-                float sourceDensity = source.GetDensity(globalX, globalY, globalZ);
-                int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
-                int index = destination + localIndex;
+                MaxDegreeOfParallelism = maxDegreeOfParallelism > 0
+                    ? maxDegreeOfParallelism
+                    : Math.Max(1, Environment.ProcessorCount - 1)
+            };
 
-                // SparseBrick stores negative values inside; source density is positive inside.
-                short signedDistance = EncodeSignedDistanceFromMainDensity(sourceDensity);
-                values[index] = signedDistance;
-                minimum = Math.Min(minimum, signedDistance);
-                maximum = Math.Max(maximum, signedDistance);
+            Parallel.For(0, selectedPages.Length, options, page =>
+            {
+                TerrainVolumeBenchTile tile = selectedPages[page];
+                int startX = (StartTileX + tile.X) * BrickSize * SampleStride;
+                int startY = tile.Y * BrickSize * SampleStride;
+                int startZ = (StartTileZ + tile.Z) * BrickSize * SampleStride;
+                int destination = page * ValuesPerBrick;
+                short minimum = short.MaxValue;
+                short maximum = short.MinValue;
+                int solidSamples = 0;
+                int zeroMaterialSolidSamples = 0;
+                int airSamples = 0;
+                int airMaterialSamples = 0;
 
-                bool knownSolid = sourceDensity > 0f;
-                bool inSourceBounds =
-                    (uint)globalX < (uint)source.WidthSamples &&
-                    (uint)globalY < (uint)source.HeightSamples &&
-                    (uint)globalZ < (uint)source.DepthSamples;
-                if (knownSolid)
-                    solidSamples++;
-                else if (inSourceBounds)
-                    airSamples++;
+                for (int z = 0; z < BrickSize; z++)
+                for (int y = 0; y < BrickSize; y++)
+                for (int x = 0; x < BrickSize; x++)
+                {
+                    int globalX = startX + x * SampleStride;
+                    int globalY = startY + y * SampleStride;
+                    int globalZ = startZ + z * SampleStride;
+                    float sourceDensity = source.GetDensity(globalX, globalY, globalZ);
+                    int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
+                    int index = destination + localIndex;
 
-                ushort material = source.GetMaterialId(
-                    globalX, globalY, globalZ, knownSolid);
-                if (knownSolid && material == 0)
-                    zeroMaterialSolidSamples++;
-                if (!knownSolid && inSourceBounds && material != 0)
-                    airMaterialSamples++;
+                    // SparseBrick stores negative values inside; source density is positive inside.
+                    short signedDistance = EncodeSignedDistanceFromMainDensity(sourceDensity);
+                    values[index] = signedDistance;
+                    minimum = Math.Min(minimum, signedDistance);
+                    maximum = Math.Max(maximum, signedDistance);
 
-                ushort flags = source.GetFlags(globalX, globalY, globalZ);
-                attributes[index] = material | ((uint)flags << 16);
+                    bool knownSolid = sourceDensity > 0f;
+                    bool inSourceBounds =
+                        (uint)globalX < (uint)source.WidthSamples &&
+                        (uint)globalY < (uint)source.HeightSamples &&
+                        (uint)globalZ < (uint)source.DepthSamples;
+                    if (knownSolid)
+                        solidSamples++;
+                    else if (inSourceBounds)
+                        airSamples++;
+
+                    ushort material = source.GetMaterialId(
+                        globalX, globalY, globalZ, knownSolid);
+                    if (knownSolid && material == 0)
+                        zeroMaterialSolidSamples++;
+                    if (!knownSolid && inSourceBounds && material != 0)
+                        airMaterialSamples++;
+
+                    ushort flags = source.GetFlags(globalX, globalY, globalZ);
+                    attributes[index] = material | ((uint)flags << 16);
+                }
+
+                pageMinimum[page] = minimum;
+                pageMaximum[page] = maximum;
+                pageSolidSamples[page] = solidSamples;
+                pageZeroMaterialSolidSamples[page] = zeroMaterialSolidSamples;
+                pageAirSamples[page] = airSamples;
+                pageAirMaterialSamples[page] = airMaterialSamples;
+            });
+
+            int mixedSignPages = 0;
+            int invalidPageTableEntries = 0;
+            int solidSentinelEntries = 0;
+            int airSentinelEntries = 0;
+            long solidSamplesTotal = 0;
+            long zeroMaterialSolidSamplesTotal = 0;
+            long airSamplesTotal = 0;
+            long airMaterialSamplesTotal = 0;
+
+            for (int page = 0; page < selectedPages.Length; page++)
+            {
+                TerrainVolumeBenchTile tile = selectedPages[page];
+                int tableIndex = PageTableIndex(tile.X, tile.Y, tile.Z);
+                if (pageTable[tableIndex] != (uint)page)
+                    invalidPageTableEntries++;
+
+                solidSamplesTotal += pageSolidSamples[page];
+                zeroMaterialSolidSamplesTotal += pageZeroMaterialSolidSamples[page];
+                airSamplesTotal += pageAirSamples[page];
+                airMaterialSamplesTotal += pageAirMaterialSamples[page];
+
+                if (pageMinimum[page] < 0 && pageMaximum[page] > 0)
+                    mixedSignPages++;
             }
 
-            pageMinimum[page] = minimum;
-            pageMaximum[page] = maximum;
-            pageSolidSamples[page] = solidSamples;
-            pageZeroMaterialSolidSamples[page] = zeroMaterialSolidSamples;
-            pageAirSamples[page] = airSamples;
-            pageAirMaterialSamples[page] = airMaterialSamples;
-        });
+            for (int i = 0; i < pageTable.Length; i++)
+            {
+                if (pageTable[i] == SolidPageIndex)
+                    solidSentinelEntries++;
+                else if (pageTable[i] == AirPageIndex)
+                    airSentinelEntries++;
+            }
 
-        int mixedSignPages = 0;
-        int invalidPageTableEntries = 0;
-        int solidSentinelEntries = 0;
-        int airSentinelEntries = 0;
-        long solidSamplesTotal = 0;
-        long zeroMaterialSolidSamplesTotal = 0;
-        long airSamplesTotal = 0;
-        long airMaterialSamplesTotal = 0;
+            TerrainDiagnostics.Bench(
+                $"VOLUME_SNAPSHOT_INTEGRITY sourceVersion={source.Version} " +
+                $"pages={selectedPages.Length} pageTableEntries={pageTable.Length} " +
+                $"invalidMappings={invalidPageTableEntries} mixedSignPages={mixedSignPages} " +
+                $"solidSentinels={solidSentinelEntries} airSentinels={airSentinelEntries} " +
+                $"solidSamples={solidSamplesTotal} solidMaterialZero={zeroMaterialSolidSamplesTotal} " +
+                $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##} " +
+                $"airSamples={airSamplesTotal} airMaterialSamples={airMaterialSamplesTotal} " +
+                $"airMaterialFillPct={(airSamplesTotal == 0 ? 0d : airMaterialSamplesTotal * 100d / airSamplesTotal):0.##}");
 
-        for (int page = 0; page < selectedPages.Length; page++)
-        {
-            TerrainVolumeBenchTile tile = selectedPages[page];
-            int tableIndex = PageTableIndex(tile.X, tile.Y, tile.Z);
-            if (pageTable[tableIndex] != (uint)page)
-                invalidPageTableEntries++;
-
-            solidSamplesTotal += pageSolidSamples[page];
-            zeroMaterialSolidSamplesTotal += pageZeroMaterialSolidSamples[page];
-            airSamplesTotal += pageAirSamples[page];
-            airMaterialSamplesTotal += pageAirMaterialSamples[page];
-
-            if (pageMinimum[page] < 0 && pageMaximum[page] > 0)
-                mixedSignPages++;
+            return new TerrainVolumeBenchSnapshot(
+                (TerrainVolumeBenchTile[])selectedPages.Clone(),
+                pageTable,
+                values,
+                attributes,
+                source.Version);
         }
-
-        for (int i = 0; i < pageTable.Length; i++)
+        finally
         {
-            if (pageTable[i] == SolidPageIndex)
-                solidSentinelEntries++;
-            else if (pageTable[i] == AirPageIndex)
-                airSentinelEntries++;
+            ArrayPool<short>.Shared.Return(pageMinimum, clearArray: false);
+            ArrayPool<short>.Shared.Return(pageMaximum, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageSolidSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageZeroMaterialSolidSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageAirSamples, clearArray: false);
+            ArrayPool<int>.Shared.Return(pageAirMaterialSamples, clearArray: false);
         }
-
-        TerrainDiagnostics.Bench(
-            $"VOLUME_SNAPSHOT_INTEGRITY sourceVersion={source.Version} " +
-            $"pages={selectedPages.Length} pageTableEntries={pageTable.Length} " +
-            $"invalidMappings={invalidPageTableEntries} mixedSignPages={mixedSignPages} " +
-            $"solidSentinels={solidSentinelEntries} airSentinels={airSentinelEntries} " +
-            $"solidSamples={solidSamplesTotal} solidMaterialZero={zeroMaterialSolidSamplesTotal} " +
-            $"solidMaterialZeroPct={(solidSamplesTotal == 0 ? 0d : zeroMaterialSolidSamplesTotal * 100d / solidSamplesTotal):0.##} " +
-            $"airSamples={airSamplesTotal} airMaterialSamples={airMaterialSamplesTotal} " +
-            $"airMaterialFillPct={(airSamplesTotal == 0 ? 0d : airMaterialSamplesTotal * 100d / airSamplesTotal):0.##}");
-
-        return new TerrainVolumeBenchSnapshot(
-            (TerrainVolumeBenchTile[])selectedPages.Clone(),
-            pageTable,
-            values,
-            attributes,
-            source.Version);
     }
 
     public bool ContainsWorldPosition(Vector3 position) =>
@@ -350,93 +384,125 @@ internal sealed class TerrainVolumeBenchSnapshot
         if (changedBounds.Length == 0)
             return TerrainVolumePagePatchBatch.Empty(source.Version);
 
-        // Separate brush bounds avoid turning distant strokes into one enormous
-        // rectangular upload/re-sampling area. Each physical page is rebuilt once.
-        var dirtyPages = new HashSet<int>();
-        var missingPages = new HashSet<int>();
-        foreach (TerrainSampleBounds bounds in changedBounds)
+        byte[] dirtyPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, active.Tiles.Length));
+        byte[] missingPageMask = ArrayPool<byte>.Shared.Rent(Math.Max(1, PageTableLength));
+        Array.Clear(dirtyPageMask, 0, active.Tiles.Length);
+        Array.Clear(missingPageMask, 0, PageTableLength);
+
+        try
         {
-            if (bounds.IsEmpty)
-                continue;
+            int dirtyPageCount = 0;
+            int missingPageCount = 0;
 
-            int minX = Math.Clamp(bounds.MinX - SampleStride, 0, source.WidthSamples - 1);
-            int minY = Math.Clamp(bounds.MinY - SampleStride, 0, source.HeightSamples - 1);
-            int minZ = Math.Clamp(bounds.MinZ - SampleStride, 0, source.DepthSamples - 1);
-            int maxX = Math.Clamp(bounds.MaxX + SampleStride, 0, source.WidthSamples - 1);
-            int maxY = Math.Clamp(bounds.MaxY + SampleStride, 0, source.HeightSamples - 1);
-            int maxZ = Math.Clamp(bounds.MaxZ + SampleStride, 0, source.DepthSamples - 1);
-
-            int minPageX = Math.Max(0, minX / SampleStride / BrickSize - active.StartTileXForSnapshot);
-            int minPageY = Math.Max(0, minY / SampleStride / BrickSize);
-            int minPageZ = Math.Max(0, minZ / SampleStride / BrickSize - active.StartTileZForSnapshot);
-            int maxPageX = Math.Min(PageCountX - 1, maxX / SampleStride / BrickSize - active.StartTileXForSnapshot);
-            int maxPageY = Math.Min(PageCountY - 1, maxY / SampleStride / BrickSize);
-            int maxPageZ = Math.Min(PageCountZ - 1, maxZ / SampleStride / BrickSize - active.StartTileZForSnapshot);
-
-            if (minPageX > maxPageX ||
-                minPageY > maxPageY ||
-                minPageZ > maxPageZ)
-                continue;
-
-            for (int z = minPageZ; z <= maxPageZ; z++)
-            for (int y = minPageY; y <= maxPageY; y++)
-            for (int x = minPageX; x <= maxPageX; x++)
+            // Separate brush bounds avoid merging distant strokes into a large
+            // rectangle. A bitmap deduplicates pages without per-edit HashSet nodes.
+            foreach (TerrainSampleBounds bounds in changedBounds)
             {
-                uint page = active.PageTable[PageTableIndex(x, y, z)];
-                if (page < active.Tiles.Length)
-                    dirtyPages.Add(checked((int)page));
-                else
-                    missingPages.Add(EncodePage(x, y, z));
+                if (bounds.IsEmpty)
+                    continue;
+
+                int minX = Math.Clamp(bounds.MinX - SampleStride, 0, source.WidthSamples - 1);
+                int minY = Math.Clamp(bounds.MinY - SampleStride, 0, source.HeightSamples - 1);
+                int minZ = Math.Clamp(bounds.MinZ - SampleStride, 0, source.DepthSamples - 1);
+                int maxX = Math.Clamp(bounds.MaxX + SampleStride, 0, source.WidthSamples - 1);
+                int maxY = Math.Clamp(bounds.MaxY + SampleStride, 0, source.HeightSamples - 1);
+                int maxZ = Math.Clamp(bounds.MaxZ + SampleStride, 0, source.DepthSamples - 1);
+
+                int minPageX = Math.Max(0, minX / SampleStride / BrickSize - active.StartTileXForSnapshot);
+                int minPageY = Math.Max(0, minY / SampleStride / BrickSize);
+                int minPageZ = Math.Max(0, minZ / SampleStride / BrickSize - active.StartTileZForSnapshot);
+                int maxPageX = Math.Min(PageCountX - 1, maxX / SampleStride / BrickSize - active.StartTileXForSnapshot);
+                int maxPageY = Math.Min(PageCountY - 1, maxY / SampleStride / BrickSize);
+                int maxPageZ = Math.Min(PageCountZ - 1, maxZ / SampleStride / BrickSize - active.StartTileZForSnapshot);
+
+                if (minPageX > maxPageX ||
+                    minPageY > maxPageY ||
+                    minPageZ > maxPageZ)
+                    continue;
+
+                for (int z = minPageZ; z <= maxPageZ; z++)
+                for (int y = minPageY; y <= maxPageY; y++)
+                for (int x = minPageX; x <= maxPageX; x++)
+                {
+                    uint page = active.PageTable[PageTableIndex(x, y, z)];
+                    if (page < active.Tiles.Length)
+                    {
+                        int pageIndex = checked((int)page);
+                        if (dirtyPageMask[pageIndex] == 0)
+                        {
+                            dirtyPageMask[pageIndex] = 1;
+                            dirtyPageCount++;
+                        }
+                    }
+                    else
+                    {
+                        int missingIndex = EncodePage(x, y, z);
+                        if (missingPageMask[missingIndex] == 0)
+                        {
+                            missingPageMask[missingIndex] = 1;
+                            missingPageCount++;
+                        }
+                    }
+                }
             }
+
+            if (missingPageCount > 0)
+                throw new InvalidOperationException(
+                    $"SparseBrick edit touches {missingPageCount} unallocated pages. " +
+                    "The GPU page table must be expanded before this edit can be committed.");
+
+            if (dirtyPageCount == 0)
+                return TerrainVolumePagePatchBatch.Empty(source.Version);
+
+            var pages = new int[dirtyPageCount];
+            int pageWrite = 0;
+            for (int page = 0; page < active.Tiles.Length; page++)
+                if (dirtyPageMask[page] != 0)
+                    pages[pageWrite++] = page;
+
+            int sampleCount = checked(pages.Length * ValuesPerBrick);
+            var distances = new short[sampleCount];
+            var attributes = new uint[sampleCount];
+
+            for (int patch = 0; patch < pages.Length; patch++)
+            {
+                int pageIndex = pages[patch];
+                TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
+                int startX = (active.StartTileXForSnapshot + tile.X) * BrickSize * SampleStride;
+                int startY = tile.Y * BrickSize * SampleStride;
+                int startZ = (active.StartTileZForSnapshot + tile.Z) * BrickSize * SampleStride;
+                int destination = patch * ValuesPerBrick;
+
+                for (int z = 0; z < BrickSize; z++)
+                for (int y = 0; y < BrickSize; y++)
+                for (int x = 0; x < BrickSize; x++)
+                {
+                    int globalX = startX + x * SampleStride;
+                    int globalY = startY + y * SampleStride;
+                    int globalZ = startZ + z * SampleStride;
+                    float density = source.GetDensity(globalX, globalY, globalZ);
+                    int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
+                    distances[destination + localIndex] =
+                        EncodeSignedDistanceFromMainDensity(density);
+                    ushort material = source.GetMaterialId(
+                        globalX, globalY, globalZ, knownSolid: density > 0f);
+                    ushort flags = source.GetFlags(globalX, globalY, globalZ);
+                    attributes[destination + localIndex] =
+                        material | ((uint)flags << 16);
+                }
+            }
+
+            return new TerrainVolumePagePatchBatch(
+                source.Version,
+                pages,
+                distances,
+                attributes);
         }
-
-        if (missingPages.Count > 0)
-            throw new InvalidOperationException(
-                $"SparseBrick edit touches {missingPages.Count} unallocated pages. " +
-                "The GPU page table must be expanded before this edit can be committed.");
-
-        if (dirtyPages.Count == 0)
-            return TerrainVolumePagePatchBatch.Empty(source.Version);
-
-        int[] pages = dirtyPages.ToArray();
-        Array.Sort(pages);
-        int sampleCount = checked(pages.Length * ValuesPerBrick);
-        var distances = new short[sampleCount];
-        var attributes = new uint[sampleCount];
-
-        for (int patch = 0; patch < pages.Length; patch++)
+        finally
         {
-            int pageIndex = pages[patch];
-            TerrainVolumeBenchTile tile = active.Tiles[pageIndex];
-            int startX = (active.StartTileXForSnapshot + tile.X) * BrickSize * SampleStride;
-            int startY = tile.Y * BrickSize * SampleStride;
-            int startZ = (active.StartTileZForSnapshot + tile.Z) * BrickSize * SampleStride;
-            int destination = patch * ValuesPerBrick;
-
-            for (int z = 0; z < BrickSize; z++)
-            for (int y = 0; y < BrickSize; y++)
-            for (int x = 0; x < BrickSize; x++)
-            {
-                int globalX = startX + x * SampleStride;
-                int globalY = startY + y * SampleStride;
-                int globalZ = startZ + z * SampleStride;
-                float density = source.GetDensity(globalX, globalY, globalZ);
-                int localIndex = x + y * BrickSize + z * BrickSize * BrickSize;
-                distances[destination + localIndex] =
-                    EncodeSignedDistanceFromMainDensity(density);
-                ushort material = source.GetMaterialId(
-                    globalX, globalY, globalZ, knownSolid: density > 0f);
-                ushort flags = source.GetFlags(globalX, globalY, globalZ);
-                attributes[destination + localIndex] =
-                    material | ((uint)flags << 16);
-            }
+            ArrayPool<byte>.Shared.Return(dirtyPageMask, clearArray: false);
+            ArrayPool<byte>.Shared.Return(missingPageMask, clearArray: false);
         }
-
-        return new TerrainVolumePagePatchBatch(
-            source.Version,
-            pages,
-            distances,
-            attributes);
     }
 
     public static short EncodeSignedDistanceFromMainDensity(float mainDensity)

@@ -6,7 +6,11 @@ uint sampleMaterialAt(ivec3 samplePosition);
 
 const int TERRAIN_MAX_RAY_STEPS = 320;
 const bool TERRAIN_AIR_PAGE_DDA_ENABLED = true;
-const float TERRAIN_FAR_MIN_STEP_MAX_METERS = 2.5;
+const float TERRAIN_BASE_FAR_MIN_STEP_MAX_METERS = 2.5;
+const float TERRAIN_FAR_MIN_STEP_MAX_METERS = 4.0;
+const float TERRAIN_HORIZON_MIN_STEP_START_METERS = 1050.0;
+const float TERRAIN_HORIZON_MIN_STEP_FULL_METERS = 1250.0;
+const float TERRAIN_HORIZON_BISECTION_DISTANCE_METERS = 900.0;
 const float TERRAIN_FAR_SHADING_BLEND_START_METERS = 220.0;
 const float TERRAIN_FAR_SHADING_DISTANCE_METERS = 300.0;
 
@@ -670,8 +674,15 @@ void main()
         float farStepBlend = smoothstep(20.0, 300.0, t);
         float minStep = mix(
             0.15,
-            min(2.5, max(0.5, t * 0.004)),
+            min(TERRAIN_BASE_FAR_MIN_STEP_MAX_METERS, max(0.5, t * 0.004)),
             farStepBlend);
+        // Only the fog-dominated horizon relaxes the minimum step. Near and
+        // mid-range surface marching keeps its existing conservative limits.
+        float horizonBlend = smoothstep(
+            TERRAIN_HORIZON_MIN_STEP_START_METERS,
+            TERRAIN_HORIZON_MIN_STEP_FULL_METERS,
+            t);
+        minStep = mix(minStep, TERRAIN_FAR_MIN_STEP_MAX_METERS, horizonBlend);
         float localStepScale = mix(
             0.75,
             0.85,
@@ -714,7 +725,9 @@ void main()
             {
                 // Preserve a useful geometric bracket even after the far
                 // shading transition: four refinements near, three at range.
-                int refinementCount = t < 250.0 ? 4 : 3;
+                int refinementCount = t > TERRAIN_HORIZON_BISECTION_DISTANCE_METERS
+                    ? 1
+                    : (t < 250.0 ? 4 : 3);
                 for (int refine = 0; refine < refinementCount; ++refine)
                 {
                     float middle = (refineLowT + refineHighT) * 0.5;
