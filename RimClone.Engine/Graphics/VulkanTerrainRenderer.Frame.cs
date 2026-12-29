@@ -84,6 +84,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         });
         RecordPendingSparsePageUploads(frame);
         ResetGpuTimestampQueries(frame);
+        int preparedEntityCount = PrepareEntityInstancedPass(
+            _commandBuffer, _frameIndex, entityInstances);
 
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
         WriteGpuTimestamp(frame, GpuTimestampSkyStart, VkPipelineStageFlags.BottomOfPipeBit);
@@ -151,12 +153,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         DrawEntityInstancedPass(
             _commandBuffer,
             _frameIndex,
+            preparedEntityCount,
             yaw,
             pitch,
             cameraDistance,
             cameraFovDegrees,
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
-            entityInstances,
             aiVisionEnabled);
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);

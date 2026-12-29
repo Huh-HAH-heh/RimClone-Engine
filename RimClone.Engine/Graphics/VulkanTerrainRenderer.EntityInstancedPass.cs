@@ -487,19 +487,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
     }
 
-    private void DrawEntityInstancedPass(
+    private int PrepareEntityInstancedPass(
         CommandBuffer commandBuffer,
         int frameIndex,
-        float yaw,
-        float pitch,
-        float cameraDistance,
-        float cameraFovDegrees,
-        Vector3 cameraTarget,
-        ReadOnlySpan<EntityRenderData> entities,
-        bool aiVision)
+        ReadOnlySpan<EntityRenderData> entities)
     {
-        if (!EnsureEntityInstancedResources())
-            return;
+        if (entities.IsEmpty || !EnsureEntityInstancedResources())
+            return 0;
 
         int instanceCount = Math.Min(entities.Length, EntityInstanceCapacity);
         EntityFrameBuffer frame = _entityInstanceBuffers[frameIndex];
@@ -521,39 +515,55 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             };
         }
 
+        int bytes = checked(instanceCount * sizeof(EntityGpuInstance));
+        _allocator.FlushAllocation(frame.Allocation, ByteSize.Zero, ByteSize.Of(bytes));
+
+        // Record the host-to-device dependency before BeginRenderPass. A barrier
+        // inside the active subpass would require a Vulkan self-dependency.
+        VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[2];
+        barriers[0] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.HostWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = frame.Buffer,
+            Offset = ByteSize.Zero,
+            Size = ByteSize.Of(bytes)
+        };
+        barriers[1] = new VkBufferMemoryBarrier
+        {
+            SrcAccessMask = VkAccessFlags.HostWriteBit,
+            DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.IndexReadBit,
+            SrcQueueFamilyIndex = -1,
+            DstQueueFamilyIndex = -1,
+            Buffer = _entityGeometryBuffer,
+            Offset = ByteSize.Zero,
+            Size = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex) +
+                               EntityVerticesPerMesh * sizeof(uint))
+        };
+        commandBuffer.PipelineBarrier(
+            VkPipelineStageFlags.HostBit,
+            VkPipelineStageFlags.VertexShaderBit | VkPipelineStageFlags.VertexInputBit,
+            VkDependencyFlags.None, [],
+            new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, 2), []);
+
+        return instanceCount;
+    }
+
+    private void DrawEntityInstancedPass(
+        CommandBuffer commandBuffer,
+        int frameIndex,
+        int instanceCount,
+        float yaw,
+        float pitch,
+        float cameraDistance,
+        float cameraFovDegrees,
+        Vector3 cameraTarget,
+        bool aiVision)
+    {
         if (instanceCount > 0)
         {
-            int bytes = checked(instanceCount * sizeof(EntityGpuInstance));
-            _allocator.FlushAllocation(frame.Allocation, ByteSize.Zero, ByteSize.Of(bytes));
-
-            VkBufferMemoryBarrier* barriers = stackalloc VkBufferMemoryBarrier[2];
-            barriers[0] = new VkBufferMemoryBarrier
-            {
-                SrcAccessMask = VkAccessFlags.HostWriteBit,
-                DstAccessMask = VkAccessFlags.ShaderReadBit,
-                SrcQueueFamilyIndex = -1,
-                DstQueueFamilyIndex = -1,
-                Buffer = frame.Buffer,
-                Offset = ByteSize.Zero,
-                Size = ByteSize.Of(bytes)
-            };
-            barriers[1] = new VkBufferMemoryBarrier
-            {
-                SrcAccessMask = VkAccessFlags.HostWriteBit,
-                DstAccessMask = VkAccessFlags.ShaderReadBit | VkAccessFlags.IndexReadBit,
-                SrcQueueFamilyIndex = -1,
-                DstQueueFamilyIndex = -1,
-                Buffer = _entityGeometryBuffer,
-                Offset = ByteSize.Zero,
-                Size = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex) +
-                                   EntityVerticesPerMesh * sizeof(uint))
-            };
-            commandBuffer.PipelineBarrier(
-                VkPipelineStageFlags.HostBit,
-                VkPipelineStageFlags.VertexShaderBit | VkPipelineStageFlags.VertexInputBit,
-                VkDependencyFlags.None, [],
-                new ReadOnlySpan<VkBufferMemoryBarrier>(barriers, 2), []);
-
             float fov = Math.Clamp(cameraFovDegrees, 25f, 110f) * MathF.PI / 360f;
             EntityPushConstants push = new()
             {
