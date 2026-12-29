@@ -8,6 +8,8 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
+    public double LastTerrainGpuMilliseconds { get; private set; } = double.NaN;
+
     private const int GpuTimestampQueryCount = 10;
     private const int GpuTimestampFrameStart = 0;
     private const int GpuTimestampSkyStart = 1;
@@ -143,6 +145,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             !double.IsFinite(overlayMs) ||
             !double.IsFinite(guiMs))
             return;
+
+        LastTerrainGpuMilliseconds = terrainMs;
 
         const int modeIndex = 0;
         long sampleCount = ++_gpuTimestampSamples[modeIndex];

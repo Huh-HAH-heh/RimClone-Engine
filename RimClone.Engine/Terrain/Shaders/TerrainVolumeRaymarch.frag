@@ -4,6 +4,70 @@ vec3 sampleGradient(vec3 worldPosition);
 uint sampleMaterial(vec3 worldPosition);
 uint sampleMaterialAt(ivec3 samplePosition);
 
+const int TERRAIN_MAX_RAY_STEPS = 512;
+const float TERRAIN_FAR_STEP_START_METERS = 250.0;
+const float TERRAIN_FAR_STEP_END_METERS = 1200.0;
+const float TERRAIN_FAR_MIN_STEP_MAX_METERS = 16.0;
+const float TERRAIN_FAR_SHADING_BLEND_START_METERS = 220.0;
+const float TERRAIN_FAR_SHADING_DISTANCE_METERS = 300.0;
+const float TERRAIN_NEAR_STEP_SCALE = 0.45;
+const float TERRAIN_MID_STEP_SCALE = 0.80;
+const float TERRAIN_FAR_STEP_SCALE = 0.92;
+
+// Distance to the first face crossed when leaving the current 32 m page.
+// The negative-direction exact-boundary case mirrors sparsePageIndexAt().
+float sparsePageExitDistance(
+    vec3 worldPosition,
+    vec3 rayDirection,
+    out float exitAxisDirection)
+{
+    vec3 pageCoordinate =
+        (worldPosition - pc.boundsMin.xyz) / SPARSE_PAGE_WORLD_SIZE;
+    vec3 pageCell = floor(pageCoordinate);
+    vec3 boundaryCell = pageCell;
+
+    if (rayDirection.x > 1e-6)
+        boundaryCell.x += 1.0;
+    else if (rayDirection.x < -1e-6 && fract(pageCoordinate.x) < 1e-4)
+        boundaryCell.x -= 1.0;
+
+    if (rayDirection.y > 1e-6)
+        boundaryCell.y += 1.0;
+    else if (rayDirection.y < -1e-6 && fract(pageCoordinate.y) < 1e-4)
+        boundaryCell.y -= 1.0;
+
+    if (rayDirection.z > 1e-6)
+        boundaryCell.z += 1.0;
+    else if (rayDirection.z < -1e-6 && fract(pageCoordinate.z) < 1e-4)
+        boundaryCell.z -= 1.0;
+
+    vec3 boundaryWorld =
+        pc.boundsMin.xyz + boundaryCell * SPARSE_PAGE_WORLD_SIZE;
+    float tx = abs(rayDirection.x) > 1e-6
+        ? max((boundaryWorld.x - worldPosition.x) / rayDirection.x, 0.0)
+        : 1e30;
+    float ty = abs(rayDirection.y) > 1e-6
+        ? max((boundaryWorld.y - worldPosition.y) / rayDirection.y, 0.0)
+        : 1e30;
+    float tz = abs(rayDirection.z) > 1e-6
+        ? max((boundaryWorld.z - worldPosition.z) / rayDirection.z, 0.0)
+        : 1e30;
+
+    if (tx <= ty && tx <= tz)
+    {
+        exitAxisDirection = rayDirection.x;
+        return tx;
+    }
+    if (ty <= tz)
+    {
+        exitAxisDirection = rayDirection.y;
+        return ty;
+    }
+
+    exitAxisDirection = rayDirection.z;
+    return tz;
+}
+
 bool intersectVolumeBounds(
     vec3 rayOrigin,
     vec3 rayDirection,
@@ -26,6 +90,22 @@ bool intersectVolumeBounds(
     tNear = max(max(max(minimumT.x, minimumT.y), minimumT.z), 0.0);
     tFar = min(min(maximumT.x, maximumT.y), maximumT.z);
     return tFar >= tNear;
+}
+
+// Four-tap tetrahedral gradient is used only after the 4 m source grid's
+// far-detail threshold. It cuts two full trilinear SDF reads per visible hit.
+vec3 sampleGradientFar(vec3 worldPosition)
+{
+    const float radius = float(BENCH_SAMPLE_STRIDE) * 0.75;
+    float d1 = sampleDistance(worldPosition + vec3( 1.0, -1.0, -1.0) * radius);
+    float d2 = sampleDistance(worldPosition + vec3(-1.0, -1.0,  1.0) * radius);
+    float d3 = sampleDistance(worldPosition + vec3(-1.0,  1.0, -1.0) * radius);
+    float d4 = sampleDistance(worldPosition + vec3( 1.0,  1.0,  1.0) * radius);
+
+    return vec3(
+        d1 - d2 - d3 + d4,
+       -d1 - d2 + d3 + d4,
+       -d1 + d2 - d3 + d4) * (0.25 / radius);
 }
 
 vec3 makeCameraRay(vec2 ndc)
@@ -453,6 +533,54 @@ vec3 evaluateTerrainPbr(
     return linearColor / (linearColor + vec3(1.0));
 }
 
+// One dominant-axis textureGrad fetch replaces three triplanar PBR-array
+// fetches in the far field. At that distance the fog and 4 m SDF dominate.
+vec3 sampleTerrainFarAlbedo(
+    int layer,
+    vec3 worldPosition,
+    vec3 geometricNormal,
+    vec3 worldDx,
+    vec3 worldDy,
+    float scale)
+{
+    vec3 n = abs(geometricNormal);
+    vec2 uv;
+    vec2 dx;
+    vec2 dy;
+    vec2 offset;
+
+    if (n.y >= n.x && n.y >= n.z)
+    {
+        float signY = geometricNormal.y < 0.0 ? -1.0 : 1.0;
+        uv = vec2(worldPosition.x, -signY * worldPosition.z) * scale;
+        dx = vec2(worldDx.x, -signY * worldDx.z) * scale;
+        dy = vec2(worldDy.x, -signY * worldDy.z) * scale;
+        offset = vec2(41.37, 13.29);
+    }
+    else if (n.x >= n.z)
+    {
+        float signX = geometricNormal.x < 0.0 ? -1.0 : 1.0;
+        uv = vec2(-signX * worldPosition.z, worldPosition.y) * scale;
+        dx = vec2(-signX * worldDx.z, worldDx.y) * scale;
+        dy = vec2(-signX * worldDy.z, worldDy.y) * scale;
+        offset = vec2(17.13, 31.71);
+    }
+    else
+    {
+        float signZ = geometricNormal.z < 0.0 ? -1.0 : 1.0;
+        uv = vec2(signZ * worldPosition.x, worldPosition.y) * scale;
+        dx = vec2(signZ * worldDx.x, worldDx.y) * scale;
+        dy = vec2(signZ * worldDy.x, worldDy.y) * scale;
+        offset = vec2(23.53, 47.19);
+    }
+
+    return textureGrad(
+        terrainAlbedoArray,
+        vec3(uv + offset, float(layer)),
+        dx,
+        dy).rgb;
+}
+
 void main()
 {
     initVolumeSampler();
@@ -506,36 +634,71 @@ void main()
     float previousDistance = initialDistance;
     bool previousPageWasAir = sparseIsAirPage(initialPosition, rayDirection);
 
-    for (int stepIndex = 0; stepIndex < 512 && !hit; ++stepIndex)
+    for (int stepIndex = 0; stepIndex < TERRAIN_MAX_RAY_STEPS && !hit; ++stepIndex)
     {
         raymarchSteps = stepIndex + 1;
         if (t > tFar)
             break;
 
         vec3 currentPosition = rayOrigin + rayDirection * t;
+        bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
+
+        // Skip the interior of homogeneous +8 m pages without loading their
+        // eight SDF corners. Stop one source interval before the crossed face
+        // so trilinear interpolation can still see an occupied neighbour.
+        if (currentPageIsAir && (stepIndex != 0 || initialDistance >= 0.0))
+        {
+            float exitAxisDirection;
+            float pageExitDistance = sparsePageExitDistance(
+                currentPosition, rayDirection, exitAxisDirection);
+            float interpolationHalo =
+                float(BENCH_SAMPLE_STRIDE) / max(abs(exitAxisDirection), 1e-4);
+            float safeAdvance = pageExitDistance - interpolationHalo;
+            if (safeAdvance > 0.05)
+            {
+                previousT = t;
+                previousDistance = 8.0;
+                previousPageWasAir = true;
+                t += safeAdvance;
+                continue;
+            }
+        }
+
         float sdfDistance = stepIndex == 0
             ? initialDistance
             : sampleDistance(currentPosition);
         if (isnan(sdfDistance) || isinf(sdfDistance))
             break;
 
-        // Preserve conservative tracing in the near field. Both the minimum
-        // step and distance scale begin growing only after 140 m.
-        float distanceLodBlend = smoothstep(140.0, 190.0, t);
-        float minStep = mix(
+        bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
+
+        // Near field stays conservative. Beyond 250 m, relax both the
+        // distance scale and minimum step toward the 4 m source-grid limit.
+        float nearDistanceBlend = smoothstep(140.0, 190.0, t);
+        float nearMinStep = mix(
             0.15,
             max(0.75, t * 0.012),
-            distanceLodBlend);
+            nearDistanceBlend);
+        float farStepBlend = smoothstep(
+            TERRAIN_FAR_STEP_START_METERS,
+            TERRAIN_FAR_STEP_END_METERS,
+            t);
+        float farMinStep = max(
+            nearMinStep,
+            min(TERRAIN_FAR_MIN_STEP_MAX_METERS, max(0.75, t * 0.02)));
+        float minStep = mix(nearMinStep, farMinStep, farStepBlend);
+        float nearStepScale = mix(
+            TERRAIN_NEAR_STEP_SCALE,
+            TERRAIN_MID_STEP_SCALE,
+            nearDistanceBlend);
         float localStepScale = mix(
-            0.45,
-            0.80,
-            distanceLodBlend);
+            nearStepScale,
+            TERRAIN_FAR_STEP_SCALE,
+            farStepBlend);
         float hitEpsilon = mix(
             0.015,
             max(0.05, t * 0.0025),
-            distanceLodBlend);
-        bool currentPageIsAir = sparseIsAirPage(currentPosition, rayDirection);
-        bool enteredNonEmptyPage = previousPageWasAir && !currentPageIsAir;
+            max(nearDistanceBlend, farStepBlend));
 
         // A ray that starts in solid must march all the way to non-negative
         // SDF before accepting the exit surface. A ray from air can stop on
@@ -565,14 +728,13 @@ void main()
 
             bool lowHasInitialSign = (refineLowDistance < 0.0) == startsInside;
             bool highHasInitialSign = (sdfDistance < 0.0) == startsInside;
-            if (t < 350.0 &&
+            if (t < TERRAIN_FAR_SHADING_DISTANCE_METERS &&
                 refineHighT > refineLowT &&
                 lowHasInitialSign != highHasInitialSign)
             {
-                // Keep the initial-side endpoint as the bracket anchor.
-                // For a ray coming from air, refineLowT always has SDF >= 0;
-                // choose it so the hit position and normal are outside terrain.
-                int refinementCount = t < 150.0 ? 5 : 2;
+                // Five refinements preserve near-camera silhouettes; one is
+                // enough in the 150..300 m transition before fog dominates.
+                int refinementCount = t < 150.0 ? 5 : 1;
                 for (int refine = 0; refine < refinementCount; ++refine)
                 {
                     float middle = (refineLowT + refineHighT) * 0.5;
@@ -639,15 +801,17 @@ void main()
             break;
         }
 
-        // A fully empty SparseBrick page returns the homogeneous +8 m value.
-        // Advance safely instead of calculating an exact page-boundary exit.
-        // Values near the page halo are still marched normally.
+        // The interpolation halo is homogeneous too: move just beyond the
+        // current page face and let the next page decide whether to march.
         if (currentPageIsAir && sdfDistance >= 7.9999)
         {
+            float exitAxisDirection;
+            float pageExitDistance = sparsePageExitDistance(
+                currentPosition, rayDirection, exitAxisDirection);
             previousT = t;
             previousDistance = sdfDistance;
             previousPageWasAir = true;
-            t += max(12.0, minStep);
+            t += pageExitDistance + 0.05;
             continue;
         }
 
@@ -668,6 +832,12 @@ void main()
         return;
     }
 
+    if (diagnosticMode == 7)
+    {
+        outColor = vec4(raymarchStepColor(raymarchSteps), 1.0);
+        return;
+    }
+
     vec3 hitPosition = rayOrigin + rayDirection * hitT;
     vec3 normal;
     if (sectionCut)
@@ -677,17 +847,13 @@ void main()
     else
     {
         // Retain the same filtered central-difference surface normal.
-        vec3 gradient = sampleGradient(hitPosition);
+        vec3 gradient = hitT > TERRAIN_FAR_SHADING_DISTANCE_METERS
+            ? sampleGradientFar(hitPosition)
+            : sampleGradient(hitPosition);
         float gradientLengthSquared = dot(gradient, gradient);
         normal = gradientLengthSquared > 1e-8
             ? normalize(gradient)
             : normalize(-rayDirection);
-    }
-
-    if (diagnosticMode == 7)
-    {
-        outColor = vec4(raymarchStepColor(raymarchSteps), 1.0);
-        return;
     }
 
     vec3 materialPosition = sectionCut
@@ -713,7 +879,10 @@ void main()
             ? normalize(pc.sun.xyz)
             : vec3(0.0, 1.0, 0.0);
 
-        float farBlend = smoothstep(650.0, 1000.0, hitT);
+        float farBlend = smoothstep(
+            TERRAIN_FAR_SHADING_BLEND_START_METERS,
+            TERRAIN_FAR_SHADING_DISTANCE_METERS,
+            hitT);
         vec3 nearColor = vec3(0.0);
         vec3 farColor = vec3(0.0);
 
@@ -753,15 +922,13 @@ void main()
             float farScale = terrainMaterialTextureScale(farLayer) * 0.21;
 
             TerrainPbrSample farMaterial;
-            farMaterial.albedo = sampleTerrainTriplanar(
-                terrainAlbedoArray,
+            farMaterial.albedo = sampleTerrainFarAlbedo(
                 farLayer,
                 materialPosition,
                 normal,
                 materialDx,
                 materialDy,
-                farScale,
-                true).rgb;
+                farScale);
             farMaterial.normal = normal;
             farMaterial.roughness = 0.82;
             farMaterial.ao = 0.94;
@@ -897,50 +1064,63 @@ void main()
         color = mix(color, brushColor * 0.55, inner * 0.10);
     }
 
-    // Optional AI digital-vision overlay. Near-field grid and contours are
-    // distance/derivative filtered; the far field uses a clean depth sensor
-    // gradient and a subtle silhouette rim instead of repeating line patterns.
+    // Optional AI digital-vision overlay. Each costly pattern is only
+    // evaluated when its corresponding uniform intensity is actually enabled.
     if (terrainEditMarkers[0].y > 0.5)
     {
         vec4 aiVisionSettings = terrainEditMarkers[TERRAIN_AI_VISION_SETTINGS_INDEX];
-        float aiTimeSeconds = terrainEditMarkers[TERRAIN_AI_VISION_TIME_INDEX].x;
-        float aiFrameSeed = floor(aiTimeSeconds * 15.0);
-        float noiseValue =
-            terrainPixelHash(floor(gl_FragCoord.xy), aiFrameSeed) * 2.0 - 1.0;
-
         float noiseIntensity = clamp(aiVisionSettings.y, 0.0, 1.0);
         float gridBrightness = clamp(aiVisionSettings.z, 0.0, 1.0);
         float contourStrength = clamp(aiVisionSettings.w, 0.0, 1.0);
 
-        vec2 gridCoord = hitPosition.xz * 0.25;
-        vec2 gridFootprint = fwidth(gridCoord);
-        float gridPixelFootprint = max(
-            fwidth(gridCoord.x),
-            fwidth(gridCoord.y));
-        vec2 gridFraction = fract(gridCoord);
-        vec2 gridDistance = min(gridFraction, 1.0 - gridFraction);
-        vec2 gridAa = max(gridFootprint, vec2(1e-4));
-        float gridX = 1.0 - smoothstep(
-            gridAa.x * 0.40, gridAa.x * 1.45, gridDistance.x);
-        float gridZ = 1.0 - smoothstep(
-            gridAa.y * 0.40, gridAa.y * 1.45, gridDistance.y);
+        if (gridBrightness > 0.001)
+        {
+            vec2 gridCoord = hitPosition.xz * 0.25;
+            vec2 gridFootprint = fwidth(gridCoord);
+            float gridPixelFootprint = max(
+                fwidth(gridCoord.x),
+                fwidth(gridCoord.y));
+            vec2 gridFraction = fract(gridCoord);
+            vec2 gridDistance = min(gridFraction, 1.0 - gridFraction);
+            vec2 gridAa = max(gridFootprint, vec2(1e-4));
+            float gridX = 1.0 - smoothstep(
+                gridAa.x * 0.40, gridAa.x * 1.45, gridDistance.x);
+            float gridZ = 1.0 - smoothstep(
+                gridAa.y * 0.40, gridAa.y * 1.45, gridDistance.y);
 
-        // The 4 m pattern fades before it reaches sub-pixel density.
-        // At a derivative footprint above 0.35 it is fully suppressed.
-        float gridDistanceFade = 1.0 - smoothstep(60.0, 180.0, hitT);
-        float gridAliasFade = 1.0 - smoothstep(0.20, 0.35, gridPixelFootprint);
-        float coordinateGrid =
-            max(gridX, gridZ) * gridDistanceFade * gridAliasFade;
+            // Fade the 4 m lattice with distance and suppress it completely
+            // once its screen-space derivative footprint exceeds 0.35.
+            float gridDistanceFade = 1.0 - smoothstep(60.0, 180.0, hitT);
+            float gridAliasFade = 1.0 - smoothstep(0.20, 0.35, gridPixelFootprint);
+            float coordinateGrid =
+                max(gridX, gridZ) * gridDistanceFade * gridAliasFade;
+            color = mix(
+                color,
+                vec3(0.035, 0.76, 1.0),
+                coordinateGrid * gridBrightness * 0.42);
+        }
 
-        float contourCoordinate = hitPosition.y * 0.25;
-        float contourFraction = fract(contourCoordinate);
-        float contourDistance = min(contourFraction, 1.0 - contourFraction);
-        float contourFootprint = fwidth(contourCoordinate);
-        float contourAa = max(contourFootprint, 1e-4);
-        float heightContours = 1.0 - smoothstep(
-            contourAa * 0.40, contourAa * 1.50, contourDistance);
-        float contourDistanceFade = 1.0 - smoothstep(220.0, 350.0, hitT);
-        heightContours *= contourDistanceFade;
+        if (contourStrength > 0.001)
+        {
+            float contourCoordinate = hitPosition.y * 0.25;
+            float contourFraction = fract(contourCoordinate);
+            float contourDistance = min(contourFraction, 1.0 - contourFraction);
+            float contourFootprint = fwidth(contourCoordinate);
+            float contourAa = max(contourFootprint, 0.015);
+            float heightContours = 1.0 - smoothstep(
+                contourAa * 0.40, contourAa * 1.50, contourDistance);
+
+            float slopeFactor = smoothstep(
+                0.08,
+                0.28,
+                1.0 - abs(normal.y));
+            float contourDistanceFade = 1.0 - smoothstep(220.0, 350.0, hitT);
+            heightContours *= slopeFactor * contourDistanceFade;
+            color = mix(
+                color,
+                vec3(0.16, 1.0, 0.72),
+                heightContours * contourStrength * 0.48);
+        }
 
         vec3 viewDirection = normalize(-rayDirection);
         float grazingAngle = clamp(
@@ -948,51 +1128,36 @@ void main()
             0.0,
             1.0);
         float silhouetteHighlight = smoothstep(0.76, 0.98, grazingAngle);
-        float normalGradient = length(fwidth(normal));
-        float nearNormalEdges = clamp(
-            normalGradient * 4.0 + silhouetteHighlight * 0.55,
-            0.0,
-            1.0);
-        float farSensorBlend = smoothstep(300.0, 520.0, hitT);
-        float normalEdges = mix(
-            nearNormalEdges,
-            silhouetteHighlight,
-            farSensorBlend);
-
-        color = mix(
-            color,
-            vec3(0.035, 0.76, 1.0),
-            coordinateGrid * gridBrightness * 0.42);
-        color = mix(
-            color,
-            vec3(0.16, 1.0, 0.72),
-            heightContours * contourStrength * 0.48);
         color = mix(
             color,
             vec3(0.46, 0.94, 1.0),
-            normalEdges * 0.30);
+            silhouetteHighlight * 0.30);
 
-        // Past 300 m, replace repeating detail with a continuous sensor-depth
-        // ramp. The sky term uses the same atmospheric background as Beauty.
+        // Past 300 m, the sensor switches from geometric patterns to a
+        // continuous depth ramp. Distant ridgelines retain a restrained rim.
         float depthFog = smoothstep(300.0, 1200.0, hitT);
         vec3 sensorHorizonColor = mix(
             vec3(0.025, 0.105, 0.16),
             skyColor(rayDirection),
             0.72);
         color = mix(color, sensorHorizonColor, depthFog * 0.58);
-
-        // Keep the ridge rim legible through the depth ramp without reintroducing
-        // a high-frequency grid or contour pattern.
         color = mix(
             color,
             vec3(0.18, 0.78, 1.0),
             silhouetteHighlight * depthFog * 0.20);
 
-        float nearNoiseFade = 1.0 - smoothstep(180.0, 350.0, hitT);
-        color = clamp(
-            color + vec3(noiseValue * noiseIntensity * 0.075 * nearNoiseFade),
-            0.0,
-            1.0);
+        if (noiseIntensity > 0.001)
+        {
+            float aiTimeSeconds = terrainEditMarkers[TERRAIN_AI_VISION_TIME_INDEX].x;
+            float aiFrameSeed = floor(aiTimeSeconds * 15.0);
+            float noiseValue =
+                terrainPixelHash(floor(gl_FragCoord.xy), aiFrameSeed) * 2.0 - 1.0;
+            float nearNoiseFade = 1.0 - smoothstep(180.0, 350.0, hitT);
+            color = clamp(
+                color + vec3(noiseValue * noiseIntensity * 0.075 * nearNoiseFade),
+                0.0,
+                1.0);
+        }
     }
 
     outColor = vec4(color, 1.0);

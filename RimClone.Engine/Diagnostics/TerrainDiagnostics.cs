@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Threading.Channels;
 
@@ -48,6 +49,18 @@ internal static class TerrainDiagnostics
         string Category,
         string Message,
         bool IsSample);
+
+    private readonly record struct VolumeRenderProfileKey(
+        int Width,
+        int Height,
+        string PresentMode,
+        bool VSync,
+        bool AiVision,
+        float Noise,
+        float Grid,
+        float Contour,
+        float Fov,
+        int DiagnosticMode);
 
     private static readonly double MillisecondsPerStopwatchTick = 1000d / Stopwatch.Frequency;
     private static readonly int[] _frameHistogram = new int[HistogramLimits.Length];
@@ -139,6 +152,10 @@ internal static class TerrainDiagnostics
     private static double _uploadSum;
     private static double _uploadMax;
 
+    private static bool _volumeProfileInitialized;
+    private static VolumeRenderProfileKey _lastVolumeProfileKey;
+    private static int _volumeProfileFrameCounter;
+    private static long _lastTerrainGpuBudgetWarning;
 
     /// <summary>Starts a low-overhead stage timer. Zero means diagnostics are disabled.</summary>
     public static long BeginStage() =>
@@ -375,6 +392,112 @@ internal static class TerrainDiagnostics
     }
 
     /// <summary>
+    /// Counts every successfully rendered frame independently from the optional
+    /// benchmark subsystem. This is the source for summary.txt frame/FPS/p95.
+    /// </summary>
+    public static void RecordFrame(double frameIntervalMs)
+    {
+        if (Volatile.Read(ref _channel) is null ||
+            !double.IsFinite(frameIntervalMs) ||
+            frameIntervalMs <= 0d)
+            return;
+
+        _frameCount++;
+        _frameSum += frameIntervalMs;
+        _frameMax = Math.Max(_frameMax, frameIntervalMs);
+        _lastFrameIntervalMs = frameIntervalMs;
+        AddHistogram(_frameHistogram, frameIntervalMs);
+
+        long now = Stopwatch.GetTimestamp();
+        if (now - _lastSampleTimestamp >= Stopwatch.Frequency)
+        {
+            _lastSampleTimestamp = now;
+            CaptureRuntimeResources();
+        }
+    }
+
+    /// <summary>
+    /// Emits a compact render profile when settings change and every 120 frames.
+    /// This method is called on the render thread; formatting and event enqueueing
+    /// happen only when a profile or budget warning is due.
+    /// </summary>
+    public static void RecordVolumeRenderProfile(
+        int width,
+        int height,
+        string presentMode,
+        bool vsync,
+        bool aiVision,
+        float noise,
+        float grid,
+        float contour,
+        Vector3 cameraPosition,
+        float cameraHeightAboveSdf,
+        float pitch,
+        float yaw,
+        float fov,
+        int diagnosticMode,
+        double terrainGpuMs,
+        int maxRaySteps,
+        float farStepBoost,
+        float farStepStartMeters,
+        float farStepEndMeters,
+        float farMinStepMaxMeters,
+        float farShadingDistanceMeters)
+    {
+        if (Volatile.Read(ref _channel) is null)
+            return;
+
+        var key = new VolumeRenderProfileKey(
+            width, height, presentMode, vsync, aiVision,
+            noise, grid, contour, fov, diagnosticMode);
+        bool settingsChanged = !_volumeProfileInitialized ||
+                               key != _lastVolumeProfileKey;
+        _volumeProfileFrameCounter++;
+
+        if (settingsChanged || _volumeProfileFrameCounter >= 120)
+        {
+            string cameraHeight = float.IsFinite(cameraHeightAboveSdf)
+                ? cameraHeightAboveSdf.ToString("0.##", CultureInfo.InvariantCulture)
+                : "n/a";
+
+            Gpu(string.Create(
+                CultureInfo.InvariantCulture,
+                $"VOLUME_RENDER_PROFILE resolution={width}x{height} " +
+                $"presentMode={presentMode} vsync={vsync.ToString().ToLowerInvariant()} " +
+                $"aiVision={aiVision.ToString().ToLowerInvariant()} " +
+                $"noise={noise:0.###} grid={grid:0.###} contour={contour:0.###} " +
+                $"cameraPos={cameraPosition.X:0.##},{cameraPosition.Y:0.##},{cameraPosition.Z:0.##} " +
+                $"cameraHeightAboveSdf={cameraHeight} pitch={pitch:0.####} yaw={yaw:0.####} fov={fov:0.##} " +
+                $"diagnosticMode={diagnosticMode} maxRaySteps={maxRaySteps} " +
+                $"farStepBoost={farStepBoost:0.###} farStepRange={farStepStartMeters:0}..{farStepEndMeters:0} " +
+                $"farMinStepMax={farMinStepMaxMeters:0.##} farShadingDist={farShadingDistanceMeters:0}m"));
+
+            _volumeProfileInitialized = true;
+            _lastVolumeProfileKey = key;
+            _volumeProfileFrameCounter = 0;
+        }
+
+        if (double.IsFinite(terrainGpuMs) && terrainGpuMs > 14.0)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (now - _lastTerrainGpuBudgetWarning >= Stopwatch.Frequency * 5L)
+            {
+                _lastTerrainGpuBudgetWarning = now;
+                string cameraHeight = float.IsFinite(cameraHeightAboveSdf)
+                    ? cameraHeightAboveSdf.ToString("0.##", CultureInfo.InvariantCulture)
+                    : "n/a";
+                Gpu(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"TERRAIN_GPU_BUDGET_EXCEEDED terrainMs={terrainGpuMs:0.###} " +
+                    $"resolution={width}x{height} aiVision={aiVision.ToString().ToLowerInvariant()} " +
+                    $"diagnosticMode={diagnosticMode} cameraHeightAboveSdf={cameraHeight} " +
+                    $"cameraPos={cameraPosition.X:0.##},{cameraPosition.Y:0.##},{cameraPosition.Z:0.##} " +
+                    $"presentMode={presentMode} vsync={vsync.ToString().ToLowerInvariant()}"));
+            }
+        }
+    }
+
+    /// <summary>
     /// Writes a rare crash-localization checkpoint directly to disk.
     /// Call only at coarse stage boundaries, never from a per-frame hot loop.
     /// </summary>
@@ -511,6 +634,10 @@ internal static class TerrainDiagnostics
         _uploadCount = 0;
         _uploadSum = 0d;
         _uploadMax = 0d;
+        _volumeProfileInitialized = false;
+        _lastVolumeProfileKey = default;
+        _volumeProfileFrameCounter = 0;
+        _lastTerrainGpuBudgetWarning = 0;
     }
 
     private static void Write(string category, string message)

@@ -33,6 +33,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly VmaAllocator _allocator;
 
     private readonly VkSwapchainKHR _swapchain;
+    private readonly VkPresentModeKHR _presentMode;
     private readonly VkFormat _colorFormat;
     private readonly VkExtent2D _extent;
     private readonly VkImage[] _swapchainImages;
@@ -43,6 +44,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     private readonly int _timestampValidBits;
     private readonly float _timestampPeriodNanoseconds;
     private readonly bool _gpuTimestampSupported;
+
+    internal const int TerrainMaxRaySteps = 512;
+    internal const float TerrainFarStepBoost = 1.15f;
+    internal const float TerrainFarStepStartMeters = 250f;
+    internal const float TerrainFarStepEndMeters = 1200f;
+    internal const float TerrainFarMinStepMaxMeters = 16f;
+    internal const float TerrainFarShadingDistanceMeters = 300f;
 
     private const int FramesInFlight = 2;
     private CommandBuffer _commandBuffer;
@@ -97,6 +105,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
     public VkRenderPass RenderPass => _renderPass;
     public int MinImageCount { get; }
     public int ImageCount => _swapchainImages.Length;
+    public int RenderWidth => checked((int)_extent.Width);
+    public int RenderHeight => checked((int)_extent.Height);
+    public string PresentModeName => _presentMode switch
+    {
+        VkPresentModeKHR.FifoKHR => "FIFO",
+        VkPresentModeKHR.MailboxKHR => "Mailbox",
+        VkPresentModeKHR.ImmediateKHR => "Immediate",
+        _ => _presentMode.ToString()
+    };
+    public bool VSyncEnabled => _presentMode == VkPresentModeKHR.FifoKHR;
 
     public VulkanTerrainRenderer(GlfwWindow window)
     {
@@ -268,6 +286,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         VkCompositeAlphaFlagsKHR compositeAlpha =
             alphaModes.First(mode => (capabilities.SupportedCompositeAlpha & mode) != 0);
 
+        _presentMode = VkPresentModeKHR.FifoKHR;
         _swapchain = _device.CreateSwapchainKHR(
             new VkSwapchainCreateInfoKHR
             {
@@ -281,7 +300,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 ImageSharingMode = VkSharingMode.Exclusive,
                 PreTransform = capabilities.CurrentTransform,
                 CompositeAlpha = compositeAlpha,
-                PresentMode = VkPresentModeKHR.FifoKHR,
+                PresentMode = _presentMode,
                 Clipped = true
             },
             null);

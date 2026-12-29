@@ -19,6 +19,37 @@ internal static class Program
 {
     private static bool _showPlanetCompass = true;
 
+    private static float GetCameraHeightAboveSdf(
+        TerrainWorldData world,
+        Vector3 cameraPosition)
+    {
+        const float spacing = TerrainGrid.SampleSpacingMeters;
+        Vector3 origin = world.OriginMeters;
+        int x = (int)MathF.Round((cameraPosition.X - origin.X) / spacing);
+        int z = (int)MathF.Round((cameraPosition.Z - origin.Z) / spacing);
+        if ((uint)x >= (uint)world.WidthSamples ||
+            (uint)z >= (uint)world.DepthSamples)
+            return float.NaN;
+
+        int startY = Math.Clamp(
+            (int)MathF.Floor((cameraPosition.Y - origin.Y) / spacing),
+            0,
+            world.HeightSamples - 2);
+        for (int y = startY; y >= 0; y--)
+        {
+            float lower = world.GetDensity(x, y, z);
+            float upper = world.GetDensity(x, y + 1, z);
+            if (lower <= 0f || upper > 0f)
+                continue;
+
+            float t = lower / (lower - upper);
+            float surfaceHeight = origin.Y + (y + t) * spacing;
+            return cameraPosition.Y - surfaceHeight;
+        }
+
+        return float.NaN;
+    }
+
     private static void SelectTerrainDiagnosticMode(
         EngineSettings settings,
         int mode,
@@ -529,6 +560,8 @@ internal static class Program
         };
 
         double previousTime = Glfw.Time;
+        double nextCameraHeightQueryTime = previousTime;
+        float cameraHeightAboveSdf = float.NaN;
 
         while (!window.ShouldClose)
         {
@@ -1098,7 +1131,43 @@ internal static class Program
                     renderCpuMs);
             }
 
+            Vector3 cameraOffset = new(
+                -cameraState.Distance * MathF.Cos(cameraState.Pitch) * MathF.Sin(cameraState.Yaw),
+                cameraState.Distance * MathF.Sin(cameraState.Pitch),
+                cameraState.Distance * MathF.Cos(cameraState.Pitch) * MathF.Cos(cameraState.Yaw));
+            Vector3 cameraPosition = cameraState.Target + cameraOffset;
+            if (currentTime >= nextCameraHeightQueryTime)
+            {
+                cameraHeightAboveSdf = GetCameraHeightAboveSdf(
+                    worldScene.WorldForRaycast,
+                    cameraPosition);
+                nextCameraHeightQueryTime = currentTime + 0.25;
+            }
 
+            TerrainDiagnostics.RecordVolumeRenderProfile(
+                renderer.RenderWidth,
+                renderer.RenderHeight,
+                renderer.PresentModeName,
+                renderer.VSyncEnabled,
+                settings.EnableAiVision,
+                settings.AiVisionNoiseIntensity,
+                settings.AiVisionGridBrightness,
+                settings.AiVisionContourStrength,
+                cameraPosition,
+                cameraHeightAboveSdf,
+                cameraState.Pitch,
+                cameraState.Yaw,
+                settings.CameraFovDegrees,
+                settings.TerrainVisualDiagnosticMode,
+                renderer.LastTerrainGpuMilliseconds,
+                VulkanTerrainRenderer.TerrainMaxRaySteps,
+                VulkanTerrainRenderer.TerrainFarStepBoost,
+                VulkanTerrainRenderer.TerrainFarStepStartMeters,
+                VulkanTerrainRenderer.TerrainFarStepEndMeters,
+                VulkanTerrainRenderer.TerrainFarMinStepMaxMeters,
+                VulkanTerrainRenderer.TerrainFarShadingDistanceMeters);
+
+            TerrainDiagnostics.RecordFrame(frameIntervalMs);
         }
 
         // The snapshot worker reads the world cache. Finish it before Main disposes

@@ -59,7 +59,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"FRAME_FENCE_WINDOW frames={_frameFenceWaitFrames} " +
                 $"avg={_frameFenceWaitTicks * 1000d / Stopwatch.Frequency / _frameFenceWaitFrames:0.###}ms " +
-                $"max={_frameFenceWaitMaxTicks * 1000d / Stopwatch.Frequency:0.###}ms present=FIFO");
+                $"max={_frameFenceWaitMaxTicks * 1000d / Stopwatch.Frequency:0.###}ms " +
+                $"present={PresentModeName} vsync={VSyncEnabled}");
             _frameFenceWaitTicks = 0;
             _frameFenceWaitMaxTicks = 0;
             _frameFenceWaitFrames = 0;
