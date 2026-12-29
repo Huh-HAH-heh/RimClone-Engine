@@ -148,6 +148,9 @@ internal static class TerrainDiagnostics
     private static double _benchRenderCpuMax;
 
     private static long _frameCount;
+    private static long _frameIntervalCount;
+    private static long _firstRenderedFrameTimestamp;
+    private static long _lastRenderedFrameTimestamp;
     private static long _lastRecordedFrameId;
     private static long _duplicateFrameRecords;
     private static double _frameSum;
@@ -414,12 +417,9 @@ internal static class TerrainDiagnostics
     /// Counts every successfully rendered frame independently from the optional
     /// benchmark subsystem. This is the source for summary.txt frame/FPS/p95.
     /// </summary>
-    public static void RecordFrame(long frameId, double frameIntervalMs)
+    public static void RecordFrame(long frameId)
     {
-        if (frameId <= 0 ||
-            Volatile.Read(ref _channel) is null ||
-            !double.IsFinite(frameIntervalMs) ||
-            frameIntervalMs <= 0d)
+        if (frameId <= 0 || Volatile.Read(ref _channel) is null)
             return;
 
         long previousFrameId = Volatile.Read(ref _lastRecordedFrameId);
@@ -441,13 +441,28 @@ internal static class TerrainDiagnostics
             previousFrameId = observedFrameId;
         }
 
-        _frameCount++;
-        _frameSum += frameIntervalMs;
-        _frameMax = Math.Max(_frameMax, frameIntervalMs);
-        _lastFrameIntervalMs = frameIntervalMs;
-        AddHistogram(_frameHistogram, frameIntervalMs);
-
+        // This call is made only after RenderFrame returns (submit + present),
+        // so the interval measures completed render frames rather than loop ticks.
         long now = Stopwatch.GetTimestamp();
+        if (_frameCount == 0)
+            _firstRenderedFrameTimestamp = now;
+        else
+        {
+            double intervalMs =
+                (now - _lastRenderedFrameTimestamp) * MillisecondsPerStopwatchTick;
+            if (double.IsFinite(intervalMs) && intervalMs > 0d)
+            {
+                _frameIntervalCount++;
+                _frameSum += intervalMs;
+                _frameMax = Math.Max(_frameMax, intervalMs);
+                _lastFrameIntervalMs = intervalMs;
+                AddHistogram(_frameHistogram, intervalMs);
+            }
+        }
+
+        _lastRenderedFrameTimestamp = now;
+        _frameCount++;
+
         if (now - _lastSampleTimestamp >= Stopwatch.Frequency)
         {
             _lastSampleTimestamp = now;
@@ -953,8 +968,13 @@ internal static class TerrainDiagnostics
     private static string BuildSummary()
     {
         double elapsedSeconds = Stopwatch.GetElapsedTime(_startedTimestamp).TotalSeconds;
-        double averageFrameMs = Average(_frameSum, _frameCount);
-        double averageFps = averageFrameMs <= 0d ? 0d : 1000d / averageFrameMs;
+        double averageFrameMs = Average(_frameSum, _frameIntervalCount);
+        double renderDurationSeconds = _frameCount > 1 && _lastRenderedFrameTimestamp > _firstRenderedFrameTimestamp
+            ? (_lastRenderedFrameTimestamp - _firstRenderedFrameTimestamp) / (double)Stopwatch.Frequency
+            : 0d;
+        double averageFps = renderDurationSeconds > 0d
+            ? (_frameCount - 1) / renderDurationSeconds
+            : 0d;
 
         var report = new StringBuilder(2048);
         report.AppendLine("RIMCLONE ENGINE — PERFORMANCE REPORT");
@@ -965,7 +985,7 @@ internal static class TerrainDiagnostics
         report.AppendLine($"Frames: {_frameCount:N0}");
         report.AppendLine($"Duplicate frame records suppressed: {Interlocked.Read(ref _duplicateFrameRecords):N0}");
         report.AppendLine($"Average FPS: {averageFps:0.0}");
-        report.AppendLine($"Frame interval ms: avg={averageFrameMs:0.###}, p95<={Percentile95(_frameHistogram, _frameCount)}, max={_frameMax:0.###}");
+        report.AppendLine($"Rendered-frame interval ms: samples={_frameIntervalCount:N0}, avg={averageFrameMs:0.###}, p95<={Percentile95(_frameHistogram, _frameIntervalCount)}, max={_frameMax:0.###}");
         report.AppendLine();
         report.AppendLine("[LOD MAIN THREAD]");
         report.AppendLine($"Update ms: avg={Average(_mainUpdateSum, _mainUpdateCount):0.###}, p95<={Percentile95(_mainUpdateHistogram, _mainUpdateCount)}, max={_mainUpdateMax:0.###}");

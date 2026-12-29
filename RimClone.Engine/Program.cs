@@ -1181,7 +1181,7 @@ internal static class Program
                 volumeBenchMode);
 
             // Exactly one diagnostics record for this completed RenderFrame.
-            TerrainDiagnostics.RecordFrame(++renderedFrameSequence, frameIntervalMs);
+            TerrainDiagnostics.RecordFrame(++renderedFrameSequence);
 
             if (volumeBench is not null)
             {
