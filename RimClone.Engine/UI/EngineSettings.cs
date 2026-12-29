@@ -9,7 +9,7 @@ namespace RimClone.Engine.UI;
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 25;
+    private const int CurrentSchemaVersion = 26;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -50,6 +50,10 @@ internal sealed class EngineSettings
     public float TerrainBrushStrength { get; set; } = 4f;
     public ushort TerrainBrushMaterialId { get; set; } = 2;
     public bool ShowFps { get; set; } = true;
+    public bool EnableAiVision { get; set; }
+    public float AiVisionNoiseIntensity { get; set; } = 0.22f;
+    public float AiVisionGridBrightness { get; set; } = 0.35f;
+    public float AiVisionContourStrength { get; set; } = 0.55f;
     public float HorizontalSliceHeightMeters { get; set; } = 35f;
 
     public DateTimeOffset EnvironmentStartUtc { get; set; } = DateTimeOffset.UtcNow;
@@ -346,6 +350,14 @@ internal sealed class EngineSettings
             TerrainVisualDiagnosticMode = 0;
             SchemaVersion = 25;
         }
+        if (SchemaVersion < 26)
+        {
+            EnableAiVision = false;
+            AiVisionNoiseIntensity = 0.22f;
+            AiVisionGridBrightness = 0.35f;
+            AiVisionContourStrength = 0.55f;
+            SchemaVersion = 26;
+        }
 
         if (SchemaVersion < CurrentSchemaVersion)
             SchemaVersion = CurrentSchemaVersion;
@@ -362,12 +374,21 @@ internal sealed class EngineSettings
             TerrainLodTargetErrorPixels = 1.0f;
         if (!float.IsFinite(TerrainLodCaptureBudgetMs))
             TerrainLodCaptureBudgetMs = 2.5f;
+        if (!float.IsFinite(AiVisionNoiseIntensity))
+            AiVisionNoiseIntensity = 0.22f;
+        if (!float.IsFinite(AiVisionGridBrightness))
+            AiVisionGridBrightness = 0.35f;
+        if (!float.IsFinite(AiVisionContourStrength))
+            AiVisionContourStrength = 0.55f;
 
         TerrainLodMaximumLevel = Math.Clamp(TerrainLodMaximumLevel, 0, 3);
         TerrainLodTargetErrorPixels = Math.Clamp(TerrainLodTargetErrorPixels, 0.5f, 3f);
         TerrainLodNodesPerFrame = Math.Clamp(TerrainLodNodesPerFrame, 1, 64);
         TerrainLodCaptureBudgetMs = Math.Clamp(TerrainLodCaptureBudgetMs, 0.1f, 8f);
         TerrainLodWorkerCount = Math.Clamp(TerrainLodWorkerCount, 1, 16);
+        AiVisionNoiseIntensity = Math.Clamp(AiVisionNoiseIntensity, 0f, 1f);
+        AiVisionGridBrightness = Math.Clamp(AiVisionGridBrightness, 0f, 1f);
+        AiVisionContourStrength = Math.Clamp(AiVisionContourStrength, 0f, 1f);
 
         CameraPitch = Math.Clamp(CameraPitch, 0.35f, 1.48f);
         CameraDistance = Math.Clamp(CameraDistance, 18f, 9000f);
