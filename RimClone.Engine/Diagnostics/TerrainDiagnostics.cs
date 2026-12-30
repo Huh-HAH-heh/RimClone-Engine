@@ -343,6 +343,8 @@ internal static class TerrainDiagnostics
     public static void Camera(string message) => Write("CAMERA", message);
     public static void Probe(string message) => Write("PROBE", message);
     public static void Sim(string message) => Write("SIM", message);
+    public static void Grid(string message) => Write("SIM", $"[GRID] {message}");
+    public static void Npc(string message) => Write("SIM", $"[NPC] {message}");
 
     /// <summary>
     /// Aggregates benchmark frame timings on the render thread and emits one

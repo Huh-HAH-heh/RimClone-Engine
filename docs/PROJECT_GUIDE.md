@@ -482,3 +482,52 @@ Shader resources включены в сборку как EmbeddedResource. По�
 `summary.txt` считает успешно завершённые вызовы `renderer.RenderFrame`; главный цикл передаёт монотонный `renderedFrameSequence` и измеренный `frameIntervalMs` в `TerrainDiagnostics.RecordFrame(frameId, frameIntervalMs)`. Повторный или устаревший ID отклоняется и учитывается в `Duplicate frame records suppressed`. Интервалы для среднего FPS, p95 и max берутся из того же GLFW loop clock, что и `FRAME_WINDOW`, поэтому не зависят от того, насколько рано Vulkan present возвращается на CPU.
 
 При изменении render path сначала проверьте обычный Beauty mode, затем сравните Material ID, Unlit albedo, Lighting only, SDF normal и Sample grid. При изменении источника данных отдельно проверяйте edit commit, GPU page patch и пересоздание dirty Jolt chunks.
+
+
+## Игровой слой: CubeGrid и рабочие NPC
+
+Игровые системы находятся в `RimClone.Engine/Gameplay` и работают поверх текущего Arch/Jolt/Vulkan pipeline. Для них не создаётся второй физический мир и не реализуется собственный rigid-body solver.
+
+### Готовые NuGet-компоненты
+
+- `SharpGLTF.Toolkit` **1.0.7** загружает необязательные `Assets/Models/*.glb` и `.gltf` через `SharpGLTF.Schema2.ModelRoot.Load`. Сейчас `ModelAssetCatalog` валидирует и удерживает загруженные `ModelRoot`; текущий Vulkan `EntityInstancedPass` всё ещё имеет фиксированные cube/sphere/cylinder meshes, поэтому NPC и блоки пока отображаются процедурными instanced-примитивами. Загрузка файла не означает, что его пользовательская геометрия уже передана в GPU.
+- `RoyT.AStar` **3.0.2** предоставляет `PathFinder`, `Node`, `Edge` и `Path.Edges`. Библиотека двумерная: навигация строится в XZ, высота каждой точки берётся из SDF. Рёбра с большим перепадом высоты не добавляются, а фактическое перемещение и столкновения выполняет Jolt `CharacterVirtual`. Это намеренное разделение: библиотека A* не считается трёхмерным pathfinder.
+- Физика персонажа использует уже подключённый `Ahwoo.Brutal.Jolt` и его `CharacterVirtual`; отдельный Jolt NuGet/runtime не добавляется, чтобы не дублировать native bindings.
+
+### Кубический `CubeGrid`
+
+`CubeGridSystem` хранит блоки в `Dictionary<Vector3I, GridBlock>`, размер ячейки фиксирован на **2 м**. Каждый грид представлен root entity в существующем Arch `World` с компонентами `WorldTransform` и `PhysicsBodyLink`; root transform и ссылка на Jolt body синхронизируются в игровом кадре. Блоки остаются компактными значениями в словаре, без отдельного ECS entity на каждую ячейку. Поддерживаемые типы: `ArmorBlock`, `FrameScaffold`, `Thruster`, `Reactor`, `Storage`. Каждый грид содержит один `MutableCompoundShape` и один Jolt body.
+
+- Сборка блока хранит `BuildProgress` от 0 до 1. Пока значение меньше `0.5`, Vulkan pass рисует 12 рёбер каркаса; начиная с `0.5` отображается цельный блок. Рабочий увеличивает прогресс на `0.25 * dt`.
+- Добавление и удаление блока меняет `MutableCompoundShape` под `BodyLockWrite`, затем вызывает `BodyInterface.NotifyShapeChanged`. После удаления проверяется связность BFS по 6 соседям. Несвязанные компоненты создаются как отдельные гриды с новыми Jolt body; компоненты без SDF-опоры создаются `Dynamic`.
+- Опора проверяется по пяти пробам под каждым блоком. В этом проекте плотность положительна внутри твёрдого объёма, поэтому условие контакта — `density >= -0.2 м` (воздушный зазор не более 0,2 м). Грид создаётся `Static` при контакте, переходит в `Dynamic` при потере контакта, а после приземления может вернуться в `Static`, когда линейная и угловая скорость ниже 0,2 м/с.
+- `Spawn Starter Ship` создаёт 18 блоков в конфигурации 3×6; часть блоков оставлена каркасами для демонстрации работы NPC. Визуализация гридов поступает в тот же `EntityInstancedPass`, что и ECS-модули, а не в ImGui overlay.
+
+### Строительство
+
+`C` включает/выключает режим строительства, `R` поворачивает призрак на 90°, ЛКМ размещает блок или сваривает ближайший каркас, ПКМ удаляет ближайший блок. В режиме строительства эти клики не передаются кисти террейна и обработчику панорамирования камеры. Призрак использует alpha blending Vulkan instanced pass. Кнопка `Spawn Starter Ship` создаёт демонстрационную платформу.
+
+### Worker NPC
+
+`WorkerNpcSystem` ограничен тремя экземплярами и использует `CharacterVirtual` с:
+- `MaxSlopeAngle = 45°`;
+- `WalkStairsStepUp = 0.6 м` внутри `CharacterVirtual.ExtendedUpdateSettings`;
+- гравитацией Jolt и capsule collision shape;
+- A* по XZ-сетке высот SDF и Jolt raycast для приземления каждой стопы.
+
+Положение колена вычисляется аналитическим 2-Bone IK по закону косинусов. Стопы обновляют цели raycast-ом, а корпус получает небольшое пружинное покачивание. Это процедурная геометрическая анимация, без ручных ключевых кадров.
+
+Рабочий выбирает ближайший незавершённый блок, строит A* маршрут к нему, движется по waypoint-ам, останавливается у блока и повышает `BuildProgress`. Во время сварки в Vulkan pass рисуется короткий акцентный луч. `N` создаёт одного рабочего, кнопка `Spawn Worker NPC` добавляет до трёх сразу (общий лимит — три).
+
+Клавиша `T` и кнопка `Shot at target` сначала наносят 50 HP ближайшему блоку гридов; при нулевом HP блок удаляется из Jolt compound, запускается BFS split, а новые компоненты спавнятся динамическими. Если поблизости нет блока CubeGrid, остаётся прежнее попадание по Arch blueprint. ПКМ удаляет выбранный ближайший блок напрямую.
+
+### Игровые события диагностики
+
+`TerrainDiagnostics.Grid(...)` и `TerrainDiagnostics.Npc(...)` добавляют префиксы категорий. Основные события:
+
+- `[GRID] GRID_CREATED`, `BLOCK_PLACED`, `BLOCK_WELDED`, `BLOCK_DAMAGED`, `BLOCK_REMOVED`;
+- `[GRID] GRID_SPLIT`, `GRID_SUPPORT_LOST`, `GRID_LANDED`;
+- `[NPC] NPC_SPAWNED`, `TASK_COMPLETED`;
+- `GLTF_MODEL_LOADED`, `GLTF_MODEL_REJECTED`, `GLTF_ASSETS_NONE`.
+
+**Текущий предел:** glTF-файл действительно разбирается и остаётся в каталоге ресурсов, но передача произвольных glTF vertex/index buffers в Vulkan ещё не реализована. До расширения GPU mesh storage работает визуальный fallback на примитивы текущего instanced pass. Аналогично RoyT.AStar остаётся 2D-поиском по горизонтальной плоскости; 3D-коллизии, вертикальная коррекция и шагание принадлежат Jolt.

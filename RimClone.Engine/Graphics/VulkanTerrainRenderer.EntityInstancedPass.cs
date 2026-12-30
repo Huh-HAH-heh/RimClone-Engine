@@ -17,7 +17,7 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
-    private const int EntityInstanceCapacity = 4096 + 48 + 1;
+    private const int EntityInstanceCapacity = 8192;
     private const int EntityVerticesPerMesh = 36;
     private const int EntityMeshCount = 3;
     private const float EntityNearPlane = 0.1f;
@@ -604,7 +604,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             };
             VkPipelineColorBlendAttachmentState blendAttachment = new()
             {
-                BlendEnable = false,
+                BlendEnable = true,
+                SrcColorBlendFactor = VkBlendFactor.SrcAlpha,
+                DstColorBlendFactor = VkBlendFactor.OneMinusSrcAlpha,
+                ColorBlendOp = VkBlendOp.Add,
+                SrcAlphaBlendFactor = VkBlendFactor.One,
+                DstAlphaBlendFactor = VkBlendFactor.OneMinusSrcAlpha,
+                AlphaBlendOp = VkBlendOp.Add,
                 ColorWriteMask = VkColorComponentFlags.RBit |
                                  VkColorComponentFlags.GBit |
                                  VkColorComponentFlags.BBit |

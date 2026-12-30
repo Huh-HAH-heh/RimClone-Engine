@@ -4,6 +4,7 @@ using RimClone.Camera.Core;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Graphics;
+using RimClone.Engine.Gameplay;
 using RimClone.Engine.Input;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
@@ -20,6 +21,8 @@ internal sealed class SimulationSandboxPanel
     public Vector3 SandboxTargetNormal { get; private set; } = Vector3.UnitY;
     public bool HasTarget { get; private set; }
     public bool PanelHoveredThisFrame { get; private set; }
+    public bool BuildMode { get; private set; }
+    public int BuildRotationQuarterTurns { get; private set; }
 
     public void UpdateTarget(
         TerrainWorldScene scene,
@@ -88,7 +91,12 @@ internal sealed class SimulationSandboxPanel
         return true;
     }
 
-    public void Draw(TerrainPhysicsWorld physics, EntitySimulation simulation)
+    public void Draw(
+        TerrainPhysicsWorld physics,
+        EntitySimulation simulation,
+        CubeGridSystem grids,
+        WorkerNpcSystem workers,
+        ModelAssetCatalog models)
     {
         PanelHoveredThisFrame = false;
         ImGui.SetNextWindowPos(new Brutal.Numerics.float2(16f, 340f), ImGuiCond.FirstUseEver);
@@ -108,10 +116,29 @@ internal sealed class SimulationSandboxPanel
             ImGui.Text(PanelHoveredThisFrame
                 ? "Target locked while this panel is hovered."
                 : "Target follows the terrain cursor outside UI.");
+            ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | workers: {workers.Count}");
+            ImGui.Text($"glTF models: {models.LoadedModelCount} | NPC asset: {(models.HasNpcModel ? "npc.glb parsed; proxy render" : "procedural fallback")}");
+            ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: worker");
             ImGui.Text("B: Drop Test Cube | T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
 
             if (ImGui.Button("Drop Test Cube"u8))
                 DropTestCube(physics);
+
+            if (BuildMode)
+            {
+                if (ImGui.Button("Disable Build Mode"u8))
+                    ToggleBuildMode();
+            }
+            else if (ImGui.Button("Enable Build Mode"u8))
+                ToggleBuildMode();
+
+            ImGui.SameLine();
+            if (ImGui.Button("Spawn Starter Ship"u8))
+                SpawnStarterShip(grids);
+
+            ImGui.SameLine();
+            if (ImGui.Button("Spawn Worker NPC"u8))
+                SpawnWorker(workers);
 
             if (ImGui.Button("Spawn structure"u8))
                 SpawnStructure(simulation);
@@ -125,9 +152,58 @@ internal sealed class SimulationSandboxPanel
 
             ImGui.SameLine();
             if (ImGui.Button("Shot at target"u8))
-                ApplyShot(simulation);
+                ApplyShot(simulation, grids);
         }
         ImGui.End();
+    }
+
+
+    public void ToggleBuildMode()
+    {
+        BuildMode = !BuildMode;
+        TerrainDiagnostics.Grid($"BUILD_MODE enabled={BuildMode}");
+    }
+
+    public void RotateBuildPreview()
+    {
+        BuildRotationQuarterTurns = (BuildRotationQuarterTurns + 1) & 3;
+        TerrainDiagnostics.Grid($"BUILD_ROTATION quarterTurns={BuildRotationQuarterTurns}");
+    }
+
+    private void SpawnStarterShip(CubeGridSystem grids)
+    {
+        if (!HasTarget)
+        {
+            TerrainDiagnostics.Grid("STARTER_SHIP_REJECTED reason=no-sandbox-target");
+            return;
+        }
+
+        try
+        {
+            grids.SpawnStarterShip(SandboxTargetPos, SandboxTargetNormal);
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Grid($"STARTER_SHIP_FAILED error={exception.GetBaseException().Message}");
+        }
+    }
+
+    private void SpawnWorker(WorkerNpcSystem workers)
+    {
+        if (!HasTarget)
+        {
+            TerrainDiagnostics.Npc("NPC_SPAWN_REJECTED reason=no-sandbox-target");
+            return;
+        }
+
+        try
+        {
+            workers.Spawn(SandboxTargetPos, 3);
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Npc($"NPC_SPAWN_FAILED error={exception.GetBaseException().Message}");
+        }
     }
 
     private void DropTestCube(TerrainPhysicsWorld physics)
@@ -215,11 +291,17 @@ internal sealed class SimulationSandboxPanel
             $"SANDBOX_EXPLOSION affectedNodes={affected} position={SandboxTargetPos}");
     }
 
-    public void ApplyShot(EntitySimulation simulation)
+    public void ApplyShot(EntitySimulation simulation, CubeGridSystem grids)
     {
         if (!HasTarget)
         {
             TerrainDiagnostics.Sim("SHOT_REJECTED reason=no-sandbox-target");
+            return;
+        }
+
+        if (grids.DamageNearestBlock(SandboxTargetPos, damage: 50f))
+        {
+            TerrainDiagnostics.Grid($"SANDBOX_SHOT_BLOCK position={SandboxTargetPos}");
             return;
         }
 

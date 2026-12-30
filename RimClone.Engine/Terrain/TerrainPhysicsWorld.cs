@@ -43,8 +43,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
     private readonly List<TestBody> _testBodies = new(16);
     private readonly HashSet<TerrainPhysicsChunkCoord> _groundCheckResidentChunks = new(32);
+    private readonly HashSet<TerrainPhysicsChunkCoord> _actorResidentChunks = new(128);
     private readonly HashSet<uint> _blueprintBodies = new();
     private readonly HashSet<uint> _staticBlueprintBodies = new();
+    private readonly HashSet<uint> _gridBodies = new();
+    private readonly HashSet<uint> _staticGridBodies = new();
 
     private Task<ChunkBuildResult>? _buildTask;
     private TerrainPhysicsChunkCoord _buildingChunk;
@@ -398,11 +401,13 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         foreach (TerrainPhysicsChunkCoord pinned in _groundCheckResidentChunks)
             _nextDesiredChunks.Add(pinned);
+        foreach (TerrainPhysicsChunkCoord pinned in _actorResidentChunks)
+            _nextDesiredChunks.Add(pinned);
 
         Vector3 origin = _world.OriginMeters;
         int centerX = WorldToChunkX(cameraFocus.X, origin);
         int centerZ = WorldToChunkZ(cameraFocus.Z, origin);
-        int dynamicBodyCount = _testBodies.Count + _blueprintBodies.Count;
+        int dynamicBodyCount = _testBodies.Count + _blueprintBodies.Count + _gridBodies.Count;
         bool changed = !_hasFocus || centerX != _focusChunkX || centerZ != _focusChunkZ ||
                        dynamicBodyCount != _lastWindowDynamicBodyCount ||
                        _desiredChunks.Count != _nextDesiredChunks.Count;
@@ -693,6 +698,309 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             shape.Dispose();
             throw;
         }
+    }
+
+
+    // Gameplay grids share one mutable Jolt compound per rigid CubeGrid. Mutations
+    // are performed under a body write lock and followed by NotifyShapeChanged.
+    internal MutableCompoundShape CreateGridShape(
+        ReadOnlySpan<Vector3> localCenters,
+        Vector3 halfExtents)
+    {
+        if (localCenters.IsEmpty)
+            throw new ArgumentException("A CubeGrid needs at least one block.", nameof(localCenters));
+
+        MutableCompoundShape compound = MutableCompoundShape.Create();
+        try
+        {
+            for (int i = 0; i < localCenters.Length; i++)
+            {
+                using var settings = BoxShapeSettings.Create(
+                    new float3(halfExtents.X, halfExtents.Y, halfExtents.Z), 0.035f, default);
+                using Shape child = settings.CreateShape();
+                Vector3 center = localCenters[i];
+                compound.AddShape(
+                    new float3(center.X, center.Y, center.Z),
+                    floatQuat.Identity,
+                    child,
+                    checked((uint)i));
+            }
+
+            return compound;
+        }
+        catch
+        {
+            compound.Dispose();
+            throw;
+        }
+    }
+
+    internal uint CreateGridBody(
+        MutableCompoundShape compound,
+        int blockCount,
+        Vector3 position,
+        Quaternion rotation,
+        MotionType motionType)
+    {
+        if (compound.IsNull())
+            throw new ArgumentException("CubeGrid compound shape is null.", nameof(compound));
+
+        bool isStatic = motionType == MotionType.Static;
+        ushort layer = isStatic ? StaticTerrainLayer : DynamicObjectLayer;
+        Quaternion q = Quaternion.Normalize(rotation);
+        using var settings = BodyCreationSettings.Create(
+            (Shape)compound,
+            new float3(position.X, position.Y, position.Z),
+            new floatQuat(q.X, q.Y, q.Z, q.W),
+            motionType,
+            layer);
+        settings.SetAllowSleeping(true);
+        settings.SetAllowedDOFs(AllowedDOFs.All);
+        // Grids may switch Static <-> Dynamic as SDF support changes.
+        settings.SetAllowDynamicOrKinematic(true);
+
+        using (MassProperties mass = settings.GetMassProperties())
+        {
+            mass.ScaleToMass(MathF.Max(1f, blockCount * 12f));
+            settings.SetOverrideMassProperties(OverrideMassProperties.CalculateInertia);
+            settings.SetMassPropertiesOverride(mass);
+        }
+
+        uint bodyId = _bodyInterface.CreateAndAddBody(
+            settings,
+            isStatic ? Activation.DontActivate : Activation.Activate);
+        if (bodyId == uint.MaxValue)
+            return uint.MaxValue;
+
+        _gridBodies.Add(bodyId);
+        if (isStatic)
+            _staticGridBodies.Add(bodyId);
+
+        TerrainDiagnostics.Grid($"GRID_BODY_CREATED body={bodyId} blocks={blockCount} motion={motionType} " +
+            "allowSleeping=true");
+        return bodyId;
+    }
+
+    internal uint AddGridSubShape(
+        uint bodyId,
+        MutableCompoundShape compound,
+        Vector3 localCenter,
+        Vector3 halfExtents,
+        uint userData)
+    {
+        float3 previousCenterOfMass;
+        uint index;
+        using (BodyLockWrite bodyLock = BodyLockWrite.Create(
+                   _physicsSystem.GetBodyLockInterface(), bodyId))
+        {
+            if (!bodyLock.Succeeded())
+                throw new InvalidOperationException($"Could not lock CubeGrid body {bodyId}.");
+
+            Body body = bodyLock.GetBody();
+            using Shape previousShape = body.GetShape();
+            previousCenterOfMass = previousShape.GetCenterOfMass();
+
+            using var settings = BoxShapeSettings.Create(
+                new float3(halfExtents.X, halfExtents.Y, halfExtents.Z), 0.035f, default);
+            using Shape child = settings.CreateShape();
+            index = compound.AddShape(
+                new float3(localCenter.X, localCenter.Y, localCenter.Z),
+                floatQuat.Identity,
+                child,
+                userData);
+        }
+
+        _bodyInterface.NotifyShapeChanged(
+            bodyId, previousCenterOfMass, true, Activation.Activate);
+        return index;
+    }
+
+    internal bool RemoveGridSubShape(
+        uint bodyId,
+        MutableCompoundShape compound,
+        uint subShapeIndex)
+    {
+        float3 previousCenterOfMass;
+        Activation activation = _staticGridBodies.Contains(bodyId)
+            ? Activation.DontActivate
+            : Activation.Activate;
+        using (BodyLockWrite bodyLock = BodyLockWrite.Create(
+                   _physicsSystem.GetBodyLockInterface(), bodyId))
+        {
+            if (!bodyLock.Succeeded())
+                return false;
+
+            Body body = bodyLock.GetBody();
+            using Shape previousShape = body.GetShape();
+            previousCenterOfMass = previousShape.GetCenterOfMass();
+            compound.RemoveShape(subShapeIndex);
+        }
+
+        _bodyInterface.NotifyShapeChanged(
+            bodyId, previousCenterOfMass, true, activation);
+        return true;
+    }
+
+    internal bool SetGridBodyDynamic(uint bodyId)
+    {
+        if (!_staticGridBodies.Remove(bodyId))
+            return false;
+        _bodyInterface.SetMotionType(bodyId, MotionType.Dynamic, Activation.Activate);
+        _bodyInterface.SetObjectLayer(bodyId, DynamicObjectLayer);
+        TerrainDiagnostics.Grid($"GRID_DETACHED body={bodyId} motion=Dynamic");
+        return true;
+    }
+
+    internal bool TrySetGridBodyStatic(uint bodyId)
+    {
+        if (_staticGridBodies.Contains(bodyId))
+            return false;
+
+        using (BodyLockWrite bodyLock = BodyLockWrite.Create(
+                   _physicsSystem.GetBodyLockInterface(), bodyId))
+        {
+            if (!bodyLock.Succeeded())
+                return false;
+            Body body = bodyLock.GetBody();
+            float3 velocity = body.GetLinearVelocity();
+            float3 angular = body.GetAngularVelocity();
+            if (velocity.X * velocity.X + velocity.Y * velocity.Y +
+                velocity.Z * velocity.Z > 0.04f ||
+                angular.X * angular.X + angular.Y * angular.Y +
+                angular.Z * angular.Z > 0.04f)
+                return false;
+        }
+
+        _bodyInterface.SetMotionType(bodyId, MotionType.Static, Activation.DontActivate);
+        _bodyInterface.SetObjectLayer(bodyId, StaticTerrainLayer);
+        _staticGridBodies.Add(bodyId);
+        TerrainDiagnostics.Grid($"GRID_LANDED body={bodyId} motion=Static");
+        return true;
+    }
+
+    internal void ClearActorTerrainPins() => _actorResidentChunks.Clear();
+
+    internal bool IsGridBodyStatic(uint bodyId) => _staticGridBodies.Contains(bodyId);
+
+    internal void DestroyGridBody(uint bodyId, MutableCompoundShape compound)
+    {
+        if (_gridBodies.Remove(bodyId))
+        {
+            _staticGridBodies.Remove(bodyId);
+            _bodyInterface.RemoveBody(bodyId);
+            _bodyInterface.DestroyBody(bodyId);
+        }
+        compound.Dispose();
+    }
+
+    internal bool HasGridTerrainContact(
+        ReadOnlySpan<Vector3> localCenters,
+        Vector3 rootPosition,
+        Quaternion rootRotation)
+    {
+        TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
+        Quaternion rotation = Quaternion.Normalize(rootRotation);
+        Span<Vector2> samples = stackalloc Vector2[5];
+        samples[0] = new Vector2(-0.85f, -0.85f);
+        samples[1] = new Vector2(-0.85f, 0.85f);
+        samples[2] = new Vector2(0.85f, -0.85f);
+        samples[3] = new Vector2(0.85f, 0.85f);
+        samples[4] = Vector2.Zero;
+
+        for (int i = 0; i < localCenters.Length; i++)
+        {
+            Vector3 center = localCenters[i];
+            for (int s = 0; s < samples.Length; s++)
+            {
+                Vector3 local = new(
+                    center.X + samples[s].X,
+                    center.Y - 1.04f,
+                    center.Z + samples[s].Y);
+                Vector3 world = rootPosition + Vector3.Transform(local, rotation);
+                // Density is positive in solid and negative in air. Treat the
+                // contact band and any overlap as support, but reject gaps > 0.2 m.
+                if (SampleDensity(snapshot, world) >= -0.2f)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal CharacterVirtual CreateWorkerCharacter(Vector3 position)
+    {
+        using var capsuleSettings = CapsuleShapeSettings.Create(0.43f, 0.32f, default);
+        using Shape capsule = capsuleSettings.CreateShape();
+        using var settings = CharacterVirtualSettings.Create();
+        settings.SetShape(capsule);
+        settings.SetUp(new float3(0f, 1f, 0f));
+        settings.SetMaxSlopeAngle(MathF.PI * 0.25f);
+        settings.SetPredictiveContactDistance(0.08f);
+        settings.SetCharacterPadding(0.02f);
+        settings.SetPenetrationRecoverySpeed(1f);
+        settings.SetMaxStrength(100f);
+
+        CharacterVirtual character = CharacterVirtual.Create(
+            settings,
+            new float3(position.X, position.Y, position.Z),
+            floatQuat.Identity,
+            _physicsSystem);
+        if (character.IsNull())
+            throw new InvalidOperationException("Jolt could not create CharacterVirtual.");
+        return character;
+    }
+
+    internal void UpdateWorkerCharacter(
+        ref CharacterVirtual character,
+        Vector3 horizontalVelocity,
+        float deltaTime)
+    {
+        float3 velocity = character.GetLinearVelocity();
+        if (character.IsSupported() && velocity.Y < 0f)
+            velocity.Y = 0f;
+        else
+            velocity.Y += Gravity.Y * deltaTime;
+
+        velocity.X = horizontalVelocity.X;
+        velocity.Z = horizontalVelocity.Z;
+        character.SetLinearVelocity(velocity);
+
+        CharacterVirtual.ExtendedUpdateSettings settings = new()
+        {
+            StickToFloorStepDown = new float3(0f, -0.5f, 0f),
+            WalkStairsStepUp = new float3(0f, 0.6f, 0f),
+            WalkStairsMinStepForward = 0.02f,
+            WalkStairsStepForwardTest = 0.15f,
+            WalkStairsCosAngleForwardContact = MathF.Cos(75f * MathF.PI / 180f),
+            WalkStairsStepDownExtra = new float3(0f, -0.1f, 0f)
+        };
+        character.ExtendedUpdate(
+            deltaTime,
+            new float3(Gravity.X, Gravity.Y, Gravity.Z),
+            in settings,
+            default,
+            default,
+            default,
+            default,
+            _tempAllocator);
+    }
+
+    internal bool TryRaycastDown(Vector3 origin, float distance, out Vector3 hitPosition)
+    {
+        RRayCast ray = new()
+        {
+            Origin = new float3(origin.X, origin.Y, origin.Z),
+            Direction = new float3(0f, -distance, 0f)
+        };
+        RayCastResult hit = default;
+        if (_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref hit))
+        {
+            hitPosition = origin + new Vector3(0f, -distance * hit.Fraction, 0f);
+            return true;
+        }
+
+        hitPosition = default;
+        return false;
     }
 
     internal MutableCompoundShape CreateMutableCompoundShape(
@@ -1073,7 +1381,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     internal void EnsureTerrainCollidersAt(
         Vector3 surfacePosition,
         float horizontalRadiusMeters,
-        bool pinResident = false)
+        bool pinResident = false,
+        bool pinActorResident = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!float.IsFinite(surfacePosition.X) ||
@@ -1150,6 +1459,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 columnReady = true;
                 if (pinResident)
                     _groundCheckResidentChunks.Add(chunk);
+                if (pinActorResident)
+                    _actorResidentChunks.Add(chunk);
             }
 
             if (!columnReady)
@@ -1163,7 +1474,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             $"PHYSICS_SPAWN_SUPPORT position={surfacePosition} radius={horizontalRadiusMeters:0.##}m " +
             $"surfaceChunk=({centerChunkX},{centerChunkY},{centerChunkZ}) columns={columns} " +
             $"residentColumns={columns - missingColumns} missingColumns={missingColumns} " +
-            $"pinnedChunks={_groundCheckResidentChunks.Count} resident={_terrainBodies.Count}");
+            $"pinnedChunks={_groundCheckResidentChunks.Count + _actorResidentChunks.Count} resident={_terrainBodies.Count}");
 
         if (!centerColumnReady)
             throw new InvalidOperationException(
@@ -1235,6 +1546,27 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
         return FindSurfaceHeight(source, referencePosition.X, referencePosition.Z);
+    }
+
+    internal void FillSurfaceHeightField(
+        float minX,
+        float minZ,
+        float spacing,
+        int columns,
+        int rows,
+        Span<float> destination)
+    {
+        int required = checked(columns * rows);
+        if (columns <= 0 || rows <= 0 || spacing <= 0f || destination.Length < required)
+            throw new ArgumentOutOfRangeException(nameof(destination));
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        for (int x = 0; x < columns; x++)
+        for (int z = 0; z < rows; z++)
+            destination[x * rows + z] = FindSurfaceHeight(
+                source,
+                minX + x * spacing,
+                minZ + z * spacing);
     }
 
     private float FindSurfaceHeight(float worldX, float worldZ)

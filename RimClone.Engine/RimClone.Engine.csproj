@@ -12,10 +12,14 @@
   <ItemGroup>
     <ProjectReference Include="../Camera.Core/Camera.Core.csproj" />
     <PackageReference Include="Arch" Version="3.2.0" />
+    <PackageReference Include="SharpGLTF.Toolkit" Version="1.0.7" />
+    <PackageReference Include="RoyT.AStar" Version="3.0.2" />
   </ItemGroup>
 
   <ItemGroup>
     <Content Include="Assets/Terrain/Pbr/*.png"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets/Models/**/*.*"
              CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Terrain/Shaders/TerrainVolumeRaymarch.frag"
                       LogicalName="RimClone.Engine.Terrain.Shaders.TerrainVolumeRaymarch.frag" />

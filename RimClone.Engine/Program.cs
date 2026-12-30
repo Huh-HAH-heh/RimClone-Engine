@@ -9,6 +9,7 @@ using Brutal.VulkanApi;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Gameplay;
 using RimClone.Engine.WorldEnvironment;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Simulation;
@@ -521,7 +522,12 @@ internal static class Program
         using var simulation = new EntitySimulation(terrainPhysics);
         BootTrace.Step("SimulationWorld.EntitySimulation.Initialize DONE");
         // Reused staging arrays avoid allocating a per-frame entity collection.
-        var entityRenderInstances = new EntityRenderData[4096 + 48 + 1];
+        using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
+        using var workers = new WorkerNpcSystem(terrainPhysics, cubeGrids);
+        var modelAssets = new ModelAssetCatalog();
+        modelAssets.LoadOptionalModels();
+
+        var entityRenderInstances = new EntityRenderData[8192];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
@@ -621,6 +627,32 @@ internal static class Program
             if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
                 return;
 
+            if (key == GlfwKey.C)
+            {
+                simulationSandboxPanel.ToggleBuildMode();
+                return;
+            }
+            if (key == GlfwKey.R)
+            {
+                simulationSandboxPanel.RotateBuildPreview();
+                return;
+            }
+            if (key == GlfwKey.N)
+            {
+                try
+                {
+                    if (simulationSandboxPanel.HasTarget)
+                        workers.Spawn(simulationSandboxPanel.SandboxTargetPos, 1);
+                    else
+                        TerrainDiagnostics.Npc("NPC_SPAWN_REJECTED reason=no-sandbox-target");
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Npc(
+                        $"NPC_SPAWN_FAILED error={exception.GetBaseException().Message}");
+                }
+                return;
+            }
             if (key == GlfwKey.T)
             {
                 if ((modifiers & GlfwModifier.Shift) != 0)
@@ -695,6 +727,36 @@ internal static class Program
         window.OnMouseButton += (_, button, action, _) =>
         {
             bool down = action == GlfwButtonAction.Press;
+            if (down && simulationSandboxPanel.BuildMode &&
+                !mainMenu.IsOpen && !settingsVisible &&
+                !ImGui.GetIO().WantCaptureMouse &&
+                (button == GlfwMouseButton.Left || button == GlfwMouseButton.Right))
+            {
+                terrainEditorInput.CancelPrimary();
+                if (!simulationSandboxPanel.HasTarget)
+                {
+                    TerrainDiagnostics.Sim("[GRID] BUILD_INPUT_REJECTED reason=no-sandbox-target");
+                    return;
+                }
+
+                try
+                {
+                    if (button == GlfwMouseButton.Left)
+                        cubeGrids.PlaceOrWeld(
+                            simulationSandboxPanel.SandboxTargetPos,
+                            simulationSandboxPanel.SandboxTargetNormal,
+                            simulationSandboxPanel.BuildRotationQuarterTurns);
+                    else
+                        cubeGrids.RemoveNearestBlock(simulationSandboxPanel.SandboxTargetPos);
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Grid(
+                        $"BUILD_INPUT_FAILED error={exception.GetBaseException().Message}");
+                }
+                return;
+            }
+
             cameraInputAdapter.OnMouseButton(button, down);
             terrainEditorInput.OnMouseButton(button, down);
 
@@ -1159,7 +1221,7 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
-            simulationSandboxPanel.Draw(terrainPhysics, simulation);
+            simulationSandboxPanel.Draw(terrainPhysics, simulation, cubeGrids, workers, modelAssets);
             bool sandboxTargetCanTrack =
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
@@ -1204,7 +1266,7 @@ internal static class Program
                 else if (sandboxExplosionRequested)
                     simulationSandboxPanel.ApplyExplosion(simulation);
                 else if (sandboxShotRequested)
-                    simulationSandboxPanel.ApplyShot(simulation);
+                    simulationSandboxPanel.ApplyShot(simulation, cubeGrids);
                 else if (sandboxSquadRequested)
                     simulationSandboxPanel.SpawnRobotSquad(terrainPhysics, simulation);
                 else if (sandboxStructureRequested)
@@ -1339,6 +1401,8 @@ internal static class Program
 
             terrainPhysics.Update(camera.State, deltaTime);
             simulation.Update();
+            cubeGrids.RefreshTerrainSupport();
+            workers.Update(deltaTime);
             int physicsDebugBodyCount = 0;
             if (settings.ShowCameraTool || settings.CameraMode != 0)
                 physicsDebugBodyCount = terrainPhysics.CopyDebugBodies(physicsDebugBodies);
@@ -1401,6 +1465,10 @@ internal static class Program
             // Physics test bodies use the same Vulkan instance pass as ECS modules.
             visibleEntityCount += terrainPhysics.AppendRenderInstances(
                 entityRenderInstances, visibleEntityCount);
+            visibleEntityCount += cubeGrids.CollectRenderInstances(
+                entityRenderInstances.AsSpan(visibleEntityCount));
+            visibleEntityCount += workers.CollectRenderInstances(
+                entityRenderInstances.AsSpan(visibleEntityCount));
 
             // Render a static target plate aligned with the SDF surface normal.
             if (simulationSandboxPanel.HasTarget &&
@@ -1410,16 +1478,36 @@ internal static class Program
                 normal = normal.LengthSquared() > 1e-8f
                     ? Vector3.Normalize(normal)
                     : Vector3.UnitY;
+                Quaternion targetRotation = RotationFromUp(normal);
 
                 entityRenderInstances[visibleEntityCount++] = new EntityRenderData(
                     simulationSandboxPanel.SandboxTargetPos + normal * 0.10f,
-                    RotationFromUp(normal),
+                    targetRotation,
                     new Vector3(1.25f, 0.06f, 1.25f),
                     new Vector4(0.04f, 0.90f, 0.88f, 1f),
                     0,
                     0,
                     uint.MaxValue,
                     0);
+
+                if (simulationSandboxPanel.BuildMode &&
+                    visibleEntityCount < entityRenderInstances.Length)
+                {
+                    Quaternion ghostRotation = Quaternion.Normalize(
+                        Quaternion.CreateFromAxisAngle(
+                            normal,
+                            simulationSandboxPanel.BuildRotationQuarterTurns * MathF.PI * 0.5f) *
+                        targetRotation);
+                    entityRenderInstances[visibleEntityCount++] = new EntityRenderData(
+                        simulationSandboxPanel.SandboxTargetPos + normal * CubeGridSystem.CellSize * 0.5f,
+                        ghostRotation,
+                        new Vector3(CubeGridSystem.CellSize * 0.5f),
+                        new Vector4(0.20f, 0.76f, 0.92f, 0.35f),
+                        0,
+                        0,
+                        uint.MaxValue - 1,
+                        0);
+                }
             }
 
             ReadOnlySpan<EntityRenderData> visibleEntities =
