@@ -102,12 +102,33 @@ internal struct EntityRenderData
 
 
 /// <summary>
-/// CPU-side immutable triangle mesh extracted from glTF, including per-vertex
-/// BaseColor factors and normalized source bounds.
+/// CPU-side PBR material extracted from a glTF material. Texture data stays
+/// compressed until the single immutable GPU material-array upload.
+/// </summary>
+internal sealed record EntityPbrMaterial(
+    float MetallicFactor,
+    float RoughnessFactor,
+    float NormalScale,
+    Vector3 EmissiveFactor,
+    byte[]? BaseColorTexture,
+    byte[]? NormalTexture,
+    byte[]? MetallicRoughnessTexture,
+    byte[]? EmissiveTexture)
+{
+    public static readonly EntityPbrMaterial Default = new(
+        0.82f, 0.42f, 1f, Vector3.Zero,
+        null, null, null, null);
+}
+
+/// <summary>
+/// CPU-side immutable triangle mesh extracted from glTF, including UV0,
+/// per-vertex base-color factors and a PBR material.
 /// </summary>
 internal sealed record EntityMeshAsset(
     string Name,
     Vector3[] Positions,
     Vector3[] Normals,
     Vector4[] Colors,
+    Vector2[] TextureCoordinates,
+    EntityPbrMaterial Material,
     Vector3 Size);

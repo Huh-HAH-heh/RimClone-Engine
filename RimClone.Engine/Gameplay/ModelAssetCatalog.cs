@@ -185,6 +185,66 @@ internal sealed class ModelAssetCatalog
             _meshTypes.TryAdd("block_storage", meshType);
     }
 
+    private static EntityPbrMaterial ImportPbrMaterial(Material? material)
+    {
+        if (material is null)
+            return EntityPbrMaterial.Default;
+
+        static byte[]? CopyTexture(MaterialChannel? channel)
+        {
+            if (!channel.HasValue)
+                return null;
+
+            try
+            {
+                var image = channel.Value.Texture?.PrimaryImage;
+                if (image is null)
+                    return null;
+                var content = image.Content.Content;
+                return content.IsEmpty ? null : content.ToArray();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static float ReadFactor(MaterialChannel? channel, string name, float fallback)
+        {
+            if (!channel.HasValue)
+                return fallback;
+            try { return channel.Value.GetFactor(name); }
+            catch { return fallback; }
+        }
+
+        MaterialChannel? metallicRoughness = material.FindChannel("MetallicRoughness");
+        MaterialChannel? normal = material.FindChannel("Normal");
+        MaterialChannel? emissive = material.FindChannel("Emissive");
+        Vector3 emissiveFactor = Vector3.Zero;
+        if (emissive.HasValue)
+        {
+            try
+            {
+                Vector4 value = emissive.Value.Color;
+                emissiveFactor = new Vector3(value.X, value.Y, value.Z);
+            }
+            catch
+            {
+                emissiveFactor = Vector3.Zero;
+            }
+        }
+
+        return new EntityPbrMaterial(
+            ReadFactor(metallicRoughness, "MetallicFactor", 1f),
+            ReadFactor(metallicRoughness, "RoughnessFactor", 1f),
+            ReadFactor(normal, "Scale", 1f),
+            emissiveFactor,
+            CopyTexture(material.FindChannel("BaseColor")),
+            CopyTexture(normal),
+            CopyTexture(metallicRoughness),
+            CopyTexture(emissive));
+    }
+
     private static bool IsCharacterPath(string relativePath) =>
         relativePath.StartsWith("blocky-characters/", StringComparison.OrdinalIgnoreCase) ||
         relativePath.StartsWith("mini-characters/", StringComparison.OrdinalIgnoreCase);
@@ -215,6 +275,8 @@ internal sealed class ModelAssetCatalog
         var positions = new List<Vector3>(4096);
         var normals = new List<Vector3>(4096);
         var colors = new List<Vector4>(4096);
+        var textureCoordinates = new List<Vector2>(4096);
+        EntityPbrMaterial? importedMaterial = null;
         bool reachedLimit = false;
         bool foundNodeMesh = false;
         bool matchedPartNode = false;
@@ -238,8 +300,11 @@ internal sealed class ModelAssetCatalog
                 var sourcePositions = positionAccessor.AsVector3Array();
                 var normalAccessor = primitive.GetVertexAccessor("NORMAL");
                 var sourceNormals = normalAccessor?.AsVector3Array();
+                var uvAccessor = primitive.GetVertexAccessor("TEXCOORD_0");
+                var sourceTextureCoordinates = uvAccessor?.AsVector2Array();
                 Vector4 baseColor = Vector4.One;
                 MaterialChannel? baseColorChannel = primitive.Material?.FindChannel("BaseColor");
+                importedMaterial ??= ImportPbrMaterial(primitive.Material);
                 if (baseColorChannel.HasValue)
                 {
                     try { baseColor = baseColorChannel.Value.Color; }
@@ -286,9 +351,14 @@ internal sealed class ModelAssetCatalog
                                 normal = Vector3.Normalize(transformed);
                         }
 
+                        Vector2 uv = sourceTextureCoordinates is not null &&
+                                     (uint)sourceIndex < (uint)sourceTextureCoordinates.Count
+                            ? sourceTextureCoordinates[sourceIndex]
+                            : new Vector2(point.X, point.Z);
                         positions.Add(point);
                         normals.Add(normal);
                         colors.Add(baseColor);
+                        textureCoordinates.Add(uv);
                     }
                 }
 
@@ -368,6 +438,7 @@ internal sealed class ModelAssetCatalog
         var normalizedPositions = new Vector3[positions.Count];
         var normalizedNormals = new Vector3[normals.Count];
         var normalizedColors = colors.ToArray();
+        var normalizedTextureCoordinates = textureCoordinates.ToArray();
         for (int i = 0; i < positions.Count; i++)
         {
             normalizedPositions[i] = (positions[i] - pivot) * scale;
@@ -382,6 +453,8 @@ internal sealed class ModelAssetCatalog
             normalizedPositions,
             normalizedNormals,
             normalizedColors,
+            normalizedTextureCoordinates,
+            importedMaterial ?? EntityPbrMaterial.Default,
             size * scale);
     }
 }
