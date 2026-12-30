@@ -545,7 +545,7 @@ internal sealed class DroneSystem : IDisposable
             if (destination.Length - count < 30)
                 break;
             if (worker.IsQuadruped)
-                AppendQuadruped(worker, destination, ref count);
+                AppendQuadruped(worker, models, destination, ref count);
             else
                 AppendWorkerDrone(worker, models, destination, ref count);
         }
@@ -608,8 +608,13 @@ internal sealed class DroneSystem : IDisposable
         Quaternion sensorRotation = yaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.SensorYaw);
         if ((worker.DetachedModules & (1u << 4)) == 0)
         {
-            AddInstance(output, ref count, sensor, sensorRotation, new Vector3(0.16f, 0.13f, 0.17f),
-                darkArmor, worker.Id, 19, (int)BlueprintPrimitive.Cylinder);
+            if (models.TryGetMeshType("scifihelmet", out int sensorMesh))
+                AddInstance(output, ref count, sensor, sensorRotation,
+                    new Vector3(0.16f, 0.13f, 0.17f), Vector4.One, worker.Id, 19, sensorMesh);
+            else
+                AddInstance(output, ref count, sensor, sensorRotation,
+                    new Vector3(0.16f, 0.13f, 0.17f), darkArmor, worker.Id, 19,
+                    (int)BlueprintPrimitive.Cylinder);
             AddInstance(output, ref count, sensor + Vector3.UnitY * 0.015f +
                         Vector3.Transform(Vector3.UnitZ, sensorRotation) * 0.12f,
                 sensorRotation, new Vector3(0.085f, 0.055f, 0.035f), optics, worker.Id, 20);
@@ -641,7 +646,7 @@ internal sealed class DroneSystem : IDisposable
         }
     }
 
-    private static void AppendQuadruped(Drone worker, Span<EntityRenderData> output, ref int count)
+    private static void AppendQuadruped(Drone worker, ModelAssetCatalog models, Span<EntityRenderData> output, ref int count)
     {
         Vector3 position = worker.DisplayPosition;
         Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw) *
@@ -664,9 +669,15 @@ internal sealed class DroneSystem : IDisposable
 
         if ((worker.DetachedModules & (1u << 4)) == 0)
         {
-            AddInstance(output, ref count, position + Vector3.UnitY * 0.50f - forward * 0.32f, yaw,
-                new Vector3(0.16f, 0.13f, 0.16f), darkArmor, worker.Id, 3, (int)BlueprintPrimitive.Cylinder);
-            AddInstance(output, ref count, position + Vector3.UnitY * 0.52f - forward * 0.32f, yaw,
+            Vector3 sensorPosition = position + Vector3.UnitY * 0.50f - forward * 0.32f;
+            if (models.TryGetMeshType("scifihelmet", out int sensorMesh))
+                AddInstance(output, ref count, sensorPosition, yaw,
+                    new Vector3(0.16f, 0.13f, 0.16f), Vector4.One, worker.Id, 3, sensorMesh);
+            else
+                AddInstance(output, ref count, sensorPosition, yaw,
+                    new Vector3(0.16f, 0.13f, 0.16f), darkArmor, worker.Id, 3,
+                    (int)BlueprintPrimitive.Cylinder);
+            AddInstance(output, ref count, sensorPosition + Vector3.UnitY * 0.02f, yaw,
                 new Vector3(0.085f, 0.045f, 0.05f), optic, worker.Id, 4);
         }
         else

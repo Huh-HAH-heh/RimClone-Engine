@@ -44,6 +44,7 @@ internal struct GridBlock
     public int ShapeIndex;
     public Vector3I Facing;
     public Vector3 HalfExtents;
+    public Vector3 LocalOffset;
 
     public GridBlock(
         GridBlockType type,
@@ -51,7 +52,8 @@ internal struct GridBlock
         float buildProgress,
         int shapeIndex,
         Vector3I facing = default,
-        Vector3 halfExtents = default)
+        Vector3 halfExtents = default,
+        Vector3 localOffset = default)
     {
         Type = type;
         Hp = hp;
@@ -59,6 +61,7 @@ internal struct GridBlock
         ShapeIndex = shapeIndex;
         Facing = facing;
         HalfExtents = halfExtents;
+        LocalOffset = localOffset;
     }
 }
 
@@ -155,21 +158,18 @@ internal sealed class CubeGridSystem : IDisposable
         if (blocks.Count == 0)
             throw new InvalidOperationException("Procedural grid generator returned an empty structure.");
 
-        int minimumY = int.MaxValue;
-        foreach (Vector3I cell in blocks.Keys)
-            minimumY = Math.Min(minimumY, cell.Y);
-
-        // Pin the full generated footprint before creating its Jolt compound body.
+        float lowestLocalBottom = float.PositiveInfinity;
         float colliderRadius = 14f;
-        foreach (Vector3I cell in blocks.Keys)
+        foreach ((Vector3I cell, GridBlock block) in blocks)
         {
-            Vector3 local = cell.ToVector3() * CellSize;
+            Vector3 local = GetBlockLocalCenter(cell, block);
+            Vector3 half = GetBlockHalfExtents(block);
+            lowestLocalBottom = MathF.Min(lowestLocalBottom, local.Y - half.Y);
             colliderRadius = MathF.Max(colliderRadius,
-                new Vector2(local.X, local.Z).Length() + BlockHalfExtent + 6f);
+                new Vector2(local.X, local.Z).Length() + MathF.Max(half.X, half.Z) + 6f);
         }
 
-        // Place the lowest block's bottom face exactly on the sampled SDF surface.
-        Vector3 root = surfacePosition + normal * (BlockHalfExtent - minimumY * CellSize);
+        Vector3 root = surfacePosition - normal * lowestLocalBottom;
         _physics.EnsureTerrainCollidersAt(surfacePosition, colliderRadius, pinActorResident: true);
         CubeGrid grid = CreateGrid(blocks, root, rotation);
         TerrainDiagnostics.Grid(
@@ -208,7 +208,7 @@ internal sealed class CubeGridSystem : IDisposable
         float nearestDistance = float.PositiveInfinity;
         foreach (Vector3I cell in grid.Blocks.Keys)
         {
-            Vector3 center = cell.ToVector3() * CellSize;
+            Vector3 center = GetBlockLocalCenter(cell, grid.Blocks[cell]);
             float distance = Vector3.DistanceSquared(center, localHit);
             if (distance >= nearestDistance)
                 continue;
@@ -281,7 +281,7 @@ internal sealed class CubeGridSystem : IDisposable
             foreach (Vector3I cell in grid.Blocks.Keys)
             {
                 float distance = Vector3.DistanceSquared(
-                    cell.ToVector3() * CellSize, local);
+                    GetBlockLocalCenter(cell, grid.Blocks[cell]), local);
                 if (distance >= bestDistance)
                     continue;
                 bestDistance = distance;
@@ -319,7 +319,7 @@ internal sealed class CubeGridSystem : IDisposable
             foreach (Vector3I cell in grid.Blocks.Keys)
             {
                 float distance = Vector3.DistanceSquared(
-                    cell.ToVector3() * CellSize, local);
+                    GetBlockLocalCenter(cell, grid.Blocks[cell]), local);
                 if (distance >= bestDistance)
                     continue;
                 bestDistance = distance;
@@ -351,7 +351,7 @@ internal sealed class CubeGridSystem : IDisposable
             {
                 if (block.BuildProgress >= 1f || block.Hp <= 0f)
                     continue;
-                Vector3 local = cell.ToVector3() * CellSize;
+                Vector3 local = GetBlockLocalCenter(cell, block);
                 Vector3 world = rootPosition + Vector3.Transform(local, rootRotation);
                 float distance = Vector3.DistanceSquared(worldPosition, world);
                 if (distance >= bestDistance)
@@ -398,7 +398,7 @@ internal sealed class CubeGridSystem : IDisposable
         grid.Blocks[cell] = block;
 
         GetGridTransform(grid, out Vector3 root, out Quaternion rotation);
-        worldPosition = root + Vector3.Transform(cell.ToVector3() * CellSize, rotation);
+        worldPosition = root + Vector3.Transform(GetBlockLocalCenter(cell, block), rotation);
         progress = block.BuildProgress;
         return true;
     }
@@ -441,7 +441,7 @@ internal sealed class CubeGridSystem : IDisposable
         foreach ((Vector3I cell, GridBlock block) in grid.Blocks)
         {
             Vector3 worldCenter = rootPosition +
-                Vector3.Transform(cell.ToVector3() * CellSize, rootRotation);
+                Vector3.Transform(GetBlockLocalCenter(cell, block), rootRotation);
             Vector3 half = GetBlockHalfExtents(block);
             if (worldCenter.X + half.X >= minimum.X &&
                 worldCenter.X - half.X <= maximum.X &&
@@ -490,7 +490,7 @@ internal sealed class CubeGridSystem : IDisposable
 
             foreach ((Vector3I cell, GridBlock block) in grid.Blocks)
             {
-                Vector3 localCenter = cell.ToVector3() * CellSize;
+                Vector3 localCenter = GetBlockLocalCenter(cell, block);
                 Vector3 worldCenter = rootPosition + Vector3.Transform(localCenter, rootRotation);
                 if (block.BuildProgress < 0.5f)
                 {
@@ -606,7 +606,7 @@ internal sealed class CubeGridSystem : IDisposable
         int cursor = 0;
         foreach ((Vector3I cell, GridBlock block) in blocks)
         {
-            centers[cursor] = cell.ToVector3() * CellSize;
+            centers[cursor] = GetBlockLocalCenter(cell, block);
             wedgeBlocks[cursor] =
                 block.Type == GridBlockType.Wedge || block.Type == GridBlockType.ArmorWedge;
             localRotations[cursor] =
@@ -781,6 +781,9 @@ internal sealed class CubeGridSystem : IDisposable
         out Quaternion rotation) =>
         _physics.GetBodyTransform(grid.BodyId, out position, out rotation);
 
+    private static Vector3 GetBlockLocalCenter(Vector3I cell, GridBlock block) =>
+        cell.ToVector3() * CellSize + block.LocalOffset;
+
     private static Vector3 GetBlockHalfExtents(GridBlock block)
     {
         Vector3 value = block.HalfExtents;
@@ -794,8 +797,8 @@ internal sealed class CubeGridSystem : IDisposable
     {
         var centers = new Vector3[grid.Blocks.Count];
         int i = 0;
-        foreach (Vector3I cell in grid.Blocks.Keys)
-            centers[i++] = cell.ToVector3() * CellSize;
+        foreach ((Vector3I cell, GridBlock block) in grid.Blocks)
+            centers[i++] = GetBlockLocalCenter(cell, block);
         return centers;
     }
 
