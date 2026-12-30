@@ -1,6 +1,6 @@
 # RimClone Engine — справочник разработчика
 
-> Сверено с кодом ветки `sandbox/main-clone` на 29 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
+> Сверено с кодом ветки `sandbox/main-clone` на 30 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
 
 ## 1. Быстрая схема проекта
 
@@ -381,6 +381,25 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 `EnableAiVision` включает cyan Fresnel silhouette rim для сущностей; бит `Damaged` задаёт отдельный тёплый tint. Каждые 120 кадров `[GPU] INSTANCED_PASS_WINDOW` показывает число instance records, draw calls, состояние depth и AI Vision.
 
 FPS в `summary.txt` считает только вызовы `RecordFrame`, расположенные после возврата из `RenderFrame` (submit/present). `Average FPS` вычисляется по `Frames - 1` реальным межкадровым интервалам между первым и последним завершёнными кадрами; benchmark samples остаются независимыми.
+### 6.7. Нативная инициализация, boot_trace.log и владение ресурсами
+
+При запуске приложение первым делом создаёт `boot_trace.log` в `Environment.CurrentDirectory` — рабочей директории процесса. Файл открывается синхронно с `AutoFlush = true`: каждая строка сразу сбрасывается в файл. Записи содержат локальное ISO-время, timestamp Stopwatch, sequence number и имя операции. Для нативных этапов используются пары `BEGIN` / `DONE`; при аварийном завершении процесса последняя строка `BEGIN` указывает на вызов, внутри которого процесс оборвался. `boot_trace.log` дополняет `events.log` и не зависит от успешной инициализации `TerrainDiagnostics`.
+
+Трассируются GLFW/Vulkan startup, выбор GPU, создание VkDevice/VMA/swapchain/render pass, frame resources, ShaderC, загрузка и компиляция entity shaders, Vulkan shader modules, descriptor resources, pipeline layout и `vkCreateGraphicsPipelines`. Отдельно трассируются `TerrainPhysicsWorld`, `PhysicsSystem.Init`, Arch ECS world, `EntitySimulation`, спавн blueprint/fragment, создание Jolt child shapes, каждый `MutableCompoundShape.AddShape` и создание physics body. Важное ограничение: при native heap abort будет гарантированно сохранена последняя записанная строка, но стек native вызовов и виновность конкретной библиотеки одним trace-файлом не доказываются.
+
+**Jolt ownership / lifetime:**
+
+- Проект использует `Brutal.JoltApi` и общий `TerrainPhysicsWorld`; отдельного `JoltPhysicsSharp` world здесь нет. Нативный порядок: `RegisterDefaultAllocator` → `Factory.Create` → `RegisterTypes` → allocator/job system/filters → `PhysicsSystem.Create` → `PhysicsSystem.Init`. `MutableCompoundShape.Create` запрещён до успешного `PhysicsSystem.Init`.
+- Текущая сборка использует `MutableCompoundShape.Create()` + `AddShape(..., Shape, ...)`, а не `MutableCompoundShapeSettings.AddShape(ShapeSettings)` + `Create(settings)`. Поэтому `BoxShapeSettings` / `CapsuleShapeSettings` / `CylinderShapeSettings` остаются живы на протяжении синхронного `CreateShape()`; полученные concrete `Shape` handles сохраняются в массиве до окончания всех `AddShape`. Jolt compound удерживает ссылки на добавленные child shapes; временные child handles освобождаются после завершения сборки. Если в будущем перейти на settings-based `MutableCompoundShape.Create(settings)`, сами `ShapeSettings` обязаны оставаться живыми до возврата этого `Create(settings)`.
+- `StructuralGraph` владеет своим `MutableCompoundShape`. При удалении сначала выполняются `BodyInterface.RemoveBody` и `DestroyBody`, затем освобождается compound handle. Временные `BodyCreationSettings`, `MassProperties` и дочерние Shape handles освобождаются отдельно; один handle нельзя передавать двум владельцам и нельзя освобождать повторно.
+
+**Vulkan ownership / pointer rules:**
+
+- Entity pass использует один immutable geometry VMA buffer и отдельный mapped instance SSBO для каждого frame-in-flight. CPU перезаписывает instance SSBO только после ожидания fence соответствующего кадра. Минимальный размер каждого буфера — 256 байт; descriptor range должен оставаться не больше выделенного VkBuffer size. Mapped pointer используется до уничтожения VMA allocation и не переживает ресурс.
+- Для `vkAllocateDescriptorSets` длина массива `SetLayouts` обязана совпадать с `DescriptorSetCount`: теперь оба равны `FramesInFlight`. Для descriptor updates массивы `VkDescriptorBufferInfo` и `VkWriteDescriptorSet` имеют по `FramesInFlight * 2` элементов; `BufferInfo` указывает на соответствующий элемент первого массива до синхронного возврата `vkUpdateDescriptorSets`.
+- Pipeline layout получает один pointer на один descriptor layout и один push-constant range — обе длины равны 1. Graphics pipeline использует два shader stages, один viewport, один scissor и один color attachment. `VkPipelineVertexInputStateCreateInfo` намеренно имеет нулевые binding/attribute counts и null pointers: вершинные данные читаются из storage buffer в vertex shader. Для каждого `stackalloc` длина массива должна совпадать с соответствующим Vulkan Count, а указатели на локальные структуры/массивы допустимы только пока синхронный Vulkan вызов ещё не вернулся.
+- `DestroyEntityInstancedPass` вызывается при уничтожении renderer после `WaitIdle`; флаги созданных ресурсов защищают от повторного уничтожения. Сначала освобождаются pipeline/layout/descriptors, затем frame-local VMA buffers и общий geometry buffer. Не освобождайте VMA allocation отдельно от принадлежащего ему VkBuffer и не вызывайте повторный destroy.
+
 ## 7. Сборка, запуск и проверка
 
 Проект `RimClone.Engine/RimClone.Engine.csproj` таргетирует **.NET 10**, использует C# preview и unsafe code. Основная команда сборки из корня репозитория:
@@ -392,6 +411,7 @@ dotnet build .\RimClone.Engine\RimClone.Engine.csproj -c Release
 Shader resources включены в сборку как EmbeddedResource. Полный фрагментный shader собирается при создании SparseBrick pipeline и компилируется ShaderC в SPIR-V во время запуска. Поэтому успешный C# build сам по себе ещё не подтверждает успешную компиляцию runtime shader: для полной проверки нужно запустить приложение, дождаться создания SparseBrick pipeline и убедиться, что в логе есть `PIPELINE_CREATE_READY name=terrain-sparse-brick` / `SPARSE_DESCRIPTOR_CREATE_DONE`, а ошибок ShaderC нет.
 
 Полезные источники диагностики:
+- `boot_trace.log` — синхронная трассировка запуска с AutoFlush. Читайте последнюю строку: незакрытый `BEGIN` показывает native этап, во время которого оборвался процесс;
 - `events.log` — общий поток диагностических событий;
 - записи `VOLUME_PIPELINE_ACTIVE`, `VOLUME_DEBUG_STATE` — активные параметры raymarch; ожидаемые значения: `airPageDda=true`, `maxSteps=320`, `stepScaleMax=0.85`, `horizonMinStepMax=4m`, одна итерация бисекции после 900 м и тетраэдральная нормаль после 300 м;
 - `TERRAIN_FRAME_ROUTE`, `GPU_TIMESTAMP_WINDOW` — маршрут кадра и средние GPU-времена sky/terrain/overlay/gui;
