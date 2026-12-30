@@ -111,7 +111,7 @@ internal static class ProceduralShipGenerator
                         PutSymmetric(x, y, z, GridBlockType.ArmorBlock);
 
                     Put(new Vector3I(0, bottomY - 1, z), GridBlockType.ArmorBlock);
-                    if (halfWidth > 1)
+                    if (halfWidth >= 1)
                     {
                         Vector3I transition = section < sectionCount / 2
                             ? new Vector3I(0, 0, 1)
@@ -126,7 +126,9 @@ internal static class ProceduralShipGenerator
             }
 
             PutWedge(0, 0, bowZ + 1, new Vector3I(0, 0, -1));
+            PutWedge(1, 0, bowZ + 1, new Vector3I(0, 0, -1));
             PutWedge(0, 0, sternZ - 1, new Vector3I(0, 0, 1));
+            PutWedge(1, 0, sternZ - 1, new Vector3I(0, 0, 1));
 
             int coreZ = (sternZ + bowZ) / 2;
             Put(new Vector3I(0, -1, coreZ), GridBlockType.Reactor);
