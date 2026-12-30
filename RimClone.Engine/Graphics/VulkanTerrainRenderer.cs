@@ -366,7 +366,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 depthView);
             BootTrace.Step($"Vulkan.Frame[{i}].CreateFramebuffers BEGIN");
             frame.Framebuffers = CreateFramebuffers(depthView, _imageViews);
-            BootTrace.Step($"Vulkan.Frame[{i}].CreateFramebuffers DONE count={frame.Framebuffers.Length}
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateFramebuffers DONE count={frame.Framebuffers.Length}");
             _frames[i] = frame;
         }
 
