@@ -31,6 +31,7 @@ internal sealed class BlueprintSpawner
         Quaternion worldRotation)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
+        surfacePosition.Y = _physics.FindSurfaceHeightNear(surfacePosition);
         BootTrace.Step($"EntityBlueprint.Spawn BEGIN name={blueprint.Name} nodes={blueprint.Nodes.Length} surface={surfacePosition}");
 
         GetSpawnBounds(blueprint, worldRotation, out float minimumBottomOffset, out float supportRadius);
