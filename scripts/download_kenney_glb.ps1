@@ -1,18 +1,34 @@
 [CmdletBinding()]
 param(
-    [string]$Destination = (Join-Path (Split-Path -Parent $PSScriptRoot) "RimClone.Engine/Assets/Models")
+    [string]$Destination = ""
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-
-# Windows PowerShell 5.1 may otherwise require the retired Internet Explorer parser.
-# GitHub's raw endpoints require TLS 1.2 on older .NET Framework installations.
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Revision = "3694c6879e487c108f55677be7dd2ca75b07cc3b"
 $BaseUrl = "https://raw.githubusercontent.com/shorepine/kenney/$Revision"
+$ProjectDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../RimClone.Engine"))
+if ([string]::IsNullOrWhiteSpace($Destination)) {
+    $Destination = Join-Path $ProjectDirectory "Assets/Models"
+}
 $Destination = [IO.Path]::GetFullPath($Destination)
+
+$LogDirectory = Join-Path $ProjectDirectory "obj"
+New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
+$LogFile = Join-Path $LogDirectory "kenney-assets-download.log"
+$ReadyMarker = Join-Path $LogDirectory "kenney-assets.ready"
+if (Test-Path -LiteralPath $ReadyMarker) {
+    Remove-Item -LiteralPath $ReadyMarker -Force
+}
+Set-Content -LiteralPath $LogFile -Value "Kenney asset download log | revision=$Revision | destination=$Destination" -Encoding UTF8
+
+function Write-Log {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    Write-Host $Message
+    [IO.File]::AppendAllText($LogFile, $Message + [Environment]::NewLine, [Text.Encoding]::UTF8)
+}
 
 $Assets = @(
     "3d/blocky-characters/character-a.glb",
@@ -63,14 +79,14 @@ function Test-KenneyAsset {
     $stream = $null
     try {
         $stream = [IO.File]::OpenRead($Path)
-        $buffer = [byte[]]::new($signature.Length)
+        $buffer = [Array]::CreateInstance([byte], $signature.Length)
         $read = $stream.Read($buffer, 0, $buffer.Length)
         if ($read -ne $signature.Length) {
             return $false
         }
 
-        for ($i = 0; $i -lt $signature.Length; $i++) {
-            if ($buffer[$i] -ne $signature[$i]) {
+        for ($index = 0; $index -lt $signature.Length; $index++) {
+            if ($buffer[$index] -ne $signature[$index]) {
                 return $false
             }
         }
@@ -87,63 +103,133 @@ function Test-KenneyAsset {
     }
 }
 
-New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+function Invoke-KenneyDownload {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$Target
+    )
 
-# Keep the completion marker in obj, not in the source asset directory.
-$ProjectDirectory = Split-Path -Parent (Split-Path -Parent $Destination)
-$MarkerDirectory = Join-Path $ProjectDirectory "obj"
-New-Item -ItemType Directory -Force -Path $MarkerDirectory | Out-Null
-$ReadyMarker = Join-Path $MarkerDirectory "kenney-assets.ready"
-if (Test-Path -LiteralPath $ReadyMarker) {
-    Remove-Item -LiteralPath $ReadyMarker -Force
-}
-
-$Downloaded = 0
-$Kept = 0
-
-foreach ($Asset in $Assets) {
-    $Relative = $Asset.Substring(3)
-    $Target = Join-Path $Destination ($Relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
-    $Parent = Split-Path -Parent $Target
-    New-Item -ItemType Directory -Force -Path $Parent | Out-Null
-
-    if (Test-KenneyAsset -Path $Target -RelativePath $Relative) {
-        Write-Host "KEEP  $Relative"
-        $Kept++
-        continue
-    }
-
-    if (Test-Path -LiteralPath $Target) {
-        Remove-Item -LiteralPath $Target -Force
-        Write-Host "REPAIR $Relative"
-    }
-
-    $Uri = "$BaseUrl/$Asset"
-    $Temporary = "$Target.download"
-    if (Test-Path -LiteralPath $Temporary) {
-        Remove-Item -LiteralPath $Temporary -Force
-    }
-
-    Write-Host "GET   $Uri"
-    try {
-        Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $Temporary -TimeoutSec 90 -ErrorAction Stop
-
-        if (-not (Test-KenneyAsset -Path $Temporary -RelativePath $Relative)) {
-            throw "Downloaded file has an invalid or incomplete signature."
+    $curl = Get-Command "curl.exe" -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $curl) {
+        Write-Log "  transport=curl.exe"
+        $curlArguments = @(
+            "--fail",
+            "--location",
+            "--silent",
+            "--show-error",
+            "--retry", "3",
+            "--retry-delay", "2",
+            "--connect-timeout", "20",
+            "--max-time", "150",
+            "--output", $Target,
+            $Uri
+        )
+        $curlOutput = @(& $curl.Source @curlArguments 2>&1)
+        $curlExitCode = $LASTEXITCODE
+        if ($curlExitCode -eq 0) {
+            return
         }
 
-        Move-Item -LiteralPath $Temporary -Destination $Target -Force
-        $Downloaded++
+        $curlMessage = ($curlOutput | ForEach-Object { "$_" }) -join " "
+        Write-Log "  curl.exe failed (exit=$curlExitCode): $curlMessage"
+        if (Test-Path -LiteralPath $Target) {
+            Remove-Item -LiteralPath $Target -Force
+        }
+        Write-Log "  transport=fallback .NET HttpWebRequest"
+    }
+    else {
+        Write-Log "  transport=.NET HttpWebRequest (curl.exe not found)"
+    }
+
+    $request = $null
+    $response = $null
+    $sourceStream = $null
+    $targetStream = $null
+    try {
+        $request = [System.Net.HttpWebRequest]::Create($Uri)
+        $request.Method = "GET"
+        $request.UserAgent = "RimClone-KenneyAssetDownloader/1.0"
+        $request.Timeout = 120000
+        $request.ReadWriteTimeout = 120000
+
+        $response = $request.GetResponse()
+        $sourceStream = $response.GetResponseStream()
+        $targetStream = [IO.File]::Create($Target)
+        $sourceStream.CopyTo($targetStream)
     }
     catch {
+        $detail = $_.Exception.Message
+        if ($_.Exception -is [System.Net.WebException]) {
+            $detail = "$detail (status=$($_.Exception.Status))"
+            if ($null -ne $_.Exception.Response -and $_.Exception.Response -is [System.Net.HttpWebResponse]) {
+                $httpResponse = [System.Net.HttpWebResponse]$_.Exception.Response
+                $detail = "$detail (HTTP $([int]$httpResponse.StatusCode) $($httpResponse.StatusDescription))"
+            }
+        }
+        throw "HTTP download failed: $detail"
+    }
+    finally {
+        if ($null -ne $targetStream) { $targetStream.Dispose() }
+        if ($null -ne $sourceStream) { $sourceStream.Dispose() }
+        if ($null -ne $response) { $response.Dispose() }
+    }
+}
+
+try {
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    $Downloaded = 0
+    $Kept = 0
+
+    foreach ($Asset in $Assets) {
+        $Relative = $Asset.Substring(3)
+        $Target = Join-Path $Destination ($Relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
+        $ParentDirectory = Split-Path -Parent $Target
+        New-Item -ItemType Directory -Force -Path $ParentDirectory | Out-Null
+
+        if (Test-KenneyAsset -Path $Target -RelativePath $Relative) {
+            Write-Log "KEEP  $Relative"
+            $Kept++
+            continue
+        }
+
+        if (Test-Path -LiteralPath $Target) {
+            Remove-Item -LiteralPath $Target -Force
+            Write-Log "REPAIR $Relative"
+        }
+
+        $Uri = "$BaseUrl/$Asset"
+        $Temporary = "$Target.download"
         if (Test-Path -LiteralPath $Temporary) {
             Remove-Item -LiteralPath $Temporary -Force
         }
 
-        throw "Failed to download '$Relative' from '$Uri': $($_.Exception.Message)"
-    }
-}
+        Write-Log "GET   $Uri"
+        try {
+            Invoke-KenneyDownload -Uri $Uri -Target $Temporary
+            if (-not (Test-KenneyAsset -Path $Temporary -RelativePath $Relative)) {
+                throw "Downloaded file is empty, truncated, or has an invalid file signature."
+            }
 
-# The marker is written only after every asset has been verified.
-Set-Content -LiteralPath $ReadyMarker -Value "revision=$Revision`ndownloaded=$Downloaded`nkept=$Kept" -Encoding ASCII
-Write-Host "Kenney GLB assets ready: downloaded=$Downloaded kept=$Kept total=$($Assets.Count) destination=$Destination revision=$Revision"
+            Move-Item -LiteralPath $Temporary -Destination $Target -Force
+            $Downloaded++
+            Write-Log "OK    $Relative"
+        }
+        catch {
+            if (Test-Path -LiteralPath $Temporary) {
+                Remove-Item -LiteralPath $Temporary -Force
+            }
+            throw "Asset '$Relative' failed: $($_.Exception.Message)"
+        }
+    }
+
+    Set-Content -LiteralPath $ReadyMarker -Value "revision=$Revision; downloaded=$Downloaded; kept=$Kept" -Encoding ASCII
+    Write-Log "DONE  downloaded=$Downloaded kept=$Kept total=$($Assets.Count)"
+    Write-Log "READY $ReadyMarker"
+}
+catch {
+    $failure = $_ | Out-String
+    [IO.File]::AppendAllText($LogFile, "FAILED" + [Environment]::NewLine + $failure + [Environment]::NewLine, [Text.Encoding]::UTF8)
+    [Console]::Error.WriteLine($failure)
+    [Console]::Error.WriteLine("Kenney downloader log: $LogFile")
+    exit 1
+}
