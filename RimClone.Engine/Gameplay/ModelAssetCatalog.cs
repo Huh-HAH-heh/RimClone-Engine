@@ -1,4 +1,5 @@
 using System.Numerics;
+using RimClone.Engine.Blueprints;
 using SharpGLTF.Schema2;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Simulation;
@@ -13,7 +14,8 @@ namespace RimClone.Engine.Gameplay;
 /// </summary>
 internal sealed class ModelAssetCatalog
 {
-    private const int BuiltInMeshCount = 3;
+    private static readonly int BuiltInMeshCount =
+        Enum.GetValues<BlueprintPrimitive>().Length;
     private const int MaximumVerticesPerAsset = 65_532;
     private static readonly string[] AssetNames =
     [

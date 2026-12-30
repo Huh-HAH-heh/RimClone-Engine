@@ -11,6 +11,7 @@ using Brutal.VulkanApi.Abstractions;
 using Brutal.VulkanApi.Vma;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Blueprints;
 using RimClone.Engine.Simulation;
 
 namespace RimClone.Engine.Graphics;
@@ -19,17 +20,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int EntityInstanceCapacity = 8192;
     private const int EntityVerticesPerMesh = 36;
-    private const int BuiltInEntityMeshCount = 3;
 
+    // BlueprintPrimitive is the source of truth for built-in mesh type IDs.
+    // BlueprintSpawner stores this enum as EntityRenderData.MeshType.
+    private static readonly BlueprintPrimitive[] BuiltInEntityPrimitiveTypes =
+        Enum.GetValues<BlueprintPrimitive>();
     private EntityMeshAsset[] _entityMeshAssets = [];
-    private int[] _entityMeshOffsets = [];
-    private int[] _entityMeshVertexCounts = [];
-    private int[] _entityBatchStarts = [];
-    private int[] _entityBatchCounts = [];
+    private bool _entityMeshCatalogAssigned;
+    private int[] _entityMeshOffsets = new int[BuiltInEntityPrimitiveTypes.Length];
+    private int[] _entityMeshVertexCounts = new int[BuiltInEntityPrimitiveTypes.Length];
+    private int[] _entityBatchStarts = new int[BuiltInEntityPrimitiveTypes.Length];
+    private int[] _entityBatchCounts = new int[BuiltInEntityPrimitiveTypes.Length];
     private int _entityGeometryVertexBytes;
     private int _entityGeometryIndexOffset;
     private int _entityGeometryBufferBytes;
-    private int EntityMeshCount => BuiltInEntityMeshCount + _entityMeshAssets.Length;
+    private int EntityMeshCount => BuiltInEntityPrimitiveTypes.Length + _entityMeshAssets.Length;
     private const float EntityNearPlane = 0.1f;
     private const float EntityFarPlane = 20_000f;
     private const int EntityGpuVertexStride = 32;
@@ -76,17 +81,48 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(80)] public Vector4 Effects;
     }
 
+    public bool EntityInstancedPassReady => _entityResourcesReady;
+
     public void SetEntityMeshAssets(IReadOnlyList<EntityMeshAsset> assets)
     {
         ArgumentNullException.ThrowIfNull(assets);
         if (_instancedPassInitAttempted || _entityResourcesReady)
-            throw new InvalidOperationException("Entity mesh assets must be assigned before the first entity pass initialization.");
+            throw new InvalidOperationException(
+                "Entity mesh assets must be assigned before the first entity pass initialization.");
 
         _entityMeshAssets = assets.Count == 0 ? [] : assets.ToArray();
-        _entityMeshOffsets = new int[BuiltInEntityMeshCount + _entityMeshAssets.Length];
-        _entityMeshVertexCounts = new int[_entityMeshOffsets.Length];
-        _entityBatchStarts = new int[_entityMeshOffsets.Length];
-        _entityBatchCounts = new int[_entityMeshOffsets.Length];
+        EnsureEntityMeshTables();
+        _entityMeshCatalogAssigned = true;
+        TerrainDiagnostics.Gpu(
+            $"ENTITY_MESH_CATALOG_READY builtIn={BuiltInEntityPrimitiveTypes.Length} " +
+            $"imported={_entityMeshAssets.Length} total={EntityMeshCount} " +
+            $"fallback={( _entityMeshAssets.Length == 0 ? "procedural" : "procedural+gltf")}");
+        
+        // This is the first legal initialization point: the GLB catalog is ready,
+        // or the empty catalog explicitly selects the built-in procedural meshes.
+        EnsureEntityInstancedResources();
+    }
+
+    private void EnsureEntityMeshTables()
+    {
+        int expectedCount = BuiltInEntityPrimitiveTypes.Length + _entityMeshAssets.Length;
+        if (_entityMeshOffsets.Length != expectedCount)
+            _entityMeshOffsets = new int[expectedCount];
+        if (_entityMeshVertexCounts.Length != expectedCount)
+            _entityMeshVertexCounts = new int[expectedCount];
+        if (_entityBatchStarts.Length != expectedCount)
+            _entityBatchStarts = new int[expectedCount];
+        if (_entityBatchCounts.Length != expectedCount)
+            _entityBatchCounts = new int[expectedCount];
+
+        if (_entityMeshOffsets.Length != EntityMeshCount ||
+            _entityMeshVertexCounts.Length != EntityMeshCount ||
+            _entityBatchStarts.Length != EntityMeshCount ||
+            _entityBatchCounts.Length != EntityMeshCount)
+            throw new InvalidOperationException(
+                $"Entity mesh table mismatch: expected={EntityMeshCount}, " +
+                $"offsets={_entityMeshOffsets.Length}, vertices={_entityMeshVertexCounts.Length}, " +
+                $"batchStarts={_entityBatchStarts.Length}, batchCounts={_entityBatchCounts.Length}.");
     }
 
     private static void ValidateEntityGpuLayouts()
@@ -153,7 +189,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private static EntityGpuVertex[] BuildEntityGeometry()
     {
-        var vertices = new EntityGpuVertex[EntityVerticesPerMesh * BuiltInEntityMeshCount];
+        if (BuiltInEntityPrimitiveTypes.Length != 3 ||
+            BuiltInEntityPrimitiveTypes[0] != BlueprintPrimitive.Box ||
+            BuiltInEntityPrimitiveTypes[1] != BlueprintPrimitive.Capsule ||
+            BuiltInEntityPrimitiveTypes[2] != BlueprintPrimitive.Cylinder ||
+            (int)BlueprintPrimitive.Box != 0 ||
+            (int)BlueprintPrimitive.Capsule != 1 ||
+            (int)BlueprintPrimitive.Cylinder != 2)
+            throw new InvalidOperationException(
+                $"BlueprintPrimitive registry is not fully implemented by EntityInstancedPass. " +
+                $"registered=[{string.Join(",", BuiltInEntityPrimitiveTypes)}].");
+
+        var vertices = new EntityGpuVertex[
+            EntityVerticesPerMesh * BuiltInEntityPrimitiveTypes.Length];
         int cursor = 0;
 
         static void AddTriangle(
@@ -185,8 +233,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             AddTriangle(output, ref index, a, c, d);
         }
 
-        // 0: bevel-friendly cube; shader scale supplies the node half extents.
-        Span<EntityGpuVertex> box = vertices.AsSpan(0, EntityVerticesPerMesh);
+        // Built-in geometry order is the BlueprintPrimitive enum order.
+        Span<EntityGpuVertex> box = vertices.AsSpan(
+            (int)BlueprintPrimitive.Box * EntityVerticesPerMesh, EntityVerticesPerMesh);
         Vector3 nnn = new(-1f, -1f, -1f), pnn = new(1f, -1f, -1f);
         Vector3 ppn = new(1f, 1f, -1f), npn = new(-1f, 1f, -1f);
         Vector3 nnp = new(-1f, -1f, 1f), pnp = new(1f, -1f, 1f);
@@ -199,7 +248,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         AddQuad(box, ref cursor, nnn, pnn, pnp, nnp); // -Y
 
         // 1: six-sided capsule envelope made from two rounded caps.
-        cursor = EntityVerticesPerMesh;
+        cursor = (int)BlueprintPrimitive.Capsule * EntityVerticesPerMesh;
         Span<EntityGpuVertex> capsule = vertices.AsSpan(cursor, EntityVerticesPerMesh);
         const int ringSegments = 6;
         Span<Vector3> ring = stackalloc Vector3[ringSegments];
@@ -219,7 +268,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
 
         // 2: triangular-prism cylinder with closed caps; exactly 12 triangles.
-        cursor = EntityVerticesPerMesh * 2;
+        cursor = (int)BlueprintPrimitive.Cylinder * EntityVerticesPerMesh;
         Span<EntityGpuVertex> cylinder = vertices.AsSpan(cursor, EntityVerticesPerMesh);
         Span<Vector3> lower = stackalloc Vector3[3];
         Span<Vector3> upper = stackalloc Vector3[3];
@@ -251,6 +300,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private bool EnsureEntityInstancedResources()
     {
+        if (!_entityMeshCatalogAssigned)
+            return false;
+
         if (_entityResourcesReady)
         {
             if (_entityPipelineWidth != _extent.Width ||
@@ -276,6 +328,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long started = Stopwatch.GetTimestamp();
         try
         {
+            BootTrace.Step("EntityInstancedPass.ValidateMeshTables BEGIN");
+            EnsureEntityMeshTables();
+            BootTrace.Step(
+                $"EntityInstancedPass.ValidateMeshTables DONE meshCount={EntityMeshCount} " +
+                $"builtIn={BuiltInEntityPrimitiveTypes.Length} imported={_entityMeshAssets.Length}");
             BootTrace.Step("EntityInstancedPass.ValidateGpuLayout BEGIN");
             ValidateEntityGpuLayouts();
             BootTrace.Step(
@@ -308,12 +365,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
         catch (Exception exception)
         {
+            string error = exception.ToString();
             BootTrace.Step(
                 $"EntityInstancedPass.INIT_FAILED type={exception.GetType().FullName} " +
-                $"error={exception.GetBaseException().Message}");
+                $"error={error}");
             TerrainDiagnostics.Gpu(
                 $"INSTANCED_PASS_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} " +
-                $"error={exception.GetBaseException().Message}");
+                $"error={error}");
             DestroyEntityInstancedPass();
             return false;
         }
@@ -342,7 +400,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         builtIn.CopyTo(vertices, 0);
 
         int builtInCursor = 0;
-        for (int mesh = 0; mesh < BuiltInEntityMeshCount; mesh++)
+        for (int mesh = 0; mesh < BuiltInEntityPrimitiveTypes.Length; mesh++)
         {
             _entityMeshOffsets[mesh] = builtInCursor;
             _entityMeshVertexCounts[mesh] = EntityVerticesPerMesh;
@@ -353,7 +411,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         for (int assetIndex = 0; assetIndex < _entityMeshAssets.Length; assetIndex++)
         {
             EntityMeshAsset asset = _entityMeshAssets[assetIndex];
-            int meshIndex = BuiltInEntityMeshCount + assetIndex;
+            int meshIndex = BuiltInEntityPrimitiveTypes.Length + assetIndex;
             _entityMeshOffsets[meshIndex] = vertexCursor;
             _entityMeshVertexCounts[meshIndex] = asset.Positions.Length;
             for (int vertex = 0; vertex < asset.Positions.Length; vertex++)
@@ -760,7 +818,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int frameIndex,
         ReadOnlySpan<EntityRenderData> entities)
     {
-        if (entities.IsEmpty || !EnsureEntityInstancedResources())
+        if (entities.IsEmpty || !_entityMeshCatalogAssigned ||
+            !EnsureEntityInstancedResources())
             return 0;
 
         int instanceCount = Math.Min(entities.Length, EntityInstanceCapacity);

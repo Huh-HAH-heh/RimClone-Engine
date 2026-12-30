@@ -1,6 +1,7 @@
 using System.Numerics;
 using Brutal.JoltApi;
 using Brutal.Numerics;
+using RimClone.Engine.Blueprints;
 using Roy_T.AStar.Graphs;
 using Roy_T.AStar.Paths;
 using Roy_T.AStar.Primitives;
@@ -548,7 +549,7 @@ internal sealed class WorkerNpcSystem : IDisposable
             RotationFromUp(direction),
             new Vector3(radius, length * 0.5f, radius),
             color,
-            1,
+            (int)BlueprintPrimitive.Capsule,
             0,
             unchecked((uint)owner),
             node);
@@ -563,7 +564,7 @@ internal sealed class WorkerNpcSystem : IDisposable
         Vector4 color,
         int owner,
         uint node,
-        int meshType = 0)
+        int meshType = (int)BlueprintPrimitive.Box)
     {
         if (count >= output.Length)
             return;

@@ -382,9 +382,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         InitializeGpuTimestampQueries();
         BootTrace.Step("Vulkan.InitializeGpuTimestampQueries DONE");
 
-        BootTrace.Step("Vulkan.EntityInstancedPass.Initialize BEGIN");
-        EnsureEntityInstancedResources();
-        BootTrace.Step($"Vulkan.EntityInstancedPass.Initialize DONE ready={_entityResourcesReady}");
+        BootTrace.Step("Vulkan.EntityInstancedPass.Initialize DEFERRED until model catalog is loaded");
     }
 
     private static string GetPresentModeLabel(VkPresentModeKHR mode) =>

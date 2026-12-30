@@ -395,9 +395,22 @@ internal static class Program
                 });
             BootTrace.Step("GLFW.CreateWindow DONE");
 
+            BootTrace.Step("ModelAssetCatalog.Load BEGIN");
+            var modelAssets = new ModelAssetCatalog();
+            int loadedModelAssets = modelAssets.LoadOptionalModels();
+            BootTrace.Step(
+                $"ModelAssetCatalog.Load DONE loaded={loadedModelAssets} " +
+                $"proceduralFallback={(loadedModelAssets == 0)}");
+
             BootTrace.Step("VulkanTerrainRenderer.ctor BEGIN");
             using var renderer = new VulkanTerrainRenderer(window, settings.PresentMode);
             BootTrace.Step("VulkanTerrainRenderer.ctor DONE");
+
+            BootTrace.Step("Vulkan.EntityMeshCatalog.Configure BEGIN");
+            renderer.SetEntityMeshAssets(modelAssets.MeshAssets);
+            BootTrace.Step(
+                $"Vulkan.EntityMeshCatalog.Configure DONE ready={renderer.EntityInstancedPassReady} " +
+                $"models={modelAssets.LoadedModelCount}");
             TerrainDiagnostics.Engine(
                 "STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0");
 
@@ -444,7 +457,8 @@ internal static class Program
                     worldScene,
                     settings,
                     environment,
-                    supportedResolutions);
+                    supportedResolutions,
+                    modelAssets);
                 BootTrace.Step("Program.Run DONE");
             }
             finally
@@ -477,7 +491,8 @@ internal static class Program
         TerrainWorldScene worldScene,
         EngineSettings settings,
         EnvironmentSimulation environment,
-        ScreenResolution[] supportedResolutions)
+        ScreenResolution[] supportedResolutions,
+        ModelAssetCatalog modelAssets)
     {
         var mainMenu = new MainMenuPanel();
         var settingsPanel = new SettingsPanel();
@@ -524,9 +539,6 @@ internal static class Program
         // Reused staging arrays avoid allocating a per-frame entity collection.
         using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
         using var workers = new WorkerNpcSystem(terrainPhysics, cubeGrids);
-        var modelAssets = new ModelAssetCatalog();
-        modelAssets.LoadOptionalModels();
-        renderer.SetEntityMeshAssets(modelAssets.MeshAssets);
 
         var entityRenderInstances = new EntityRenderData[8192];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
