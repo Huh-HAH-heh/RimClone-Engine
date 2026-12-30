@@ -248,13 +248,36 @@ internal static class Program
 
     private static void Main()
     {
+        BootTrace.Start();
+        BootTrace.Step("Program.Main BEGIN");
+        try
+        {
+            MainCore();
+        }
+        catch (Exception exception)
+        {
+            BootTrace.Step($"MAIN_FAILED type={exception.GetType().FullName} error={exception.GetBaseException().Message}");
+            throw;
+        }
+        finally
+        {
+            BootTrace.Stop();
+        }
+    }
+
+    private static void MainCore()
+    {
+        BootTrace.Step("GLFW.Init BEGIN");
         if (!Glfw.Init())
         {
             var errorCode = Glfw.GetError(out var errorMessage);
             throw new InvalidOperationException($"GLFW initialization failed: {errorCode}, {errorMessage}");
         }
+        BootTrace.Step("GLFW.Init DONE");
 
+        BootTrace.Step("TerrainDiagnostics.Start BEGIN");
         string logDirectory = TerrainDiagnostics.Start();
+        BootTrace.Step($"TerrainDiagnostics.Start DONE directory={logDirectory}");
         Console.WriteLine($"Diagnostics: {logDirectory}");
         TerrainDiagnostics.Engine("GLFW initialized.");
 
@@ -283,26 +306,41 @@ internal static class Program
                 settings.PlanetRadiusMeters),
             TerrainWorldData.WorldSizeMeters);
 
+        BootTrace.Step("ImGui.CreateContext BEGIN");
         var imguiContext = ImGui.CreateContext();
+        BootTrace.Step("ImGui.CreateContext DONE");
 
         try
         {
+            BootTrace.Step("GLFW.WindowHint BEGIN");
             Glfw.WindowHint(GlfwWindowHint.ClientApi, Glfw.Constants.GLFW_NO_API);
             Glfw.WindowHint(GlfwWindowHint.Resizable, Glfw.Constants.GLFW_FALSE);
+            BootTrace.Step("GLFW.WindowHint DONE");
 
+            BootTrace.Step("TerrainWorldScene.ctor BEGIN");
             using var worldScene = new TerrainWorldScene();
+            BootTrace.Step("TerrainWorldScene.ctor DONE");
+
+            BootTrace.Step("GLFW.CreateWindow BEGIN");
             using var window = Glfw.CreateWindow(
                 new GlfwWindow.CreateInfo
                 {
                     Title = "RimClone Engine | BRUTAL",
                     Size = new int2(settings.WindowWidth, settings.WindowHeight)
                 });
+            BootTrace.Step("GLFW.CreateWindow DONE");
 
+            BootTrace.Step("VulkanTerrainRenderer.ctor BEGIN");
             using var renderer = new VulkanTerrainRenderer(window, settings.PresentMode);
+            BootTrace.Step("VulkanTerrainRenderer.ctor DONE");
             TerrainDiagnostics.Engine(
                 "STARTUP_RENDER_BACKEND backend=SparseBrick initialMeshUploads=0");
 
+            BootTrace.Step("GlfwBackend.ctor BEGIN");
             using var platformBackend = new GlfwBackend(window, GlfwBackend.ClientApi.Vulkan);
+            BootTrace.Step("GlfwBackend.ctor DONE");
+
+            BootTrace.Step("VulkanBackend.ctor BEGIN");
             using var guiBackend = new VulkanBackend(
                 new VulkanBackend.CreateInfo
                 {
@@ -315,8 +353,11 @@ internal static class Program
                     SampleCount = VkSampleCountFlags._1Bit,
                     DescriptorPoolSize = 64
                 });
+            BootTrace.Step("VulkanBackend.ctor DONE");
 
+            BootTrace.Step("UiTheme.Initialize BEGIN");
             UiTheme.Initialize();
+            BootTrace.Step("UiTheme.Initialize DONE");
 
             TerrainDiagnostics.Engine(
                 $"renderer=BRUTAL+Vulkan1.3 world={TerrainWorldData.WorldSizeMeters}m " +
@@ -329,6 +370,7 @@ internal static class Program
 
             try
             {
+                BootTrace.Step("Program.Run BEGIN");
                 Run(
                     window,
                     renderer,
@@ -338,18 +380,25 @@ internal static class Program
                     settings,
                     environment,
                     supportedResolutions);
+                BootTrace.Step("Program.Run DONE");
             }
             finally
             {
+                BootTrace.Step("Renderer.WaitIdle BEGIN");
                 settings.EnvironmentStartUtc = environment.State.UtcTime;
                 settings.Save();
                 renderer.WaitIdle();
+                BootTrace.Step("Renderer.WaitIdle DONE");
             }
         }
         finally
         {
+            BootTrace.Step("ImGui.DestroyContext BEGIN");
             ImGui.DestroyContext(imguiContext);
+            BootTrace.Step("ImGui.DestroyContext DONE");
+            BootTrace.Step("GLFW.Terminate BEGIN");
             Glfw.Terminate();
+            BootTrace.Step("GLFW.Terminate DONE");
             TerrainDiagnostics.Engine("Application shutdown.");
             TerrainDiagnostics.Shutdown();
         }
@@ -395,8 +444,13 @@ internal static class Program
             $"orbitSecondary={settings.CameraBindings.OrbitSecondaryButton}+{settings.CameraBindings.OrbitSecondaryModifier} " +
             $"speedWheel={settings.CameraBindings.SpeedPrimaryButton}");
 
+        BootTrace.Step("TerrainPhysicsWorld.Initialize BEGIN");
         using var terrainPhysics = new TerrainPhysicsWorld(worldScene.WorldForRaycast);
+        BootTrace.Step("TerrainPhysicsWorld.Initialize DONE");
+
+        BootTrace.Step("SimulationWorld.EntitySimulation.Initialize BEGIN");
         using var simulation = new EntitySimulation(terrainPhysics);
+        BootTrace.Step("SimulationWorld.EntitySimulation.Initialize DONE");
         // Reused staging arrays avoid allocating a per-frame entity collection.
         var entityRenderInstances = new EntityRenderData[4096];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
