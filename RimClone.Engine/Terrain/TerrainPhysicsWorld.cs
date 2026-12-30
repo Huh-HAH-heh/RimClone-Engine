@@ -35,7 +35,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly BodyInterface _bodyInterface;
 
     private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainCollider> _terrainBodies = new(256);
-    private readonly HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
+    private HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
+    private HashSet<TerrainPhysicsChunkCoord> _nextDesiredChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _queuedChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _dirtyChunks = new();
     private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
@@ -252,36 +253,61 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         return count;
     }
 
-    private void RefreshDesiredChunks(Vector3 focus)
+    private void RefreshDesiredChunks(Vector3 cameraFocus)
     {
-        Vector3 origin = _world.OriginMeters;
-        int centerX = Math.Clamp(
-            (int)MathF.Floor((focus.X - origin.X) / ChunkSizeMeters),
-            0, (_world.WidthSamples - 2) / ChunkSizeMeters);
-        int centerZ = Math.Clamp(
-            (int)MathF.Floor((focus.Z - origin.Z) / ChunkSizeMeters),
-            0, (_world.DepthSamples - 2) / ChunkSizeMeters);
+        _nextDesiredChunks.Clear();
+        AddDesiredWindow(cameraFocus, HorizontalChunkRadius, allVerticalChunks: true);
 
-        if (_hasFocus && centerX == _focusChunkX && centerZ == _focusChunkZ)
-            return;
+        // Static terrain must remain resident under every live dynamic body,
+        // not just under the camera. Otherwise camera movement unloads the
+        // colliders while Jolt bodies are still falling through that region.
+        for (int i = 0; i < _testBodies.Count; i++)
+        {
+            uint bodyId = _testBodies[i].BodyId;
+            _bodyInterface.GetPositionAndRotation(bodyId, out float3 position, out _);
+            AddDesiredWindow(
+                new Vector3(position.X, position.Y, position.Z),
+                horizontalRadiusChunks: 1,
+                allVerticalChunks: false);
+        }
+
+        foreach (uint bodyId in _blueprintBodies)
+        {
+            _bodyInterface.GetPositionAndRotation(bodyId, out float3 position, out _);
+            AddDesiredWindow(
+                new Vector3(position.X, position.Y, position.Z),
+                horizontalRadiusChunks: 1,
+                allVerticalChunks: false);
+        }
+
+        Vector3 origin = _world.OriginMeters;
+        int centerX = WorldToChunkX(cameraFocus.X, origin);
+        int centerZ = WorldToChunkZ(cameraFocus.Z, origin);
+        bool changed = !_hasFocus || centerX != _focusChunkX || centerZ != _focusChunkZ ||
+                       _desiredChunks.Count != _nextDesiredChunks.Count;
+
+        if (!changed)
+        {
+            foreach (TerrainPhysicsChunkCoord chunk in _desiredChunks)
+            {
+                if (_nextDesiredChunks.Contains(chunk))
+                    continue;
+                changed = true;
+                break;
+            }
+        }
+
+        HashSet<TerrainPhysicsChunkCoord> previous = _desiredChunks;
+        _desiredChunks = _nextDesiredChunks;
+        _nextDesiredChunks = previous;
+        _nextDesiredChunks.Clear();
 
         _hasFocus = true;
         _focusChunkX = centerX;
         _focusChunkZ = centerZ;
-        _desiredChunks.Clear();
 
-        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
-        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
-        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
-
-        for (int z = Math.Max(0, centerZ - HorizontalChunkRadius);
-             z <= Math.Min(maxChunkZ, centerZ + HorizontalChunkRadius); z++)
-        for (int x = Math.Max(0, centerX - HorizontalChunkRadius);
-             x <= Math.Min(maxChunkX, centerX + HorizontalChunkRadius); x++)
-        for (int y = 0; y <= maxChunkY; y++)
+        foreach (TerrainPhysicsChunkCoord chunk in _desiredChunks)
         {
-            var chunk = new TerrainPhysicsChunkCoord(x, y, z);
-            _desiredChunks.Add(chunk);
             if (!_terrainBodies.ContainsKey(chunk))
                 QueueBuild(chunk);
         }
@@ -300,14 +326,51 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 RemoveTerrainBody(chunk);
         }
 
-        TerrainDiagnostics.Engine(
-            $"PHYSICS_WINDOW center=({_focusChunkX},{_focusChunkZ}) " +
-            $"desired={_desiredChunks.Count} resident={_terrainBodies.Count}");
+        if (changed)
+        {
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_WINDOW center=({_focusChunkX},{_focusChunkZ}) " +
+                $"cameraRadius={HorizontalChunkRadius} dynamicBodies={_testBodies.Count + _blueprintBodies.Count} " +
+                $"desired={_desiredChunks.Count} resident={_terrainBodies.Count}");
+        }
     }
+
+    private void AddDesiredWindow(
+        Vector3 focus,
+        int horizontalRadiusChunks,
+        bool allVerticalChunks)
+    {
+        Vector3 origin = _world.OriginMeters;
+        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+        int centerX = WorldToChunkX(focus.X, origin);
+        int centerY = Math.Clamp(
+            (int)MathF.Floor((focus.Y - origin.Y) / ChunkSizeMeters), 0, maxChunkY);
+        int centerZ = WorldToChunkZ(focus.Z, origin);
+
+        int minY = allVerticalChunks ? 0 : Math.Max(0, centerY - 1);
+        int maxY = allVerticalChunks ? maxChunkY : Math.Min(maxChunkY, centerY + 1);
+        for (int z = Math.Max(0, centerZ - horizontalRadiusChunks);
+             z <= Math.Min(maxChunkZ, centerZ + horizontalRadiusChunks); z++)
+        for (int x = Math.Max(0, centerX - horizontalRadiusChunks);
+             x <= Math.Min(maxChunkX, centerX + horizontalRadiusChunks); x++)
+        for (int y = minY; y <= maxY; y++)
+            _nextDesiredChunks.Add(new TerrainPhysicsChunkCoord(x, y, z));
+    }
+
+    private static int WorldToChunkX(float worldX, Vector3 origin) =>
+        Math.Clamp((int)MathF.Floor((worldX - origin.X) / ChunkSizeMeters),
+            0, (int)(TerrainWorldData.WorldSizeMeters / ChunkSizeMeters) - 1);
+
+    private static int WorldToChunkZ(float worldZ, Vector3 origin) =>
+        Math.Clamp((int)MathF.Floor((worldZ - origin.Z) / ChunkSizeMeters),
+            0, (int)(TerrainWorldData.WorldSizeMeters / ChunkSizeMeters) - 1);
 
     private void QueueBuild(TerrainPhysicsChunkCoord chunk)
     {
         if (!_desiredChunks.Contains(chunk) ||
+            _terrainBodies.ContainsKey(chunk) ||
             (_hasBuildingChunk && _buildingChunk == chunk) ||
             !_queuedChunks.Add(chunk))
             return;
@@ -322,7 +385,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         while (_buildQueue.TryDequeue(out TerrainPhysicsChunkCoord chunk))
         {
             _queuedChunks.Remove(chunk);
-            if (!_desiredChunks.Contains(chunk))
+            if (!_desiredChunks.Contains(chunk) || _terrainBodies.ContainsKey(chunk))
                 continue;
 
             TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
@@ -365,11 +428,16 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             return;
         }
 
+        InstallChunkBuildResult(result);
+    }
+
+    private bool InstallChunkBuildResult(ChunkBuildResult result)
+    {
         if (!result.HasShape)
         {
             RemoveTerrainBody(result.Coordinate);
             result.Dispose();
-            return;
+            return false;
         }
 
         uint newBodyId = uint.MaxValue;
@@ -396,6 +464,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             TerrainDiagnostics.Engine(
                 $"PHYSICS_CHUNK_INSTALLED chunk={result.Coordinate} triangles={result.TriangleCount} " +
                 $"resident={_terrainBodies.Count}");
+            return true;
         }
         catch (Exception exception)
         {
@@ -407,6 +476,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             result.Dispose();
             TerrainDiagnostics.Engine(
                 $"PHYSICS_CHUNK_INSTALL_FAILED chunk={result.Coordinate} error={exception.GetBaseException().Message}");
+            return false;
         }
     }
 
@@ -735,6 +805,133 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         BootTrace.Step($"Jolt.MutableCompoundShape.Dispose DONE bodyId={bodyId}");
     }
 
+    internal void EnsureTerrainCollidersAt(
+        Vector3 surfacePosition,
+        float horizontalRadiusMeters)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!float.IsFinite(surfacePosition.X) ||
+            !float.IsFinite(surfacePosition.Y) ||
+            !float.IsFinite(surfacePosition.Z) ||
+            !float.IsFinite(horizontalRadiusMeters) ||
+            horizontalRadiusMeters < 0f)
+            throw new ArgumentOutOfRangeException(nameof(surfacePosition));
+
+        Vector3 origin = _world.OriginMeters;
+        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+
+        int minX = Math.Clamp(
+            (int)MathF.Floor((surfacePosition.X - horizontalRadiusMeters - origin.X) / ChunkSizeMeters),
+            0, maxChunkX);
+        int maxX = Math.Clamp(
+            (int)MathF.Floor((surfacePosition.X + horizontalRadiusMeters - origin.X) / ChunkSizeMeters),
+            0, maxChunkX);
+        int minZ = Math.Clamp(
+            (int)MathF.Floor((surfacePosition.Z - horizontalRadiusMeters - origin.Z) / ChunkSizeMeters),
+            0, maxChunkZ);
+        int maxZ = Math.Clamp(
+            (int)MathF.Floor((surfacePosition.Z + horizontalRadiusMeters - origin.Z) / ChunkSizeMeters),
+            0, maxChunkZ);
+        int surfaceChunkY = Math.Clamp(
+            (int)MathF.Floor((surfacePosition.Y - origin.Y) / ChunkSizeMeters),
+            0, maxChunkY);
+
+        int columns = 0;
+        int missingColumns = 0;
+        bool centerColumnReady = false;
+        int centerChunkX = WorldToChunkX(surfacePosition.X, origin);
+        int centerChunkZ = WorldToChunkZ(surfacePosition.Z, origin);
+
+        for (int z = minZ; z <= maxZ; z++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            columns++;
+            bool columnReady = false;
+
+            // Surface Nets assigns a boundary-crossing quad to the tile that
+            // owns its starting sample. Probe the surface band and adjacent
+            // vertical chunks to cover an exact 16 m chunk boundary.
+            for (int candidate = 0; candidate < 3 && !columnReady; candidate++)
+            {
+                int y = candidate switch
+                {
+                    0 => surfaceChunkY,
+                    1 => surfaceChunkY - 1,
+                    _ => surfaceChunkY + 1
+                };
+                if ((uint)y > (uint)maxChunkY)
+                    continue;
+
+                var chunk = new TerrainPhysicsChunkCoord(x, y, z);
+                _desiredChunks.Add(chunk);
+                columnReady = TryEnsureTerrainChunkResident(chunk);
+            }
+
+            if (!columnReady)
+                missingColumns++;
+
+            if (x == centerChunkX && z == centerChunkZ)
+                centerColumnReady = columnReady;
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_SPAWN_SUPPORT position={surfacePosition} radius={horizontalRadiusMeters:0.##}m " +
+            $"surfaceChunk=({centerChunkX},{surfaceChunkY},{centerChunkZ}) columns={columns} " +
+            $"missingColumns={missingColumns} resident={_terrainBodies.Count}");
+
+        if (!centerColumnReady)
+            throw new InvalidOperationException(
+                $"No Jolt terrain collider could be installed beneath spawn point {surfacePosition}.");
+    }
+
+    private bool TryEnsureTerrainChunkResident(TerrainPhysicsChunkCoord chunk)
+    {
+        if (_terrainBodies.ContainsKey(chunk))
+            return true;
+
+        _queuedChunks.Remove(chunk);
+        ChunkBuildResult result;
+        if (_hasBuildingChunk && _buildingChunk == chunk && _buildTask is { } buildingTask)
+        {
+            try
+            {
+                result = buildingTask.GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                _buildTask = null;
+                _hasBuildingChunk = false;
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_SPAWN_SUPPORT_BUILD_FAILED chunk={chunk} " +
+                    $"error={exception.GetBaseException().Message}");
+                return false;
+            }
+
+            _buildTask = null;
+            _hasBuildingChunk = false;
+        }
+        else
+        {
+            try
+            {
+                TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
+                result = BuildChunk(snapshot, chunk);
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_SPAWN_SUPPORT_BUILD_FAILED chunk={chunk} " +
+                    $"error={exception.GetBaseException().Message}");
+                return false;
+            }
+        }
+
+        _dirtyChunks.Remove(chunk);
+        return InstallChunkBuildResult(result);
+    }
+
     private float FindSurfaceHeight(float worldX, float worldZ)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
@@ -759,6 +956,16 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         return origin.Y;
     }
+
+    private int WorldToChunkX(float worldX, Vector3 origin) =>
+        Math.Clamp(
+            (int)MathF.Floor((worldX - origin.X) / ChunkSizeMeters),
+            0, (_world.WidthSamples - 2) / ChunkSizeMeters);
+
+    private int WorldToChunkZ(float worldZ, Vector3 origin) =>
+        Math.Clamp(
+            (int)MathF.Floor((worldZ - origin.Z) / ChunkSizeMeters),
+            0, (_world.DepthSamples - 2) / ChunkSizeMeters);
 
     private Vector3 ChunkWorldOrigin(TerrainPhysicsChunkCoord chunk) =>
         _world.OriginMeters +
