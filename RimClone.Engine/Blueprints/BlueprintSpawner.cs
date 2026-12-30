@@ -27,11 +27,26 @@ internal sealed class BlueprintSpawner
 
     public Entity Spawn(
         EntityBlueprint blueprint,
-        Vector3 worldPosition,
+        Vector3 surfacePosition,
         Quaternion worldRotation)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
-        BootTrace.Step($"EntityBlueprint.Spawn BEGIN name={blueprint.Name} nodes={blueprint.Nodes.Length} position={worldPosition}");
+        BootTrace.Step($"EntityBlueprint.Spawn BEGIN name={blueprint.Name} nodes={blueprint.Nodes.Length} surface={surfacePosition}");
+
+        GetSpawnBounds(blueprint, worldRotation, out float minimumBottomOffset, out float supportRadius);
+        BootTrace.Step(
+            $"BlueprintSpawner.EnsureTerrainSupport BEGIN name={blueprint.Name} " +
+            $"radius={supportRadius:0.##}m surface={surfacePosition}");
+        _physics.EnsureTerrainCollidersAt(surfacePosition, supportRadius);
+
+        Vector3 worldPosition = surfacePosition;
+        worldPosition.Y = MathF.Max(
+            worldPosition.Y,
+            surfacePosition.Y + 0.5f - minimumBottomOffset);
+        BootTrace.Step(
+            $"BlueprintSpawner.EnsureTerrainSupport DONE name={blueprint.Name} " +
+            $"spawnPosition={worldPosition} clearance=0.5m");
+
         int nodeCount = blueprint.Nodes.Length;
         var indices = new int[nodeCount];
         for (int i = 0; i < nodeCount; i++)
@@ -117,6 +132,48 @@ internal sealed class BlueprintSpawner
             $"BLUEPRINT_SPAWNED name={blueprint.Name} nodes={nodeCount} " +
             $"bodyId={bodyId} graph={graphHandle} position={worldPosition}");
         return root;
+    }
+
+    private static void GetSpawnBounds(
+        EntityBlueprint blueprint,
+        Quaternion worldRotation,
+        out float minimumBottomOffset,
+        out float horizontalRadius)
+    {
+        minimumBottomOffset = float.PositiveInfinity;
+        horizontalRadius = 0f;
+        Quaternion rootRotation = Quaternion.Normalize(worldRotation);
+
+        for (int i = 0; i < blueprint.Nodes.Length; i++)
+        {
+            BlueprintNode node = blueprint.Nodes[i];
+            Vector3 size = Vector3.Abs(node.Size * node.LocalTransform.Scale);
+            Quaternion nodeRotation = Quaternion.Normalize(rootRotation * node.LocalTransform.Rotation);
+            Vector3 axisX = Vector3.Transform(Vector3.UnitX, nodeRotation);
+            Vector3 axisY = Vector3.Transform(Vector3.UnitY, nodeRotation);
+            Vector3 axisZ = Vector3.Transform(Vector3.UnitZ, nodeRotation);
+
+            float extentX =
+                MathF.Abs(axisX.X) * size.X +
+                MathF.Abs(axisY.X) * size.Y +
+                MathF.Abs(axisZ.X) * size.Z;
+            float extentY =
+                MathF.Abs(axisX.Y) * size.X +
+                MathF.Abs(axisY.Y) * size.Y +
+                MathF.Abs(axisZ.Y) * size.Z;
+            float extentZ =
+                MathF.Abs(axisX.Z) * size.X +
+                MathF.Abs(axisY.Z) * size.Y +
+                MathF.Abs(axisZ.Z) * size.Z;
+
+            Vector3 offset = Vector3.Transform(node.LocalTransform.Position, rootRotation);
+            minimumBottomOffset = MathF.Min(minimumBottomOffset, offset.Y - extentY);
+            float nodeRadius = new Vector2(offset.X, offset.Z).Length() +
+                               MathF.Sqrt(extentX * extentX + extentZ * extentZ);
+            horizontalRadius = MathF.Max(horizontalRadius, nodeRadius);
+        }
+
+        horizontalRadius = MathF.Max(0.5f, horizontalRadius + 0.5f);
     }
 
     internal StructuralGraph? CreateFragment(
