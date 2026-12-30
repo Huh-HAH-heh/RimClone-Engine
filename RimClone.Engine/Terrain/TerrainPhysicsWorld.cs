@@ -72,42 +72,74 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         ArgumentNullException.ThrowIfNull(world);
         _world = world;
 
+        BootTrace.Step("Jolt.RegisterDefaultAllocator BEGIN");
         Jolt.RegisterDefaultAllocator();
+        BootTrace.Step("Jolt.RegisterDefaultAllocator DONE");
+
+        BootTrace.Step("Jolt.Factory.Create BEGIN");
         Factory.Instance = Factory.Create();
         _factoryCreated = true;
+        BootTrace.Step("Jolt.Factory.Create DONE");
+
+        BootTrace.Step("Jolt.RegisterTypes BEGIN");
         Jolt.RegisterTypes();
         _typesRegistered = true;
+        BootTrace.Step("Jolt.RegisterTypes DONE");
 
         try
         {
+            BootTrace.Step("Jolt.TempAllocatorImpl.Create BEGIN");
             _tempAllocator = TempAllocatorImpl.Create(16 * 1024 * 1024);
             _tempAllocatorCreated = true;
+            BootTrace.Step("Jolt.TempAllocatorImpl.Create DONE");
+
+            BootTrace.Step("Jolt.JobSystemThreadPool.Create BEGIN");
             _jobSystem = JobSystemThreadPool.Create(
                 2048, 8, Math.Clamp(Environment.ProcessorCount - 2, 1, 4));
             _jobSystemCreated = true;
+            BootTrace.Step("Jolt.JobSystemThreadPool.Create DONE");
 
+            BootTrace.Step("Jolt.BroadPhaseLayerInterfaceTable.Create BEGIN");
             _broadPhaseLayers = BroadPhaseLayerInterfaceTable.Create(2, 2);
             _broadPhaseLayersCreated = true;
+            BootTrace.Step("Jolt.BroadPhaseLayerInterfaceTable.Create DONE");
+            BootTrace.Step("Jolt.BroadPhaseLayerInterfaceTable.MapLayers BEGIN");
             _broadPhaseLayers.MapObjectToBroadPhaseLayer(StaticTerrainLayer, 0);
             _broadPhaseLayers.MapObjectToBroadPhaseLayer(DynamicObjectLayer, 1);
+            BootTrace.Step("Jolt.BroadPhaseLayerInterfaceTable.MapLayers DONE");
 
+            BootTrace.Step("Jolt.ObjectLayerPairFilterTable.Create BEGIN");
             _objectLayerPairFilter = ObjectLayerPairFilterTable.Create(2);
             _objectLayerPairFilterCreated = true;
+            BootTrace.Step("Jolt.ObjectLayerPairFilterTable.Create DONE");
+            BootTrace.Step("Jolt.ObjectLayerPairFilterTable.EnableCollision BEGIN");
             _objectLayerPairFilter.EnableCollision(StaticTerrainLayer, DynamicObjectLayer);
             _objectLayerPairFilter.EnableCollision(DynamicObjectLayer, DynamicObjectLayer);
+            BootTrace.Step("Jolt.ObjectLayerPairFilterTable.EnableCollision DONE");
 
+            BootTrace.Step("Jolt.ObjectVsBroadPhaseLayerFilterTable.Create BEGIN");
             _broadPhaseFilter = ObjectVsBroadPhaseLayerFilterTable.Create(
                 _broadPhaseLayers, 2, _objectLayerPairFilter, 2);
             _broadPhaseFilterCreated = true;
+            BootTrace.Step("Jolt.ObjectVsBroadPhaseLayerFilterTable.Create DONE");
 
+            BootTrace.Step("Jolt.PhysicsSystem.Create BEGIN");
             _physicsSystem = PhysicsSystem.Create();
             _physicsSystemCreated = true;
+            BootTrace.Step("Jolt.PhysicsSystem.Create DONE");
+
+            BootTrace.Step("Jolt.PhysicsSystem.Init BEGIN");
             _physicsSystem.Init(
                 4096, 0, 8192, 4096,
                 _broadPhaseLayers, _broadPhaseFilter, _objectLayerPairFilter);
+            BootTrace.Step("Jolt.PhysicsSystem.Init DONE");
+
+            BootTrace.Step("Jolt.PhysicsSystem.SetGravity BEGIN");
             _physicsSystem.SetGravity(new float3(0f, -9.81f, 0f));
+            BootTrace.Step("Jolt.PhysicsSystem.SetGravity DONE");
             _bodyInterface = _physicsSystem.GetBodyInterface();
 
+            BootTrace.Step("Jolt.TerrainPhysicsWorld READY - PhysicsSystem.Init completed");
             TerrainDiagnostics.Engine(
                 $"PHYSICS_JOLT_READY gravity={_physicsSystem.GetGravity()} " +
                 $"chunk={ChunkSizeMeters}m radius={HorizontalChunkRadius} layers=StaticTerrain,DynamicObject");
@@ -481,12 +513,24 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         out int[] shapeIndices)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
-        var compound = MutableCompoundShape.Create();
+        if (nodeIndices.IsEmpty)
+            throw new ArgumentException("A compound shape must contain at least one child.", nameof(nodeIndices));
+
+        if (!_physicsSystemCreated || _disposed)
+            throw new InvalidOperationException("Jolt PhysicsSystem must be initialized before creating compound shapes.");
+
+        var temporaryChildShapes = new Shape[nodeIndices.Length];
+        int temporaryChildShapeCount = 0;
+        MutableCompoundShape compound = default;
         shapeIndices = new int[blueprint.Nodes.Length];
         Array.Fill(shapeIndices, -1);
 
         try
         {
+            BootTrace.Step($"Jolt.MutableCompoundShape.Create BEGIN nodes={nodeIndices.Length}");
+            compound = MutableCompoundShape.Create();
+            BootTrace.Step("Jolt.MutableCompoundShape.Create DONE");
+
             for (int i = 0; i < nodeIndices.Length; i++)
             {
                 int nodeIndex = nodeIndices[i];
@@ -499,59 +543,80 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 float sy = MathF.Abs(node.Size.Y * scale.Y);
                 float sz = MathF.Abs(node.Size.Z * scale.Z);
                 Shape child;
+
                 switch (node.Primitive)
                 {
                     case BlueprintPrimitive.Box:
                     {
+                        BootTrace.Step($"Jolt.BoxShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = BoxShapeSettings.Create(
                             new float3(sx, sy, sz), 0.035f, default);
                         child = settings.CreateShape();
+                        BootTrace.Step($"Jolt.BoxShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
                     case BlueprintPrimitive.Capsule:
                     {
                         float radius = MathF.Max(sx, sz);
+                        BootTrace.Step($"Jolt.CapsuleShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = CapsuleShapeSettings.Create(
                             MathF.Max(0f, sy - radius), radius, default);
                         child = settings.CreateShape();
+                        BootTrace.Step($"Jolt.CapsuleShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
                     case BlueprintPrimitive.Cylinder:
                     {
+                        BootTrace.Step($"Jolt.CylinderShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = CylinderShapeSettings.Create(
                             sy, MathF.Max(sx, sz), 0.035f, default);
                         child = settings.CreateShape();
+                        BootTrace.Step($"Jolt.CylinderShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
                     default:
                         throw new ArgumentOutOfRangeException(nameof(node.Primitive));
                 }
 
-                try
-                {
-                    Quaternion localRotation = Quaternion.Normalize(node.LocalTransform.Rotation);
-                    uint shapeIndex = compound.AddShape(
-                        new float3(node.LocalTransform.Position.X,
-                            node.LocalTransform.Position.Y,
-                            node.LocalTransform.Position.Z),
-                        new floatQuat(localRotation.X, localRotation.Y,
-                            localRotation.Z, localRotation.W),
-                        child,
-                        checked((uint)nodeIndex));
-                    shapeIndices[nodeIndex] = checked((int)shapeIndex);
-                }
-                finally
-                {
-                    child.Dispose();
-                }
+                // AddShape stores a RefConst<Shape> in Jolt. Keep each temporary
+                // handle alive until every child has been attached, then release
+                // the temporary references once the compound owns its references.
+                temporaryChildShapes[temporaryChildShapeCount++] = child;
+
+                Quaternion localRotation = Quaternion.Normalize(node.LocalTransform.Rotation);
+                BootTrace.Step($"Jolt.MutableCompoundShape.AddShape BEGIN node={nodeIndex}");
+                uint shapeIndex = compound.AddShape(
+                    new float3(node.LocalTransform.Position.X,
+                        node.LocalTransform.Position.Y,
+                        node.LocalTransform.Position.Z),
+                    new floatQuat(localRotation.X, localRotation.Y,
+                        localRotation.Z, localRotation.W),
+                    child,
+                    checked((uint)nodeIndex));
+                shapeIndices[nodeIndex] = checked((int)shapeIndex);
+                BootTrace.Step($"Jolt.MutableCompoundShape.AddShape DONE node={nodeIndex} shapeIndex={shapeIndex}");
             }
 
+            BootTrace.Step($"Jolt.MutableCompoundShape.Assembly DONE children={temporaryChildShapeCount}");
             return compound;
         }
         catch
         {
-            compound.Dispose();
+            if (!compound.IsNull())
+            {
+                BootTrace.Step("Jolt.MutableCompoundShape.Dispose PARTIAL BEGIN");
+                compound.Dispose();
+                BootTrace.Step("Jolt.MutableCompoundShape.Dispose PARTIAL DONE");
+            }
             throw;
+        }
+        finally
+        {
+            for (int i = 0; i < temporaryChildShapeCount; i++)
+            {
+                Shape child = temporaryChildShapes[i];
+                child.Dispose();
+            }
         }
     }
 
@@ -568,12 +633,14 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             totalMass += blueprint.Nodes[nodeIndices[i]].Mass;
 
         Quaternion normalized = Quaternion.Normalize(rotation);
+        BootTrace.Step($"Jolt.BodyCreationSettings.Create BEGIN nodes={nodeIndices.Length} mass={totalMass:0.###}");
         using var settings = BodyCreationSettings.Create(
             (Shape)compound,
             new float3(position.X, position.Y, position.Z),
             new floatQuat(normalized.X, normalized.Y, normalized.Z, normalized.W),
             MotionType.Dynamic,
             DynamicObjectLayer);
+        BootTrace.Step("Jolt.BodyCreationSettings.Create DONE");
 
         using (MassProperties massProperties = settings.GetMassProperties())
         {
@@ -582,7 +649,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             settings.SetMassPropertiesOverride(massProperties);
         }
 
+        BootTrace.Step("Jolt.BodyInterface.CreateAndAddBody BEGIN");
         uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
+        BootTrace.Step($"Jolt.BodyInterface.CreateAndAddBody DONE bodyId={bodyId}");
         if (bodyId == uint.MaxValue)
             return uint.MaxValue;
 
@@ -636,10 +705,17 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     {
         if (_blueprintBodies.Remove(bodyId))
         {
+            BootTrace.Step($"Jolt.BodyInterface.RemoveBody BEGIN bodyId={bodyId}");
             _bodyInterface.RemoveBody(bodyId);
+            BootTrace.Step($"Jolt.BodyInterface.RemoveBody DONE bodyId={bodyId}");
+            BootTrace.Step($"Jolt.BodyInterface.DestroyBody BEGIN bodyId={bodyId}");
             _bodyInterface.DestroyBody(bodyId);
+            BootTrace.Step($"Jolt.BodyInterface.DestroyBody DONE bodyId={bodyId}");
         }
+
+        BootTrace.Step($"Jolt.MutableCompoundShape.Dispose BEGIN bodyId={bodyId}");
         compound.Dispose();
+        BootTrace.Step($"Jolt.MutableCompoundShape.Dispose DONE bodyId={bodyId}");
     }
 
     private float FindSurfaceHeight(float worldX, float worldZ)
