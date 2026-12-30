@@ -654,7 +654,7 @@ internal static class Program
                 catch (Exception exception)
                 {
                     TerrainDiagnostics.Sim(
-                        $"BODY_GROUND_CHECK_SPAWN_FAILED error={exception.GetBaseException().Message}");
+                        $"CUBE_DROP_SPAWN_FAILED error={exception.GetBaseException().Message}");
                 }
                 return;
             }

@@ -1126,12 +1126,12 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             float columnSurfaceY = FindSurfaceHeight(source, probeX, probeZ);
             int surfaceChunkY = WorldToChunkY(columnSurfaceY, origin);
             bool columnReady = false;
-            TerrainPhysicsChunkCoord residentChunk = default;
             int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
 
-            // Resolve each XZ column's local Y independently, then cover
-            // Surface Nets ownership on either side of an exact 16 m boundary.
-            for (int candidate = 0; candidate < 3 && !columnReady; candidate++)
+            // Install every non-empty layer in the surface band. The lower
+            // layer owns some quads exactly on a 16 m boundary; retaining both
+            // adjacent shapes prevents a false "resident" result at that seam.
+            for (int candidate = 0; candidate < 3; candidate++)
             {
                 int y = candidate switch
                 {
@@ -1147,19 +1147,13 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 if (!TryEnsureTerrainChunkResident(chunk))
                     continue;
 
-                residentChunk = chunk;
                 columnReady = true;
+                if (pinResident)
+                    _groundCheckResidentChunks.Add(chunk);
             }
 
-            if (columnReady)
-            {
-                if (pinResident)
-                    _groundCheckResidentChunks.Add(residentChunk);
-            }
-            else
-            {
+            if (!columnReady)
                 missingColumns++;
-            }
 
             if (x == centerChunkX && z == centerChunkZ)
                 centerColumnReady = columnReady;
