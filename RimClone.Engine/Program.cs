@@ -137,7 +137,8 @@ internal static class Program
 
         Span<TerrainPhysicsDebugBody> bodies = stackalloc TerrainPhysicsDebugBody[64];
         int count = physics.CopyDebugBodies(bodies);
-        ImDrawListPtr drawList = ImGui.GetForegroundDrawList();
+        // Keep the world marker below ImGui windows so it never draws over buttons.
+        ImDrawListPtr drawList = ImGui.GetBackgroundDrawList();
         Vector2 viewport = new(Math.Max(1, viewportSize.X), Math.Max(1, viewportSize.Y));
 
         for (int i = 0; i < count; i++)
