@@ -17,17 +17,21 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
-    private const int EntityInstanceCapacity = 4096;
+    private const int EntityInstanceCapacity = 4096 + 48 + 1;
     private const int EntityVerticesPerMesh = 36;
     private const int EntityMeshCount = 3;
     private const float EntityNearPlane = 0.1f;
     private const float EntityFarPlane = 20_000f;
+    private const int EntityGpuVertexStride = 32;
+    private const int EntityGpuInstanceStride = 80;
+    private const int EntityPushConstantSize = 96;
 
-    [StructLayout(LayoutKind.Sequential)]
+    // GLSL geometry SSBO is vec4[]: position and normal are consecutive vec4 values.
+    [StructLayout(LayoutKind.Explicit, Size = EntityGpuVertexStride)]
     private struct EntityGpuVertex
     {
-        public Vector4 Position;
-        public Vector4 Normal;
+        [FieldOffset(0)] public Vector4 Position;
+        [FieldOffset(16)] public Vector4 Normal;
 
         public EntityGpuVertex(Vector3 position, Vector3 normal)
         {
@@ -36,28 +40,63 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    // std430 EntityInstance: four vec4 values followed by uvec4 metadata.
+    [StructLayout(LayoutKind.Explicit, Size = EntityGpuInstanceStride)]
     private struct EntityGpuInstance
     {
-        public Vector4 Position;
-        public Vector4 Rotation;
-        public Vector4 Scale;
-        public Vector4 BaseColor;
-        public uint MeshType;
-        public uint Flags;
-        public uint OwnerId;
-        public uint NodeIndex;
+        [FieldOffset(0)] public Vector4 Position;
+        [FieldOffset(16)] public Vector4 Rotation;
+        [FieldOffset(32)] public Vector4 Scale;
+        [FieldOffset(48)] public Vector4 BaseColor;
+        [FieldOffset(64)] public uint MeshType;
+        [FieldOffset(68)] public uint Flags;
+        [FieldOffset(72)] public uint OwnerId;
+        [FieldOffset(76)] public uint NodeIndex;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    // The same six-vec4 push block is declared in both GLSL stages.
+    [StructLayout(LayoutKind.Explicit, Size = EntityPushConstantSize)]
     private struct EntityPushConstants
     {
-        public Vector4 CameraPosition;
-        public Vector4 Forward;
-        public Vector4 Right;
-        public Vector4 Up;
-        public Vector4 Projection;
-        public Vector4 Effects;
+        [FieldOffset(0)] public Vector4 CameraPosition;
+        [FieldOffset(16)] public Vector4 Forward;
+        [FieldOffset(32)] public Vector4 Right;
+        [FieldOffset(48)] public Vector4 Up;
+        [FieldOffset(64)] public Vector4 Projection;
+        [FieldOffset(80)] public Vector4 Effects;
+    }
+
+    private static void ValidateEntityGpuLayouts()
+    {
+        static int Offset<T>(string field) where T : struct =>
+            Marshal.OffsetOf<T>(field).ToInt32();
+
+        bool valid =
+            sizeof(EntityGpuVertex) == EntityGpuVertexStride &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Position)) == 0 &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Normal)) == 16 &&
+            sizeof(EntityGpuInstance) == EntityGpuInstanceStride &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Position)) == 0 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Rotation)) == 16 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Scale)) == 32 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.BaseColor)) == 48 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.MeshType)) == 64 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Flags)) == 68 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.OwnerId)) == 72 &&
+            Offset<EntityGpuInstance>(nameof(EntityGpuInstance.NodeIndex)) == 76 &&
+            sizeof(EntityPushConstants) == EntityPushConstantSize &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.CameraPosition)) == 0 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Forward)) == 16 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Right)) == 32 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Up)) == 48 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Projection)) == 64 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Effects)) == 80;
+
+        if (!valid)
+            throw new InvalidOperationException(
+                $"Entity GPU layout mismatch: vertex={sizeof(EntityGpuVertex)}/{EntityGpuVertexStride}, " +
+                $"instance={sizeof(EntityGpuInstance)}/{EntityGpuInstanceStride}, " +
+                $"push={sizeof(EntityPushConstants)}/{EntityPushConstantSize}.");
     }
 
     private struct EntityFrameBuffer
@@ -81,6 +120,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private bool _entityPipelineLayoutCreated;
     private bool _entityPipelineCreated;
     private bool _entityResourcesReady;
+    private bool _instancedPassInitAttempted;
     private int _entityPipelineWidth;
     private int _entityPipelineHeight;
     private int _entityWindowFrames;
@@ -205,9 +245,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return true;
         }
 
+        if (_instancedPassInitAttempted)
+            return false;
+
+        _instancedPassInitAttempted = true;
         long started = Stopwatch.GetTimestamp();
         try
         {
+            BootTrace.Step("EntityInstancedPass.ValidateGpuLayout BEGIN");
+            ValidateEntityGpuLayouts();
+            BootTrace.Step(
+                $"EntityInstancedPass.ValidateGpuLayout DONE vertexStride={EntityGpuVertexStride} " +
+                $"instanceStride={EntityGpuInstanceStride} pushBytes={EntityPushConstantSize}");
+
             BootTrace.Step("EntityInstancedPass.GeometryBuffer BEGIN");
             CreateEntityGeometryBuffer();
             BootTrace.Step("EntityInstancedPass.GeometryBuffer DONE");
@@ -225,7 +275,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             BootTrace.Step("EntityInstancedPass.Pipeline DONE");
             _entityResourcesReady = true;
             TerrainDiagnostics.Gpu(
-                $"INSTANCED_PASS_READY meshes={EntityMeshCount} vertices={EntityVerticesPerMesh * EntityMeshCount} " +
+                $"INSTANCED_PASS_READY instanceStride={EntityGpuInstanceStride} " +
+                $"uboSize={EntityPushConstantSize} vertexStride={EntityGpuVertexStride} " +
+                $"meshes={EntityMeshCount} vertices={EntityVerticesPerMesh * EntityMeshCount} " +
                 $"instanceCapacity={EntityInstanceCapacity} framesInFlight={FramesInFlight} depth=shared-terrain");
             return true;
         }
@@ -249,10 +301,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         for (int i = 0; i < indices.Length; i++)
             indices[i] = (uint)i;
 
-        if (sizeof(EntityGpuVertex) != 32 ||
-            sizeof(EntityGpuInstance) != 80 ||
-            sizeof(EntityPushConstants) != 64)
-            throw new InvalidOperationException("Entity GPU structs no longer match the std430 shader layout.");
+        ValidateEntityGpuLayouts();
 
         int vertexBytes = checked(MemoryMarshal.AsBytes(vertices.AsSpan()).Length);
         int indexBytes = checked(MemoryMarshal.AsBytes(indices.AsSpan()).Length);
@@ -511,7 +560,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)96
+                Size = (ByteSize32)EntityPushConstantSize
             };
             VkDescriptorSetLayout setLayout = _entityDescriptorSetLayout;
             BootTrace.Step("Vulkan.CreatePipelineLayout BEGIN setLayoutCount=1 pushConstantRangeCount=1");
@@ -578,7 +627,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 viewportState.ViewportCount != 1 ||
                 viewportState.ScissorCount != 1 ||
                 blendState.AttachmentCount != 1 ||
-                sizeof(EntityPushConstants) != 64)
+                sizeof(EntityPushConstants) != EntityPushConstantSize)
                 throw new InvalidOperationException(
                     $"Invalid entity pipeline counts: stages={stages.Count}, viewport={viewportState.ViewportCount}, " +
                     $"scissor={viewportState.ScissorCount}, colorAttachments={blendState.AttachmentCount}, " +

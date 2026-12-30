@@ -6,6 +6,7 @@ layout(location=2) in vec3 inViewDirection;
 layout(location=3) flat in uvec4 inMetadata;
 layout(location=0) out vec4 outColor;
 
+// Must match the vertex-stage six-vec4 push-constant block byte-for-byte.
 layout(push_constant) uniform EntityPush
 {
     vec4 cameraPosition;

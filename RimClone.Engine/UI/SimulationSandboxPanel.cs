@@ -108,7 +108,10 @@ internal sealed class SimulationSandboxPanel
             ImGui.Text(PanelHoveredThisFrame
                 ? "Target locked while this panel is hovered."
                 : "Target follows the terrain cursor outside UI.");
-            ImGui.Text("T: Shot | Shift+T: Explosion | G: Mech squad | H: Structure");
+            ImGui.Text("B: Drop Test Cube | T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
+
+            if (ImGui.Button("Drop Test Cube"u8))
+                DropTestCube(physics);
 
             if (ImGui.Button("Spawn structure"u8))
                 SpawnStructure(simulation);
@@ -125,6 +128,25 @@ internal sealed class SimulationSandboxPanel
                 ApplyShot(simulation);
         }
         ImGui.End();
+    }
+
+    private void DropTestCube(TerrainPhysicsWorld physics)
+    {
+        if (!HasTarget)
+        {
+            TerrainDiagnostics.Sim("CUBE_DROP_SPAWN_REJECTED reason=no-sandbox-target");
+            return;
+        }
+
+        try
+        {
+            physics.SpawnGroundCheckCube(SandboxTargetPos);
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Sim(
+                $"CUBE_DROP_SPAWN_FAILED error={exception.GetBaseException().Message}");
+        }
     }
 
     public void SpawnStructure(EntitySimulation simulation)

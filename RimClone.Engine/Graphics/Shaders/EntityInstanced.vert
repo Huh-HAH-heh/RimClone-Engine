@@ -1,5 +1,7 @@
 #version 450
 
+// std430 ABI: position=0, rotation=16, scale=32, baseColor=48,
+// metadata (uvec4)=64; array stride is exactly 80 bytes.
 struct EntityInstance
 {
     vec4 position;
@@ -9,6 +11,7 @@ struct EntityInstance
     uvec4 metadata;
 };
 
+// CPU EntityGpuVertex is two contiguous vec4 values (32-byte stride).
 layout(set=0, binding=0, std430) readonly buffer EntityGeometryBuffer
 {
     vec4 entityGeometry[];
@@ -19,6 +22,7 @@ layout(set=0, binding=1, std430) readonly buffer EntityInstanceBuffer
     EntityInstance entityInstances[];
 };
 
+// Six vec4 fields at byte offsets 0,16,32,48,64,80 (96 bytes total).
 layout(push_constant) uniform EntityPush
 {
     vec4 cameraPosition;

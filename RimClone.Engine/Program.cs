@@ -21,6 +21,18 @@ internal static class Program
 {
     private static bool _showPlanetCompass = true;
 
+    private static Quaternion RotationFromUp(Vector3 normal)
+    {
+        float dot = Math.Clamp(Vector3.Dot(Vector3.UnitY, normal), -1f, 1f);
+        if (dot > 0.99999f)
+            return Quaternion.Identity;
+        if (dot < -0.99999f)
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI);
+
+        Vector3 axis = Vector3.Normalize(Vector3.Cross(Vector3.UnitY, normal));
+        return Quaternion.CreateFromAxisAngle(axis, MathF.Acos(dot));
+    }
+
     private static float GetCameraHeightAboveSdf(
         TerrainWorldData world,
         Vector3 cameraPosition)
@@ -142,7 +154,7 @@ internal static class Program
             ImGui.Text($"Физические чанки: {physics.ActiveTerrainChunkCount} активных / {physics.ActiveRegionChunkCount} в окне");
             ImGui.Text($"Очередь коллайдеров: {physics.PendingTerrainChunkCount}");
             ImGui.Text($"Тестовые тела: {physics.DynamicBodyCount}");
-            ImGui.Text("F5 — сфера и куб | B — SDF ground-check cube");
+            ImGui.Text("B / Drop Test Cube — куб 2×2×2 м, сброс +12 м над Sandbox Target");
         }
         ImGui.End();
 
@@ -509,7 +521,7 @@ internal static class Program
         using var simulation = new EntitySimulation(terrainPhysics);
         BootTrace.Step("SimulationWorld.EntitySimulation.Initialize DONE");
         // Reused staging arrays avoid allocating a per-frame entity collection.
-        var entityRenderInstances = new EntityRenderData[4096];
+        var entityRenderInstances = new EntityRenderData[4096 + 48 + 1];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
@@ -631,7 +643,13 @@ internal static class Program
             {
                 try
                 {
-                    terrainPhysics.SpawnGroundCheckCube(camera.State);
+                    if (!simulationSandboxPanel.HasTarget)
+                    {
+                        TerrainDiagnostics.Sim("CUBE_DROP_SPAWN_REJECTED reason=no-sandbox-target");
+                        return;
+                    }
+
+                    terrainPhysics.SpawnGroundCheckCube(simulationSandboxPanel.SandboxTargetPos);
                 }
                 catch (Exception exception)
                 {
@@ -1378,7 +1396,32 @@ internal static class Program
                 cameraState,
                 new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
                 settings.CameraFovDegrees,
-                entityRenderInstances);
+                entityRenderInstances.AsSpan(0, 4096));
+
+            // Physics test bodies use the same Vulkan instance pass as ECS modules.
+            visibleEntityCount += terrainPhysics.AppendRenderInstances(
+                entityRenderInstances, visibleEntityCount);
+
+            // Render a static target plate aligned with the SDF surface normal.
+            if (simulationSandboxPanel.HasTarget &&
+                visibleEntityCount < entityRenderInstances.Length)
+            {
+                Vector3 normal = simulationSandboxPanel.SandboxTargetNormal;
+                normal = normal.LengthSquared() > 1e-8f
+                    ? Vector3.Normalize(normal)
+                    : Vector3.UnitY;
+
+                entityRenderInstances[visibleEntityCount++] = new EntityRenderData(
+                    simulationSandboxPanel.SandboxTargetPos + normal * 0.10f,
+                    RotationFromUp(normal),
+                    new Vector3(1.25f, 0.06f, 1.25f),
+                    new Vector4(0.04f, 0.90f, 0.88f, 1f),
+                    0,
+                    0,
+                    uint.MaxValue,
+                    0);
+            }
+
             ReadOnlySpan<EntityRenderData> visibleEntities =
                 entityRenderInstances.AsSpan(0, visibleEntityCount);
 

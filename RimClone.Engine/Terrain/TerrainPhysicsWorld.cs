@@ -3,6 +3,7 @@ using System.Numerics;
 using Brutal.JoltApi;
 using Brutal.Numerics;
 using RimClone.Engine.Blueprints;
+using RimClone.Engine.Simulation;
 
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
@@ -41,6 +42,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly HashSet<TerrainPhysicsChunkCoord> _dirtyChunks = new();
     private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
     private readonly List<TestBody> _testBodies = new(16);
+    private readonly HashSet<TerrainPhysicsChunkCoord> _groundCheckResidentChunks = new(32);
     private readonly HashSet<uint> _blueprintBodies = new();
     private readonly HashSet<uint> _staticBlueprintBodies = new();
 
@@ -52,7 +54,6 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private int _focusChunkZ;
     private int _lastWindowDynamicBodyCount = -1;
     private float _stepAccumulator;
-    private float _groundCheckAccumulator;
     private bool _disposed;
     private bool _factoryCreated;
     private bool _typesRegistered;
@@ -183,13 +184,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         if (steps == MaximumSubStepsPerFrame && _stepAccumulator >= FixedStep)
             _stepAccumulator = FixedStep;
 
-        _groundCheckAccumulator += Math.Clamp(deltaTime, 0f, 0.1f);
-        if (_groundCheckAccumulator >= 0.5f)
-        {
-            _groundCheckAccumulator -= 0.5f;
-            RecordGroundCheckBodies();
-        }
-
+        RecordGroundCheckBodies();
         StartNextChunkBuild();
     }
 
@@ -256,26 +251,37 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             $"PHYSICS_TEST_BODIES_SPAWNED count={_testBodies.Count} position={spawn}");
     }
 
-    public void SpawnGroundCheckCube(in CameraState camera)
+    public void SpawnGroundCheckCube(Vector3 surfacePosition)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        Vector3 cameraOffset = new(
-            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
-            camera.Distance * MathF.Sin(camera.Pitch),
-            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
-        Vector3 forward = Vector3.Normalize(-cameraOffset);
-        Vector3 spawnXZ = camera.Target + forward * 10f;
-        float surfaceY = FindSurfaceHeight(spawnXZ.X, spawnXZ.Z);
-        Vector3 surface = new(spawnXZ.X, surfaceY, spawnXZ.Z);
-        EnsureTerrainCollidersAt(surface, 2f);
+        if (!float.IsFinite(surfacePosition.X) ||
+            !float.IsFinite(surfacePosition.Y) ||
+            !float.IsFinite(surfacePosition.Z))
+            throw new ArgumentOutOfRangeException(nameof(surfacePosition));
 
-        const float halfExtent = 0.65f;
-        Vector3 spawn = surface + Vector3.UnitY * 7f;
-        AddTestBody(TerrainPhysicsTestShape.Box, spawn,
-            new Vector3(halfExtent), groundCheck: true);
+        // There is only one baseline drop body: replace the previous B-test cube.
+        for (int i = _testBodies.Count - 1; i >= 0; i--)
+            if (_testBodies[i].GroundCheck)
+                RemoveTestBodyAt(i);
+        _groundCheckResidentChunks.Clear();
+
+        EnsureTerrainCollidersAt(surfacePosition, 32f, pinResident: true);
+
+        Vector3 spawn = new(
+            surfacePosition.X,
+            surfacePosition.Y + 12f,
+            surfacePosition.Z);
+        AddTestBody(
+            TerrainPhysicsTestShape.Box,
+            spawn,
+            Vector3.One,
+            groundCheck: true);
+
         TerrainDiagnostics.Sim(
-            $"BODY_GROUND_CHECK_SPAWN body={_testBodies[^1].BodyId} " +
-            $"position={spawn} surfaceY={surfaceY:0.###} bottomY={spawn.Y - halfExtent:0.###}");
+            $"CUBE_DROP_SPAWN bodyId={_testBodies[^1].BodyId} " +
+            $"pos=<{spawn.X:0.###},{spawn.Y:0.###},{spawn.Z:0.###}> " +
+            $"hitPosY={surfacePosition.Y:0.###} size=2x2x2 spawnOffsetY=12 " +
+            $"colliderRadius=32m pinnedChunks={_groundCheckResidentChunks.Count} allowSleeping=true");
     }
 
     private void RecordGroundCheckBodies()
@@ -283,17 +289,35 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         for (int i = 0; i < _testBodies.Count; i++)
         {
             TestBody body = _testBodies[i];
-            if (!body.GroundCheck)
+            if (!body.GroundCheck || body.TraceFinished)
                 continue;
+
+            bool sleeping = !_bodyInterface.IsActive(body.BodyId);
+            int frameCount = body.TraceFrameCounter + 1;
+            if (frameCount < 15 && !sleeping)
+            {
+                _testBodies[i] = body with { TraceFrameCounter = frameCount };
+                continue;
+            }
+
             _bodyInterface.GetPositionAndRotation(
                 body.BodyId, out float3 rawPosition, out _);
+            float3 velocity = _bodyInterface.GetLinearVelocity(body.BodyId);
             Vector3 position = new(rawPosition.X, rawPosition.Y, rawPosition.Z);
-            float surfaceY = FindSurfaceHeightNear(position);
-            float bottomY = position.Y - body.HalfExtent.Y;
+            float terrainSdfY = FindSurfaceHeightNear(position);
+            float clearanceY = position.Y - body.HalfExtent.Y - terrainSdfY;
+
             TerrainDiagnostics.Sim(
-                $"BODY_GROUND_CHECK body={body.BodyId} y={position.Y:0.###} " +
-                $"sdfSurfaceY={surfaceY:0.###} bottomY={bottomY:0.###} " +
-                $"clearance={bottomY - surfaceY:0.###}m");
+                $"CUBE_DROP_TRACE bodyId={body.BodyId} " +
+                $"pos=<{position.X:0.###},{position.Y:0.###},{position.Z:0.###}> " +
+                $"terrainSdfY={terrainSdfY:0.###} clearanceY={clearanceY:0.###} " +
+                $"isSleeping={sleeping} linearVelY={velocity.Y:0.###}");
+
+            _testBodies[i] = body with
+            {
+                TraceFrameCounter = 0,
+                TraceFinished = sleeping
+            };
         }
     }
 
@@ -310,6 +334,38 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 body.Shape,
                 body.HalfExtent);
         }
+        return count;
+    }
+
+    internal int AppendRenderInstances(Span<EntityRenderData> destination, int startIndex)
+    {
+        if ((uint)startIndex > (uint)destination.Length)
+            throw new ArgumentOutOfRangeException(nameof(startIndex));
+
+        int count = 0;
+        for (int i = 0; i < _testBodies.Count && startIndex + count < destination.Length; i++)
+        {
+            TestBody body = _testBodies[i];
+            _bodyInterface.GetPositionAndRotation(
+                body.BodyId, out float3 rawPosition, out floatQuat rawRotation);
+
+            Vector4 color = body.GroundCheck
+                ? new Vector4(1f, 0.36f, 0.08f, 1f)
+                : body.Shape == TerrainPhysicsTestShape.Box
+                    ? new Vector4(0.92f, 0.76f, 0.24f, 1f)
+                    : new Vector4(0.18f, 0.62f, 0.96f, 1f);
+
+            destination[startIndex + count++] = new EntityRenderData(
+                new Vector3(rawPosition.X, rawPosition.Y, rawPosition.Z),
+                new Quaternion(rawRotation.X, rawRotation.Y, rawRotation.Z, rawRotation.W),
+                body.HalfExtent,
+                color,
+                body.Shape == TerrainPhysicsTestShape.Sphere ? 1 : 0,
+                0,
+                body.BodyId,
+                0);
+        }
+
         return count;
     }
 
@@ -339,6 +395,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 horizontalRadiusChunks: 1,
                 allVerticalChunks: false);
         }
+
+        foreach (TerrainPhysicsChunkCoord pinned in _groundCheckResidentChunks)
+            _nextDesiredChunks.Add(pinned);
 
         Vector3 origin = _world.OriginMeters;
         int centerX = WorldToChunkX(cameraFocus.X, origin);
@@ -1013,7 +1072,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
     internal void EnsureTerrainCollidersAt(
         Vector3 surfacePosition,
-        float horizontalRadiusMeters)
+        float horizontalRadiusMeters,
+        bool pinResident = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!float.IsFinite(surfacePosition.X) ||
@@ -1025,9 +1085,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         Vector3 origin = _world.OriginMeters;
         int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
-        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
         int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
-
         int minX = Math.Clamp(
             (int)MathF.Floor((surfacePosition.X - horizontalRadiusMeters - origin.X) / ChunkSizeMeters),
             0, maxChunkX);
@@ -1040,25 +1098,39 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         int maxZ = Math.Clamp(
             (int)MathF.Floor((surfacePosition.Z + horizontalRadiusMeters - origin.Z) / ChunkSizeMeters),
             0, maxChunkZ);
-        int surfaceChunkY = Math.Clamp(
-            (int)MathF.Floor((surfacePosition.Y - origin.Y) / ChunkSizeMeters),
-            0, maxChunkY);
 
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        float radiusSquared = horizontalRadiusMeters * horizontalRadiusMeters;
         int columns = 0;
         int missingColumns = 0;
         bool centerColumnReady = false;
         int centerChunkX = WorldToChunkX(surfacePosition.X, origin);
+        int centerChunkY = WorldToChunkY(surfacePosition.Y, origin);
         int centerChunkZ = WorldToChunkZ(surfacePosition.Z, origin);
 
         for (int z = minZ; z <= maxZ; z++)
         for (int x = minX; x <= maxX; x++)
         {
-            columns++;
-            bool columnReady = false;
+            float chunkMinX = origin.X + x * ChunkSizeMeters;
+            float chunkMinZ = origin.Z + z * ChunkSizeMeters;
+            float nearestX = Math.Clamp(surfacePosition.X, chunkMinX, chunkMinX + ChunkSizeMeters);
+            float nearestZ = Math.Clamp(surfacePosition.Z, chunkMinZ, chunkMinZ + ChunkSizeMeters);
+            float dx = nearestX - surfacePosition.X;
+            float dz = nearestZ - surfacePosition.Z;
+            if (dx * dx + dz * dz > radiusSquared)
+                continue;
 
-            // Surface Nets assigns a boundary-crossing quad to the tile that
-            // owns its starting sample. Probe the surface band and adjacent
-            // vertical chunks to cover an exact 16 m chunk boundary.
+            columns++;
+            float probeX = chunkMinX + ChunkSizeMeters * 0.5f;
+            float probeZ = chunkMinZ + ChunkSizeMeters * 0.5f;
+            float columnSurfaceY = FindSurfaceHeight(source, probeX, probeZ);
+            int surfaceChunkY = WorldToChunkY(columnSurfaceY, origin);
+            bool columnReady = false;
+            TerrainPhysicsChunkCoord residentChunk = default;
+            int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+
+            // Resolve each XZ column's local Y independently, then cover
+            // Surface Nets ownership on either side of an exact 16 m boundary.
             for (int candidate = 0; candidate < 3 && !columnReady; candidate++)
             {
                 int y = candidate switch
@@ -1072,11 +1144,22 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
                 var chunk = new TerrainPhysicsChunkCoord(x, y, z);
                 _desiredChunks.Add(chunk);
-                columnReady = TryEnsureTerrainChunkResident(chunk);
+                if (!TryEnsureTerrainChunkResident(chunk))
+                    continue;
+
+                residentChunk = chunk;
+                columnReady = true;
             }
 
-            if (!columnReady)
+            if (columnReady)
+            {
+                if (pinResident)
+                    _groundCheckResidentChunks.Add(residentChunk);
+            }
+            else
+            {
                 missingColumns++;
+            }
 
             if (x == centerChunkX && z == centerChunkZ)
                 centerColumnReady = columnReady;
@@ -1084,8 +1167,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         TerrainDiagnostics.Engine(
             $"PHYSICS_SPAWN_SUPPORT position={surfacePosition} radius={horizontalRadiusMeters:0.##}m " +
-            $"surfaceChunk=({centerChunkX},{surfaceChunkY},{centerChunkZ}) columns={columns} " +
-            $"missingColumns={missingColumns} resident={_terrainBodies.Count}");
+            $"surfaceChunk=({centerChunkX},{centerChunkY},{centerChunkZ}) columns={columns} " +
+            $"residentColumns={columns - missingColumns} missingColumns={missingColumns} " +
+            $"pinnedChunks={_groundCheckResidentChunks.Count} resident={_terrainBodies.Count}");
 
         if (!centerColumnReady)
             throw new InvalidOperationException(
@@ -1156,60 +1240,51 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     internal float FindSurfaceHeightNear(Vector3 referencePosition)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        Vector3 origin = source.OriginMeters;
-        int x = Math.Clamp(
-            (int)MathF.Round((referencePosition.X - origin.X) / TerrainGrid.SampleSpacingMeters),
-            0, source.WidthSamples - 1);
-        int z = Math.Clamp(
-            (int)MathF.Round((referencePosition.Z - origin.Z) / TerrainGrid.SampleSpacingMeters),
-            0, source.DepthSamples - 1);
-
-        float targetY = (referencePosition.Y - origin.Y) / TerrainGrid.SampleSpacingMeters;
-        int minY = Math.Clamp((int)MathF.Floor(targetY - 8f), 0, source.HeightSamples - 2);
-        int maxY = Math.Clamp((int)MathF.Ceiling(targetY + 8f), 0, source.HeightSamples - 2);
-        float bestDistance = float.PositiveInfinity;
-        float bestHeight = referencePosition.Y;
-
-        for (int y = minY; y <= maxY; y++)
-        {
-            float lower = source.GetDensity(x, y, z);
-            float upper = source.GetDensity(x, y + 1, z);
-            if ((lower > 0f) == (upper > 0f))
-                continue;
-
-            float t = lower / (lower - upper);
-            float height = origin.Y + (y + t) * TerrainGrid.SampleSpacingMeters;
-            float distance = MathF.Abs(height - referencePosition.Y);
-            if (distance >= bestDistance)
-                continue;
-
-            bestDistance = distance;
-            bestHeight = height;
-        }
-
-        return bestHeight;
+        return FindSurfaceHeight(source, referencePosition.X, referencePosition.Z);
     }
 
     private float FindSurfaceHeight(float worldX, float worldZ)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        Vector3 origin = source.OriginMeters;
-        int x = Math.Clamp(
-            (int)MathF.Round((worldX - origin.X) / TerrainGrid.SampleSpacingMeters),
-            0, source.WidthSamples - 1);
-        int z = Math.Clamp(
-            (int)MathF.Round((worldZ - origin.Z) / TerrainGrid.SampleSpacingMeters),
-            0, source.DepthSamples - 1);
+        return FindSurfaceHeight(source, worldX, worldZ);
+    }
 
+    private static float FindSurfaceHeight(
+        TerrainDensitySnapshot source,
+        float worldX,
+        float worldZ)
+    {
+        Vector3 origin = source.OriginMeters;
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        float upperY = origin.Y + (source.HeightSamples - 1) * spacing;
+        float upperDensity = SampleDensity(source, new Vector3(worldX, upperY, worldZ));
+
+        // Use trilinear SDF samples at the requested XZ coordinate, then bisect
+        // the air-to-solid crossing rather than snapping the query to a grid column.
         for (int y = source.HeightSamples - 2; y >= 0; y--)
         {
-            float lower = source.GetDensity(x, y, z);
-            float upper = source.GetDensity(x, y + 1, z);
-            if (lower <= 0f || upper > 0f)
-                continue;
+            float lowerY = origin.Y + y * spacing;
+            float lowerDensity = SampleDensity(source, new Vector3(worldX, lowerY, worldZ));
+            if (lowerDensity > 0f && upperDensity <= 0f)
+            {
+                float solidY = lowerY;
+                float airY = upperY;
+                for (int iteration = 0; iteration < 18; iteration++)
+                {
+                    float middleY = (solidY + airY) * 0.5f;
+                    float middleDensity = SampleDensity(
+                        source, new Vector3(worldX, middleY, worldZ));
+                    if (middleDensity > 0f)
+                        solidY = middleY;
+                    else
+                        airY = middleY;
+                }
 
-            float t = lower / (lower - upper);
-            return origin.Y + (y + t) * TerrainGrid.SampleSpacingMeters;
+                return (solidY + airY) * 0.5f;
+            }
+
+            upperY = lowerY;
+            upperDensity = lowerDensity;
         }
 
         return origin.Y;
@@ -1219,6 +1294,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         Math.Clamp(
             (int)MathF.Floor((worldX - origin.X) / ChunkSizeMeters),
             0, (_world.WidthSamples - 2) / ChunkSizeMeters);
+
+    private int WorldToChunkY(float worldY, Vector3 origin) =>
+        Math.Clamp(
+            (int)MathF.Floor((worldY - origin.Y) / ChunkSizeMeters),
+            0, (_world.HeightSamples - 2) / ChunkSizeMeters);
 
     private int WorldToChunkZ(float worldZ, Vector3 origin) =>
         Math.Clamp(
@@ -1242,6 +1322,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private void RemoveTestBodyAt(int index)
     {
         TestBody body = _testBodies[index];
+        if (body.GroundCheck)
+            _groundCheckResidentChunks.Clear();
         _bodyInterface.RemoveBody(body.BodyId);
         _bodyInterface.DestroyBody(body.BodyId);
         body.ShapeHandle.Dispose();
@@ -1332,7 +1414,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         Shape ShapeHandle,
         TerrainPhysicsTestShape Shape,
         Vector3 HalfExtent,
-        bool GroundCheck);
+        bool GroundCheck,
+        int TraceFrameCounter = 0,
+        bool TraceFinished = false);
 
     private sealed class ChunkBuildResult : IDisposable
     {
