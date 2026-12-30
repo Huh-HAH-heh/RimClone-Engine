@@ -23,6 +23,10 @@ void main()
     float lighting = 0.30 + diffuse * 0.70;
     vec3 color = inBaseColor.rgb * lighting;
 
+    // Cyan optics/visors are emissive accents; keep them bright even on shadowed faces.
+    if (inBaseColor.r < 0.25 && inBaseColor.g > 0.82 && inBaseColor.b > 0.82)
+        color = max(color, inBaseColor.rgb * 1.15);
+
     // Bit 1 is the persistent Damaged marker. Destroyed modules are filtered on CPU.
     if ((inMetadata.y & 2u) != 0u)
         color = mix(color, vec3(1.0, 0.24, 0.035), 0.42);

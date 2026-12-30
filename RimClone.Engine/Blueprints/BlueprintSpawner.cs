@@ -31,22 +31,36 @@ internal sealed class BlueprintSpawner
         Quaternion worldRotation)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
-        surfacePosition.Y = _physics.FindSurfaceHeightNear(surfacePosition);
+        if (!float.IsFinite(surfacePosition.X) ||
+            !float.IsFinite(surfacePosition.Y) ||
+            !float.IsFinite(surfacePosition.Z))
+            throw new ArgumentOutOfRangeException(nameof(surfacePosition));
+        worldRotation = Quaternion.Normalize(worldRotation);
         BootTrace.Step($"EntityBlueprint.Spawn BEGIN name={blueprint.Name} nodes={blueprint.Nodes.Length} surface={surfacePosition}");
 
         GetSpawnBounds(blueprint, worldRotation, out float minimumBottomOffset, out float supportRadius);
+        if (!float.IsFinite(minimumBottomOffset))
+            throw new InvalidOperationException("Blueprint has no finite lower bound.");
         BootTrace.Step(
             $"BlueprintSpawner.EnsureTerrainSupport BEGIN name={blueprint.Name} " +
             $"radius={supportRadius:0.##}m surface={surfacePosition}");
         _physics.EnsureTerrainCollidersAt(surfacePosition, supportRadius);
 
-        Vector3 worldPosition = surfacePosition;
-        worldPosition.Y = MathF.Max(
-            worldPosition.Y,
-            surfacePosition.Y + 0.5f - minimumBottomOffset);
+        // Jolt's body position is the compound shape origin (not its COM).
+        // The local AABB bottom is aligned exactly with the SDF hit plane.
+        Vector3 worldPosition = new(
+            surfacePosition.X,
+            surfacePosition.Y - minimumBottomOffset,
+            surfacePosition.Z);
+        float bottomWorldY = worldPosition.Y + minimumBottomOffset;
         BootTrace.Step(
             $"BlueprintSpawner.EnsureTerrainSupport DONE name={blueprint.Name} " +
-            $"spawnPosition={worldPosition} clearance=0.5m");
+            $"spawnPosition={worldPosition} localBottom={minimumBottomOffset:0.###}m " +
+            $"bottomWorldY={bottomWorldY:0.###}m surfaceY={surfacePosition.Y:0.###}m clearance=0m");
+        TerrainDiagnostics.Sim(
+            $"BLUEPRINT_SPAWN_COORDINATES name={blueprint.Name} sdfHit={surfacePosition} " +
+            $"joltRoot={worldPosition} localBottom={minimumBottomOffset:0.###} " +
+            $"bottomWorldY={bottomWorldY:0.###}");
 
         int nodeCount = blueprint.Nodes.Length;
         var indices = new int[nodeCount];

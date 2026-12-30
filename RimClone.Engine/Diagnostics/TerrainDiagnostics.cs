@@ -149,8 +149,6 @@ internal static class TerrainDiagnostics
 
     private static long _frameCount;
     private static long _frameIntervalCount;
-    private static long _firstRenderedFrameTimestamp;
-    private static long _lastRenderedFrameTimestamp;
     private static long _lastRecordedFrameId;
     private static long _duplicateFrameRecords;
     private static double _frameSum;
@@ -414,10 +412,10 @@ internal static class TerrainDiagnostics
     }
 
     /// <summary>
-    /// Counts every successfully rendered frame independently from the optional
-    /// benchmark subsystem. This is the source for summary.txt frame/FPS/p95.
+    /// Counts completed RenderFrame calls; frameIntervalMs comes from the main
+    /// GLFW loop clock shared with the FRAME_WINDOW benchmark samples.
     /// </summary>
-    public static void RecordFrame(long frameId)
+    public static void RecordFrame(long frameId, double frameIntervalMs)
     {
         if (frameId <= 0 || Volatile.Read(ref _channel) is null)
             return;
@@ -441,27 +439,20 @@ internal static class TerrainDiagnostics
             previousFrameId = observedFrameId;
         }
 
-        // This call is made only after RenderFrame returns (submit + present),
-        // so the interval measures completed render frames rather than loop ticks.
-        long now = Stopwatch.GetTimestamp();
-        if (_frameCount == 0)
-            _firstRenderedFrameTimestamp = now;
-        else
+        // Use the same GLFW loop interval that RecordBenchFrame writes to
+        // FRAME_WINDOW. Present may return before v-sync pacing is observed on
+        // the CPU, so timestamping immediately after RenderFrame can overstate FPS.
+        if (double.IsFinite(frameIntervalMs) && frameIntervalMs > 0d)
         {
-            double intervalMs =
-                (now - _lastRenderedFrameTimestamp) * MillisecondsPerStopwatchTick;
-            if (double.IsFinite(intervalMs) && intervalMs > 0d)
-            {
-                _frameIntervalCount++;
-                _frameSum += intervalMs;
-                _frameMax = Math.Max(_frameMax, intervalMs);
-                _lastFrameIntervalMs = intervalMs;
-                AddHistogram(_frameHistogram, intervalMs);
-            }
+            _frameIntervalCount++;
+            _frameSum += frameIntervalMs;
+            _frameMax = Math.Max(_frameMax, frameIntervalMs);
+            _lastFrameIntervalMs = frameIntervalMs;
+            AddHistogram(_frameHistogram, frameIntervalMs);
         }
 
-        _lastRenderedFrameTimestamp = now;
         _frameCount++;
+        long now = Stopwatch.GetTimestamp();
 
         if (now - _lastSampleTimestamp >= Stopwatch.Frequency)
         {
@@ -700,6 +691,7 @@ internal static class TerrainDiagnostics
         _benchRenderCpuSum = 0d;
         _benchRenderCpuMax = 0d;
         _frameCount = 0;
+        _frameIntervalCount = 0;
         _lastRecordedFrameId = 0;
         _duplicateFrameRecords = 0;
         _frameSum = 0d;
@@ -969,11 +961,8 @@ internal static class TerrainDiagnostics
     {
         double elapsedSeconds = Stopwatch.GetElapsedTime(_startedTimestamp).TotalSeconds;
         double averageFrameMs = Average(_frameSum, _frameIntervalCount);
-        double renderDurationSeconds = _frameCount > 1 && _lastRenderedFrameTimestamp > _firstRenderedFrameTimestamp
-            ? (_lastRenderedFrameTimestamp - _firstRenderedFrameTimestamp) / (double)Stopwatch.Frequency
-            : 0d;
-        double averageFps = renderDurationSeconds > 0d
-            ? (_frameCount - 1) / renderDurationSeconds
+        double averageFps = _frameSum > 0d
+            ? _frameIntervalCount * 1000d / _frameSum
             : 0d;
 
         var report = new StringBuilder(2048);
@@ -985,7 +974,8 @@ internal static class TerrainDiagnostics
         report.AppendLine($"Frames: {_frameCount:N0}");
         report.AppendLine($"Duplicate frame records suppressed: {Interlocked.Read(ref _duplicateFrameRecords):N0}");
         report.AppendLine($"Average FPS: {averageFps:0.0}");
-        report.AppendLine($"Rendered-frame interval ms: samples={_frameIntervalCount:N0}, avg={averageFrameMs:0.###}, p95<={Percentile95(_frameHistogram, _frameIntervalCount)}, max={_frameMax:0.###}");
+        report.AppendLine("Frame interval source: GLFW loop clock (same source as FRAME_WINDOW)");
+        report.AppendLine($"Loop-frame interval ms: samples={_frameIntervalCount:N0}, avg={averageFrameMs:0.###}, p95<={Percentile95(_frameHistogram, _frameIntervalCount)}, max={_frameMax:0.###}");
         report.AppendLine();
         report.AppendLine("[LOD MAIN THREAD]");
         report.AppendLine($"Update ms: avg={Average(_mainUpdateSum, _mainUpdateCount):0.###}, p95<={Percentile95(_mainUpdateHistogram, _mainUpdateCount)}, max={_mainUpdateMax:0.###}");

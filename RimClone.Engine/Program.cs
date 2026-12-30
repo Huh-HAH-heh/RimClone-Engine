@@ -203,6 +203,72 @@ internal static class Program
         }
     }
 
+    private static void DrawSandboxTargetMarker(
+        SimulationSandboxPanel sandbox,
+        in CameraState camera,
+        int2 viewportSize,
+        float cameraFovDegrees)
+    {
+        if (!sandbox.HasTarget || viewportSize.X <= 0 || viewportSize.Y <= 0)
+            return;
+
+        Vector3 normal = sandbox.SandboxTargetNormal;
+        if (normal.LengthSquared() < 1e-8f)
+            normal = Vector3.UnitY;
+        else
+            normal = Vector3.Normalize(normal);
+
+        Vector3 tangent = Vector3.Cross(normal, Vector3.UnitZ);
+        if (tangent.LengthSquared() < 1e-6f)
+            tangent = Vector3.Cross(normal, Vector3.UnitX);
+        tangent = Vector3.Normalize(tangent);
+        Vector3 bitangent = Vector3.Normalize(Vector3.Cross(normal, tangent));
+
+        const int segments = 40;
+        const float radius = 0.72f;
+        Span<Vector2> projectedRing = stackalloc Vector2[segments + 1];
+        Span<bool> visible = stackalloc bool[segments + 1];
+        Vector2 viewport = new(viewportSize.X, viewportSize.Y);
+        Vector3 center = sandbox.SandboxTargetPos + normal * 0.035f;
+
+        for (int i = 0; i <= segments; i++)
+        {
+            float angle = MathF.Tau * i / segments;
+            Vector3 point = center +
+                tangent * (MathF.Cos(angle) * radius) +
+                bitangent * (MathF.Sin(angle) * radius);
+            visible[i] = TryProjectPhysicsPoint(
+                point, camera, viewport, cameraFovDegrees, out projectedRing[i]);
+        }
+
+        ImDrawListPtr drawList = ImGui.GetForegroundDrawList();
+        ImColor8 markerColor = new(35, 250, 220, 245);
+        for (int i = 0; i < segments; i++)
+        {
+            if (!visible[i] || !visible[i + 1])
+                continue;
+            Vector2 a = projectedRing[i];
+            Vector2 b = projectedRing[i + 1];
+            drawList.AddLine(new float2(a.X, a.Y), new float2(b.X, b.Y), markerColor, 2.5f);
+        }
+
+        if (!TryProjectPhysicsPoint(center, camera, viewport, cameraFovDegrees, out Vector2 screenCenter))
+            return;
+
+        Vector3 crossA = center - tangent * 0.34f;
+        Vector3 crossB = center + tangent * 0.34f;
+        Vector3 crossC = center - bitangent * 0.34f;
+        Vector3 crossD = center + bitangent * 0.34f;
+        if (TryProjectPhysicsPoint(crossA, camera, viewport, cameraFovDegrees, out Vector2 a2) &&
+            TryProjectPhysicsPoint(crossB, camera, viewport, cameraFovDegrees, out Vector2 b2))
+            drawList.AddLine(new float2(a2.X, a2.Y), new float2(b2.X, b2.Y), markerColor, 2.5f);
+        if (TryProjectPhysicsPoint(crossC, camera, viewport, cameraFovDegrees, out Vector2 c2) &&
+            TryProjectPhysicsPoint(crossD, camera, viewport, cameraFovDegrees, out Vector2 d2))
+            drawList.AddLine(new float2(c2.X, c2.Y), new float2(d2.X, d2.Y), markerColor, 2.5f);
+
+        drawList.AddCircle(new float2(screenCenter.X, screenCenter.Y), 4.5f, markerColor, 0, 2f);
+    }
+
     private static bool TryProjectPhysicsPoint(
         Vector3 worldPosition,
         in CameraState camera,
@@ -421,6 +487,11 @@ internal static class Program
         var terrainEditorPanel = new TerrainEditorPanel();
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
+        var simulationSandboxPanel = new SimulationSandboxPanel();
+        bool sandboxShotRequested = false;
+        bool sandboxExplosionRequested = false;
+        bool sandboxSquadRequested = false;
+        bool sandboxStructureRequested = false;
         var cameraInputAdapter = new GlfwCameraInputAdapter();
         long uploadedEditMarkerRevision = -1;
         bool editMarkersVisible = false;
@@ -514,7 +585,7 @@ internal static class Program
 
         }
 
-        window.OnKey += (_, key, _, action, _) =>
+        window.OnKey += (_, key, _, action, modifiers) =>
         {
             bool down = action != GlfwKeyAction.Release;
             cameraInputAdapter.OnKey(key, down);
@@ -551,6 +622,25 @@ internal static class Program
 
             if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
                 return;
+
+            if (key == GlfwKey.T)
+            {
+                if ((modifiers & GlfwModifier.Shift) != 0)
+                    sandboxExplosionRequested = true;
+                else
+                    sandboxShotRequested = true;
+                return;
+            }
+            if (key == GlfwKey.G)
+            {
+                sandboxSquadRequested = true;
+                return;
+            }
+            if (key == GlfwKey.H)
+            {
+                sandboxStructureRequested = true;
+                return;
+            }
 
             if (key == GlfwKey.F5)
             {
@@ -917,13 +1007,19 @@ internal static class Program
             settings.AutoRotate = autoRotate;
             settings.ShowHorizontalSlice = showHorizontalSlice;
 
-            ImGui.SetNextWindowPos(new float2(16f, 16f), ImGuiCond.FirstUseEver);
+            float hudMaxWidth = Math.Max(1f, window.Size.X - 32f);
+            float hudMaxHeight = Math.Max(1f, window.Size.Y - 32f);
+            ImGui.SetNextWindowSizeConstraints(
+                new float2(Math.Min(280f, hudMaxWidth), 0f),
+                new float2(hudMaxWidth, hudMaxHeight));
+            ImGui.SetNextWindowPos(new float2(16f, 16f), ImGuiCond.Always);
             if (ImGui.Begin(
                     "Sparse Brick / Vulkan raymarch"u8,
                     ImGuiWindowFlags.NoCollapse |
                     ImGuiWindowFlags.NoSavedSettings |
                     ImGuiWindowFlags.AlwaysAutoResize))
             {
+                ImGui.PushTextWrapPos(Math.Max(1f, hudMaxWidth - 40f));
                 if (settings.ShowFps)
                     ImGui.Text($"FPS: {(deltaTime > 0f ? 1.0 / deltaTime : 0.0):0}");
 
@@ -990,6 +1086,7 @@ internal static class Program
                 $"uploaded GPU revision: {renderer.TerrainBenchSourceVersion}");
                 if (showHorizontalSlice)
                     ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
+                ImGui.PopTextWrapPos();
             }
             ImGui.End();
 
@@ -1045,104 +1142,60 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
-            ImGui.SetNextWindowPos(new float2(16f, 340f), ImGuiCond.FirstUseEver);
-            if (ImGui.Begin(
-                    "Entity Sandbox"u8,
-                    ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings))
+            simulationSandboxPanel.Draw(terrainPhysics, simulation);
+            bool sandboxTargetCanTrack =
+                !mainMenu.IsOpen &&
+                !settingsVisible &&
+                !ImGui.GetIO().WantCaptureMouse &&
+                !simulationSandboxPanel.PanelHoveredThisFrame;
+
+            // The sandbox target is separate from the terrain editor hit. UI hover
+            // freezes it so clicking a button can never move the spawn/impact point.
+            simulationSandboxPanel.UpdateTarget(
+                worldScene,
+                terrainEditorInput,
+                camera.State,
+                new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                sandboxTargetCanTrack,
+                showHorizontalSlice,
+                settings.HorizontalSliceHeightMeters);
+
+            bool sandboxCommandRequested =
+                sandboxShotRequested || sandboxExplosionRequested ||
+                sandboxSquadRequested || sandboxStructureRequested;
+            if (sandboxCommandRequested)
             {
-                ImGui.Text($"Graphs: {simulation.StructuralIntegrity.GraphCount} | " +
-                           $"nodes: {simulation.StructuralIntegrity.ActiveNodeCount} | " +
-                           $"dynamic bodies: {terrainPhysics.TotalDynamicBodyCount}");
-                bool hasSurfaceHit = terrainEditor.HasHit;
-                ImGui.Text(hasSurfaceHit
-                    ? $"SDF target: {terrainEditor.HitPosition}"
-                    : "Move the cursor over the SDF surface to choose a target.");
+                bool liveTargetAllowed =
+                    !mainMenu.IsOpen &&
+                    !settingsVisible &&
+                    !ImGui.GetIO().WantCaptureMouse;
+                bool liveTargetHit = liveTargetAllowed &&
+                    simulationSandboxPanel.UpdateTargetFromCursor(
+                        worldScene,
+                        terrainEditorInput,
+                        camera.State,
+                        new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                        showHorizontalSlice,
+                        settings.HorizontalSliceHeightMeters);
 
-                if (ImGui.Button("Spawn structure"u8))
-                {
-                    if (hasSurfaceHit)
-                    {
-                        try
-                        {
-                            simulation.Spawner.Spawn(
-                                StructureBlueprintGenerator.CreateDefault(),
-                                terrainEditor.HitPosition,
-                                Quaternion.Identity);
-                        }
-                        catch (Exception exception)
-                        {
-                            TerrainDiagnostics.Sim(
-                                $"BLUEPRINT_SPAWN_REJECTED type=structure " +
-                                $"error={exception.GetBaseException().Message}");
-                        }
-                    }
-                    else
-                        TerrainDiagnostics.Sim("BLUEPRINT_SPAWN_REJECTED reason=no-sdf-hit type=structure");
-                }
-
-                ImGui.SameLine();
-                if (ImGui.Button("Spawn robot squad"u8))
-                {
-                    if (hasSurfaceHit)
-                    {
-                        EntityBlueprint robot = UnitBlueprintGenerator.CreateRobot();
-                        int spawned = 0;
-                        try
-                        {
-                            for (int i = 0; i < 3; i++)
-                            {
-                                Vector3 offset = new((i - 1) * 2.4f, 0f, 2.2f);
-                                simulation.Spawner.Spawn(
-                                    robot,
-                                    terrainEditor.HitPosition + offset,
-                                    Quaternion.Identity);
-                                spawned++;
-                            }
-                            TerrainDiagnostics.Sim(
-                                $"ROBOT_SQUAD_SPAWNED count={spawned} target={terrainEditor.HitPosition}");
-                        }
-                        catch (Exception exception)
-                        {
-                            TerrainDiagnostics.Sim(
-                                $"BLUEPRINT_SPAWN_REJECTED type=robot-squad spawned={spawned} " +
-                                $"error={exception.GetBaseException().Message}");
-                        }
-                    }
-                    else
-                        TerrainDiagnostics.Sim("BLUEPRINT_SPAWN_REJECTED reason=no-sdf-hit type=robot-squad");
-                }
-
-                if (ImGui.Button("Explosion at cursor"u8))
-                {
-                    if (hasSurfaceHit)
-                    {
-                        int affected = simulation.StructuralIntegrity.ApplyExplosion(
-                            terrainEditor.HitPosition, radius: 5.5f,
-                            damage: 260f, impulseStrength: 220f);
-                        TerrainDiagnostics.Sim(
-                            $"SANDBOX_EXPLOSION affectedNodes={affected} position={terrainEditor.HitPosition}");
-                    }
-                    else
-                        TerrainDiagnostics.Sim("EXPLOSION_REJECTED reason=no-sdf-hit");
-                }
-
-                ImGui.SameLine();
-                if (ImGui.Button("Shot at cursor"u8))
-                {
-                    if (hasSurfaceHit)
-                    {
-                        Vector3 impulse = terrainEditor.HitNormal * 110f + Vector3.UnitY * 24f;
-                        bool hit = simulation.StructuralIntegrity.ApplyHit(
-                            terrainEditor.HitPosition, searchRadius: 3.0f,
-                            damage: 115f, impulse: impulse);
-                        TerrainDiagnostics.Sim(
-                            $"SANDBOX_SHOT hit={hit} position={terrainEditor.HitPosition}");
-                    }
-                    else
-                        TerrainDiagnostics.Sim("SHOT_REJECTED reason=no-sdf-hit");
-                }
+                if (!liveTargetAllowed)
+                    TerrainDiagnostics.Sim("SANDBOX_HOTKEY_REJECTED reason=gui-capture");
+                else if (!liveTargetHit)
+                    TerrainDiagnostics.Sim("SANDBOX_HOTKEY_REJECTED reason=no-live-sdf-hit");
+                else if (sandboxExplosionRequested)
+                    simulationSandboxPanel.ApplyExplosion(simulation);
+                else if (sandboxShotRequested)
+                    simulationSandboxPanel.ApplyShot(simulation);
+                else if (sandboxSquadRequested)
+                    simulationSandboxPanel.SpawnRobotSquad(terrainPhysics, simulation);
+                else if (sandboxStructureRequested)
+                    simulationSandboxPanel.SpawnStructure(simulation);
             }
-            ImGui.End();
+
+            sandboxShotRequested = false;
+            sandboxExplosionRequested = false;
+            sandboxSquadRequested = false;
+            sandboxStructureRequested = false;
 
             bool guiCapture = ImGui.GetIO().WantCaptureMouse;
             string? brushInputBlockReason = !settings.TerrainEditingEnabled ? "brush-disabled" :
@@ -1294,6 +1347,8 @@ internal static class Program
             }
             DrawTerrainPhysicsDiagnostics(
                 terrainPhysics, cameraState, window.Size, settings.CameraFovDegrees);
+            DrawSandboxTargetMarker(
+                simulationSandboxPanel, cameraState, window.Size, settings.CameraFovDegrees);
 
             UiTheme.Pop();
             ImGui.Render();
@@ -1348,7 +1403,7 @@ internal static class Program
                 settings.EnableAiVision);
 
             // Exactly one diagnostics record for this completed RenderFrame.
-            TerrainDiagnostics.RecordFrame(++renderedFrameSequence);
+            TerrainDiagnostics.RecordFrame(++renderedFrameSequence, frameIntervalMs);
 
             if (volumeBench is not null)
             {

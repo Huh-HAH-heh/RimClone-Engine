@@ -780,6 +780,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         out Vector3 position,
         out Quaternion rotation)
     {
+        // Jolt stores simulation state around COM internally, but this API returns
+        // the original shape origin (Body::GetPosition), matching BodyCreationSettings.Position.
+        // Do not apply Shape.GetCenterOfMass() again: that would double-offset the root.
         _bodyInterface.GetPositionAndRotation(bodyId, out float3 p, out floatQuat q);
         position = new Vector3(p.X, p.Y, p.Z);
         rotation = new Quaternion(q.X, q.Y, q.Z, q.W);
