@@ -636,7 +636,21 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             return;
         }
 
-        if (InstallChunkBuildResult(result, hasEdit ? editBounds : default) && hasEdit)
+        bool installed = InstallChunkBuildResult(
+            result, hasEdit ? editBounds : default);
+        if (!installed)
+        {
+            if (_desiredChunks.Contains(result.Coordinate))
+            {
+                if (_dirtyEditBounds.ContainsKey(result.Coordinate))
+                    QueueDirtyBuild(result.Coordinate);
+                else
+                    QueueBuild(result.Coordinate);
+            }
+            return;
+        }
+
+        if (hasEdit)
         {
             _dirtyEditBounds.Remove(result.Coordinate);
             _dirtySourceVersions.Remove(result.Coordinate);
@@ -701,7 +715,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             if (newlyCreatedBodyId != uint.MaxValue)
             {
                 if (newlyCreatedBodyRegistered)
+                {
                     _terrainBodies.Remove(result.Coordinate);
+                    // Release the staging reference after the body drops its shape reference.
+                    result.Shape.Dispose();
+                }
                 _bodyInterface.RemoveBody(newlyCreatedBodyId);
                 _bodyInterface.DestroyBody(newlyCreatedBodyId);
             }
