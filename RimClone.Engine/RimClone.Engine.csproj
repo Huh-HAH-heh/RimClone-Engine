@@ -31,6 +31,18 @@
                       LogicalName="RimClone.Engine.Graphics.Shaders.EntityInstanced.frag" />
   </ItemGroup>
 
+  <Target Name="DownloadKenneyModelsIfMissing"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(OS)' == 'Windows_NT' and !Exists('$(MSBuildProjectDirectory)/Assets/Models/blocky-characters/character-a.glb')">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../scripts/download_kenney_glb.ps1&quot;" />
+    <ItemGroup>
+      <KenneyModelFiles Include="$(MSBuildProjectDirectory)/Assets/Models/**/*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(KenneyModelFiles)"
+          DestinationFiles="@(KenneyModelFiles->'$(OutDir)Assets/Models/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Ahwoo.Brutal.Core" Version="2026.10.4" />
     <PackageReference Include="Ahwoo.Brutal.Memory" Version="2026.10.2" />

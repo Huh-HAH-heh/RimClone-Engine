@@ -37,21 +37,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private int EntityMeshCount => BuiltInEntityPrimitiveTypes.Length + _entityMeshAssets.Length;
     private const float EntityNearPlane = 0.1f;
     private const float EntityFarPlane = 20_000f;
-    private const int EntityGpuVertexStride = 32;
+    private const int EntityGpuVertexStride = 48;
     private const int EntityGpuInstanceStride = 80;
     private const int EntityPushConstantSize = 96;
 
-    // GLSL geometry SSBO is vec4[]: position and normal are consecutive vec4 values.
+    // GLSL geometry SSBO is vec4[]: position, normal and BaseColor are consecutive.
     [StructLayout(LayoutKind.Explicit, Size = EntityGpuVertexStride)]
     private struct EntityGpuVertex
     {
         [FieldOffset(0)] public Vector4 Position;
         [FieldOffset(16)] public Vector4 Normal;
+        [FieldOffset(32)] public Vector4 Color;
 
-        public EntityGpuVertex(Vector3 position, Vector3 normal)
+        public EntityGpuVertex(Vector3 position, Vector3 normal, Vector4 color)
         {
             Position = new Vector4(position, 1f);
             Normal = new Vector4(normal, 0f);
+            Color = color;
         }
     }
 
@@ -134,6 +136,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             sizeof(EntityGpuVertex) == EntityGpuVertexStride &&
             Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Position)) == 0 &&
             Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Normal)) == 16 &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Color)) == 32 &&
             sizeof(EntityGpuInstance) == EntityGpuInstanceStride &&
             Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Position)) == 0 &&
             Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Rotation)) == 16 &&
@@ -189,13 +192,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private static EntityGpuVertex[] BuildEntityGeometry()
     {
-        if (BuiltInEntityPrimitiveTypes.Length != 3 ||
+        if (BuiltInEntityPrimitiveTypes.Length != 4 ||
             BuiltInEntityPrimitiveTypes[0] != BlueprintPrimitive.Box ||
             BuiltInEntityPrimitiveTypes[1] != BlueprintPrimitive.Capsule ||
             BuiltInEntityPrimitiveTypes[2] != BlueprintPrimitive.Cylinder ||
+            BuiltInEntityPrimitiveTypes[3] != BlueprintPrimitive.Wedge ||
             (int)BlueprintPrimitive.Box != 0 ||
             (int)BlueprintPrimitive.Capsule != 1 ||
-            (int)BlueprintPrimitive.Cylinder != 2)
+            (int)BlueprintPrimitive.Cylinder != 2 ||
+            (int)BlueprintPrimitive.Wedge != 3)
             throw new InvalidOperationException(
                 $"BlueprintPrimitive registry is not fully implemented by EntityInstancedPass. " +
                 $"registered=[{string.Join(",", BuiltInEntityPrimitiveTypes)}].");
@@ -204,50 +209,46 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             EntityVerticesPerMesh * BuiltInEntityPrimitiveTypes.Length];
         int cursor = 0;
 
-        static void AddTriangle(
-            Span<EntityGpuVertex> output,
-            ref int index,
-            Vector3 a,
-            Vector3 b,
-            Vector3 c)
+        static void AddTriangle(Span<EntityGpuVertex> output, ref int index, Vector3 a, Vector3 b, Vector3 c)
         {
             Vector3 cross = Vector3.Cross(b - a, c - a);
             float areaSquared = cross.LengthSquared();
             if (!float.IsFinite(areaSquared) || areaSquared <= 1e-10f)
                 throw new InvalidOperationException("Procedural entity mesh contains a degenerate triangle.");
             Vector3 normal = Vector3.Normalize(cross);
-            output[index++] = new EntityGpuVertex(a, normal);
-            output[index++] = new EntityGpuVertex(b, normal);
-            output[index++] = new EntityGpuVertex(c, normal);
+            output[index++] = new EntityGpuVertex(a, normal, Vector4.One);
+            output[index++] = new EntityGpuVertex(b, normal, Vector4.One);
+            output[index++] = new EntityGpuVertex(c, normal, Vector4.One);
         }
 
-        static void AddQuad(
-            Span<EntityGpuVertex> output,
-            ref int index,
-            Vector3 a,
-            Vector3 b,
-            Vector3 c,
-            Vector3 d)
+        static void AddQuad(Span<EntityGpuVertex> output, ref int index, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
         {
             AddTriangle(output, ref index, a, b, c);
             AddTriangle(output, ref index, a, c, d);
         }
 
-        // Built-in geometry order is the BlueprintPrimitive enum order.
+        static void AddQuadFan(Span<EntityGpuVertex> output, ref int index, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            Vector3 center = (a + b + c + d) * 0.25f;
+            AddTriangle(output, ref index, a, b, center);
+            AddTriangle(output, ref index, b, c, center);
+            AddTriangle(output, ref index, c, d, center);
+            AddTriangle(output, ref index, d, a, center);
+        }
+
         Span<EntityGpuVertex> box = vertices.AsSpan(
             (int)BlueprintPrimitive.Box * EntityVerticesPerMesh, EntityVerticesPerMesh);
         Vector3 nnn = new(-1f, -1f, -1f), pnn = new(1f, -1f, -1f);
         Vector3 ppn = new(1f, 1f, -1f), npn = new(-1f, 1f, -1f);
         Vector3 nnp = new(-1f, -1f, 1f), pnp = new(1f, -1f, 1f);
         Vector3 ppp = new(1f, 1f, 1f), npp = new(-1f, 1f, 1f);
-        AddQuad(box, ref cursor, nnn, npn, ppn, pnn); // -Z
-        AddQuad(box, ref cursor, nnp, pnp, ppp, npp); // +Z
-        AddQuad(box, ref cursor, nnn, nnp, npp, npn); // -X
-        AddQuad(box, ref cursor, pnn, ppn, ppp, pnp); // +X
-        AddQuad(box, ref cursor, npn, npp, ppp, ppn); // +Y
-        AddQuad(box, ref cursor, nnn, pnn, pnp, nnp); // -Y
+        AddQuad(box, ref cursor, nnn, npn, ppn, pnn);
+        AddQuad(box, ref cursor, nnp, pnp, ppp, npp);
+        AddQuad(box, ref cursor, nnn, nnp, npp, npn);
+        AddQuad(box, ref cursor, pnn, ppn, ppp, pnp);
+        AddQuad(box, ref cursor, npn, npp, ppp, ppn);
+        AddQuad(box, ref cursor, nnn, pnn, pnp, nnp);
 
-        // 1: six-sided capsule envelope made from two rounded caps.
         cursor = (int)BlueprintPrimitive.Capsule * EntityVerticesPerMesh;
         Span<EntityGpuVertex> capsule = vertices.AsSpan(cursor, EntityVerticesPerMesh);
         const int ringSegments = 6;
@@ -257,8 +258,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             float angle = i * (MathF.Tau / ringSegments);
             ring[i] = new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle));
         }
-        Vector3 top = new(0f, 1f, 0f);
-        Vector3 bottom = new(0f, -1f, 0f);
+        Vector3 top = new(0f, 1f, 0f), bottom = new(0f, -1f, 0f);
         int capsuleCursor = 0;
         for (int i = 0; i < ringSegments; i++)
         {
@@ -267,7 +267,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             AddTriangle(capsule, ref capsuleCursor, ring[i], ring[next], bottom);
         }
 
-        // 2: triangular-prism cylinder with closed caps; exactly 12 triangles.
         cursor = (int)BlueprintPrimitive.Cylinder * EntityVerticesPerMesh;
         Span<EntityGpuVertex> cylinder = vertices.AsSpan(cursor, EntityVerticesPerMesh);
         Span<Vector3> lower = stackalloc Vector3[3];
@@ -275,26 +274,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         for (int i = 0; i < 3; i++)
         {
             float angle = (i + 0.5f) * (MathF.Tau / 3f);
-            float x = MathF.Cos(angle);
-            float z = MathF.Sin(angle);
+            float x = MathF.Cos(angle), z = MathF.Sin(angle);
             lower[i] = new Vector3(x, -1f, z);
             upper[i] = new Vector3(x, 1f, z);
         }
-
         int cylinderCursor = 0;
         for (int i = 0; i < 3; i++)
         {
             int next = (i + 1) % 3;
-            AddQuad(cylinder, ref cylinderCursor,
-                lower[i], upper[i], upper[next], lower[next]);
-            AddTriangle(cylinder, ref cylinderCursor,
-                Vector3.UnitY, upper[next], upper[i]);
-            AddTriangle(cylinder, ref cylinderCursor,
-                -Vector3.UnitY, lower[i], lower[next]);
+            AddQuad(cylinder, ref cylinderCursor, lower[i], upper[i], upper[next], lower[next]);
+            AddTriangle(cylinder, ref cylinderCursor, Vector3.UnitY, upper[next], upper[i]);
+            AddTriangle(cylinder, ref cylinderCursor, -Vector3.UnitY, lower[i], lower[next]);
         }
 
-        if (capsuleCursor != EntityVerticesPerMesh || cylinderCursor != EntityVerticesPerMesh)
-            throw new InvalidOperationException("Procedural entity mesh topology is not 12 triangles per primitive.");
+        cursor = (int)BlueprintPrimitive.Wedge * EntityVerticesPerMesh;
+        Span<EntityGpuVertex> wedge = vertices.AsSpan(cursor, EntityVerticesPerMesh);
+        Vector3 a = new(-1f, -1f, -1f), b = new(1f, -1f, -1f);
+        Vector3 c = new(-1f, -1f, 1f), d = new(1f, -1f, 1f);
+        Vector3 e = new(-1f, 1f, 1f), f = new(1f, 1f, 1f);
+        int wedgeCursor = 0;
+        AddQuad(wedge, ref wedgeCursor, a, b, d, c);
+        AddQuadFan(wedge, ref wedgeCursor, c, d, f, e);
+        AddTriangle(wedge, ref wedgeCursor, a, c, e);
+        AddTriangle(wedge, ref wedgeCursor, b, f, d);
+        AddQuadFan(wedge, ref wedgeCursor, a, e, f, b);
+        if (capsuleCursor != EntityVerticesPerMesh ||
+            cylinderCursor != EntityVerticesPerMesh ||
+            wedgeCursor != EntityVerticesPerMesh)
+            throw new InvalidOperationException(
+                $"Procedural entity mesh vertex count mismatch: capsule={capsuleCursor}, " +
+                $"cylinder={cylinderCursor}, wedge={wedgeCursor}, expected={EntityVerticesPerMesh}.");
         return vertices;
     }
 
@@ -388,9 +397,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             EntityMeshAsset asset = _entityMeshAssets[i];
             if (asset.Positions.Length < 3 ||
                 asset.Positions.Length != asset.Normals.Length ||
+                asset.Positions.Length != asset.Colors.Length ||
                 (asset.Positions.Length % 3) != 0)
                 throw new InvalidOperationException(
-                    $"Invalid imported mesh '{asset.Name}': positions={asset.Positions.Length}, normals={asset.Normals.Length}.");
+                    $"Invalid imported mesh '{asset.Name}': positions={asset.Positions.Length}, " +
+                    $"normals={asset.Normals.Length}, colors={asset.Colors.Length}.");
 
             totalVertexCount = checked(totalVertexCount + asset.Positions.Length);
             maximumMeshVertices = Math.Max(maximumMeshVertices, asset.Positions.Length);
@@ -416,7 +427,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _entityMeshVertexCounts[meshIndex] = asset.Positions.Length;
             for (int vertex = 0; vertex < asset.Positions.Length; vertex++)
                 vertices[vertexCursor + vertex] =
-                    new EntityGpuVertex(asset.Positions[vertex], asset.Normals[vertex]);
+                    new EntityGpuVertex(
+                        asset.Positions[vertex],
+                        asset.Normals[vertex],
+                        asset.Colors[vertex]);
             vertexCursor += asset.Positions.Length;
         }
 

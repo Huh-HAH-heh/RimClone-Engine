@@ -6,7 +6,8 @@ internal enum BlueprintPrimitive : byte
 {
     Box,
     Capsule,
-    Cylinder
+    Cylinder,
+    Wedge
 }
 
 internal readonly record struct BlueprintTransform(

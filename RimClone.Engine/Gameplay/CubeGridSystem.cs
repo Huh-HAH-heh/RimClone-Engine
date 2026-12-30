@@ -23,7 +23,9 @@ internal enum GridBlockType : byte
     FrameScaffold,
     Thruster,
     Reactor,
-    Storage
+    Storage,
+    Cockpit,
+    Wedge
 }
 
 internal struct GridBlock
@@ -393,27 +395,72 @@ internal sealed class CubeGridSystem : IDisposable
     public void RefreshTerrainSupport()
     {
         SyncGridEntities();
-        long revision = _physics.TerrainSourceVersion;
+        long revision = _physics.TerrainColliderRevision;
         _supportFrame++;
         if (_lastTerrainRevision == revision && (_supportFrame % 15) != 0)
             return;
         _lastTerrainRevision = revision;
+        for (int i = 0; i < _grids.Count; i++)
+            RefreshGridSupport(_grids[i]);
+    }
 
+    public void RefreshTerrainSupport(in TerrainSampleBounds changedBounds)
+    {
+        if (changedBounds.IsEmpty)
+            return;
+        SyncGridEntities();
+        _physics.GetWorldBounds(
+            changedBounds, BlockHalfExtent + 3f,
+            out Vector3 minimum, out Vector3 maximum);
         for (int i = 0; i < _grids.Count; i++)
         {
             CubeGrid grid = _grids[i];
-            Vector3[] centers = GetLocalCenters(grid);
             _physics.GetBodyTransform(grid.BodyId, out Vector3 position, out Quaternion rotation);
-            bool hasContact = _physics.HasGridTerrainContact(centers, position, rotation);
-            if (!hasContact && _physics.IsGridBodyStatic(grid.BodyId))
-            {
-                _physics.SetGridBodyDynamic(grid.BodyId);
-                TerrainDiagnostics.Grid($"GRID_SUPPORT_LOST id={grid.Id} body={grid.BodyId} blocks={grid.Blocks.Count}");
-            }
-            else if (hasContact && !_physics.IsGridBodyStatic(grid.BodyId))
-            {
-                _physics.TrySetGridBodyStatic(grid.BodyId);
-            }
+            if (GridIntersectsBounds(grid, position, rotation, minimum, maximum))
+                RefreshGridSupport(grid, position, rotation);
+        }
+
+        _lastTerrainRevision = _physics.TerrainColliderRevision;
+    }
+
+    private bool GridIntersectsBounds(
+        CubeGrid grid, Vector3 rootPosition, Quaternion rootRotation,
+        Vector3 minimum, Vector3 maximum)
+    {
+        foreach (Vector3I cell in grid.Blocks.Keys)
+        {
+            Vector3 worldCenter = rootPosition +
+                Vector3.Transform(cell.ToVector3() * CellSize, rootRotation);
+            if (worldCenter.X + BlockHalfExtent >= minimum.X &&
+                worldCenter.X - BlockHalfExtent <= maximum.X &&
+                worldCenter.Y + BlockHalfExtent >= minimum.Y &&
+                worldCenter.Y - BlockHalfExtent <= maximum.Y &&
+                worldCenter.Z + BlockHalfExtent >= minimum.Z &&
+                worldCenter.Z - BlockHalfExtent <= maximum.Z)
+                return true;
+        }
+        return false;
+    }
+
+    private void RefreshGridSupport(CubeGrid grid)
+    {
+        _physics.GetBodyTransform(grid.BodyId, out Vector3 position, out Quaternion rotation);
+        RefreshGridSupport(grid, position, rotation);
+    }
+
+    private void RefreshGridSupport(CubeGrid grid, Vector3 position, Quaternion rotation)
+    {
+        Vector3[] centers = GetLocalCenters(grid);
+        bool hasContact = _physics.HasGridTerrainContact(centers, position, rotation);
+        if (!hasContact && _physics.IsGridBodyStatic(grid.BodyId))
+        {
+            _physics.SetGridBodyDynamic(grid.BodyId);
+            TerrainDiagnostics.Grid(
+                $"GRID_SUPPORT_LOST id={grid.Id} body={grid.BodyId} blocks={grid.Blocks.Count} reason=terrain-edit");
+        }
+        else if (hasContact && !_physics.IsGridBodyStatic(grid.BodyId))
+        {
+            _physics.TrySetGridBodyStatic(grid.BodyId);
         }
     }
 
@@ -443,7 +490,8 @@ internal sealed class CubeGridSystem : IDisposable
                     return count;
 
                 Quaternion blockRotation = rootRotation;
-                if (block.Type == GridBlockType.Thruster && block.Facing != default)
+                if ((block.Type == GridBlockType.Thruster || block.Type == GridBlockType.Wedge) &&
+                    block.Facing != default)
                     blockRotation = Quaternion.Normalize(
                         rootRotation * RotationFromForward(block.Facing.ToVector3()));
 
@@ -538,12 +586,21 @@ internal sealed class CubeGridSystem : IDisposable
             throw new ArgumentException("Cannot create an empty CubeGrid.", nameof(blocks));
 
         Vector3[] centers = new Vector3[blocks.Count];
+        bool[] wedgeBlocks = new bool[blocks.Count];
+        Quaternion[] localRotations = new Quaternion[blocks.Count];
         int cursor = 0;
-        foreach (Vector3I cell in blocks.Keys)
-            centers[cursor++] = cell.ToVector3() * CellSize;
-
+        foreach ((Vector3I cell, GridBlock block) in blocks)
+        {
+            centers[cursor] = cell.ToVector3() * CellSize;
+            wedgeBlocks[cursor] = block.Type == GridBlockType.Wedge;
+            localRotations[cursor] =
+                block.Type == GridBlockType.Wedge && block.Facing != default
+                    ? RotationFromForward(block.Facing.ToVector3())
+                    : Quaternion.Identity;
+            cursor++;
+        }
         MutableCompoundShape shape = _physics.CreateGridShape(
-            centers, new Vector3(BlockHalfExtent));
+            centers, wedgeBlocks, localRotations, new Vector3(BlockHalfExtent));
         uint bodyId = uint.MaxValue;
         Entity rootEntity = default;
         bool rootCreated = false;
@@ -735,6 +792,7 @@ internal sealed class CubeGridSystem : IDisposable
         GridBlockType.Reactor => new Vector4(0.20f, 0.78f, 0.63f, 1f),
         GridBlockType.Storage => new Vector4(0.58f, 0.62f, 0.72f, 1f),
         GridBlockType.FrameScaffold => new Vector4(0.32f, 0.72f, 0.88f, 1f),
+        GridBlockType.Cockpit => new Vector4(0.10f, 0.78f, 0.98f, 1f),
         _ => new Vector4(0.42f, 0.52f, 0.62f, 1f)
     };
 

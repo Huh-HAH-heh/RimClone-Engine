@@ -1109,6 +1109,7 @@ internal static class Program
                     "Sparse Brick / Vulkan raymarch"u8,
                     ImGuiWindowFlags.NoCollapse |
                     ImGuiWindowFlags.NoSavedSettings |
+                    ImGuiWindowFlags.NoMove |
                     ImGuiWindowFlags.AlwaysAutoResize))
             {
                 ImGui.PushTextWrapPos(Math.Max(1f, hudMaxWidth - 40f));
@@ -1329,7 +1330,8 @@ internal static class Program
                 {
                     sparseCommittedEdits.Enqueue(committedEdit);
                     int dirtyJoltChunks = committedEdit.AffectsGeometry
-                        ? terrainPhysics.MarkDirty(committedEdit.ChangedBounds)
+                        ? terrainPhysics.MarkDirty(
+                            committedEdit.ChangedBounds, committedEdit.SourceVersion)
                         : 0;
                     TerrainDiagnostics.Bench(
                         $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
@@ -1414,6 +1416,8 @@ internal static class Program
 
             terrainPhysics.Update(camera.State, deltaTime);
             simulation.Update();
+            while (terrainPhysics.TryDequeueColliderEdit(out TerrainSampleBounds colliderEditBounds))
+                cubeGrids.RefreshTerrainSupport(colliderEditBounds);
             cubeGrids.RefreshTerrainSupport();
             workers.Update(deltaTime);
             int physicsDebugBodyCount = 0;

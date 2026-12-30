@@ -11,7 +11,7 @@ struct EntityInstance
     uvec4 metadata;
 };
 
-// CPU EntityGpuVertex is two contiguous vec4 values (32-byte stride).
+// CPU EntityGpuVertex is three contiguous vec4 values (48-byte stride).
 layout(set=0, binding=0, std430) readonly buffer EntityGeometryBuffer
 {
     vec4 entityGeometry[];
@@ -48,8 +48,9 @@ void main()
     EntityInstance instance = entityInstances[gl_InstanceIndex];
     // metadata.x is the absolute vertex offset assigned by the CPU mesh catalog.
     int vertexIndex = int(instance.metadata.x) + gl_VertexIndex;
-    vec3 localPosition = entityGeometry[vertexIndex * 2].xyz;
-    vec3 localNormal = entityGeometry[vertexIndex * 2 + 1].xyz;
+    vec3 localPosition = entityGeometry[vertexIndex * 3].xyz;
+    vec3 localNormal = entityGeometry[vertexIndex * 3 + 1].xyz;
+    vec4 localColor = entityGeometry[vertexIndex * 3 + 2];
 
     vec3 worldPosition = instance.position.xyz +
         rotateByQuaternion(localPosition * instance.scale.xyz, instance.rotation);
@@ -70,7 +71,7 @@ void main()
     {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         outNormal = worldNormal;
-        outBaseColor = instance.baseColor;
+        outBaseColor = instance.baseColor * localColor;
         outViewDirection = vec3(0.0, 0.0, 1.0);
         outMetadata = instance.metadata;
         return;
@@ -87,7 +88,7 @@ void main()
 
     gl_Position = vec4(ndcX * viewDepth, ndcY * viewDepth, depth * viewDepth, viewDepth);
     outNormal = worldNormal;
-    outBaseColor = instance.baseColor;
+    outBaseColor = instance.baseColor * localColor;
     outViewDirection = normalize(cameraPosition - worldPosition);
     outMetadata = instance.metadata;
 }

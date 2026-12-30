@@ -592,3 +592,42 @@ glTF skinning и animation tracks не вычисляются. Если моде
 ближайшему блоку (если он рядом). Панель Entity Sandbox позволяет строить корабли и базы
 по seed, включать незавершённый каркас и создавать рабочих. HUD и Entity Sandbox задают
 фиксированную позицию с X=16 px, чтобы их левые границы не выходили за левый край окна.
+
+## Reactive terrain collision, wedge ships and Kenney GLB assets
+
+A committed density edit passes its `SourceVersion` and exact
+`TerrainSampleBounds` to `TerrainPhysicsWorld.MarkDirty`. Resident intersecting
+chunks are marked in a camera-prioritized dirty queue. The mesh build expands source
+bounds by at least 2 m for triangle extraction and normal sampling. A build is
+discarded when a newer source version reaches the same chunk while it is in flight.
+Existing Jolt terrain bodies keep their BodyID: after a successful rebuild,
+`BodyInterface.SetShape` replaces the immutable `MeshShape` with
+`Activation.DontActivate`. Empty results remove the obsolete collider. The edited
+region is expanded by 3 m and passed to `ActivateBodiesInAABox` after the shape
+update. CubeGrids intersecting that region are immediately rechecked against the SDF
+support test; a static grid that no longer has voxel support becomes dynamic.
+Useful events are `PHYSICS_DIRTY_EDIT`, `PHYSICS_EDIT_ACTIVATION`,
+`PHYSICS_CHUNK_INSTALLED` and `GRID_SUPPORT_LOST`.
+
+Ship layouts are deterministic from the seed. A 4-7 section two-cell-long spine
+varies hull height and width and narrows at the bow and stern. Wings and engine
+gondolas are extruded symmetrically along X with reducing chord and thickness.
+Nose, stern, hull shoulders, wing edges and tips use the built-in `Wedge` primitive.
+Wedge blocks have both an indexed Vulkan mesh and a Jolt convex-hull collider; they
+are not cube-only collision placeholders. The bridge uses a contrasting cockpit
+asset/palette. Main engines face aft, with side and vertical maneuvering thrusters.
+The generator checks every block and facing against its X-mirrored counterpart.
+
+The CC0 asset downloader is `scripts/download_kenney_glb.ps1`. It pins the
+`shorepine/kenney` source revision and downloads existing GLBs from the `space`,
+`space-station`, `mini-characters` and `blocky-characters` packs while preserving
+the directory structure and adjacent texture files. On Windows the project invokes
+the script on first build when the blocky-character GLB is missing, then copies the
+downloaded content into `OutputDirectory/Assets/Models`.
+
+The model catalog imports all nested GLB/GLTF files, bakes node world transforms,
+and stores each primitive's glTF `BaseColor` factor per vertex in the persistent
+entity geometry SSBO. Named NPC head/body/arm/leg nodes are registered as separate
+meshes and placed using the existing gait/IK positions; when semantic nodes are not
+present, the whole-character GLB or procedural skeleton remains the fallback.
+The telemetry HUD is fixed at window position (16,16) and disables window dragging.
