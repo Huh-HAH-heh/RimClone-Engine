@@ -49,6 +49,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private bool _hasFocus;
     private int _focusChunkX;
     private int _focusChunkZ;
+    private int _lastWindowDynamicBodyCount = -1;
     private float _stepAccumulator;
     private bool _disposed;
     private bool _factoryCreated;
@@ -143,6 +144,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             TerrainDiagnostics.Engine(
                 $"PHYSICS_LAYER_FILTER_READY static={StaticTerrainLayer} dynamic={DynamicObjectLayer} " +
                 "staticDynamic=true dynamicDynamic=true");
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_COORDINATE_SPACE origin={_world.OriginMeters} " +
+                $"size={_world.WidthMeters:0}x{_world.DepthMeters:0} chunk={ChunkSizeMeters}m");
             BootTrace.Step("Jolt.TerrainPhysicsWorld READY - PhysicsSystem.Init completed");
             TerrainDiagnostics.Engine(
                 $"PHYSICS_JOLT_READY gravity={_physicsSystem.GetGravity()} " +
@@ -288,7 +292,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         Vector3 origin = _world.OriginMeters;
         int centerX = WorldToChunkX(cameraFocus.X, origin);
         int centerZ = WorldToChunkZ(cameraFocus.Z, origin);
+        int dynamicBodyCount = _testBodies.Count + _blueprintBodies.Count;
         bool changed = !_hasFocus || centerX != _focusChunkX || centerZ != _focusChunkZ ||
+                       dynamicBodyCount != _lastWindowDynamicBodyCount ||
                        _desiredChunks.Count != _nextDesiredChunks.Count;
 
         if (!changed)
@@ -310,6 +316,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         _hasFocus = true;
         _focusChunkX = centerX;
         _focusChunkZ = centerZ;
+        _lastWindowDynamicBodyCount = dynamicBodyCount;
 
         foreach (TerrainPhysicsChunkCoord chunk in _desiredChunks)
         {
@@ -335,7 +342,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         {
             TerrainDiagnostics.Engine(
                 $"PHYSICS_WINDOW center=({_focusChunkX},{_focusChunkZ}) " +
-                $"cameraRadius={HorizontalChunkRadius} dynamicBodies={_testBodies.Count + _blueprintBodies.Count} " +
+                $"cameraRadius={HorizontalChunkRadius} dynamicBodies={dynamicBodyCount} " +
                 $"desired={_desiredChunks.Count} resident={_terrainBodies.Count}");
         }
     }
@@ -927,7 +934,22 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             }
         }
 
-        _dirtyChunks.Remove(chunk);
+        if (_dirtyChunks.Remove(chunk) || result.SourceVersion != _world.Version)
+        {
+            result.Dispose();
+            try
+            {
+                result = BuildChunk(_world.CaptureDensitySnapshot(), chunk);
+            }
+            catch (Exception exception)
+            {
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_SPAWN_SUPPORT_REBUILD_FAILED chunk={chunk} " +
+                    $"error={exception.GetBaseException().Message}");
+                return false;
+            }
+        }
+
         return InstallChunkBuildResult(result);
     }
 
