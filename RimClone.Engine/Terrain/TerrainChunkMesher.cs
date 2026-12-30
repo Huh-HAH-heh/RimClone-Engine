@@ -123,6 +123,11 @@ internal static class TerrainChunkMesher
                 vertexMap[CellMapIndex(x, y, z)] = vertexIndex;
             }
 
+            // Each tile owns the grid edges whose start sample is in [0, Cells).
+            // The end sample at Cells is intentionally sampled as well, so adjacent
+            // tiles share the complete 0..16 boundary data without duplicate quads.
+            // Winding is reversed when the solid side changes; density may have
+            // either gradient sign, but the emitted surface always faces air.
             // X edges. The emitted quad winding points toward +X when the start
             // sample is solid and toward -X when the end sample is solid.
             for (int z = 0; z < Cells; z++)

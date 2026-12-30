@@ -224,8 +224,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         if (_disposed || changedBounds.IsEmpty)
             return 0;
 
+        // Collider rebuild margin must cross a 16 m chunk boundary even when
+        // the brush touches it by only a few samples. Mesh halo remains owned by
+        // TerrainChunkMesher; this 4 m margin selects every affected physics chunk.
         int haloSamples = Math.Max(TerrainGrid.MesherHalo,
-            (int)MathF.Ceiling(2f / TerrainGrid.SampleSpacingMeters));
+            (int)MathF.Ceiling(4f / TerrainGrid.SampleSpacingMeters));
         TerrainSampleBounds meshBounds = changedBounds.Expand(haloSamples);
         int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
         int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
@@ -427,22 +430,22 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         // not just under the camera. Otherwise camera movement unloads the
         // colliders while Jolt bodies are still falling through that region.
         for (int i = 0; i < _testBodies.Count; i++)
-        {
-            uint bodyId = _testBodies[i].BodyId;
-            _bodyInterface.GetPositionAndRotation(bodyId, out float3 position, out _);
-            AddDesiredWindow(
-                new Vector3(position.X, position.Y, position.Z),
-                horizontalRadiusChunks: 1,
-                allVerticalChunks: false);
-        }
+            AddDynamicBodyWindow(_testBodies[i].BodyId);
 
         foreach (uint bodyId in _blueprintBodies)
         {
-            _bodyInterface.GetPositionAndRotation(bodyId, out float3 position, out _);
-            AddDesiredWindow(
-                new Vector3(position.X, position.Y, position.Z),
-                horizontalRadiusChunks: 1,
-                allVerticalChunks: false);
+            if (_staticBlueprintBodies.Contains(bodyId))
+                continue;
+            AddDynamicBodyWindow(bodyId);
+        }
+
+        // CubeGrids are independent Jolt bodies. They used to be counted in
+        // diagnostics but were not included in the terrain residency window.
+        foreach (uint bodyId in _gridBodies)
+        {
+            if (_staticGridBodies.Contains(bodyId))
+                continue;
+            AddDynamicBodyWindow(bodyId);
         }
 
         foreach (TerrainPhysicsChunkCoord pinned in _groundCheckResidentChunks)
@@ -506,6 +509,20 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 $"cameraRadius={HorizontalChunkRadius} dynamicBodies={dynamicBodyCount} " +
                 $"desired={_desiredChunks.Count} resident={_terrainBodies.Count}");
         }
+    }
+
+    private void AddDynamicBodyWindow(uint bodyId)
+    {
+        // Jolt marks sleeping bodies inactive. Pin only live dynamic bodies;
+        // they carry the simulation frontier and need terrain in a 16 m radius.
+        if (!_bodyInterface.IsActive(bodyId))
+            return;
+
+        _bodyInterface.GetPositionAndRotation(bodyId, out float3 rawPosition, out _);
+        AddDesiredWindow(
+            new Vector3(rawPosition.X, rawPosition.Y, rawPosition.Z),
+            horizontalRadiusChunks: 1,
+            allVerticalChunks: false);
     }
 
     private void AddDesiredWindow(
@@ -660,38 +677,41 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
     private bool InstallChunkBuildResult(ChunkBuildResult result, in TerrainSampleBounds editBounds)
     {
-        bool hasExisting = _terrainBodies.TryGetValue(result.Coordinate, out TerrainCollider existing);
+        bool hadExisting = _terrainBodies.ContainsKey(result.Coordinate);
         uint newlyCreatedBodyId = uint.MaxValue;
         bool newlyCreatedBodyRegistered = false;
+
         try
         {
-            if (!result.HasShape)
+            if (hadExisting)
+                RemoveTerrainBody(result.Coordinate);
+
+            if (!result.HasShape || result.TriangleCount <= 0)
             {
-                if (hasExisting)
-                    RemoveTerrainBody(result.Coordinate);
                 result.Dispose();
-            }
-            else if (hasExisting)
-            {
-                _bodyInterface.SetShape(
-                    existing.BodyId, result.Shape,
-                    updateMassProperties: false,
-                    Activation.DontActivate);
-                existing.Shape.Dispose();
-                _terrainBodies[result.Coordinate] =
-                    new TerrainCollider(existing.BodyId, result.Shape, result.TriangleCount);
-                result.MarkShapeTransferred();
+                ActivateBodiesForChunk(result.Coordinate, 4f);
             }
             else
             {
                 Vector3 origin = ChunkWorldOrigin(result.Coordinate);
                 using var settings = BodyCreationSettings.Create(
-                    result.Shape, new float3(origin.X, origin.Y, origin.Z),
-                    floatQuat.Identity, MotionType.Static, StaticTerrainLayer);
+                    result.Shape,
+                    new float3(origin.X, origin.Y, origin.Z),
+                    floatQuat.Identity,
+                    MotionType.Static,
+                    StaticTerrainLayer);
+
+                // Recreate the static body instead of mutating a live Body's shape.
+                // This makes Jolt remove the old BroadPhase bounds and contact pairs.
                 newlyCreatedBodyId = _bodyInterface.CreateAndAddBody(
                     settings, Activation.DontActivate);
                 if (newlyCreatedBodyId == uint.MaxValue)
                     throw new InvalidOperationException("Jolt could not allocate a static terrain body.");
+
+                // Wake dynamic bodies intersecting the updated chunk immediately
+                // after the new static body has entered the BroadPhase.
+                ActivateBodiesForChunk(result.Coordinate, 4f);
+
                 _terrainBodies.Add(
                     result.Coordinate,
                     new TerrainCollider(newlyCreatedBodyId, result.Shape, result.TriangleCount));
@@ -700,14 +720,12 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             }
 
             if (!editBounds.IsEmpty)
-            {
-                ActivateBodiesForEdit(editBounds);
                 Interlocked.Increment(ref _terrainColliderRevision);
-            }
+
             TerrainDiagnostics.Engine(
                 $"PHYSICS_CHUNK_INSTALLED chunk={result.Coordinate} triangles={result.TriangleCount} " +
-                $"bodyUpdated={(hasExisting && result.HasShape ? "SetShape" : "CreateOrRemove")} " +
-                $"sourceVersion={result.SourceVersion} resident={_terrainBodies.Count}");
+                $"bodyUpdated={(hadExisting ? "RemoveAndCreate" : result.HasShape ? "Create" : "Remove")} " +
+                $"ccd=LinearCast sourceVersion={result.SourceVersion} resident={_terrainBodies.Count}");
             return true;
         }
         catch (Exception exception)
@@ -717,30 +735,34 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 if (newlyCreatedBodyRegistered)
                 {
                     _terrainBodies.Remove(result.Coordinate);
-                    // Release the staging reference after the body drops its shape reference.
                     result.Shape.Dispose();
                 }
                 _bodyInterface.RemoveBody(newlyCreatedBodyId);
                 _bodyInterface.DestroyBody(newlyCreatedBodyId);
             }
+
             result.Dispose();
-            TerrainDiagnostics.Engine($"PHYSICS_CHUNK_INSTALL_FAILED chunk={result.Coordinate} error={exception}");
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_CHUNK_INSTALL_FAILED chunk={result.Coordinate} error={exception}");
             return false;
         }
     }
 
-    private void ActivateBodiesForEdit(in TerrainSampleBounds editBounds)
+    private void ActivateBodiesForChunk(
+        TerrainPhysicsChunkCoord chunk,
+        float paddingMeters)
     {
-        int marginSamples = (int)MathF.Ceiling(3f / TerrainGrid.SampleSpacingMeters);
-        TerrainSampleBounds activationBounds = editBounds.Expand(marginSamples);
-        GetWorldBounds(activationBounds, 0f, out Vector3 min, out Vector3 max);
+        Vector3 origin = ChunkWorldOrigin(chunk);
+        Vector3 padding = new(Math.Max(0f, paddingMeters));
+        Vector3 minimum = origin - padding;
+        Vector3 maximum = origin + new Vector3(ChunkSizeMeters) + padding;
         AABox box = AABox.Create(
-            new float3(min.X, min.Y, min.Z),
-            new float3(max.X, max.Y, max.Z));
+            new float3(minimum.X, minimum.Y, minimum.Z),
+            new float3(maximum.X, maximum.Y, maximum.Z));
         _bodyInterface.ActivateBodiesInAABox(in box, default, default);
         TerrainDiagnostics.Engine(
-            $"PHYSICS_EDIT_ACTIVATION bounds={editBounds} activationBounds={activationBounds} " +
-            $"marginMeters={marginSamples * TerrainGrid.SampleSpacingMeters:0.###}");
+            $"PHYSICS_CHUNK_ACTIVATION chunk={chunk} boundsMin={minimum} boundsMax={maximum} " +
+            $"paddingMeters={Math.Max(0f, paddingMeters):0.###}");
     }
 
     private ChunkBuildResult BuildChunk(
@@ -831,6 +853,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 MotionType.Dynamic,
                 DynamicObjectLayer);
             settings.SetAllowSleeping(true);
+            settings.SetMotionQuality(MotionQuality.LinearCast);
             uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a test body.");
@@ -930,6 +953,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             layer);
         settings.SetAllowSleeping(true);
         settings.SetAllowedDOFs(AllowedDOFs.All);
+        if (!isStatic)
+            settings.SetMotionQuality(MotionQuality.LinearCast);
         // Grids may switch Static <-> Dynamic as SDF support changes.
         settings.SetAllowDynamicOrKinematic(true);
 
@@ -1352,6 +1377,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             objectLayer);
         settings.SetAllowSleeping(true);
         settings.SetAllowedDOFs(allowedDofs);
+        if (!isStatic)
+            settings.SetMotionQuality(MotionQuality.LinearCast);
         if (isStatic)
         {
             // Jolt omits MotionProperties for static bodies by default. This
