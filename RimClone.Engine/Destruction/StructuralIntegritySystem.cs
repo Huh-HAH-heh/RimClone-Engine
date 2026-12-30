@@ -74,6 +74,10 @@ internal sealed class StructuralIntegritySystem : IDisposable
     private readonly List<StructuralGraph> _graphs = new(64);
     private int _nextGraphHandle;
     private bool _disposed;
+    private int _renderCollectFrames;
+    private long _renderCollectCandidates;
+    private long _renderCollectInstances;
+    private long _renderCollectCapacityDrops;
 
     public int GraphCount => _graphs.Count;
 
@@ -303,6 +307,9 @@ internal sealed class StructuralIntegritySystem : IDisposable
         else if (impulse.LengthSquared() > 1e-5f)
             _physics.ApplyBodyImpulse(bestGraph.BodyId, impulse);
 
+        TerrainDiagnostics.Sim(
+            $"SHOT_APPLIED graph={bestGraph.Handle} node={bestNode} " +
+            $"damage={damage:0.##} destroyed={destroyed} activeNodes={bestGraph.ActiveNodeCount}");
         return true;
     }
 
@@ -488,30 +495,26 @@ internal sealed class StructuralIntegritySystem : IDisposable
         float fovDegrees,
         Span<EntityRenderData> destination)
     {
+        // Instance visibility is clipped by the Vulkan vertex shader. Upload
+        // all live modules here instead of risking false CPU frustum rejection
+        // from a camera-basis mismatch; the entity counts are small and bounded.
+        _ = camera;
+        _ = viewport;
+        _ = fovDegrees;
+
         if (destination.IsEmpty)
             return 0;
 
-        float safeFov = Math.Clamp(fovDegrees, 25f, 110f);
-        float projectionScale = 1f / MathF.Tan(safeFov * MathF.PI / 360f);
-        Vector3 cameraPosition = camera.Target + new Vector3(
-            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
-            camera.Distance * MathF.Sin(camera.Pitch),
-            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
-        Vector3 forward = Vector3.Normalize(camera.Target - cameraPosition);
-        Vector3 rightCandidate = Vector3.Cross(forward, Vector3.UnitY);
-        Vector3 right = rightCandidate.LengthSquared() > 1e-6f
-            ? Vector3.Normalize(rightCandidate)
-            : Vector3.UnitX;
-        Vector3 up = Vector3.Normalize(Vector3.Cross(right, forward));
-        float aspect = viewport.X / Math.Max(1f, viewport.Y);
         int count = 0;
+        int candidates = 0;
+        int capacityDrops = 0;
 
         for (int graphIndex = 0; graphIndex < _graphs.Count; graphIndex++)
         {
             StructuralGraph graph = _graphs[graphIndex];
             for (int node = 0; node < graph.ModuleEntities.Length; node++)
             {
-                if (!graph.Active[node] || !graph.OwnsModule[node] || count >= destination.Length)
+                if (!graph.Active[node] || !graph.OwnsModule[node])
                     continue;
 
                 Entity entity = graph.ModuleEntities[node];
@@ -519,21 +522,14 @@ internal sealed class StructuralIntegritySystem : IDisposable
                 if ((render.Flags & RenderModuleInstance.Destroyed) != 0)
                     continue;
 
+                candidates++;
+                if (count >= destination.Length)
+                {
+                    capacityDrops++;
+                    continue;
+                }
+
                 ref WorldTransform transform = ref entity.Get<WorldTransform>();
-                Vector3 relative = transform.Position - cameraPosition;
-                float depth = Vector3.Dot(relative, forward);
-                float radius = MathF.Max(transform.Scale.X, MathF.Max(transform.Scale.Y, transform.Scale.Z)) * 1.8f;
-                if (depth + radius <= 0.1f)
-                    continue;
-
-                float safeDepth = MathF.Max(depth, 0.1f);
-                float ndcX = Vector3.Dot(relative, right) * projectionScale / (safeDepth * aspect);
-                float ndcY = Vector3.Dot(relative, up) * projectionScale / safeDepth;
-                float projectedRadius = projectionScale * radius / safeDepth;
-                if (MathF.Abs(ndcX) > 1.15f + projectedRadius ||
-                    MathF.Abs(ndcY) > 1.15f + projectedRadius)
-                    continue;
-
                 destination[count++] = new EntityRenderData(
                     transform.Position,
                     transform.Rotation,
@@ -544,6 +540,22 @@ internal sealed class StructuralIntegritySystem : IDisposable
                     unchecked((uint)render.Owner.Id),
                     checked((uint)render.NodeIndex));
             }
+        }
+
+        _renderCollectFrames++;
+        _renderCollectCandidates += candidates;
+        _renderCollectInstances += count;
+        _renderCollectCapacityDrops += capacityDrops;
+        if (_renderCollectFrames >= 120)
+        {
+            TerrainDiagnostics.Sim(
+                $"ENTITY_RENDER_COLLECT_WINDOW frames={_renderCollectFrames} graphs={_graphs.Count} " +
+                $"activeNodes={ActiveNodeCount} candidates={_renderCollectCandidates} " +
+                $"instances={_renderCollectInstances} capacityDrops={_renderCollectCapacityDrops}");
+            _renderCollectFrames = 0;
+            _renderCollectCandidates = 0;
+            _renderCollectInstances = 0;
+            _renderCollectCapacityDrops = 0;
         }
 
         return count;
