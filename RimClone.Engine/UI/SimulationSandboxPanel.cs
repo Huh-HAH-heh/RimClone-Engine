@@ -3,6 +3,7 @@ using Brutal.ImGuiApi;
 using RimClone.Camera.Core;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
@@ -25,6 +26,7 @@ internal sealed class SimulationSandboxPanel
         TerrainEditorInput input,
         in CameraState camera,
         Vector2 viewport,
+        float cameraFovDegrees,
         bool allowRaycast,
         bool showHorizontalSlice,
         float sectionHeightMeters)
@@ -34,7 +36,7 @@ internal sealed class SimulationSandboxPanel
 
         UpdateTargetFromCursor(
             scene, input, camera, viewport,
-            showHorizontalSlice, sectionHeightMeters);
+            cameraFovDegrees, showHorizontalSlice, sectionHeightMeters);
     }
 
     public bool UpdateTargetFromCursor(
@@ -42,6 +44,7 @@ internal sealed class SimulationSandboxPanel
         TerrainEditorInput input,
         in CameraState camera,
         Vector2 viewport,
+        float cameraFovDegrees,
         bool showHorizontalSlice,
         float sectionHeightMeters)
     {
@@ -53,6 +56,7 @@ internal sealed class SimulationSandboxPanel
             camera,
             input.CursorPosition,
             viewport,
+            cameraFovDegrees,
             showHorizontalSlice,
             sectionHeightMeters,
             out Vector3 position,
@@ -69,6 +73,18 @@ internal sealed class SimulationSandboxPanel
         SandboxTargetPos = position;
         SandboxTargetNormal = normal;
         HasTarget = true;
+
+        TerrainCameraBasis projection = TerrainCameraBasis.Create(
+            camera, cameraFovDegrees, viewport.X, viewport.Y);
+        bool projected = projection.TryProjectWorldToPixel(
+            SandboxTargetPos, out Vector2 projectedPixel, out _);
+        float deltaPixels = projected
+            ? Vector2.Distance(projectedPixel, input.CursorPosition)
+            : float.PositiveInfinity;
+        TerrainDiagnostics.Sim(
+            $"PROJECTION_SYNC_CHECK deltaPixels={deltaPixels:0.###} threshold=1.5 " +
+            $"passed={deltaPixels < 1.5f} cursor={input.CursorPosition} " +
+            $"projected={projectedPixel} target={SandboxTargetPos}");
         return true;
     }
 

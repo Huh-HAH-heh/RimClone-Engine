@@ -42,6 +42,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly Queue<TerrainPhysicsChunkCoord> _buildQueue = new();
     private readonly List<TestBody> _testBodies = new(16);
     private readonly HashSet<uint> _blueprintBodies = new();
+    private readonly HashSet<uint> _staticBlueprintBodies = new();
 
     private Task<ChunkBuildResult>? _buildTask;
     private TerrainPhysicsChunkCoord _buildingChunk;
@@ -51,6 +52,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private int _focusChunkZ;
     private int _lastWindowDynamicBodyCount = -1;
     private float _stepAccumulator;
+    private float _groundCheckAccumulator;
     private bool _disposed;
     private bool _factoryCreated;
     private bool _typesRegistered;
@@ -66,7 +68,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     public int PendingTerrainChunkCount =>
         _buildQueue.Count + (_buildTask is null ? 0 : 1);
     public int DynamicBodyCount => _testBodies.Count;
-    public int TotalDynamicBodyCount => _testBodies.Count + _blueprintBodies.Count;
+    public int TotalDynamicBodyCount => _testBodies.Count + _blueprintBodies.Count - _staticBlueprintBodies.Count;
+    internal long TerrainSourceVersion => _world.Version;
     public Vector3 Gravity => new(0f, -9.81f, 0f);
 
     public TerrainPhysicsWorld(TerrainWorldData world)
@@ -180,6 +183,13 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         if (steps == MaximumSubStepsPerFrame && _stepAccumulator >= FixedStep)
             _stepAccumulator = FixedStep;
 
+        _groundCheckAccumulator += Math.Clamp(deltaTime, 0f, 0.1f);
+        if (_groundCheckAccumulator >= 0.5f)
+        {
+            _groundCheckAccumulator -= 0.5f;
+            RecordGroundCheckBodies();
+        }
+
         StartNextChunkBuild();
     }
 
@@ -244,6 +254,47 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         TerrainDiagnostics.Engine(
             $"PHYSICS_TEST_BODIES_SPAWNED count={_testBodies.Count} position={spawn}");
+    }
+
+    public void SpawnGroundCheckCube(in CameraState camera)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        Vector3 cameraOffset = new(
+            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
+            camera.Distance * MathF.Sin(camera.Pitch),
+            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
+        Vector3 forward = Vector3.Normalize(-cameraOffset);
+        Vector3 spawnXZ = camera.Target + forward * 10f;
+        float surfaceY = FindSurfaceHeight(spawnXZ.X, spawnXZ.Z);
+        Vector3 surface = new(spawnXZ.X, surfaceY, spawnXZ.Z);
+        EnsureTerrainCollidersAt(surface, 2f);
+
+        const float halfExtent = 0.65f;
+        Vector3 spawn = surface + Vector3.UnitY * 7f;
+        AddTestBody(TerrainPhysicsTestShape.Box, spawn,
+            new Vector3(halfExtent), groundCheck: true);
+        TerrainDiagnostics.Sim(
+            $"BODY_GROUND_CHECK_SPAWN body={_testBodies[^1].BodyId} " +
+            $"position={spawn} surfaceY={surfaceY:0.###} bottomY={spawn.Y - halfExtent:0.###}");
+    }
+
+    private void RecordGroundCheckBodies()
+    {
+        for (int i = 0; i < _testBodies.Count; i++)
+        {
+            TestBody body = _testBodies[i];
+            if (!body.GroundCheck)
+                continue;
+            _bodyInterface.GetPositionAndRotation(
+                body.BodyId, out float3 rawPosition, out _);
+            Vector3 position = new(rawPosition.X, rawPosition.Y, rawPosition.Z);
+            float surfaceY = FindSurfaceHeightNear(position);
+            float bottomY = position.Y - body.HalfExtent.Y;
+            TerrainDiagnostics.Sim(
+                $"BODY_GROUND_CHECK body={body.BodyId} y={position.Y:0.###} " +
+                $"sdfSurfaceY={surfaceY:0.###} bottomY={bottomY:0.###} " +
+                $"clearance={bottomY - surfaceY:0.###}m");
+        }
     }
 
     public int CopyDebugBodies(Span<TerrainPhysicsDebugBody> destination)
@@ -544,7 +595,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private void AddTestBody(
         TerrainPhysicsTestShape shapeKind,
         Vector3 position,
-        Vector3 halfExtent)
+        Vector3 halfExtent,
+        bool groundCheck = false)
     {
         while (_testBodies.Count >= MaximumTestBodies)
             RemoveTestBodyAt(0);
@@ -570,11 +622,12 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 floatQuat.Identity,
                 MotionType.Dynamic,
                 DynamicObjectLayer);
+            settings.SetAllowSleeping(true);
             uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a test body.");
 
-            _testBodies.Add(new TestBody(bodyId, shape, shapeKind, halfExtent));
+            _testBodies.Add(new TestBody(bodyId, shape, shapeKind, halfExtent, groundCheck));
         }
         catch
         {
@@ -718,21 +771,39 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         EntityBlueprint blueprint,
         ReadOnlySpan<int> nodeIndices,
         Vector3 position,
-        Quaternion rotation)
+        Quaternion rotation,
+        MotionType motionType = MotionType.Dynamic,
+        bool restrictUpright = false)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
         float totalMass = 0f;
         for (int i = 0; i < nodeIndices.Length; i++)
             totalMass += blueprint.Nodes[nodeIndices[i]].Mass;
 
+        bool isStatic = motionType == MotionType.Static;
+        ushort objectLayer = isStatic ? StaticTerrainLayer : DynamicObjectLayer;
+        AllowedDOFs allowedDofs = restrictUpright
+            ? AllowedDOFs.TranslationX | AllowedDOFs.TranslationY |
+              AllowedDOFs.TranslationZ | AllowedDOFs.RotationY
+            : AllowedDOFs.All;
         Quaternion normalized = Quaternion.Normalize(rotation);
-        BootTrace.Step($"Jolt.BodyCreationSettings.Create BEGIN nodes={nodeIndices.Length} mass={totalMass:0.###}");
+        BootTrace.Step(
+            $"Jolt.BodyCreationSettings.Create BEGIN nodes={nodeIndices.Length} " +
+            $"mass={totalMass:0.###} motion={motionType} dofs={allowedDofs}");
         using var settings = BodyCreationSettings.Create(
             (Shape)compound,
             new float3(position.X, position.Y, position.Z),
             new floatQuat(normalized.X, normalized.Y, normalized.Z, normalized.W),
-            MotionType.Dynamic,
-            DynamicObjectLayer);
+            motionType,
+            objectLayer);
+        settings.SetAllowSleeping(true);
+        settings.SetAllowedDOFs(allowedDofs);
+        if (isStatic)
+        {
+            // Jolt omits MotionProperties for static bodies by default. This
+            // flag reserves them now so the same body can later become Dynamic.
+            settings.SetAllowDynamicOrKinematic(true);
+        }
         BootTrace.Step("Jolt.BodyCreationSettings.Create DONE");
 
         using (MassProperties massProperties = settings.GetMassProperties())
@@ -743,14 +814,128 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         }
 
         BootTrace.Step("Jolt.BodyInterface.CreateAndAddBody BEGIN");
-        uint bodyId = _bodyInterface.CreateAndAddBody(settings, Activation.Activate);
+        uint bodyId = _bodyInterface.CreateAndAddBody(
+            settings, isStatic ? Activation.DontActivate : Activation.Activate);
         BootTrace.Step($"Jolt.BodyInterface.CreateAndAddBody DONE bodyId={bodyId}");
         if (bodyId == uint.MaxValue)
             return uint.MaxValue;
 
         _blueprintBodies.Add(bodyId);
+        if (isStatic)
+            _staticBlueprintBodies.Add(bodyId);
+        TerrainDiagnostics.Sim(
+            $"GRID_BODY_CREATED body={bodyId} motion={motionType} " +
+            $"anchorsDynamicCapable={isStatic} allowSleeping=true dofs={allowedDofs}");
         return bodyId;
     }
+
+    internal bool IsStaticCompoundBody(uint bodyId) =>
+        _staticBlueprintBodies.Contains(bodyId);
+
+    internal bool SetCompoundBodyDynamic(uint bodyId)
+    {
+        if (!_staticBlueprintBodies.Contains(bodyId))
+            return false;
+        _bodyInterface.SetMotionType(bodyId, MotionType.Dynamic, Activation.Activate);
+        _bodyInterface.SetObjectLayer(bodyId, DynamicObjectLayer);
+        _staticBlueprintBodies.Remove(bodyId);
+        return true;
+    }
+
+    internal void UnlockBodyRotation(uint bodyId)
+    {
+        using (BodyLockWrite bodyLock = BodyLockWrite.Create(
+                   _physicsSystem.GetBodyLockInterface(), bodyId))
+        {
+            if (!bodyLock.Succeeded())
+                return;
+            Body body = bodyLock.GetBody();
+            if (body.GetMotionType() != MotionType.Dynamic)
+                return;
+
+            using Shape shape = body.GetShape();
+            using MassProperties massProperties = shape.GetMassProperties();
+            MotionProperties motionProperties = body.GetMotionProperties();
+            float inverseMass = motionProperties.GetInverseMass();
+            if (inverseMass > 0f)
+                massProperties.ScaleToMass(1f / inverseMass);
+            motionProperties.SetMassProperties(AllowedDOFs.All, massProperties);
+        }
+        _bodyInterface.ActivateBody(bodyId);
+        TerrainDiagnostics.Sim($"UNIT_DOF_UNLOCKED body={bodyId} dofs=All");
+    }
+
+    internal bool HasTerrainAnchorContact(
+        EntityBlueprint blueprint,
+        ReadOnlySpan<bool> activeNodes,
+        Vector3 rootPosition,
+        Quaternion rootRotation)
+    {
+        if (activeNodes.Length != blueprint.Nodes.Length)
+            throw new ArgumentException("Active node map must match the blueprint.", nameof(activeNodes));
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        for (int nodeIndex = 0; nodeIndex < blueprint.Nodes.Length; nodeIndex++)
+        {
+            BlueprintNode node = blueprint.Nodes[nodeIndex];
+            if (!activeNodes[nodeIndex] || !node.IsAnchor)
+                continue;
+
+            Vector3 nodeCenter = rootPosition +
+                Vector3.Transform(node.LocalTransform.Position, rootRotation);
+            Quaternion nodeRotation = Quaternion.Normalize(
+                rootRotation * node.LocalTransform.Rotation);
+            Vector3 half = new(
+                MathF.Abs(node.Size.X * node.LocalTransform.Scale.X),
+                MathF.Abs(node.Size.Y * node.LocalTransform.Scale.Y),
+                MathF.Abs(node.Size.Z * node.LocalTransform.Scale.Z));
+
+            // A 5x5 set samples the underside across the anchor face. Terrain
+            // density is positive in solid and negative in air; -0.25 m is the
+            // maximum permitted air-side gap for a voxel-welded anchor.
+            for (int z = 0; z <= 4; z++)
+            for (int x = 0; x <= 4; x++)
+            {
+                float u = x * 0.5f - 1f;
+                float v = z * 0.5f - 1f;
+                Vector3 local = new(
+                    u * half.X,
+                    -half.Y - 0.10f,
+                    v * half.Z);
+                Vector3 samplePosition = nodeCenter +
+                    Vector3.Transform(local, nodeRotation);
+                if (SampleDensity(source, samplePosition) >= -0.25f)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static float SampleDensity(TerrainDensitySnapshot source, Vector3 worldPosition)
+    {
+        Vector3 grid = (worldPosition - source.OriginMeters) /
+                       TerrainGrid.SampleSpacingMeters;
+        int x = (int)MathF.Floor(grid.X);
+        int y = (int)MathF.Floor(grid.Y);
+        int z = (int)MathF.Floor(grid.Z);
+        float tx = grid.X - x;
+        float ty = grid.Y - y;
+        float tz = grid.Z - z;
+
+        float d000 = source.GetDensity(x, y, z);
+        float d100 = source.GetDensity(x + 1, y, z);
+        float d010 = source.GetDensity(x, y + 1, z);
+        float d110 = source.GetDensity(x + 1, y + 1, z);
+        float d001 = source.GetDensity(x, y, z + 1);
+        float d101 = source.GetDensity(x + 1, y, z + 1);
+        float d011 = source.GetDensity(x, y + 1, z + 1);
+        float d111 = source.GetDensity(x + 1, y + 1, z + 1);
+        float z0 = Lerp(Lerp(d000, d100, tx), Lerp(d010, d110, tx), ty);
+        float z1 = Lerp(Lerp(d001, d101, tx), Lerp(d011, d111, tx), ty);
+        return Lerp(z0, z1, tz);
+    }
+
+    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 
     internal bool RemoveCompoundSubShape(
         uint bodyId,
@@ -766,7 +951,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
             // Jolt needs the old local COM to preserve the body's world transform
             // when removing a child shifts the compound shape's center of mass.
-            previousCenterOfMass = bodyLock.GetBody().GetShape().GetCenterOfMass();
+            using Shape previousShape = bodyLock.GetBody().GetShape();
+            previousCenterOfMass = previousShape.GetCenterOfMass();
             compound.RemoveShape(subShapeIndex);
         }
 
@@ -794,11 +980,15 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             _physicsSystem.GetBodyLockInterface(), bodyId);
         if (!bodyLock.Succeeded())
             return;
-        bodyLock.GetBody().AddImpulse(new float3(impulse.X, impulse.Y, impulse.Z));
+        Body body = bodyLock.GetBody();
+        if (body.GetMotionType() != MotionType.Dynamic)
+            return;
+        body.AddImpulse(new float3(impulse.X, impulse.Y, impulse.Z));
     }
 
     internal void DestroyDynamicCompoundBody(uint bodyId, MutableCompoundShape compound)
     {
+        _staticBlueprintBodies.Remove(bodyId);
         if (_blueprintBodies.Remove(bodyId))
         {
             BootTrace.Step($"Jolt.BodyInterface.RemoveBody BEGIN bodyId={bodyId}");
@@ -1134,7 +1324,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         uint BodyId,
         Shape ShapeHandle,
         TerrainPhysicsTestShape Shape,
-        Vector3 HalfExtent);
+        Vector3 HalfExtent,
+        bool GroundCheck);
 
     private sealed class ChunkBuildResult : IDisposable
     {

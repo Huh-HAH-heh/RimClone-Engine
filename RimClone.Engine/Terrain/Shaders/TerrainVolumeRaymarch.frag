@@ -110,12 +110,17 @@ vec3 makeCameraRay(vec2 ndc)
         cameraDistance * cos(pitch) * cos(yaw));
     vec3 rayOrigin = pc.target.xyz + cameraOffset;
     vec3 forward = normalize(pc.target.xyz - rayOrigin);
-    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 rightCandidate = cross(forward, vec3(0.0, 1.0, 0.0));
+    vec3 right = dot(rightCandidate, rightCandidate) > 1e-6
+        ? normalize(rightCandidate)
+        : vec3(1.0, 0.0, 0.0);
     vec3 cameraUp = normalize(cross(right, forward));
 
+    // Positive-height Vulkan viewport: NDC Y=-1 is the top row.
+    // The camera basis points up, so the ray's up coefficient is -ndc.y.
     return normalize(
         forward +
-        right * (ndc.x * aspectRatio / projectionScale) +
+        right * (ndc.x * aspectRatio / projectionScale) -
         cameraUp * (ndc.y / projectionScale));
 }
 
@@ -681,7 +686,7 @@ void main()
     int raymarchSteps = 0;
 
     vec2 uv = gl_FragCoord.xy / pc.viewport.xy;
-    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, uv.y * 2.0 - 1.0);
 
     vec3 rayOrigin = pc.target.xyz + vec3(
         -pc.camera.z * cos(pc.camera.y) * sin(pc.camera.x),

@@ -73,15 +73,25 @@ internal static class Program
         PlanetGeographicCoordinates cameraCoordinates =
             environment.RegionFrame.CoordinatesAt(cameraTarget);
 
+        float maxWidth = Math.Max(1f, viewportSize.X - 32f);
+        float maxHeight = Math.Max(1f, viewportSize.Y - 32f);
+        float desiredWidth = Math.Min(310f, maxWidth);
         ImGui.SetNextWindowPos(
-            new float2(Math.Max(12f, viewportSize.X - 310f), 18f),
+            new float2(Math.Max(16f, viewportSize.X - desiredWidth - 16f), 16f),
             ImGuiCond.Always);
+        ImGui.SetNextWindowSize(
+            new float2(desiredWidth, Math.Min(190f, maxHeight)),
+            ImGuiCond.Always);
+        ImGui.SetNextWindowSizeConstraints(
+            new float2(Math.Min(190f, maxWidth), Math.Min(120f, maxHeight)),
+            new float2(maxWidth, maxHeight));
 
         if (ImGui.Begin(
                 "Компас и Солнце"u8,
                 ref _showPlanetCompass,
                 ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
         {
+            ImGui.PushTextWrapPos(0f);
             float cameraHeading = PlanetCompass.CameraHeadingDegrees(cameraYaw);
             ImGui.Text("СЕВЕР ↑ (+Z)        ВОСТОК → (+X)"u8);
             ImGui.Separator();
@@ -101,6 +111,7 @@ internal static class Program
             ImGui.Text(
                 $"Радиус: {environment.RegionFrame.RadiusMeters / 1000f:0.0} км | " +
                 $"{environment.UtcTime:HH:mm:ss} UTC");
+            ImGui.PopTextWrapPos();
         }
         ImGui.End();
     }
@@ -131,7 +142,7 @@ internal static class Program
             ImGui.Text($"Физические чанки: {physics.ActiveTerrainChunkCount} активных / {physics.ActiveRegionChunkCount} в окне");
             ImGui.Text($"Очередь коллайдеров: {physics.PendingTerrainChunkCount}");
             ImGui.Text($"Тестовые тела: {physics.DynamicBodyCount}");
-            ImGui.Text("F5 — создать сферу и куб");
+            ImGui.Text("F5 — сфера и куб | B — SDF ground-check cube");
         }
         ImGui.End();
 
@@ -277,40 +288,14 @@ internal static class Program
         float cameraFovDegrees,
         out Vector2 screen)
     {
-        Vector3 cameraOffset = new(
-            -camera.Distance * MathF.Cos(camera.Pitch) * MathF.Sin(camera.Yaw),
-            camera.Distance * MathF.Sin(camera.Pitch),
-            camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
-        Vector3 eye = camera.Target + cameraOffset;
-        Vector3 forward = Vector3.Normalize(camera.Target - eye);
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
-        if (right.LengthSquared() < 1e-8f)
-            right = Vector3.UnitX;
-        Vector3 up = Vector3.Normalize(Vector3.Cross(right, forward));
-        Vector3 relative = worldPosition - eye;
-        float depth = Vector3.Dot(relative, forward);
-        if (depth <= 0.1f)
-        {
-            screen = default;
+        TerrainCameraBasis basis = TerrainCameraBasis.Create(
+            camera, cameraFovDegrees, viewport.X, viewport.Y);
+        if (!basis.TryProjectWorldToPixel(worldPosition, out screen, out _))
             return false;
-        }
-
-        float aspect = viewport.X / viewport.Y;
-        float halfFovRadians = Math.Clamp(cameraFovDegrees, 25f, 110f) *
-                               (MathF.PI / 360f);
-        float projectionScale = 1f / MathF.Tan(halfFovRadians);
-        float ndcX = Vector3.Dot(relative, right) * projectionScale / (depth * aspect);
-        float ndcY = Vector3.Dot(relative, up) * projectionScale / depth;
-        if (MathF.Abs(ndcX) > 1.5f || MathF.Abs(ndcY) > 1.5f)
-        {
-            screen = default;
-            return false;
-        }
-
-        screen = new Vector2(
-            (ndcX + 1f) * 0.5f * viewport.X,
-            (1f - ndcY) * 0.5f * viewport.Y);
-        return true;
+        return screen.X >= -viewport.X * 0.5f &&
+               screen.X <= viewport.X * 1.5f &&
+               screen.Y >= -viewport.Y * 0.5f &&
+               screen.Y <= viewport.Y * 1.5f;
     }
 
     private static void Main()
@@ -640,6 +625,19 @@ internal static class Program
             if (key == GlfwKey.H)
             {
                 sandboxStructureRequested = true;
+                return;
+            }
+            if (key == GlfwKey.B)
+            {
+                try
+                {
+                    terrainPhysics.SpawnGroundCheckCube(camera.State);
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Sim(
+                        $"BODY_GROUND_CHECK_SPAWN_FAILED error={exception.GetBaseException().Message}");
+                }
                 return;
             }
 
@@ -1157,6 +1155,7 @@ internal static class Program
                 terrainEditorInput,
                 camera.State,
                 new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                settings.CameraFovDegrees,
                 sandboxTargetCanTrack,
                 showHorizontalSlice,
                 settings.HorizontalSliceHeightMeters);
@@ -1176,6 +1175,7 @@ internal static class Program
                         terrainEditorInput,
                         camera.State,
                         new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                        settings.CameraFovDegrees,
                         showHorizontalSlice,
                         settings.HorizontalSliceHeightMeters);
 
@@ -1214,6 +1214,7 @@ internal static class Program
                     terrainEditorInput,
                     camera.State,
                     new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                    settings.CameraFovDegrees,
                     activeTerrainBrush,
                     settings.TerrainBrushRadiusMeters,
                     settings.TerrainBrushStrength,

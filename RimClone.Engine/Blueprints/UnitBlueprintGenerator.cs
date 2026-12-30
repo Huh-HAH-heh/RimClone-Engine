@@ -161,7 +161,7 @@ internal static class UnitBlueprintGenerator
             }
         }
 
-        return new EntityBlueprint("Assault mech", nodes.ToArray(), links.ToArray());
+        return new EntityBlueprint("Assault mech", nodes.ToArray(), links.ToArray(), isUnit: true);
     }
 
     private static EntityBlueprint BuildTurret()
@@ -191,7 +191,7 @@ internal static class UnitBlueprintGenerator
             new Vector3(0.12f, 0.055f, 0.04f), BlueprintPrimitive.Box,
             65f, 3f, 5, Visor);
 
-        return new EntityBlueprint("Parametric defense turret", nodes.ToArray(), links.ToArray());
+        return new EntityBlueprint("Parametric defense turret", nodes.ToArray(), links.ToArray(), isUnit: true);
     }
 
     private static EntityBlueprint ScaleBlueprint(EntityBlueprint source, float scale, string name)
@@ -213,7 +213,7 @@ internal static class UnitBlueprintGenerator
             };
         }
 
-        return new EntityBlueprint(name, nodes, (BlueprintLink[])source.Links.Clone());
+        return new EntityBlueprint(name, nodes, (BlueprintLink[])source.Links.Clone(), source.IsUnit);
     }
 
     private static int AddRoot(

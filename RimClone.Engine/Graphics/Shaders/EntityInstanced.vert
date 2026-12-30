@@ -21,9 +21,11 @@ layout(set=0, binding=1, std430) readonly buffer EntityInstanceBuffer
 
 layout(push_constant) uniform EntityPush
 {
-    vec4 camera;
-    vec4 target;
-    vec4 viewport;
+    vec4 cameraPosition;
+    vec4 forward;
+    vec4 right;
+    vec4 up;
+    vec4 projection;
     vec4 effects;
 } pc;
 
@@ -50,23 +52,12 @@ void main()
         rotateByQuaternion(localNormal / max(abs(instance.scale.xyz), vec3(1e-4)),
                            instance.rotation));
 
-    float yaw = pc.camera.x;
-    float pitch = pc.camera.y;
-    float cameraDistance = pc.camera.z;
-    float projectionScale = max(pc.camera.w, 1e-3);
-    float aspectRatio = pc.viewport.z;
-
-    vec3 cameraOffset = vec3(
-        -cameraDistance * cos(pitch) * sin(yaw),
-        cameraDistance * sin(pitch),
-        cameraDistance * cos(pitch) * cos(yaw));
-    vec3 cameraPosition = pc.target.xyz + cameraOffset;
-    vec3 forward = normalize(pc.target.xyz - cameraPosition);
-    vec3 rightCandidate = cross(forward, vec3(0.0, 1.0, 0.0));
-    vec3 right = dot(rightCandidate, rightCandidate) > 1e-6
-        ? normalize(rightCandidate)
-        : vec3(1.0, 0.0, 0.0);
-    vec3 cameraUp = normalize(cross(right, forward));
+    vec3 cameraPosition = pc.cameraPosition.xyz;
+    vec3 forward = normalize(pc.forward.xyz);
+    vec3 right = normalize(pc.right.xyz);
+    vec3 cameraUp = normalize(pc.up.xyz);
+    float projectionScale = pc.projection.x;
+    float aspectRatio = pc.projection.y;
 
     vec3 relative = worldPosition - cameraPosition;
     float viewDepth = dot(relative, forward);
@@ -82,9 +73,9 @@ void main()
 
     float ndcX = dot(relative, right) * projectionScale /
                  (viewDepth * max(aspectRatio, 1e-4));
-    float ndcY = dot(relative, cameraUp) * projectionScale / viewDepth;
-    float nearPlane = pc.effects.y;
-    float farPlane = pc.effects.z;
+    float ndcY = -dot(relative, cameraUp) * projectionScale / viewDepth;
+    float nearPlane = pc.projection.z;
+    float farPlane = pc.projection.w;
     float depth = farPlane / (farPlane - nearPlane) -
                   (farPlane * nearPlane) /
                   ((farPlane - nearPlane) * viewDepth);

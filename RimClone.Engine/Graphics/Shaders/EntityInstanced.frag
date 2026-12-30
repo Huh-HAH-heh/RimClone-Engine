@@ -8,9 +8,11 @@ layout(location=0) out vec4 outColor;
 
 layout(push_constant) uniform EntityPush
 {
-    vec4 camera;
-    vec4 target;
-    vec4 viewport;
+    vec4 cameraPosition;
+    vec4 forward;
+    vec4 right;
+    vec4 up;
+    vec4 projection;
     vec4 effects;
 } pc;
 

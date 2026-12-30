@@ -33,11 +33,12 @@ internal readonly record struct BlueprintLink(int NodeA, int NodeB);
 internal sealed class EntityBlueprint
 {
     public string Name { get; }
+    public bool IsUnit { get; }
     public BlueprintNode[] Nodes { get; }
     public BlueprintLink[] Links { get; }
     internal int[][] Neighbours { get; }
 
-    public EntityBlueprint(string name, BlueprintNode[] nodes, BlueprintLink[] links)
+    public EntityBlueprint(string name, BlueprintNode[] nodes, BlueprintLink[] links, bool isUnit = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(nodes);
@@ -78,6 +79,7 @@ internal sealed class EntityBlueprint
         }
 
         Name = name;
+        IsUnit = isUnit;
         Nodes = nodes;
         Links = links;
         Neighbours = new int[adjacency.Length][];

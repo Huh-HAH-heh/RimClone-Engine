@@ -1,12 +1,12 @@
 using System.Numerics;
 
 using RimClone.Camera.Core;
+using RimClone.Engine.Graphics;
 
 namespace RimClone.Engine.Terrain;
 
 internal static class TerrainRaycaster
 {
-    private const float FocalLength = 2.25f;
     private const float MinimumStep = TerrainGrid.SampleSpacingMeters * 0.5f;
     private const float MaximumStep = 1.5f;
     private const int RefinementIterations = 8;
@@ -19,6 +19,7 @@ internal static class TerrainRaycaster
         in CameraState camera,
         Vector2 cursor,
         Vector2 viewport,
+        float cameraFovDegrees,
         bool clipAboveHeight,
         float maximumVisibleY,
         out Vector3 hit,
@@ -45,37 +46,10 @@ internal static class TerrainRaycaster
             !float.IsFinite(camera.Distance) || camera.Distance <= 0f)
             return false;
 
-        float ndcX = cursor.X / viewport.X * 2f - 1f;
-        // The Vulkan viewport has a positive height: screen top maps to NDC -1.
-        float ndcY = cursor.Y / viewport.Y * 2f - 1f;
-        float aspect = viewport.X / viewport.Y;
-
-        float sinPitch = MathF.Sin(camera.Pitch);
-        float cosPitch = MathF.Cos(camera.Pitch);
-        float sinYaw = MathF.Sin(camera.Yaw);
-        float cosYaw = MathF.Cos(camera.Yaw);
-
-        // Inverse of the exact yaw/pitch transform used by the terrain vertex shader.
-        // Camera-space ray is (ndcX * aspect / focal, -ndcY / focal, -1).
-        rayOrigin = camera.Target + new Vector3(
-            -camera.Distance * cosPitch * sinYaw,
-            camera.Distance * sinPitch,
-            camera.Distance * cosPitch * cosYaw);
-
-        float viewX = ndcX * aspect / FocalLength;
-        // The vertex shader negates view Y for Vulkan's positive-height viewport.
-        float viewY = -ndcY / FocalLength;
-        float pitchDepth = viewY * sinPitch + cosPitch;
-        Vector3 unnormalizedDirection = new(
-            viewX * cosYaw + pitchDepth * sinYaw,
-            viewY * cosPitch - sinPitch,
-            viewX * sinYaw - pitchDepth * cosYaw);
-
-        float directionLengthSquared = unnormalizedDirection.LengthSquared();
-        if (!float.IsFinite(directionLengthSquared) || directionLengthSquared < 1e-12f)
+        TerrainCameraBasis cameraBasis = TerrainCameraBasis.Create(
+            camera, cameraFovDegrees, viewport.X, viewport.Y);
+        if (!cameraBasis.TryCreateRay(cursor, out rayOrigin, out rayDirection))
             return false;
-
-        rayDirection = unnormalizedDirection / MathF.Sqrt(directionLengthSquared);
 
         float maxDistance = Math.Min(camera.Distance + 512f, 10_000f);
         float previousT = 0f;

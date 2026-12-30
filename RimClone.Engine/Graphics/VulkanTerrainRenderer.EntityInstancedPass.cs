@@ -52,9 +52,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     [StructLayout(LayoutKind.Sequential)]
     private struct EntityPushConstants
     {
-        public Vector4 Camera;
-        public Vector4 Target;
-        public Vector4 Viewport;
+        public Vector4 CameraPosition;
+        public Vector4 Forward;
+        public Vector4 Right;
+        public Vector4 Up;
+        public Vector4 Projection;
         public Vector4 Effects;
     }
 
@@ -509,7 +511,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 StageFlags = VkShaderStageFlags.VertexBit | VkShaderStageFlags.FragmentBit,
                 Offset = (ByteSize32)0,
-                Size = (ByteSize32)64
+                Size = (ByteSize32)96
             };
             VkDescriptorSetLayout setLayout = _entityDescriptorSetLayout;
             BootTrace.Step("Vulkan.CreatePipelineLayout BEGIN setLayoutCount=1 pushConstantRangeCount=1");
@@ -707,16 +709,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     {
         if (instanceCount > 0)
         {
-            float fov = Math.Clamp(cameraFovDegrees, 25f, 110f) * MathF.PI / 360f;
+            TerrainCameraBasis basis = TerrainCameraBasis.Create(
+                yaw, pitch, cameraDistance, cameraTarget, cameraFovDegrees,
+                _extent.Width, _extent.Height);
             EntityPushConstants push = new()
             {
-                Camera = new Vector4(yaw, pitch, cameraDistance, 1f / MathF.Tan(fov)),
-                Target = new Vector4(cameraTarget, 1f),
-                Viewport = new Vector4(
-                    _extent.Width, _extent.Height,
-                    _extent.Width / Math.Max(1f, _extent.Height), 0f),
-                Effects = new Vector4(
-                    aiVision ? 1f : 0f, EntityNearPlane, EntityFarPlane, 0f)
+                CameraPosition = new Vector4(basis.Position, 0f),
+                Forward = new Vector4(basis.Forward, 0f),
+                Right = new Vector4(basis.Right, 0f),
+                Up = new Vector4(basis.Up, 0f),
+                Projection = new Vector4(
+                    basis.FocalLength, basis.Aspect, EntityNearPlane, EntityFarPlane),
+                Effects = new Vector4(aiVision ? 1f : 0f, 0f, 0f, 0f)
             };
 
             commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _entityPipeline);

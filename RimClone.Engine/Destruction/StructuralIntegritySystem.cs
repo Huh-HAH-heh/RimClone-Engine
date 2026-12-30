@@ -71,6 +71,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
     private readonly Arch.Core.World _entities;
     private readonly TerrainPhysicsWorld _physics;
     private readonly BlueprintSpawner _spawner;
+    private readonly GridSystem _gridSystem;
     private readonly List<StructuralGraph> _graphs = new(64);
     private int _nextGraphHandle;
     private bool _disposed;
@@ -96,6 +97,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
     {
         _entities = entities;
         _physics = physics;
+        _gridSystem = new GridSystem(physics);
         _spawner = new BlueprintSpawner(entities, physics, this);
     }
 
@@ -105,6 +107,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
 
     public void SyncTransforms()
     {
+        bool terrainChanged = _gridSystem.BeginFrame();
+
         for (int graphIndex = 0; graphIndex < _graphs.Count; graphIndex++)
         {
             StructuralGraph graph = _graphs[graphIndex];
@@ -112,6 +116,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
                 continue;
 
             _physics.GetBodyTransform(graph.BodyId, out Vector3 bodyPosition, out Quaternion bodyRotation);
+            if (terrainChanged)
+                _gridSystem.RefreshSupport(graph, "terrain-edit");
             ref WorldTransform rootTransform = ref graph.Root.Get<WorldTransform>();
             rootTransform.Position = bodyPosition;
             rootTransform.Rotation = bodyRotation;
@@ -157,6 +163,7 @@ internal sealed class StructuralIntegritySystem : IDisposable
 
             _physics.GetBodyTransform(graph.BodyId, out Vector3 bodyPosition, out Quaternion bodyRotation);
             int destroyed = 0;
+            bool unitDofsUnlocked = false;
             BlueprintNode[] nodes = graph.Blueprint.Nodes;
 
             for (int nodeIndex = 0; nodeIndex < nodes.Length; nodeIndex++)
@@ -169,6 +176,12 @@ internal sealed class StructuralIntegritySystem : IDisposable
                 float distanceSquared = Vector3.DistanceSquared(nodePosition, center);
                 if (distanceSquared > radiusSquared)
                     continue;
+
+                if (graph.Blueprint.IsUnit && !unitDofsUnlocked)
+                {
+                    _physics.UnlockBodyRotation(graph.BodyId);
+                    unitDofsUnlocked = true;
+                }
 
                 float falloff = 1f - MathF.Sqrt(distanceSquared) / radius;
                 float nodeDamage = damage * MathF.Max(0.15f, falloff);
@@ -184,6 +197,9 @@ internal sealed class StructuralIntegritySystem : IDisposable
                     $"STRUCTURAL_COLLAPSE graph={graph.Handle} blueprint={graph.Blueprint.Name} " +
                     $"destroyed={destroyed} detachedFragments={fragments} activeNodes={graph.ActiveNodeCount}");
             }
+
+            if (graph.ActiveNodeCount > 0)
+                _gridSystem.RefreshSupport(graph, "explosion-anchor-damage");
 
             if (graph.ActiveNodeCount == 0)
                 RemoveGraph(graphIndex);
@@ -223,6 +239,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
             graph.Blueprint.Nodes[nodeIndex].LocalTransform.Position,
             bodyRotation);
 
+        if (graph.Blueprint.IsUnit)
+            _physics.UnlockBodyRotation(graph.BodyId);
         bool destroyed = DamageNode(graph, nodeIndex, damage);
         if (destroyed)
         {
@@ -235,6 +253,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
         else if (impulse.LengthSquared() > 1e-5f)
             _physics.ApplyBodyImpulse(graph.BodyId, impulse);
 
+        if (graph.ActiveNodeCount > 0)
+            _gridSystem.RefreshSupport(graph, "node-damage");
         if (graph.ActiveNodeCount == 0)
         {
             int graphIndex = _graphs.IndexOf(graph);
@@ -289,6 +309,8 @@ internal sealed class StructuralIntegritySystem : IDisposable
             return false;
         }
 
+        if (bestGraph.Blueprint.IsUnit)
+            _physics.UnlockBodyRotation(bestGraph.BodyId);
         bool destroyed = DamageNode(bestGraph, bestNode, damage);
         if (destroyed)
         {
@@ -304,8 +326,11 @@ internal sealed class StructuralIntegritySystem : IDisposable
             if (index >= 0)
                 RemoveGraph(index);
         }
-        else if (impulse.LengthSquared() > 1e-5f)
+        else
+        {
             _physics.ApplyBodyImpulse(bestGraph.BodyId, impulse);
+            _gridSystem.RefreshSupport(bestGraph, "shot-anchor-damage");
+        }
 
         TerrainDiagnostics.Sim(
             $"SHOT_APPLIED graph={bestGraph.Handle} node={bestNode} " +
@@ -353,11 +378,21 @@ internal sealed class StructuralIntegritySystem : IDisposable
             return 0;
 
         Array.Clear(graph.Visited);
+        bool hasSurvivingAnchor = false;
         for (int node = 0; node < graph.Blueprint.Nodes.Length; node++)
         {
-            if (graph.Active[node] && graph.Blueprint.Nodes[node].IsAnchor && !graph.Visited[node])
-                Flood(graph, node);
+            if (!graph.Active[node] || !graph.Blueprint.Nodes[node].IsAnchor ||
+                graph.Visited[node])
+                continue;
+            hasSurvivingAnchor = true;
+            Flood(graph, node);
         }
+
+        // Losing the final anchor detaches the whole remaining grid as one
+        // rigid body. Do not fragment every connected component before the
+        // GridSystem can switch this same MutableCompoundShape to Dynamic.
+        if (!hasSurvivingAnchor)
+            return 0;
 
         _physics.GetBodyTransform(graph.BodyId, out Vector3 bodyPosition, out Quaternion bodyRotation);
         int fragments = 0;
