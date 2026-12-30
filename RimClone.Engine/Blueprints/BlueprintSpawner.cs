@@ -31,19 +31,24 @@ internal sealed class BlueprintSpawner
         Quaternion worldRotation)
     {
         ArgumentNullException.ThrowIfNull(blueprint);
+        BootTrace.Step($"EntityBlueprint.Spawn BEGIN name={blueprint.Name} nodes={blueprint.Nodes.Length} position={worldPosition}");
         int nodeCount = blueprint.Nodes.Length;
         var indices = new int[nodeCount];
         for (int i = 0; i < nodeCount; i++)
             indices[i] = i;
 
+        BootTrace.Step($"BlueprintSpawner.CreateMutableCompoundShape BEGIN name={blueprint.Name} nodes={nodeCount}");
         MutableCompoundShape shape = _physics.CreateMutableCompoundShape(
             blueprint, indices, out int[] shapeIndices);
+        BootTrace.Step($"BlueprintSpawner.CreateMutableCompoundShape DONE name={blueprint.Name} shapes={shape.GetNumSubShapes()}");
 
         uint bodyId;
         try
         {
+            BootTrace.Step($"BlueprintSpawner.CreateDynamicCompoundBody BEGIN name={blueprint.Name}");
             bodyId = _physics.CreateDynamicCompoundBody(
                 shape, blueprint, indices, worldPosition, worldRotation);
+            BootTrace.Step($"BlueprintSpawner.CreateDynamicCompoundBody DONE bodyId={bodyId}");
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a blueprint body.");
         }
@@ -107,6 +112,7 @@ internal sealed class BlueprintSpawner
             throw;
         }
 
+        BootTrace.Step($"EntityBlueprint.Spawn DONE name={blueprint.Name} graph={graphHandle}");
         TerrainDiagnostics.Sim(
             $"BLUEPRINT_SPAWNED name={blueprint.Name} nodes={nodeCount} " +
             $"bodyId={bodyId} graph={graphHandle} position={worldPosition}");
@@ -123,8 +129,11 @@ internal sealed class BlueprintSpawner
         if (component.IsEmpty)
             return null;
 
+        BootTrace.Step($"EntityBlueprint.Fragment BEGIN sourceGraph={source.Handle} nodes={component.Length}");
+        BootTrace.Step($"BlueprintSpawner.CreateFragmentCompoundShape BEGIN sourceGraph={source.Handle}");
         MutableCompoundShape shape = _physics.CreateMutableCompoundShape(
             source.Blueprint, component, out int[] shapeIndices);
+        BootTrace.Step($"BlueprintSpawner.CreateFragmentCompoundShape DONE shapes={shape.GetNumSubShapes()}");
         uint bodyId = uint.MaxValue;
         Entity root = default;
         bool rootCreated = false;
@@ -132,8 +141,10 @@ internal sealed class BlueprintSpawner
 
         try
         {
+            BootTrace.Step($"BlueprintSpawner.CreateFragmentBody BEGIN sourceGraph={source.Handle}");
             bodyId = _physics.CreateDynamicCompoundBody(
                 shape, source.Blueprint, component, worldPosition, worldRotation);
+            BootTrace.Step($"BlueprintSpawner.CreateFragmentBody DONE bodyId={bodyId}");
             if (bodyId == uint.MaxValue)
                 throw new InvalidOperationException("Jolt could not allocate a detached compound body.");
 
@@ -165,6 +176,7 @@ internal sealed class BlueprintSpawner
                 render.Owner = root;
             }
             _integrity.RegisterGraph(fragment);
+            BootTrace.Step($"EntityBlueprint.Fragment DONE graph={handle} nodes={component.Length}");
             return fragment;
         }
         catch (Exception exception)
