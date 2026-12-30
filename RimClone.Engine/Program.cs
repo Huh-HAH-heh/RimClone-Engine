@@ -119,7 +119,7 @@ internal static class Program
         int2 viewportSize,
         float cameraFovDegrees)
     {
-        ImGui.SetNextWindowPos(new float2(12f, 18f), ImGuiCond.Always);
+        ImGui.SetNextWindowPos(new float2(16f, 190f), ImGuiCond.FirstUseEver);
         if (ImGui.Begin(
                 "Физика террейна"u8,
                 ImGuiWindowFlags.NoDecoration |
@@ -917,7 +917,7 @@ internal static class Program
             settings.AutoRotate = autoRotate;
             settings.ShowHorizontalSlice = showHorizontalSlice;
 
-            ImGui.SetNextWindowPos(new float2(12f, 18f), ImGuiCond.Always);
+            ImGui.SetNextWindowPos(new float2(16f, 16f), ImGuiCond.FirstUseEver);
             if (ImGui.Begin(
                     "Sparse Brick / Vulkan raymarch"u8,
                     ImGuiWindowFlags.NoCollapse |
@@ -1045,7 +1045,10 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
-            if (ImGui.Begin("Entity Sandbox"u8))
+            ImGui.SetNextWindowPos(new float2(16f, 340f), ImGuiCond.FirstUseEver);
+            if (ImGui.Begin(
+                    "Entity Sandbox"u8,
+                    ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings))
             {
                 ImGui.Text($"Graphs: {simulation.StructuralIntegrity.GraphCount} | " +
                            $"nodes: {simulation.StructuralIntegrity.ActiveNodeCount} | " +
@@ -1059,11 +1062,19 @@ internal static class Program
                 {
                     if (hasSurfaceHit)
                     {
-                        Vector3 position = terrainEditor.HitPosition + Vector3.UnitY * 0.24f;
-                        simulation.Spawner.Spawn(
-                            StructureBlueprintGenerator.CreateDefault(),
-                            position,
-                            Quaternion.Identity);
+                        try
+                        {
+                            simulation.Spawner.Spawn(
+                                StructureBlueprintGenerator.CreateDefault(),
+                                terrainEditor.HitPosition,
+                                Quaternion.Identity);
+                        }
+                        catch (Exception exception)
+                        {
+                            TerrainDiagnostics.Sim(
+                                $"BLUEPRINT_SPAWN_REJECTED type=structure " +
+                                $"error={exception.GetBaseException().Message}");
+                        }
                     }
                     else
                         TerrainDiagnostics.Sim("BLUEPRINT_SPAWN_REJECTED reason=no-sdf-hit type=structure");
@@ -1075,11 +1086,26 @@ internal static class Program
                     if (hasSurfaceHit)
                     {
                         EntityBlueprint robot = UnitBlueprintGenerator.CreateRobot();
-                        Vector3 center = terrainEditor.HitPosition + Vector3.UnitY * 0.10f;
-                        for (int i = 0; i < 3; i++)
+                        int spawned = 0;
+                        try
                         {
-                            Vector3 offset = new((i - 1) * 2.4f, 0f, 2.2f);
-                            simulation.Spawner.Spawn(robot, center + offset, Quaternion.Identity);
+                            for (int i = 0; i < 3; i++)
+                            {
+                                Vector3 offset = new((i - 1) * 2.4f, 0f, 2.2f);
+                                simulation.Spawner.Spawn(
+                                    robot,
+                                    terrainEditor.HitPosition + offset,
+                                    Quaternion.Identity);
+                                spawned++;
+                            }
+                            TerrainDiagnostics.Sim(
+                                $"ROBOT_SQUAD_SPAWNED count={spawned} target={terrainEditor.HitPosition}");
+                        }
+                        catch (Exception exception)
+                        {
+                            TerrainDiagnostics.Sim(
+                                $"BLUEPRINT_SPAWN_REJECTED type=robot-squad spawned={spawned} " +
+                                $"error={exception.GetBaseException().Message}");
                         }
                     }
                     else
