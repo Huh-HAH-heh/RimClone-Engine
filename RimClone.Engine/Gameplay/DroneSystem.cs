@@ -100,7 +100,7 @@ internal sealed class DroneSystem : IDisposable
         for (int i = 0; i < count; i++)
         {
             Vector3 spawn = surfacePosition + new Vector3((i - (count - 1) * 0.5f) * 1.4f, 0f, -8f);
-            _physics.EnsureTerrainCollidersAt(spawn, 14f, pinActorResident: true);
+            _physics.EnsureTerrainCollidersAt(spawn, 16f, pinActorResident: true);
             spawn.Y = _physics.FindSurfaceHeightNear(spawn) + 0.72f;
 
             CharacterVirtual character = _physics.CreateWorkerCharacter(spawn);
@@ -257,7 +257,7 @@ internal sealed class DroneSystem : IDisposable
             Vector3 position = ToVector3(worker.Character.GetPosition());
             if (Vector3.DistanceSquared(position, worker.LastPinnedPosition) >= 64f)
             {
-                _physics.EnsureTerrainCollidersAt(position, 14f, pinActorResident: true);
+                _physics.EnsureTerrainCollidersAt(position, 16f, pinActorResident: true);
                 worker.LastPinnedPosition = position;
             }
             bool hasTask = _grids.TryGetNearestScaffold(position, out GridBuildTarget task);
@@ -278,7 +278,7 @@ internal sealed class DroneSystem : IDisposable
                 worker.TargetGridId = task.GridId;
                 worker.TargetCell = task.Cell;
                 worker.TargetPosition = task.WorldPosition;
-                _physics.EnsureTerrainCollidersAt(task.WorldPosition, 14f, pinActorResident: true);
+                _physics.EnsureTerrainCollidersAt(task.WorldPosition, 16f, pinActorResident: true);
                 worker.Path = [];
                 worker.PathIndex = 0;
                 worker.RepathTimer = 0f;

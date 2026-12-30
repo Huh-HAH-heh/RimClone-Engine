@@ -47,7 +47,7 @@ internal static class EntityPbrTextureGenerator
             Fill(normalSlice, 128, 128, 255, 255);
             // glTF metallic-roughness uses G=roughness and B=metallic.
             Fill(surfaceSlice, 255, 255, 255, 255);
-            Fill(emissiveSlice, 0, 0, 0, 255);
+            Fill(emissiveSlice, 255, 255, 255, 255);
 
             if (layer == 0)
                 continue;

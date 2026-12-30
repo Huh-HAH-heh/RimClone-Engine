@@ -643,12 +643,12 @@ it was removed from the sample set due licensing status. Kenney
 ### WorkerDrone and QuadrupedDrone
 
 `DroneSystem` replaces the humanoid worker renderer while retaining the
-working Jolt `CharacterVirtual` controller and RoyT.AStar task navigation.
+working Jolt `CharacterVirtual` controller and RoyT.AStar task navigation. Each awake virtual drone pins a 16 m collider neighborhood around its current or requested task position.
 Press `N` to spawn a WorkerDrone; press `M` for a QuadrupedDrone. The VTOL
 drone uses CesiumDrone.glb when available, with a procedural fallback body,
 four separately-instanced vectoring nozzle pods, a rotating sensor head and a
 multi-joint welding arm. The four nozzles tilt from measured acceleration and
-the visible chassis uses a critically damped hover spring. The quadruped has a
+the visible chassis uses a critically damped hover spring (visual PD only; the current CharacterVirtual actor is not a thrust-driven rigid body). The quadruped has a
 cargo/turret chassis and four analytic two-bone leg chains whose feet query the
 terrain surface.
 
