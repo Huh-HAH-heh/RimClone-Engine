@@ -3,6 +3,7 @@ using Arch.Core;
 using Arch.Core.Extensions;
 using Brutal.JoltApi;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Grids;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
 
@@ -31,13 +32,20 @@ internal struct GridBlock
     public float Hp;
     public float BuildProgress;
     public int ShapeIndex;
+    public Vector3I Facing;
 
-    public GridBlock(GridBlockType type, float hp, float buildProgress, int shapeIndex)
+    public GridBlock(
+        GridBlockType type,
+        float hp,
+        float buildProgress,
+        int shapeIndex,
+        Vector3I facing = default)
     {
         Type = type;
         Hp = hp;
         BuildProgress = buildProgress;
         ShapeIndex = shapeIndex;
+        Facing = facing;
     }
 }
 
@@ -115,38 +123,45 @@ internal sealed class CubeGridSystem : IDisposable
         }
     }
 
-    public CubeGrid SpawnStarterShip(Vector3 surfacePosition, Vector3 surfaceNormal)
+    public CubeGrid SpawnStarterShip(Vector3 surfacePosition, Vector3 surfaceNormal) =>
+        SpawnProcedural(surfacePosition, surfaceNormal,
+            ProceduralStructureClass.ShuttleFighter, seed: 20261230, partiallyBuilt: true);
+
+    public CubeGrid SpawnProcedural(
+        Vector3 surfacePosition,
+        Vector3 surfaceNormal,
+        ProceduralStructureClass structureClass,
+        int seed,
+        bool partiallyBuilt)
     {
         EnsureAlive();
         Vector3 normal = NormalizeOrUp(surfaceNormal);
         Quaternion rotation = RotationFromUp(normal);
-        Vector3 root = surfacePosition + normal * BlockHalfExtent;
-        _physics.EnsureTerrainCollidersAt(surfacePosition, 14f, pinActorResident: true);
+        Dictionary<Vector3I, GridBlock> blocks =
+            ProceduralShipGenerator.Generate(seed, structureClass, partiallyBuilt);
+        if (blocks.Count == 0)
+            throw new InvalidOperationException("Procedural grid generator returned an empty structure.");
 
-        var blocks = new Dictionary<Vector3I, GridBlock>(18);
-        int ordinal = 0;
-        for (int z = -3; z <= 2; z++)
-        for (int x = -1; x <= 1; x++)
+        int minimumY = int.MaxValue;
+        foreach (Vector3I cell in blocks.Keys)
+            minimumY = Math.Min(minimumY, cell.Y);
+
+        // Pin the full generated footprint before creating its Jolt compound body.
+        float colliderRadius = 14f;
+        foreach (Vector3I cell in blocks.Keys)
         {
-            GridBlockType type = (x, z) switch
-            {
-                (0, -3) or (0, 2) => GridBlockType.Thruster,
-                (0, -1) => GridBlockType.Reactor,
-                (0, 0) => GridBlockType.Storage,
-                _ => GridBlockType.ArmorBlock
-            };
-            bool scaffold = ordinal >= 12;
-            blocks.Add(
-                new Vector3I(x, 0, z),
-                new GridBlock(
-                    scaffold ? GridBlockType.FrameScaffold : type,
-                    100f,
-                    scaffold ? 0.25f : 1f,
-                    -1));
-            ordinal++;
+            Vector3 local = cell.ToVector3() * CellSize;
+            colliderRadius = MathF.Max(colliderRadius,
+                new Vector2(local.X, local.Z).Length() + BlockHalfExtent + 6f);
         }
 
+        // Place the lowest block's bottom face exactly on the sampled SDF surface.
+        Vector3 root = surfacePosition + normal * (BlockHalfExtent - minimumY * CellSize);
+        _physics.EnsureTerrainCollidersAt(surfacePosition, colliderRadius, pinActorResident: true);
         CubeGrid grid = CreateGrid(blocks, root, rotation);
+        TerrainDiagnostics.Grid(
+            $"PROCEDURAL_GRID_SPAWNED id={grid.Id} class={structureClass} seed={seed} " +
+            $"blocks={blocks.Count} minY={minimumY} partiallyBuilt={partiallyBuilt}");
         return grid;
     }
 
@@ -193,7 +208,8 @@ internal sealed class CubeGridSystem : IDisposable
             existing.BuildProgress < 1f)
         {
             existing.BuildProgress = MathF.Min(1f, existing.BuildProgress + 0.25f);
-            if (existing.BuildProgress >= 0.5f)
+            if (existing.BuildProgress >= 0.5f &&
+                existing.Type == GridBlockType.FrameScaffold)
                 existing.Type = GridBlockType.ArmorBlock;
             grid.Blocks[nearest] = existing;
             TerrainDiagnostics.Grid($"BLOCK_WELDED grid={grid.Id} cell={nearest} progress={existing.BuildProgress:0.##}");
@@ -363,7 +379,8 @@ internal sealed class CubeGridSystem : IDisposable
 
         block.BuildProgress = Math.Clamp(
             block.BuildProgress + 0.25f * MathF.Max(0f, deltaTime), 0f, 1f);
-        if (block.BuildProgress >= 0.5f)
+        if (block.BuildProgress >= 0.5f &&
+            block.Type == GridBlockType.FrameScaffold)
             block.Type = GridBlockType.ArmorBlock;
         grid.Blocks[cell] = block;
 
@@ -400,7 +417,9 @@ internal sealed class CubeGridSystem : IDisposable
         }
     }
 
-    public int CollectRenderInstances(Span<EntityRenderData> destination)
+    public int CollectRenderInstances(
+        Span<EntityRenderData> destination,
+        ModelAssetCatalog models)
     {
         int count = 0;
         for (int gridIndex = 0; gridIndex < _grids.Count; gridIndex++)
@@ -422,12 +441,25 @@ internal sealed class CubeGridSystem : IDisposable
 
                 if (count >= destination.Length)
                     return count;
+
+                Quaternion blockRotation = rootRotation;
+                if (block.Type == GridBlockType.Thruster && block.Facing != default)
+                    blockRotation = Quaternion.Normalize(
+                        rootRotation * RotationFromForward(block.Facing.ToVector3()));
+
+                int meshType = models.GetMeshTypeForBlock(block.Type);
+                float progress = Math.Clamp((block.BuildProgress - 0.5f) * 2f, 0f, 1f);
+                Vector4 baseColor = Vector4.Lerp(
+                    new Vector4(0.18f, 0.66f, 0.76f, 1f),
+                    ColorFor(block.Type),
+                    progress);
+
                 destination[count++] = new EntityRenderData(
                     worldCenter,
-                    rootRotation,
-                    new Vector3(BlockHalfExtent * 0.96f),
-                    ColorFor(block.Type),
-                    0,
+                    blockRotation,
+                    new Vector3(BlockHalfExtent * 0.998f),
+                    baseColor,
+                    meshType,
                     0,
                     unchecked((uint)grid.RootEntity.Id),
                     CellHash(cell));
@@ -445,8 +477,9 @@ internal sealed class CubeGridSystem : IDisposable
         int gridId,
         Vector3I cell)
     {
-        const float edge = 0.075f;
-        const float extent = BlockHalfExtent * 0.88f;
+        const float edge = 0.045f;
+        const float extent = BlockHalfExtent * 0.84f;
+        float halfLength = extent - edge;
 
         for (int axis = 0; axis < 3; axis++)
         for (int a = -1; a <= 1; a += 2)
@@ -463,9 +496,9 @@ internal sealed class CubeGridSystem : IDisposable
             };
             Vector3 half = axis switch
             {
-                0 => new Vector3(extent, edge, edge),
-                1 => new Vector3(edge, extent, edge),
-                _ => new Vector3(edge, edge, extent)
+                0 => new Vector3(halfLength, edge, edge),
+                1 => new Vector3(edge, halfLength, edge),
+                _ => new Vector3(edge, edge, halfLength)
             };
 
             output[count++] = new EntityRenderData(
@@ -478,6 +511,21 @@ internal sealed class CubeGridSystem : IDisposable
                 unchecked((uint)gridId),
                 CellHash(cell) + checked((uint)(axis * 4 + (a > 0 ? 2 : 0) + (b > 0 ? 1 : 0))));
         }
+    }
+
+    private static Quaternion RotationFromForward(Vector3 direction)
+    {
+        Vector3 forward = direction.LengthSquared() > 1e-8f
+            ? Vector3.Normalize(direction)
+            : Vector3.UnitZ;
+        float dot = Math.Clamp(Vector3.Dot(Vector3.UnitZ, forward), -1f, 1f);
+        if (dot > 0.9999f)
+            return Quaternion.Identity;
+        if (dot < -0.9999f)
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+        return Quaternion.CreateFromAxisAngle(
+            Vector3.Normalize(Vector3.Cross(Vector3.UnitZ, forward)),
+            MathF.Acos(dot));
     }
 
     private CubeGrid CreateGrid(

@@ -19,7 +19,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int EntityInstanceCapacity = 8192;
     private const int EntityVerticesPerMesh = 36;
-    private const int EntityMeshCount = 3;
+    private const int BuiltInEntityMeshCount = 3;
+
+    private EntityMeshAsset[] _entityMeshAssets = [];
+    private int[] _entityMeshOffsets = [];
+    private int[] _entityMeshVertexCounts = [];
+    private int[] _entityBatchStarts = [];
+    private int[] _entityBatchCounts = [];
+    private int _entityGeometryVertexBytes;
+    private int _entityGeometryIndexOffset;
+    private int _entityGeometryBufferBytes;
+    private int EntityMeshCount => BuiltInEntityMeshCount + _entityMeshAssets.Length;
     private const float EntityNearPlane = 0.1f;
     private const float EntityFarPlane = 20_000f;
     private const int EntityGpuVertexStride = 32;
@@ -64,6 +74,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(48)] public Vector4 Up;
         [FieldOffset(64)] public Vector4 Projection;
         [FieldOffset(80)] public Vector4 Effects;
+    }
+
+    public void SetEntityMeshAssets(IReadOnlyList<EntityMeshAsset> assets)
+    {
+        ArgumentNullException.ThrowIfNull(assets);
+        if (_instancedPassInitAttempted || _entityResourcesReady)
+            throw new InvalidOperationException("Entity mesh assets must be assigned before the first entity pass initialization.");
+
+        _entityMeshAssets = assets.Count == 0 ? [] : assets.ToArray();
+        _entityMeshOffsets = new int[BuiltInEntityMeshCount + _entityMeshAssets.Length];
+        _entityMeshVertexCounts = new int[_entityMeshOffsets.Length];
+        _entityBatchStarts = new int[_entityMeshOffsets.Length];
+        _entityBatchCounts = new int[_entityMeshOffsets.Length];
     }
 
     private static void ValidateEntityGpuLayouts()
@@ -130,7 +153,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private static EntityGpuVertex[] BuildEntityGeometry()
     {
-        var vertices = new EntityGpuVertex[EntityVerticesPerMesh * EntityMeshCount];
+        var vertices = new EntityGpuVertex[EntityVerticesPerMesh * BuiltInEntityMeshCount];
         int cursor = 0;
 
         static void AddTriangle(
@@ -141,9 +164,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Vector3 c)
         {
             Vector3 cross = Vector3.Cross(b - a, c - a);
-            Vector3 normal = cross.LengthSquared() > 1e-10f
-                ? Vector3.Normalize(cross)
-                : Vector3.UnitY;
+            float areaSquared = cross.LengthSquared();
+            if (!float.IsFinite(areaSquared) || areaSquared <= 1e-10f)
+                throw new InvalidOperationException("Procedural entity mesh contains a degenerate triangle.");
+            Vector3 normal = Vector3.Normalize(cross);
             output[index++] = new EntityGpuVertex(a, normal);
             output[index++] = new EntityGpuVertex(b, normal);
             output[index++] = new EntityGpuVertex(c, normal);
@@ -167,12 +191,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 ppn = new(1f, 1f, -1f), npn = new(-1f, 1f, -1f);
         Vector3 nnp = new(-1f, -1f, 1f), pnp = new(1f, -1f, 1f);
         Vector3 ppp = new(1f, 1f, 1f), npp = new(-1f, 1f, 1f);
-        AddQuad(box, ref cursor, nnn, pnn, ppn, npn);
-        AddQuad(box, ref cursor, pnp, nnp, npp, ppp);
-        AddQuad(box, ref cursor, nnp, nnn, npn, npp);
-        AddQuad(box, ref cursor, pnn, pnp, ppp, ppn);
-        AddQuad(box, ref cursor, npn, ppn, ppp, npp);
-        AddQuad(box, ref cursor, nnp, pnp, pnn, nnn);
+        AddQuad(box, ref cursor, nnn, npn, ppn, pnn); // -Z
+        AddQuad(box, ref cursor, nnp, pnp, ppp, npp); // +Z
+        AddQuad(box, ref cursor, nnn, nnp, npp, npn); // -X
+        AddQuad(box, ref cursor, pnn, ppn, ppp, pnp); // +X
+        AddQuad(box, ref cursor, npn, npp, ppp, ppn); // +Y
+        AddQuad(box, ref cursor, nnn, pnn, pnp, nnp); // -Y
 
         // 1: six-sided capsule envelope made from two rounded caps.
         cursor = EntityVerticesPerMesh;
@@ -190,8 +214,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         for (int i = 0; i < ringSegments; i++)
         {
             int next = (i + 1) % ringSegments;
-            AddTriangle(capsule, ref capsuleCursor, ring[i], ring[next], top);
-            AddTriangle(capsule, ref capsuleCursor, ring[next], ring[i], bottom);
+            AddTriangle(capsule, ref capsuleCursor, ring[next], ring[i], top);
+            AddTriangle(capsule, ref capsuleCursor, ring[i], ring[next], bottom);
         }
 
         // 2: triangular-prism cylinder with closed caps; exactly 12 triangles.
@@ -213,11 +237,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             int next = (i + 1) % 3;
             AddQuad(cylinder, ref cylinderCursor,
-                lower[i], lower[next], upper[next], upper[i]);
+                lower[i], upper[i], upper[next], lower[next]);
             AddTriangle(cylinder, ref cylinderCursor,
-                Vector3.UnitY, upper[i], upper[next]);
+                Vector3.UnitY, upper[next], upper[i]);
             AddTriangle(cylinder, ref cylinderCursor,
-                -Vector3.UnitY, lower[next], lower[i]);
+                -Vector3.UnitY, lower[i], lower[next]);
         }
 
         if (capsuleCursor != EntityVerticesPerMesh || cylinderCursor != EntityVerticesPerMesh)
@@ -277,7 +301,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             TerrainDiagnostics.Gpu(
                 $"INSTANCED_PASS_READY instanceStride={EntityGpuInstanceStride} " +
                 $"uboSize={EntityPushConstantSize} vertexStride={EntityGpuVertexStride} " +
-                $"meshes={EntityMeshCount} vertices={EntityVerticesPerMesh * EntityMeshCount} " +
+                $"meshes={EntityMeshCount} importedMeshes={_entityMeshAssets.Length} " +
+            $"vertices={_entityMeshOffsets[^1] + _entityMeshVertexCounts[^1]} " +
                 $"instanceCapacity={EntityInstanceCapacity} framesInFlight={FramesInFlight} depth=shared-terrain");
             return true;
         }
@@ -296,8 +321,48 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void CreateEntityGeometryBuffer()
     {
-        EntityGpuVertex[] vertices = BuildEntityGeometry();
-        uint[] indices = new uint[EntityVerticesPerMesh];
+        EntityGpuVertex[] builtIn = BuildEntityGeometry();
+        int totalVertexCount = builtIn.Length;
+        int maximumMeshVertices = EntityVerticesPerMesh;
+
+        for (int i = 0; i < _entityMeshAssets.Length; i++)
+        {
+            EntityMeshAsset asset = _entityMeshAssets[i];
+            if (asset.Positions.Length < 3 ||
+                asset.Positions.Length != asset.Normals.Length ||
+                (asset.Positions.Length % 3) != 0)
+                throw new InvalidOperationException(
+                    $"Invalid imported mesh '{asset.Name}': positions={asset.Positions.Length}, normals={asset.Normals.Length}.");
+
+            totalVertexCount = checked(totalVertexCount + asset.Positions.Length);
+            maximumMeshVertices = Math.Max(maximumMeshVertices, asset.Positions.Length);
+        }
+
+        var vertices = new EntityGpuVertex[totalVertexCount];
+        builtIn.CopyTo(vertices, 0);
+
+        int builtInCursor = 0;
+        for (int mesh = 0; mesh < BuiltInEntityMeshCount; mesh++)
+        {
+            _entityMeshOffsets[mesh] = builtInCursor;
+            _entityMeshVertexCounts[mesh] = EntityVerticesPerMesh;
+            builtInCursor += EntityVerticesPerMesh;
+        }
+
+        int vertexCursor = builtIn.Length;
+        for (int assetIndex = 0; assetIndex < _entityMeshAssets.Length; assetIndex++)
+        {
+            EntityMeshAsset asset = _entityMeshAssets[assetIndex];
+            int meshIndex = BuiltInEntityMeshCount + assetIndex;
+            _entityMeshOffsets[meshIndex] = vertexCursor;
+            _entityMeshVertexCounts[meshIndex] = asset.Positions.Length;
+            for (int vertex = 0; vertex < asset.Positions.Length; vertex++)
+                vertices[vertexCursor + vertex] =
+                    new EntityGpuVertex(asset.Positions[vertex], asset.Normals[vertex]);
+            vertexCursor += asset.Positions.Length;
+        }
+
+        uint[] indices = new uint[maximumMeshVertices];
         for (int i = 0; i < indices.Length; i++)
             indices[i] = (uint)i;
 
@@ -309,7 +374,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             throw new InvalidOperationException(
                 $"Invalid entity geometry buffer layout: vertexBytes={vertexBytes}, indexBytes={indexBytes}.");
 
-        int totalBytes = Math.Max(256, checked(vertexBytes + indexBytes));
+        _entityGeometryVertexBytes = vertexBytes;
+        _entityGeometryIndexOffset = vertexBytes;
+        _entityGeometryBufferBytes = checked(vertexBytes + indexBytes);
+        int totalBytes = Math.Max(256, _entityGeometryBufferBytes);
         BootTrace.Step($"Vulkan.VMA.CreateEntityGeometryBuffer BEGIN bytes={totalBytes} vertexBytes={vertexBytes} indexBytes={indexBytes}");
         VkResult result = _allocator.CreateBuffer(
             new VkBufferCreateInfo
@@ -388,7 +456,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             throw new InvalidOperationException(
                 $"Expected {FramesInFlight} frame-local instance buffers, got {_entityInstanceBuffers.Length}.");
 
-        int geometryRange = checked(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex));
+        int geometryRange = _entityGeometryVertexBytes;
         int instanceRange = Math.Max(256, checked(EntityInstanceCapacity * sizeof(EntityGpuInstance)));
         for (int i = 0; i < FramesInFlight; i++)
         {
@@ -597,7 +665,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             VkPipelineDepthStencilStateCreateInfo depthState = new()
             {
                 DepthTestEnable = true,
-                DepthWriteEnable = false,
+                DepthWriteEnable = true,
                 DepthCompareOp = VkCompareOp.LessOrEqual,
                 DepthBoundsTestEnable = false,
                 StencilTestEnable = false
@@ -698,17 +766,36 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         int instanceCount = Math.Min(entities.Length, EntityInstanceCapacity);
         EntityFrameBuffer frame = _entityInstanceBuffers[frameIndex];
         Span<EntityGpuInstance> gpuInstances = new((EntityGpuInstance*)frame.Mapped, instanceCount);
+        Span<int> counts = stackalloc int[EntityMeshCount];
+        Span<int> cursors = stackalloc int[EntityMeshCount];
+        for (int i = 0; i < instanceCount; i++)
+        {
+            int mesh = Math.Clamp(entities[i].MeshType, 0, EntityMeshCount - 1);
+            counts[mesh]++;
+        }
+
+        int batchOffset = 0;
+        for (int mesh = 0; mesh < EntityMeshCount; mesh++)
+        {
+            _entityBatchStarts[mesh] = batchOffset;
+            _entityBatchCounts[mesh] = counts[mesh];
+            cursors[mesh] = batchOffset;
+            batchOffset += counts[mesh];
+        }
+
         for (int i = 0; i < instanceCount; i++)
         {
             EntityRenderData source = entities[i];
-            gpuInstances[i] = new EntityGpuInstance
+            int mesh = Math.Clamp(source.MeshType, 0, EntityMeshCount - 1);
+            int slot = cursors[mesh]++;
+            gpuInstances[slot] = new EntityGpuInstance
             {
                 Position = new Vector4(source.Position, 1f),
                 Rotation = new Vector4(
                     source.Rotation.X, source.Rotation.Y, source.Rotation.Z, source.Rotation.W),
                 Scale = new Vector4(source.Scale, 0f),
                 BaseColor = source.BaseColor,
-                MeshType = (uint)Math.Clamp(source.MeshType, 0, EntityMeshCount - 1),
+                MeshType = checked((uint)_entityMeshOffsets[mesh]),
                 Flags = source.Flags,
                 OwnerId = source.OwnerId,
                 NodeIndex = source.NodeIndex
@@ -739,8 +826,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             DstQueueFamilyIndex = -1,
             Buffer = _entityGeometryBuffer,
             Offset = ByteSize.Zero,
-            Size = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex) +
-                               EntityVerticesPerMesh * sizeof(uint))
+            Size = ByteSize.Of(_entityGeometryBufferBytes)
         };
         commandBuffer.PipelineBarrier(
             VkPipelineStageFlags.HostBit,
@@ -762,6 +848,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Vector3 cameraTarget,
         bool aiVision)
     {
+        int drawCallsThisFrame = 0;
         if (instanceCount > 0)
         {
             TerrainCameraBasis basis = TerrainCameraBasis.Create(
@@ -791,25 +878,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 ByteSize.Zero,
                 push);
 
-            int indexOffset = checked(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex));
             commandBuffer.PInvoke.vkCmdBindIndexBuffer.Invoke(
                 commandBuffer.Handle,
                 _entityGeometryBuffer,
-                ByteSize.Of(indexOffset),
+                ByteSize.Of(_entityGeometryIndexOffset),
                 VkIndexType.UInt32);
-            commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
-                commandBuffer.Handle,
-                EntityVerticesPerMesh,
-                instanceCount,
-                0,
-                0,
-                0);
+            for (int mesh = 0; mesh < EntityMeshCount; mesh++)
+            {
+                int meshInstances = _entityBatchCounts[mesh];
+                if (meshInstances == 0)
+                    continue;
+
+                commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
+                    commandBuffer.Handle,
+                    _entityMeshVertexCounts[mesh],
+                    meshInstances,
+                    0,
+                    0,
+                    _entityBatchStarts[mesh]);
+                drawCallsThisFrame++;
+            }
         }
 
         _entityWindowFrames++;
         _entityWindowInstances += instanceCount;
-        if (instanceCount > 0)
-            _entityWindowDrawCalls++;
+        _entityWindowDrawCalls += drawCallsThisFrame;
         if (_entityWindowFrames >= 120)
         {
             double elapsedMs = _entityWindowStartTimestamp == 0
@@ -856,6 +949,15 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
         }
         _entityInstanceBuffers = [];
+
+        _entityMeshAssets = [];
+        _entityMeshOffsets = [];
+        _entityMeshVertexCounts = [];
+        _entityBatchStarts = [];
+        _entityBatchCounts = [];
+        _entityGeometryVertexBytes = 0;
+        _entityGeometryIndexOffset = 0;
+        _entityGeometryBufferBytes = 0;
 
         if (_entityGeometryCreated)
             _allocator.DestroyBuffer(_entityGeometryBuffer, _entityGeometryAllocation);

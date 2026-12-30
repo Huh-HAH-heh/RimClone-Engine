@@ -5,6 +5,7 @@ using RimClone.Engine.Blueprints;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Gameplay;
+using RimClone.Engine.Grids;
 using RimClone.Engine.Input;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
@@ -23,6 +24,18 @@ internal sealed class SimulationSandboxPanel
     public bool PanelHoveredThisFrame { get; private set; }
     public bool BuildMode { get; private set; }
     public int BuildRotationQuarterTurns { get; private set; }
+
+    private int _shipSeed = 20261230;
+    private ProceduralStructureClass _shipClass = ProceduralStructureClass.ShuttleFighter;
+    private bool _baseMode;
+    private bool _partiallyBuilt = true;
+
+    private unsafe void DrawSeedInput()
+    {
+        fixed (int* value = &_shipSeed)
+        fixed (byte* label = "Seed"u8)
+            ImGui.PInvoke.InputInt(label, value, 1, 100, ImGuiInputTextFlags.None);
+    }
 
     public void UpdateTarget(
         TerrainWorldScene scene,
@@ -99,7 +112,7 @@ internal sealed class SimulationSandboxPanel
         ModelAssetCatalog models)
     {
         PanelHoveredThisFrame = false;
-        ImGui.SetNextWindowPos(new Brutal.Numerics.float2(16f, 340f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new Brutal.Numerics.float2(16f, 340f), ImGuiCond.Always);
         if (ImGui.Begin(
                 "Entity Sandbox"u8,
                 ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings))
@@ -117,7 +130,7 @@ internal sealed class SimulationSandboxPanel
                 ? "Target locked while this panel is hovered."
                 : "Target follows the terrain cursor outside UI.");
             ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | workers: {workers.Count}");
-            ImGui.Text($"glTF models: {models.LoadedModelCount} | NPC asset: {(models.HasNpcModel ? "npc.glb parsed; proxy render" : "procedural fallback")}");
+            ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
             ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: worker");
             ImGui.Text("B: Drop Test Cube | T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
 
@@ -132,9 +145,47 @@ internal sealed class SimulationSandboxPanel
             else if (ImGui.Button("Enable Build Mode"u8))
                 ToggleBuildMode();
 
+            ImGui.Text("Procedural grid generator");
+            DrawSeedInput();
             ImGui.SameLine();
-            if (ImGui.Button("Spawn Starter Ship"u8))
-                SpawnStarterShip(grids);
+            if (ImGui.Button("Randomize Seed"u8))
+                _shipSeed = Random.Shared.Next();
+
+            ImGui.Text("Structure type");
+            if (ImGui.Button("Ship"u8))
+                _baseMode = false;
+            ImGui.SameLine();
+            if (ImGui.Button("Base"u8))
+                _baseMode = true;
+
+            ImGui.Text(_baseMode ? "Selected type: Base" : "Selected type: Ship");
+            if (_baseMode)
+            {
+                ImGui.Text("Class: Planetary Outpost");
+            }
+            else
+            {
+                if (ImGui.Button("Shuttle / Fighter"u8))
+                    _shipClass = ProceduralStructureClass.ShuttleFighter;
+                ImGui.SameLine();
+                if (ImGui.Button("Industrial Hauler"u8))
+                    _shipClass = ProceduralStructureClass.IndustrialHauler;
+            }
+
+            if (ImGui.Button("Toggle incomplete hull"u8))
+                _partiallyBuilt = !_partiallyBuilt;
+            ImGui.SameLine();
+            ImGui.Text(_partiallyBuilt ? "Incomplete: ON" : "Incomplete: OFF");
+            ImGui.Text($"Selected: {(_baseMode ? ProceduralStructureClass.PlanetaryOutpost : _shipClass)} | seed={_shipSeed}");
+            if (_baseMode)
+            {
+                if (ImGui.Button("Generate Random Base"u8))
+                    SpawnProceduralGrid(grids, ProceduralStructureClass.PlanetaryOutpost);
+            }
+            else if (ImGui.Button("Generate Random Ship"u8))
+            {
+                SpawnProceduralGrid(grids, _shipClass);
+            }
 
             ImGui.SameLine();
             if (ImGui.Button("Spawn Worker NPC"u8))
@@ -170,21 +221,31 @@ internal sealed class SimulationSandboxPanel
         TerrainDiagnostics.Grid($"BUILD_ROTATION quarterTurns={BuildRotationQuarterTurns}");
     }
 
-    private void SpawnStarterShip(CubeGridSystem grids)
+    private void SpawnProceduralGrid(
+        CubeGridSystem grids,
+        ProceduralStructureClass structureClass)
     {
         if (!HasTarget)
         {
-            TerrainDiagnostics.Grid("STARTER_SHIP_REJECTED reason=no-sandbox-target");
+            TerrainDiagnostics.Grid(
+                $"PROCEDURAL_GRID_REJECTED reason=no-sandbox-target class={structureClass} seed={_shipSeed}");
             return;
         }
 
         try
         {
-            grids.SpawnStarterShip(SandboxTargetPos, SandboxTargetNormal);
+            grids.SpawnProcedural(
+                SandboxTargetPos,
+                SandboxTargetNormal,
+                structureClass,
+                _shipSeed,
+                _partiallyBuilt);
         }
         catch (Exception exception)
         {
-            TerrainDiagnostics.Grid($"STARTER_SHIP_FAILED error={exception.GetBaseException().Message}");
+            TerrainDiagnostics.Grid(
+                $"PROCEDURAL_GRID_FAILED class={structureClass} seed={_shipSeed} " +
+                $"error={exception.GetBaseException().Message}");
         }
     }
 

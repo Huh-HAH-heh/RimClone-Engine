@@ -16,6 +16,20 @@ internal sealed class WorkerNpcSystem : IDisposable
     private const float NavigationCellSize = 4f;
     private const float WalkSpeed = 2.4f;
 
+    private readonly record struct NpcVisualProfile(
+        float Height,
+        float ShoulderWidth,
+        float HipWidth,
+        float TorsoWidth,
+        float TorsoHeight,
+        float TorsoDepth,
+        float HeadScale,
+        float UpperLegLength,
+        float LowerLegLength,
+        float UpperArmLength,
+        float LowerArmLength,
+        float FootLength);
+
     private sealed class Worker
     {
         public int Id;
@@ -38,6 +52,7 @@ internal sealed class WorkerNpcSystem : IDisposable
         public Vector3 LeftFoot;
         public Vector3 RightFoot;
         public bool Welding;
+        public NpcVisualProfile Visual;
     }
 
     private readonly TerrainPhysicsWorld _physics;
@@ -71,14 +86,32 @@ internal sealed class WorkerNpcSystem : IDisposable
             spawn.Y = _physics.FindSurfaceHeightNear(spawn) + 0.72f;
 
             CharacterVirtual character = _physics.CreateWorkerCharacter(spawn);
+            int workerId = ++_nextWorkerId;
+            var visualRandom = new Random(unchecked(0x51ED270B + workerId * 7919));
+            float height = 1.68f + (float)visualRandom.NextDouble() * 0.28f;
+            var profile = new NpcVisualProfile(
+                height,
+                0.47f + (float)visualRandom.NextDouble() * 0.15f,
+                0.30f + (float)visualRandom.NextDouble() * 0.10f,
+                0.36f + (float)visualRandom.NextDouble() * 0.12f,
+                height * (0.27f + (float)visualRandom.NextDouble() * 0.06f),
+                0.26f + (float)visualRandom.NextDouble() * 0.08f,
+                0.82f + (float)visualRandom.NextDouble() * 0.34f,
+                height * (0.28f + (float)visualRandom.NextDouble() * 0.04f),
+                height * (0.27f + (float)visualRandom.NextDouble() * 0.04f),
+                height * (0.19f + (float)visualRandom.NextDouble() * 0.03f),
+                height * (0.17f + (float)visualRandom.NextDouble() * 0.03f),
+                0.22f + (float)visualRandom.NextDouble() * 0.08f);
+
             var worker = new Worker
             {
-                Id = ++_nextWorkerId,
+                Id = workerId,
                 Character = character,
                 LastPinnedPosition = spawn,
                 Yaw = 0f,
-                LeftFoot = spawn - Vector3.UnitY * 0.72f + Vector3.UnitX * 0.22f,
-                RightFoot = spawn - Vector3.UnitY * 0.72f - Vector3.UnitX * 0.22f
+                Visual = profile,
+                LeftFoot = spawn - Vector3.UnitY * 0.72f + Vector3.UnitX * (profile.HipWidth * 0.5f),
+                RightFoot = spawn - Vector3.UnitY * 0.72f - Vector3.UnitX * (profile.HipWidth * 0.5f)
             };
             _workers.Add(worker);
             spawned++;
@@ -295,19 +328,25 @@ internal sealed class WorkerNpcSystem : IDisposable
         Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw);
         Vector3 right = Vector3.Transform(Vector3.UnitX, yaw);
         Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
-        Vector3 hipLeft = position + right * 0.20f + Vector3.UnitY * 0.02f;
-        Vector3 hipRight = position - right * 0.20f + Vector3.UnitY * 0.02f;
+        NpcVisualProfile profile = worker.Visual;
+        float hipY = 0.02f;
+        float footDrop = Math.Clamp(
+            profile.UpperLegLength + profile.LowerLegLength - 0.08f, 0.78f, 1.10f);
+        Vector3 hipLeft = position + right * (profile.HipWidth * 0.5f) + Vector3.UnitY * hipY;
+        Vector3 hipRight = position - right * (profile.HipWidth * 0.5f) + Vector3.UnitY * hipY;
 
-        float stride = worker.Speed > 0.15f ? 0.24f : 0f;
-        Vector3 leftTarget = position + right * 0.22f +
-            forward * (MathF.Sin(worker.Phase) * stride) - Vector3.UnitY * 0.62f;
-        Vector3 rightTarget = position - right * 0.22f +
-            forward * (MathF.Sin(worker.Phase + MathF.PI) * stride) - Vector3.UnitY * 0.62f;
+        float stride = worker.Speed > 0.15f ? 0.16f + profile.FootLength * 0.30f : 0f;
+        Vector3 leftTarget = position + right * (profile.HipWidth * 0.5f) +
+            forward * (MathF.Sin(worker.Phase) * stride) - Vector3.UnitY * footDrop;
+        Vector3 rightTarget = position - right * (profile.HipWidth * 0.5f) +
+            forward * (MathF.Sin(worker.Phase + MathF.PI) * stride) - Vector3.UnitY * footDrop;
         worker.LeftFoot = ResolveFoot(leftTarget);
         worker.RightFoot = ResolveFoot(rightTarget);
 
-        worker.LeftKnee = SolveTwoBone(hipLeft, worker.LeftFoot, 0.58f, 0.58f, -right);
-        worker.RightKnee = SolveTwoBone(hipRight, worker.RightFoot, 0.58f, 0.58f, right);
+        worker.LeftKnee = SolveTwoBone(
+            hipLeft, worker.LeftFoot, profile.UpperLegLength, profile.LowerLegLength, -right);
+        worker.RightKnee = SolveTwoBone(
+            hipRight, worker.RightFoot, profile.UpperLegLength, profile.LowerLegLength, right);
     }
 
     private Vector3 ResolveFoot(Vector3 desired)
@@ -347,48 +386,143 @@ internal sealed class WorkerNpcSystem : IDisposable
         return hip + direction * along + bend * height;
     }
 
-    public int CollectRenderInstances(Span<EntityRenderData> destination)
+    public int CollectRenderInstances(
+        Span<EntityRenderData> destination,
+        ModelAssetCatalog models)
     {
         int count = 0;
         for (int i = 0; i < _workers.Count; i++)
         {
             Worker worker = _workers[i];
-            if (destination.Length - count < 12)
+            if (destination.Length - count < 30)
                 break;
 
             Vector3 position = ToVector3(worker.Character.GetPosition());
             Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw);
             Vector3 right = Vector3.Transform(Vector3.UnitX, yaw);
             Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
+            NpcVisualProfile profile = worker.Visual;
+
+            if (models.TryGetMeshType("npc", out int npcMeshType))
+            {
+                // Imported NPC mesh has a 1.8 m normalized height and sole-level pivot.
+                AddInstance(destination, ref count,
+                    position - Vector3.UnitY * 0.72f,
+                    yaw, Vector3.One, new Vector4(1f, 1f, 1f, 1f),
+                    worker.Id, 0, npcMeshType);
+                continue;
+            }
+
             Vector4 armor = new(0.30f, 0.52f, 0.62f, 1f);
-            Vector4 joint = new(0.075f, 0.12f, 0.16f, 1f);
+            Vector4 darkArmor = new(0.075f, 0.12f, 0.16f, 1f);
             Vector4 accent = new(0.92f, 0.54f, 0.18f, 1f);
+            Vector4 optics = new(0.10f, 0.92f, 0.88f, 1f);
+            float bob = worker.BodyBob;
+            float torsoY = profile.Height * 0.56f - 0.72f + bob;
+            float shoulderY = torsoY + profile.TorsoHeight * 0.38f;
+            float headY = profile.Height - 0.72f - profile.HeadScale * 0.15f;
 
+            // Pelvis, abdomen, armored torso, chest plate, backpack and reactor.
             AddInstance(destination, ref count,
-                position + Vector3.UnitY * (0.36f + worker.BodyBob),
-                yaw, new Vector3(0.25f, 0.30f, 0.18f), armor, worker.Id, 0);
+                position + Vector3.UnitY * (profile.Height * 0.28f - 0.72f + bob),
+                yaw, new Vector3(profile.HipWidth * 0.54f, 0.12f, 0.13f),
+                darkArmor, worker.Id, 0);
             AddInstance(destination, ref count,
-                position + Vector3.UnitY * (0.83f + worker.BodyBob),
-                yaw, new Vector3(0.16f, 0.18f, 0.16f),
-                new Vector4(0.22f, 0.88f, 0.82f, 1f), worker.Id, 1);
+                position + Vector3.UnitY * (torsoY - 0.16f),
+                yaw, new Vector3(profile.TorsoWidth * 0.39f, profile.TorsoHeight * 0.22f, profile.TorsoDepth * 0.45f),
+                armor, worker.Id, 1);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * torsoY,
+                yaw, new Vector3(profile.TorsoWidth * 0.5f, profile.TorsoHeight * 0.36f, profile.TorsoDepth * 0.5f),
+                armor, worker.Id, 2);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * torsoY + forward * (profile.TorsoDepth * 0.52f),
+                yaw, new Vector3(profile.TorsoWidth * 0.38f, profile.TorsoHeight * 0.20f, 0.035f),
+                darkArmor, worker.Id, 3);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * (torsoY + 0.03f) - forward * (profile.TorsoDepth * 0.57f),
+                yaw, new Vector3(profile.TorsoWidth * 0.34f, profile.TorsoHeight * 0.44f, 0.11f),
+                darkArmor, worker.Id, 4);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * (torsoY + 0.04f) - forward * 0.17f,
+                yaw, new Vector3(0.075f, 0.10f, 0.075f),
+                optics, worker.Id, 5);
 
-            Vector3 hipLeft = position + right * 0.20f + Vector3.UnitY * 0.02f;
-            Vector3 hipRight = position - right * 0.20f + Vector3.UnitY * 0.02f;
-            AppendSegment(destination, ref count, hipLeft, worker.LeftKnee, 0.105f, joint, worker.Id, 2);
-            AppendSegment(destination, ref count, worker.LeftKnee, worker.LeftFoot, 0.085f, armor, worker.Id, 3);
-            AppendSegment(destination, ref count, hipRight, worker.RightKnee, 0.105f, joint, worker.Id, 4);
-            AppendSegment(destination, ref count, worker.RightKnee, worker.RightFoot, 0.085f, armor, worker.Id, 5);
+            // Neck, helmet shell and emissive visor.
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * (headY - profile.HeadScale * 0.14f),
+                yaw, new Vector3(0.075f, 0.09f, 0.075f),
+                darkArmor, worker.Id, 6);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * headY,
+                yaw, new Vector3(0.14f * profile.HeadScale, 0.15f * profile.HeadScale, 0.13f * profile.HeadScale),
+                armor, worker.Id, 7);
+            AddInstance(destination, ref count,
+                position + Vector3.UnitY * (headY - 0.015f) + forward * 0.115f,
+                yaw, new Vector3(0.105f * profile.HeadScale, 0.045f * profile.HeadScale, 0.025f),
+                optics, worker.Id, 8);
 
-            Vector3 shoulderLeft = position + right * 0.28f + Vector3.UnitY * 0.42f;
-            Vector3 shoulderRight = position - right * 0.28f + Vector3.UnitY * 0.42f;
-            Vector3 handLeft = shoulderLeft + forward * 0.24f - Vector3.UnitY * 0.15f;
-            Vector3 handRight = shoulderRight + forward * 0.24f - Vector3.UnitY * 0.15f;
-            AppendSegment(destination, ref count, shoulderLeft, handLeft, 0.075f, armor, worker.Id, 6);
-            AppendSegment(destination, ref count, shoulderRight, handRight, 0.075f, armor, worker.Id, 7);
+            Vector3 shoulderLeft = position + right * (profile.ShoulderWidth * 0.5f) +
+                Vector3.UnitY * shoulderY;
+            Vector3 shoulderRight = position - right * (profile.ShoulderWidth * 0.5f) +
+                Vector3.UnitY * shoulderY;
+            Vector3 elbowLeft = shoulderLeft - right * (profile.UpperArmLength * 0.35f) -
+                Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
+            Vector3 elbowRight = shoulderRight + right * (profile.UpperArmLength * 0.35f) -
+                Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
+            Vector3 handLeft = elbowLeft - right * (profile.LowerArmLength * 0.35f) -
+                Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
+            Vector3 handRight = elbowRight + right * (profile.LowerArmLength * 0.35f) -
+                Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
+
+            // Shoulder pads, articulated upper/lower arms, gloves and welder tool.
+            AddInstance(destination, ref count, shoulderLeft, yaw,
+                new Vector3(0.13f, 0.14f, 0.14f), darkArmor, worker.Id, 9);
+            AddInstance(destination, ref count, shoulderRight, yaw,
+                new Vector3(0.13f, 0.14f, 0.14f), darkArmor, worker.Id, 10);
+            AppendSegment(destination, ref count, shoulderLeft, elbowLeft,
+                0.095f, armor, worker.Id, 11);
+            AppendSegment(destination, ref count, elbowLeft, handLeft,
+                0.075f, darkArmor, worker.Id, 12);
+            AppendSegment(destination, ref count, shoulderRight, elbowRight,
+                0.095f, armor, worker.Id, 13);
+            AppendSegment(destination, ref count, elbowRight, handRight,
+                0.075f, darkArmor, worker.Id, 14);
+            AddInstance(destination, ref count, handLeft, yaw,
+                new Vector3(0.075f, 0.065f, 0.09f), darkArmor, worker.Id, 15);
+            AddInstance(destination, ref count, handRight, yaw,
+                new Vector3(0.075f, 0.065f, 0.09f), darkArmor, worker.Id, 16);
+            AppendSegment(destination, ref count, handRight,
+                handRight + forward * 0.18f - Vector3.UnitY * 0.035f,
+                0.035f, accent, worker.Id, 17);
+
+            // Upper/lower legs follow the same 2-Bone IK targets used by the gait.
+            Vector3 hipLeft = position + right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+            Vector3 hipRight = position - right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+            AppendSegment(destination, ref count, hipLeft, worker.LeftKnee,
+                0.105f, armor, worker.Id, 18);
+            AppendSegment(destination, ref count, worker.LeftKnee, worker.LeftFoot,
+                0.085f, darkArmor, worker.Id, 19);
+            AppendSegment(destination, ref count, hipRight, worker.RightKnee,
+                0.105f, armor, worker.Id, 20);
+            AppendSegment(destination, ref count, worker.RightKnee, worker.RightFoot,
+                0.085f, darkArmor, worker.Id, 21);
+            AddInstance(destination, ref count, worker.LeftKnee, yaw,
+                new Vector3(0.095f, 0.09f, 0.095f), accent, worker.Id, 22);
+            AddInstance(destination, ref count, worker.RightKnee, yaw,
+                new Vector3(0.095f, 0.09f, 0.095f), accent, worker.Id, 23);
+            AppendSegment(destination, ref count,
+                worker.LeftFoot - forward * profile.FootLength * 0.25f,
+                worker.LeftFoot + forward * profile.FootLength * 0.75f,
+                0.075f, armor, worker.Id, 24);
+            AppendSegment(destination, ref count,
+                worker.RightFoot - forward * profile.FootLength * 0.25f,
+                worker.RightFoot + forward * profile.FootLength * 0.75f,
+                0.075f, armor, worker.Id, 25);
 
             if (worker.Welding)
                 AppendSegment(destination, ref count, handRight, worker.WeldPosition,
-                    0.025f, accent, worker.Id, 8);
+                    0.025f, accent, worker.Id, 26);
         }
 
         return count;
@@ -414,7 +548,7 @@ internal sealed class WorkerNpcSystem : IDisposable
             RotationFromUp(direction),
             new Vector3(radius, length * 0.5f, radius),
             color,
-            0,
+            1,
             0,
             unchecked((uint)owner),
             node);
@@ -428,10 +562,13 @@ internal sealed class WorkerNpcSystem : IDisposable
         Vector3 scale,
         Vector4 color,
         int owner,
-        uint node)
+        uint node,
+        int meshType = 0)
     {
+        if (count >= output.Length)
+            return;
         output[count++] = new EntityRenderData(
-            position, rotation, scale, color, 0, 0,
+            position, rotation, scale, color, meshType, 0,
             unchecked((uint)owner), node);
     }
 

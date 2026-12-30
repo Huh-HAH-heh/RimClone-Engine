@@ -143,7 +143,7 @@ internal static class Program
         int2 viewportSize,
         float cameraFovDegrees)
     {
-        ImGui.SetNextWindowPos(new float2(16f, 190f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new float2(16f, 190f), ImGuiCond.Always);
         if (ImGui.Begin(
                 "Физика террейна"u8,
                 ImGuiWindowFlags.NoDecoration |
@@ -526,6 +526,7 @@ internal static class Program
         using var workers = new WorkerNpcSystem(terrainPhysics, cubeGrids);
         var modelAssets = new ModelAssetCatalog();
         modelAssets.LoadOptionalModels();
+        renderer.SetEntityMeshAssets(modelAssets.MeshAssets);
 
         var entityRenderInstances = new EntityRenderData[8192];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
@@ -1466,9 +1467,9 @@ internal static class Program
             visibleEntityCount += terrainPhysics.AppendRenderInstances(
                 entityRenderInstances, visibleEntityCount);
             visibleEntityCount += cubeGrids.CollectRenderInstances(
-                entityRenderInstances.AsSpan(visibleEntityCount));
+                entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
             visibleEntityCount += workers.CollectRenderInstances(
-                entityRenderInstances.AsSpan(visibleEntityCount));
+                entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
 
             // Render a static target plate aligned with the SDF surface normal.
             if (simulationSandboxPanel.HasTarget &&

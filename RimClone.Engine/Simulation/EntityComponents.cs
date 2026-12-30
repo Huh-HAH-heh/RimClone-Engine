@@ -99,3 +99,13 @@ internal struct EntityRenderData
         NodeIndex = nodeIndex;
     }
 }
+
+
+/// <summary>
+/// CPU-side immutable triangle mesh extracted from a glTF asset. The renderer uploads
+/// this data once into its persistent geometry SSBO before the first entity draw.
+/// </summary>
+internal sealed record EntityMeshAsset(
+    string Name,
+    Vector3[] Positions,
+    Vector3[] Normals);

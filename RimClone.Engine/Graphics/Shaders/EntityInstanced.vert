@@ -46,7 +46,8 @@ vec3 rotateByQuaternion(vec3 value, vec4 q)
 void main()
 {
     EntityInstance instance = entityInstances[gl_InstanceIndex];
-    int vertexIndex = int(instance.metadata.x) * 36 + gl_VertexIndex;
+    // metadata.x is the absolute vertex offset assigned by the CPU mesh catalog.
+    int vertexIndex = int(instance.metadata.x) + gl_VertexIndex;
     vec3 localPosition = entityGeometry[vertexIndex * 2].xyz;
     vec3 localNormal = entityGeometry[vertexIndex * 2 + 1].xyz;
 
