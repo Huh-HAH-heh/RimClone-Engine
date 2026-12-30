@@ -114,15 +114,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
     public VulkanTerrainRenderer(GlfwWindow window, EnginePresentMode requestedPresentMode)
     {
+        BootTrace.Step("Vulkan.GetInstanceProcAddr BEGIN");
         _ = Vulkan.GetInstanceProcAddr;
+        BootTrace.Step("Vulkan.GetInstanceProcAddr DONE");
 
         var instanceExtensions = new HashSet<string>();
         VulkanHelpers.AddPlatformRequiredExtensions(instanceExtensions);
 
+        BootTrace.Step("GLFW.GetRequiredInstanceExtensions BEGIN");
         var glfwExtensions = Glfw.GetRequiredInstanceExtensions(out var glfwExtensionCount);
+        BootTrace.Step($"GLFW.GetRequiredInstanceExtensions DONE count={glfwExtensionCount}");
         for (var i = 0; i < glfwExtensionCount; i++)
             instanceExtensions.Add(Utf8.GetString(glfwExtensions[i]));
 
+        BootTrace.Step($"Vulkan.CreateInstance BEGIN extensions={instanceExtensions.Count}");
         _instance = Vulkan.CreateInstance(
             new Instance.CreateInfo
             {
@@ -134,11 +139,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 EnabledExtensions = instanceExtensions,
                 EnabledLayers = []
             });
+        BootTrace.Step("Vulkan.CreateInstance DONE");
 
+        BootTrace.Step("GLFW.CreateWindowSurface BEGIN");
         if (Glfw.CreateWindowSurface(_instance.VkHandle, window, out var surfaceHandle) != (int)VkResult.Success)
             throw new InvalidOperationException("GLFW failed to create the Vulkan surface.");
 
         _surface = new VkSurfaceKHR((nint)surfaceHandle);
+        BootTrace.Step("GLFW.CreateWindowSurface DONE");
 
         PhysicalDevice? selectedDevice = null;
         int selectedQueueFamily = -1;
@@ -146,6 +154,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         int selectedDeviceScore = int.MinValue;
         VkPhysicalDeviceProperties selectedProperties = default;
 
+        BootTrace.Step("Vulkan.EnumeratePhysicalDevices BEGIN");
         foreach (PhysicalDevice candidate in _instance.PhysicalDevices)
         {
             VkQueueFamilyProperties[] families =
@@ -194,6 +203,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
         _physicalDevice = selectedDevice
             ?? throw new InvalidOperationException(
                 "No Vulkan GPU supports both graphics and presentation.");
+        BootTrace.Step($"Vulkan.EnumeratePhysicalDevices DONE selectedQueueFamily={selectedQueueFamily}");
 
         int presentModeCount = _physicalDevice.GetSurfacePresentModesKHR_Count(_surface);
         _supportedPresentModes = new VkPresentModeKHR[presentModeCount];
@@ -223,6 +233,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
             $"timestamps={_gpuTimestampSupported} timestampValidBits={_timestampValidBits} " +
             $"timestampPeriodNs={_timestampPeriodNanoseconds:0.###}";
         Console.WriteLine(selectedDeviceInfo);
+        BootTrace.Step(selectedDeviceInfo);
         TerrainDiagnostics.Checkpoint(selectedDeviceInfo);
 
         var deviceExtensions = new HashSet<string>();
@@ -231,6 +242,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         VkPhysicalDeviceFeatures enabledFeatures = default;
         float queuePriority = 1.0f;
+        BootTrace.Step($"Vulkan.CreateDevice BEGIN queueFamily={selectedQueueFamily}");
         _device = _physicalDevice.CreateDevice(
             new DeviceEx.CreateInfo
             {
@@ -246,9 +258,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                     }
                 ]
             });
+        BootTrace.Step("Vulkan.CreateDevice DONE");
 
+        BootTrace.Step("Vulkan.GetGraphicsQueue BEGIN");
         _graphicsQueue = _device.GetQueue(selectedQueueFamily, 0);
+        BootTrace.Step("Vulkan.GetGraphicsQueue DONE");
 
+        BootTrace.Step("Vulkan.CreateVmaAllocator BEGIN");
         _allocator = _device.CreateVmaAllocator(
             new VmaAllocatorCreateInfo
             {
@@ -257,9 +273,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Device = _device,
                 VulkanApiVersion = (uint)VulkanHelpers.Api.VERSION_1_3
             });
+        BootTrace.Step("Vulkan.CreateVmaAllocator DONE");
 
+        BootTrace.Step("Vulkan.GetSurfaceCapabilities BEGIN");
         VkSurfaceCapabilitiesKHR capabilities =
             _physicalDevice.GetSurfaceCapabilitiesKHR(_surface);
+        BootTrace.Step($"Vulkan.GetSurfaceCapabilities DONE minImages={capabilities.MinImageCount} maxImages={capabilities.MaxImageCount}");
 
         int imageCount = Math.Max(capabilities.MinImageCount, 3);
         if (capabilities.MaxImageCount > 0)
@@ -276,25 +295,32 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
 
         _extent = extent;
 
+        BootTrace.Step("Vulkan.GetSurfaceFormats BEGIN");
         Span<VkSurfaceFormatKHR> surfaceFormats =
             stackalloc VkSurfaceFormatKHR[_physicalDevice.GetSurfaceFormatsKHR_Count(_surface)];
         _physicalDevice.GetSurfaceFormatsKHR_Write(_surface, surfaceFormats);
         if (surfaceFormats.IsEmpty)
             throw new InvalidOperationException("The Vulkan surface exposes no image formats.");
 
+        BootTrace.Step($"Vulkan.GetSurfaceFormats DONE count={surfaceFormats.Length}");
         VkSurfaceFormatKHR surfaceFormat = surfaceFormats[0];
         _colorFormat = surfaceFormat.Format;
         _colorSpace = surfaceFormat.ColorSpace;
 
         _presentMode = ResolvePresentMode(requestedPresentMode);
+        BootTrace.Step($"Vulkan.CreateSwapchain BEGIN presentMode={_presentMode} extent={_extent.Width}x{_extent.Height}");
         _swapchain = CreateSwapchain(
             _presentMode,
             default,
             out _swapchainImages,
             out _imageViews);
+        BootTrace.Step($"Vulkan.CreateSwapchain DONE images={_swapchainImages.Length} views={_imageViews.Length}");
 
+        BootTrace.Step("Vulkan.CreateRenderPass BEGIN");
         _renderPass = CreateRenderPass();
+        BootTrace.Step("Vulkan.CreateRenderPass DONE");
 
+        BootTrace.Step("Vulkan.CreateCommandPool BEGIN");
         _commandPool = _device.CreateCommandPool(
             new VkCommandPoolCreateInfo
             {
@@ -302,8 +328,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Flags = VkCommandPoolCreateFlags.ResetCommandBufferBit
             },
             null);
+        BootTrace.Step("Vulkan.CreateCommandPool DONE");
 
         var commandBuffers = new CommandBuffer[FramesInFlight];
+        BootTrace.Step($"Vulkan.AllocateCommandBuffers BEGIN count={FramesInFlight}");
         _device.AllocateCommandBuffers(
             new VkCommandBufferAllocateInfo
             {
@@ -311,30 +339,52 @@ internal sealed unsafe partial class VulkanTerrainRenderer : IDisposable
                 Level = VkCommandBufferLevel.Primary
             },
             commandBuffers);
+        BootTrace.Step("Vulkan.AllocateCommandBuffers DONE");
 
         _frames = new FrameContext[FramesInFlight];
         for (int i = 0; i < FramesInFlight; i++)
         {
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateDepthResources BEGIN");
             (VkImage depthImage, VmaAllocation depthAllocation, VkImageView depthView) =
                 CreateDepthResources();
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateDepthResources DONE");
+
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateFence BEGIN");
+            VkFence fence = _device.CreateFence(VkFenceCreateFlags.SignaledBit, null);
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateFence DONE");
+
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateImageAvailableSemaphore BEGIN");
+            VkSemaphore imageAvailable = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateImageAvailableSemaphore DONE");
 
             var frame = new FrameContext(
                 commandBuffers[i],
-                _device.CreateFence(VkFenceCreateFlags.SignaledBit, null),
-                _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null),
+                fence,
+                imageAvailable,
                 depthImage,
                 depthAllocation,
                 depthView);
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateFramebuffers BEGIN");
             frame.Framebuffers = CreateFramebuffers(depthView, _imageViews);
+            BootTrace.Step($"Vulkan.Frame[{i}].CreateFramebuffers DONE count={frame.Framebuffers.Length}
             _frames[i] = frame;
         }
 
         _renderFinished = new VkSemaphore[_swapchainImages.Length];
         for (int i = 0; i < _renderFinished.Length; i++)
+        {
+            BootTrace.Step($"Vulkan.RenderFinishedSemaphore[{i}] BEGIN");
             _renderFinished[i] = _device.CreateSemaphore(new VkSemaphoreCreateInfo(), null);
+            BootTrace.Step($"Vulkan.RenderFinishedSemaphore[{i}] DONE");
+        }
 
+        BootTrace.Step("Vulkan.InitializeGpuTimestampQueries BEGIN");
         InitializeGpuTimestampQueries();
+        BootTrace.Step("Vulkan.InitializeGpuTimestampQueries DONE");
+
+        BootTrace.Step("Vulkan.EntityInstancedPass.Initialize BEGIN");
         EnsureEntityInstancedResources();
+        BootTrace.Step($"Vulkan.EntityInstancedPass.Initialize DONE ready={_entityResourcesReady}");
     }
 
     private static string GetPresentModeLabel(VkPresentModeKHR mode) =>
