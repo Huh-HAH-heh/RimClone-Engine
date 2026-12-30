@@ -470,13 +470,13 @@ internal sealed class StructuralIntegritySystem : IDisposable
         StructuralGraph graph = _graphs[index];
         _physics.DestroyDynamicCompoundBody(graph.BodyId, graph.Shape);
         Entity root = graph.Root;
-        _entities.Destroy(in root);
+        _entities.Destroy(root);
         for (int node = 0; node < graph.ModuleEntities.Length; node++)
         {
             if (!graph.OwnsModule[node])
                 continue;
             Entity module = graph.ModuleEntities[node];
-            _entities.Destroy(in module);
+            _entities.Destroy(module);
             graph.OwnsModule[node] = false;
         }
         _graphs.RemoveAt(index);
