@@ -37,23 +37,35 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private int EntityMeshCount => BuiltInEntityPrimitiveTypes.Length + _entityMeshAssets.Length;
     private const float EntityNearPlane = 0.1f;
     private const float EntityFarPlane = 20_000f;
-    private const int EntityGpuVertexStride = 48;
+    private const int EntityGpuVertexStride = 96;
     private const int EntityGpuInstanceStride = 80;
-    private const int EntityPushConstantSize = 96;
+    private const int EntityPushConstantSize = 112;
 
-    // GLSL geometry SSBO is vec4[]: position, normal and BaseColor are consecutive.
+    // GLSL geometry SSBO is vec4[]: position, normal, baseColor, UV, material, emissive.
     [StructLayout(LayoutKind.Explicit, Size = EntityGpuVertexStride)]
     private struct EntityGpuVertex
     {
         [FieldOffset(0)] public Vector4 Position;
         [FieldOffset(16)] public Vector4 Normal;
         [FieldOffset(32)] public Vector4 Color;
+        [FieldOffset(48)] public Vector4 TextureCoordinates;
+        [FieldOffset(64)] public Vector4 Material;
+        [FieldOffset(80)] public Vector4 Emissive;
 
-        public EntityGpuVertex(Vector3 position, Vector3 normal, Vector4 color)
+        public EntityGpuVertex(
+            Vector3 position,
+            Vector3 normal,
+            Vector4 color,
+            Vector2 textureCoordinates,
+            Vector4 material,
+            Vector4 emissive)
         {
             Position = new Vector4(position, 1f);
             Normal = new Vector4(normal, 0f);
             Color = color;
+            TextureCoordinates = new Vector4(textureCoordinates, 0f, 0f);
+            Material = material;
+            Emissive = emissive;
         }
     }
 
@@ -71,7 +83,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(76)] public uint NodeIndex;
     }
 
-    // The same six-vec4 push block is declared in both GLSL stages.
+    // Seven vec4 values: six camera/effect lanes plus the live world sun.
     [StructLayout(LayoutKind.Explicit, Size = EntityPushConstantSize)]
     private struct EntityPushConstants
     {
@@ -81,6 +93,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(48)] public Vector4 Up;
         [FieldOffset(64)] public Vector4 Projection;
         [FieldOffset(80)] public Vector4 Effects;
+        [FieldOffset(96)] public Vector4 Sun;
     }
 
     public bool EntityInstancedPassReady => _entityResourcesReady;
@@ -137,6 +150,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Position)) == 0 &&
             Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Normal)) == 16 &&
             Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Color)) == 32 &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.TextureCoordinates)) == 48 &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Material)) == 64 &&
+            Offset<EntityGpuVertex>(nameof(EntityGpuVertex.Emissive)) == 80 &&
             sizeof(EntityGpuInstance) == EntityGpuInstanceStride &&
             Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Position)) == 0 &&
             Offset<EntityGpuInstance>(nameof(EntityGpuInstance.Rotation)) == 16 &&
@@ -152,7 +168,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<EntityPushConstants>(nameof(EntityPushConstants.Right)) == 32 &&
             Offset<EntityPushConstants>(nameof(EntityPushConstants.Up)) == 48 &&
             Offset<EntityPushConstants>(nameof(EntityPushConstants.Projection)) == 64 &&
-            Offset<EntityPushConstants>(nameof(EntityPushConstants.Effects)) == 80;
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Effects)) == 80 &&
+            Offset<EntityPushConstants>(nameof(EntityPushConstants.Sun)) == 96;
 
         if (!valid)
             throw new InvalidOperationException(
@@ -209,6 +226,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             EntityVerticesPerMesh * BuiltInEntityPrimitiveTypes.Length];
         int cursor = 0;
 
+        static Vector2 DefaultUv(Vector3 p) => new(p.X * 0.5f + 0.5f, p.Z * 0.5f + 0.5f);
         static void AddTriangle(Span<EntityGpuVertex> output, ref int index, Vector3 a, Vector3 b, Vector3 c)
         {
             Vector3 cross = Vector3.Cross(b - a, c - a);
@@ -216,9 +234,10 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (!float.IsFinite(areaSquared) || areaSquared <= 1e-10f)
                 throw new InvalidOperationException("Procedural entity mesh contains a degenerate triangle.");
             Vector3 normal = Vector3.Normalize(cross);
-            output[index++] = new EntityGpuVertex(a, normal, Vector4.One);
-            output[index++] = new EntityGpuVertex(b, normal, Vector4.One);
-            output[index++] = new EntityGpuVertex(c, normal, Vector4.One);
+            Vector4 defaultMaterial = new(0f, 0.82f, 0.42f, 1f);
+            output[index++] = new EntityGpuVertex(a, normal, Vector4.One, DefaultUv(a), defaultMaterial, Vector4.Zero);
+            output[index++] = new EntityGpuVertex(b, normal, Vector4.One, DefaultUv(b), defaultMaterial, Vector4.Zero);
+            output[index++] = new EntityGpuVertex(c, normal, Vector4.One, DefaultUv(c), defaultMaterial, Vector4.Zero);
         }
 
         static void AddQuad(Span<EntityGpuVertex> output, ref int index, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
@@ -398,10 +417,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             if (asset.Positions.Length < 3 ||
                 asset.Positions.Length != asset.Normals.Length ||
                 asset.Positions.Length != asset.Colors.Length ||
+                asset.Positions.Length != asset.TextureCoordinates.Length ||
                 (asset.Positions.Length % 3) != 0)
                 throw new InvalidOperationException(
                     $"Invalid imported mesh '{asset.Name}': positions={asset.Positions.Length}, " +
-                    $"normals={asset.Normals.Length}, colors={asset.Colors.Length}.");
+                    $"normals={asset.Normals.Length}, colors={asset.Colors.Length}, " +
+                    $"uvs={asset.TextureCoordinates.Length}.");
 
             totalVertexCount = checked(totalVertexCount + asset.Positions.Length);
             maximumMeshVertices = Math.Max(maximumMeshVertices, asset.Positions.Length);
@@ -425,12 +446,22 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             int meshIndex = BuiltInEntityPrimitiveTypes.Length + assetIndex;
             _entityMeshOffsets[meshIndex] = vertexCursor;
             _entityMeshVertexCounts[meshIndex] = asset.Positions.Length;
+            EntityPbrMaterial material = asset.Material;
+            Vector4 materialData = new(
+                assetIndex + 1,
+                material.MetallicFactor,
+                material.RoughnessFactor,
+                material.NormalScale);
+            Vector4 emissiveData = new(material.EmissiveFactor, 0f);
             for (int vertex = 0; vertex < asset.Positions.Length; vertex++)
                 vertices[vertexCursor + vertex] =
                     new EntityGpuVertex(
                         asset.Positions[vertex],
                         asset.Normals[vertex],
-                        asset.Colors[vertex]);
+                        asset.Colors[vertex],
+                        asset.TextureCoordinates[vertex],
+                        materialData,
+                        emissiveData);
             vertexCursor += asset.Positions.Length;
         }
 
@@ -522,6 +553,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void CreateEntityDescriptorResources()
     {
+        CreateEntityPbrTextureResources();
         if (!_entityGeometryCreated || _entityGeometryBuffer.IsNull())
             throw new InvalidOperationException("Entity geometry buffer must exist before descriptor creation.");
         if (_entityInstanceBuffers.Length != FramesInFlight)
@@ -536,7 +568,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 throw new InvalidOperationException($"Entity instance buffer {i} is null or unmapped.");
         }
 
-        VkDescriptorSetLayoutBinding* bindings = stackalloc VkDescriptorSetLayoutBinding[2];
+        VkDescriptorSetLayoutBinding* bindings = stackalloc VkDescriptorSetLayoutBinding[6];
         for (int i = 0; i < 2; i++)
         {
             bindings[i] = new VkDescriptorSetLayoutBinding
@@ -547,29 +579,46 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 StageFlags = VkShaderStageFlags.VertexBit
             };
         }
+        for (int i = 2; i < 6; i++)
+        {
+            bindings[i] = new VkDescriptorSetLayoutBinding
+            {
+                Binding = i,
+                DescriptorType = VkDescriptorType.CombinedImageSampler,
+                DescriptorCount = 1,
+                StageFlags = VkShaderStageFlags.FragmentBit
+            };
+        }
 
-        BootTrace.Step("Vulkan.CreateDescriptorSetLayout BEGIN bindings=2");
+        BootTrace.Step("Vulkan.CreateDescriptorSetLayout BEGIN bindings=6");
         _entityDescriptorSetLayout = _device.CreateDescriptorSetLayout(
             new VkDescriptorSetLayoutCreateInfo
             {
-                BindingCount = 2,
+                BindingCount = 6,
                 Bindings = bindings
             }, null);
         _entityDescriptorSetLayoutCreated = true;
         BootTrace.Step("Vulkan.CreateDescriptorSetLayout DONE");
 
-        VkDescriptorPoolSize* sizes = stackalloc VkDescriptorPoolSize[1];
+        VkDescriptorPoolSize* sizes = stackalloc VkDescriptorPoolSize[2];
         sizes[0] = new VkDescriptorPoolSize
         {
             Type = VkDescriptorType.StorageBuffer,
             DescriptorCount = FramesInFlight * 2
         };
-        BootTrace.Step($"Vulkan.CreateDescriptorPool BEGIN maxSets={FramesInFlight} storageDescriptors={FramesInFlight * 2}");
+        sizes[1] = new VkDescriptorPoolSize
+        {
+            Type = VkDescriptorType.CombinedImageSampler,
+            DescriptorCount = FramesInFlight * 4
+        };
+        BootTrace.Step(
+            $"Vulkan.CreateDescriptorPool BEGIN maxSets={FramesInFlight} " +
+            $"storageDescriptors={FramesInFlight * 2} sampledImages={FramesInFlight * 4}");
         _entityDescriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
                 MaxSets = FramesInFlight,
-                PoolSizeCount = 1,
+                PoolSizeCount = 2,
                 PoolSizes = sizes
             }, null);
         _entityDescriptorPoolCreated = true;
@@ -591,23 +640,27 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _entityDescriptorSets);
         BootTrace.Step("Vulkan.AllocateDescriptorSets DONE");
 
-        VkDescriptorBufferInfo* infos = stackalloc VkDescriptorBufferInfo[FramesInFlight * 2];
-        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[FramesInFlight * 2];
-        if (geometryRange <= 0 || instanceRange <= 0)
+        VkDescriptorBufferInfo* bufferInfos = stackalloc VkDescriptorBufferInfo[FramesInFlight * 2];
+        VkDescriptorImageInfo* imageInfos = stackalloc VkDescriptorImageInfo[FramesInFlight * 4];
+        VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[FramesInFlight * 6];
+        if (geometryRange <= 0 || instanceRange <= 0 || _entityPbrSampler.IsNull())
             throw new InvalidOperationException(
-                $"Invalid descriptor ranges: geometry={geometryRange}, instances={instanceRange}.");
+                $"Invalid entity descriptors: geometry={geometryRange}, instances={instanceRange}, " +
+                $"pbrLayers={_entityPbrLayerCount}.");
+        VkImageView[] textureViews = EntityPbrTextureViews;
         BootTrace.Step(
-            $"Vulkan.EntityDescriptorArrays READY layouts={FramesInFlight} infos={FramesInFlight * 2} " +
-            $"writes={FramesInFlight * 2} geometryRange={geometryRange} instanceRange={instanceRange}");
+            $"Vulkan.EntityDescriptorArrays READY layouts={FramesInFlight} " +
+            $"buffers={FramesInFlight * 2} images={FramesInFlight * 4} " +
+            $"writes={FramesInFlight * 6} geometryRange={geometryRange} instanceRange={instanceRange}");
         for (int frame = 0; frame < FramesInFlight; frame++)
         {
-            infos[frame * 2] = new VkDescriptorBufferInfo
+            bufferInfos[frame * 2] = new VkDescriptorBufferInfo
             {
                 Buffer = _entityGeometryBuffer,
                 Offset = ByteSize.Zero,
                 Range = ByteSize.Of(geometryRange)
             };
-            infos[frame * 2 + 1] = new VkDescriptorBufferInfo
+            bufferInfos[frame * 2 + 1] = new VkDescriptorBufferInfo
             {
                 Buffer = _entityInstanceBuffers[frame].Buffer,
                 Offset = ByteSize.Zero,
@@ -616,21 +669,43 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
             for (int binding = 0; binding < 2; binding++)
             {
-                int index = frame * 2 + binding;
+                int index = frame * 6 + binding;
                 writes[index] = new VkWriteDescriptorSet
                 {
                     DstSet = _entityDescriptorSets[frame],
                     DstBinding = binding,
                     DescriptorCount = 1,
                     DescriptorType = VkDescriptorType.StorageBuffer,
-                    BufferInfo = &infos[index]
+                    BufferInfo = &bufferInfos[frame * 2 + binding]
+                };
+            }
+
+            for (int texture = 0; texture < 4; texture++)
+            {
+                int infoIndex = frame * 4 + texture;
+                int writeIndex = frame * 6 + texture + 2;
+                imageInfos[infoIndex] = new VkDescriptorImageInfo
+                {
+                    Sampler = _entityPbrSampler,
+                    ImageView = textureViews[texture],
+                    ImageLayout = VkImageLayout.ShaderReadOnlyOptimal
+                };
+                writes[writeIndex] = new VkWriteDescriptorSet
+                {
+                    DstSet = _entityDescriptorSets[frame],
+                    DstBinding = texture + 2,
+                    DescriptorCount = 1,
+                    DescriptorType = VkDescriptorType.CombinedImageSampler,
+                    ImageInfo = &imageInfos[infoIndex]
                 };
             }
         }
 
-        BootTrace.Step($"Vulkan.UpdateDescriptorSets BEGIN writes={FramesInFlight * 2} infos={FramesInFlight * 2}");
+        BootTrace.Step(
+            $"Vulkan.UpdateDescriptorSets BEGIN writes={FramesInFlight * 6} " +
+            $"buffers={FramesInFlight * 2} images={FramesInFlight * 4}");
         _device.UpdateDescriptorSets(
-            new ReadOnlySpan<VkWriteDescriptorSet>(writes, FramesInFlight * 2), []);
+            new ReadOnlySpan<VkWriteDescriptorSet>(writes, FramesInFlight * 6), []);
         BootTrace.Step("Vulkan.UpdateDescriptorSets DONE");
     }
 
@@ -919,7 +994,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         float cameraDistance,
         float cameraFovDegrees,
         Vector3 cameraTarget,
-        bool aiVision)
+        bool aiVision,
+        Vector3 sunDirection,
+        float directIntensity)
     {
         int drawCallsThisFrame = 0;
         if (instanceCount > 0)
@@ -935,7 +1012,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Up = new Vector4(basis.Up, 0f),
                 Projection = new Vector4(
                     basis.FocalLength, basis.Aspect, EntityNearPlane, EntityFarPlane),
-                Effects = new Vector4(aiVision ? 1f : 0f, 0f, 0f, 0f)
+                Effects = new Vector4(aiVision ? 1f : 0f, 0f, 0f, 0f),
+                Sun = new Vector4(
+                    sunDirection.LengthSquared() > 1e-6f
+                        ? Vector3.Normalize(sunDirection)
+                        : Vector3.Normalize(new Vector3(-0.35f, 0.82f, -0.44f)),
+                    Math.Clamp(directIntensity, 0f, 1f))
             };
 
             commandBuffer.BindPipeline(VkPipelineBindPoint.Graphics, _entityPipeline);
@@ -1011,6 +1093,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         if (_entityDescriptorSetLayoutCreated)
             _device.DestroyDescriptorSetLayout(_entityDescriptorSetLayout, null);
         _entityDescriptorSetLayoutCreated = false;
+
+        DestroyEntityPbrTextureResources();
 
         if (_entityInstanceBuffers.Length > 0)
         {

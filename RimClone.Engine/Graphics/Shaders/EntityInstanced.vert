@@ -1,7 +1,7 @@
 #version 450
 
-// std430 ABI: position=0, rotation=16, scale=32, baseColor=48,
-// metadata (uvec4)=64; array stride is exactly 80 bytes.
+// std430 ABI: position, normal, baseColor, UV, material and emissive are
+// six vec4 values at 0..80 (96-byte vertex stride).
 struct EntityInstance
 {
     vec4 position;
@@ -11,7 +11,6 @@ struct EntityInstance
     uvec4 metadata;
 };
 
-// CPU EntityGpuVertex is three contiguous vec4 values (48-byte stride).
 layout(set=0, binding=0, std430) readonly buffer EntityGeometryBuffer
 {
     vec4 entityGeometry[];
@@ -22,7 +21,7 @@ layout(set=0, binding=1, std430) readonly buffer EntityInstanceBuffer
     EntityInstance entityInstances[];
 };
 
-// Six vec4 fields at byte offsets 0,16,32,48,64,80 (96 bytes total).
+// Seven vec4 lanes: the last lane carries the same live Sun as terrain PBR.
 layout(push_constant) uniform EntityPush
 {
     vec4 cameraPosition;
@@ -31,12 +30,17 @@ layout(push_constant) uniform EntityPush
     vec4 up;
     vec4 projection;
     vec4 effects;
+    vec4 sun;
 } pc;
 
 layout(location=0) out vec3 outNormal;
 layout(location=1) out vec4 outBaseColor;
 layout(location=2) out vec3 outViewDirection;
 layout(location=3) flat out uvec4 outMetadata;
+layout(location=4) out vec2 outTextureCoordinate;
+layout(location=5) flat out vec4 outMaterial;
+layout(location=6) flat out vec4 outEmissive;
+layout(location=7) out vec3 outWorldPosition;
 
 vec3 rotateByQuaternion(vec3 value, vec4 q)
 {
@@ -46,11 +50,14 @@ vec3 rotateByQuaternion(vec3 value, vec4 q)
 void main()
 {
     EntityInstance instance = entityInstances[gl_InstanceIndex];
-    // metadata.x is the absolute vertex offset assigned by the CPU mesh catalog.
     int vertexIndex = int(instance.metadata.x) + gl_VertexIndex;
-    vec3 localPosition = entityGeometry[vertexIndex * 3].xyz;
-    vec3 localNormal = entityGeometry[vertexIndex * 3 + 1].xyz;
-    vec4 localColor = entityGeometry[vertexIndex * 3 + 2];
+    int geometryBase = vertexIndex * 6;
+    vec3 localPosition = entityGeometry[geometryBase].xyz;
+    vec3 localNormal = entityGeometry[geometryBase + 1].xyz;
+    vec4 localColor = entityGeometry[geometryBase + 2];
+    vec4 localUv = entityGeometry[geometryBase + 3];
+    vec4 localMaterial = entityGeometry[geometryBase + 4];
+    vec4 localEmissive = entityGeometry[geometryBase + 5];
 
     vec3 worldPosition = instance.position.xyz +
         rotateByQuaternion(localPosition * instance.scale.xyz, instance.rotation);
@@ -74,6 +81,10 @@ void main()
         outBaseColor = instance.baseColor * localColor;
         outViewDirection = vec3(0.0, 0.0, 1.0);
         outMetadata = instance.metadata;
+        outTextureCoordinate = localUv.xy;
+        outMaterial = localMaterial;
+        outEmissive = localEmissive;
+        outWorldPosition = worldPosition;
         return;
     }
 
@@ -91,4 +102,8 @@ void main()
     outBaseColor = instance.baseColor * localColor;
     outViewDirection = normalize(cameraPosition - worldPosition);
     outMetadata = instance.metadata;
+    outTextureCoordinate = localUv.xy;
+    outMaterial = localMaterial;
+    outEmissive = localEmissive;
+    outWorldPosition = worldPosition;
 }

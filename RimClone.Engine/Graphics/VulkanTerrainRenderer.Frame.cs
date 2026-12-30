@@ -160,7 +160,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             cameraDistance,
             cameraFovDegrees,
             new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
-            aiVisionEnabled);
+            aiVisionEnabled,
+            environment.Sun.DirectionToSun,
+            environment.Sun.DirectIntensity);
 
         WriteGpuTimestamp(frame, GpuTimestampGuiStart, VkPipelineStageFlags.BottomOfPipeBit);
         guiBackend.RenderDrawData(drawData, _commandBuffer);
