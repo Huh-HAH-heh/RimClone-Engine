@@ -206,10 +206,21 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         long started = Stopwatch.GetTimestamp();
         try
         {
+            BootTrace.Step("EntityInstancedPass.GeometryBuffer BEGIN");
             CreateEntityGeometryBuffer();
+            BootTrace.Step("EntityInstancedPass.GeometryBuffer DONE");
+
+            BootTrace.Step("EntityInstancedPass.InstanceBuffers BEGIN");
             CreateEntityInstanceBuffers();
+            BootTrace.Step("EntityInstancedPass.InstanceBuffers DONE");
+
+            BootTrace.Step("EntityInstancedPass.DescriptorResources BEGIN");
             CreateEntityDescriptorResources();
+            BootTrace.Step("EntityInstancedPass.DescriptorResources DONE");
+
+            BootTrace.Step("EntityInstancedPass.Pipeline BEGIN");
             CreateEntityPipeline();
+            BootTrace.Step("EntityInstancedPass.Pipeline DONE");
             _entityResourcesReady = true;
             TerrainDiagnostics.Gpu(
                 $"INSTANCED_PASS_READY meshes={EntityMeshCount} vertices={EntityVerticesPerMesh * EntityMeshCount} " +
@@ -235,8 +246,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int vertexBytes = checked(MemoryMarshal.AsBytes(vertices.AsSpan()).Length);
         int indexBytes = checked(MemoryMarshal.AsBytes(indices.AsSpan()).Length);
-        int totalBytes = checked(vertexBytes + indexBytes);
+        if (vertexBytes <= 0 || indexBytes <= 0 || (vertexBytes % sizeof(uint)) != 0)
+            throw new InvalidOperationException(
+                $"Invalid entity geometry buffer layout: vertexBytes={vertexBytes}, indexBytes={indexBytes}.");
 
+        int totalBytes = Math.Max(256, checked(vertexBytes + indexBytes));
+        BootTrace.Step($"Vulkan.VMA.CreateEntityGeometryBuffer BEGIN bytes={totalBytes} vertexBytes={vertexBytes} indexBytes={indexBytes}");
         VkResult result = _allocator.CreateBuffer(
             new VkBufferCreateInfo
             {
@@ -255,6 +270,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             out VmaAllocationInfo info);
         if (result != VkResult.Success)
             throw new InvalidOperationException($"Entity geometry VMA allocation failed: {result}.");
+        BootTrace.Step("Vulkan.VMA.CreateEntityGeometryBuffer DONE");
 
         _entityGeometryCreated = true;
         if (info.PMappedData == null)
@@ -262,15 +278,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         Span<byte> mapped = new(info.PMappedData, totalBytes);
         MemoryMarshal.AsBytes(vertices.AsSpan()).CopyTo(mapped);
         MemoryMarshal.AsBytes(indices.AsSpan()).CopyTo(mapped[vertexBytes..]);
-        _allocator.FlushAllocation(_entityGeometryAllocation, ByteSize.Zero, ByteSize.Of(totalBytes));
+        BootTrace.Step("Vulkan.VMA.FlushEntityGeometry BEGIN");
+        _allocator.FlushAllocation(_entityGeometryAllocation, ByteSize.Zero, ByteSize.Of(vertexBytes + indexBytes));
+        BootTrace.Step("Vulkan.VMA.FlushEntityGeometry DONE");
     }
 
     private void CreateEntityInstanceBuffers()
     {
         _entityInstanceBuffers = new EntityFrameBuffer[FramesInFlight];
-        int bytes = checked(EntityInstanceCapacity * sizeof(EntityGpuInstance));
+        int bytes = Math.Max(256, checked(EntityInstanceCapacity * sizeof(EntityGpuInstance)));
         for (int i = 0; i < FramesInFlight; i++)
         {
+            BootTrace.Step($"Vulkan.VMA.CreateEntityInstanceBuffer BEGIN frame={i} bytes={bytes}");
             VkResult result = _allocator.CreateBuffer(
                 new VkBufferCreateInfo
                 {
@@ -289,6 +308,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 out VmaAllocationInfo info);
             if (result != VkResult.Success)
                 throw new InvalidOperationException($"Entity instance VMA allocation failed at frame {i}: {result}.");
+            BootTrace.Step($"Vulkan.VMA.CreateEntityInstanceBuffer DONE frame={i}");
 
             _entityInstanceBuffers[i] = new EntityFrameBuffer
             {
@@ -315,6 +335,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             };
         }
 
+        BootTrace.Step("Vulkan.CreateDescriptorSetLayout BEGIN bindings=2");
         _entityDescriptorSetLayout = _device.CreateDescriptorSetLayout(
             new VkDescriptorSetLayoutCreateInfo
             {
@@ -322,6 +343,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Bindings = bindings
             }, null);
         _entityDescriptorSetLayoutCreated = true;
+        BootTrace.Step("Vulkan.CreateDescriptorSetLayout DONE");
 
         VkDescriptorPoolSize* sizes = stackalloc VkDescriptorPoolSize[1];
         sizes[0] = new VkDescriptorPoolSize
@@ -329,6 +351,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Type = VkDescriptorType.StorageBuffer,
             DescriptorCount = FramesInFlight * 2
         };
+        BootTrace.Step($"Vulkan.CreateDescriptorPool BEGIN maxSets={FramesInFlight} storageDescriptors={FramesInFlight * 2}");
         _entityDescriptorPool = _device.CreateDescriptorPool(
             new VkDescriptorPoolCreateInfo
             {
@@ -337,17 +360,23 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 PoolSizes = sizes
             }, null);
         _entityDescriptorPoolCreated = true;
+        BootTrace.Step("Vulkan.CreateDescriptorPool DONE");
 
-        VkDescriptorSetLayout layout = _entityDescriptorSetLayout;
+        VkDescriptorSetLayout* setLayouts = stackalloc VkDescriptorSetLayout[FramesInFlight];
+        for (int i = 0; i < FramesInFlight; i++)
+            setLayouts[i] = _entityDescriptorSetLayout;
+
         _entityDescriptorSets = new VkDescriptorSet[FramesInFlight];
+        BootTrace.Step($"Vulkan.AllocateDescriptorSets BEGIN setCount={FramesInFlight} layoutArrayLength={FramesInFlight}");
         _device.AllocateDescriptorSets(
             new VkDescriptorSetAllocateInfo
             {
                 DescriptorPool = _entityDescriptorPool,
                 DescriptorSetCount = FramesInFlight,
-                SetLayouts = &layout
+                SetLayouts = setLayouts
             },
             _entityDescriptorSets);
+        BootTrace.Step("Vulkan.AllocateDescriptorSets DONE");
 
         VkDescriptorBufferInfo* infos = stackalloc VkDescriptorBufferInfo[FramesInFlight * 2];
         VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[FramesInFlight * 2];
@@ -381,43 +410,65 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             }
         }
 
+        BootTrace.Step($"Vulkan.UpdateDescriptorSets BEGIN writes={FramesInFlight * 2} infos={FramesInFlight * 2}");
         _device.UpdateDescriptorSets(
             new ReadOnlySpan<VkWriteDescriptorSet>(writes, FramesInFlight * 2), []);
+        BootTrace.Step("Vulkan.UpdateDescriptorSets DONE");
     }
 
     private void CreateEntityPipeline()
     {
+        BootTrace.Step("ShaderC.CreateCompiler BEGIN");
         using var compiler = ShaderC.CreateCompiler();
+        BootTrace.Step("ShaderC.CreateCompiler DONE");
         using var options = ShaderC.CreateCompilerOptions();
+
+        BootTrace.Step("EntityInstancedPass.ReadVertexShader BEGIN");
         byte[] vertexSource = ReadEmbeddedResource(
             "RimClone.Engine.Graphics.Shaders.EntityInstanced.vert");
+        BootTrace.Step($"EntityInstancedPass.ReadVertexShader DONE bytes={vertexSource.Length}");
+        BootTrace.Step("EntityInstancedPass.ReadFragmentShader BEGIN");
         byte[] fragmentSource = ReadEmbeddedResource(
             "RimClone.Engine.Graphics.Shaders.EntityInstanced.frag");
+        BootTrace.Step($"EntityInstancedPass.ReadFragmentShader DONE bytes={fragmentSource.Length}");
 
+        BootTrace.Step("ShaderC.CompileVertexShader BEGIN");
         using var vertexSpirv = compiler.Compile(
             vertexSource, ShaderKind.VertexShader,
             "entity-instanced-vertex"u8, "main"u8, options);
+        BootTrace.Step($"ShaderC.CompileVertexShader DONE bytes={vertexSpirv.GetLength()}");
+        BootTrace.Step("ShaderC.CompileFragmentShader BEGIN");
         using var fragmentSpirv = compiler.Compile(
             fragmentSource, ShaderKind.FragmentShader,
             "entity-instanced-fragment"u8, "main"u8, options);
+        BootTrace.Step($"ShaderC.CompileFragmentShader DONE bytes={fragmentSpirv.GetLength()}");
 
-        VkShaderModule vertexModule = ShaderModuleExtensions.FromSpirv(
-            _device,
-            new ReadOnlySpan<byte>(vertexSpirv.GetBytes(), checked((int)vertexSpirv.GetLength())),
-            null);
-        VkShaderModule fragmentModule = ShaderModuleExtensions.FromSpirv(
-            _device,
-            new ReadOnlySpan<byte>(fragmentSpirv.GetBytes(), checked((int)fragmentSpirv.GetLength())),
-            null);
-
+        VkShaderModule vertexModule = default;
+        VkShaderModule fragmentModule = default;
         try
         {
+            BootTrace.Step("Vulkan.CreateVertexShaderModule BEGIN");
+            vertexModule = ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(vertexSpirv.GetBytes(), checked((int)vertexSpirv.GetLength())),
+                null);
+            BootTrace.Step("Vulkan.CreateVertexShaderModule DONE");
+
+            BootTrace.Step("Vulkan.CreateFragmentShaderModule BEGIN");
+            fragmentModule = ShaderModuleExtensions.FromSpirv(
+                _device,
+                new ReadOnlySpan<byte>(fragmentSpirv.GetBytes(), checked((int)fragmentSpirv.GetLength())),
+                null);
+            BootTrace.Step("Vulkan.CreateFragmentShaderModule DONE");
+
+            BootTrace.Step("Vulkan.ShaderStages.Create BEGIN");
             using var stages = new ShaderStages(
                 _device,
                 [
                     Presets.ShaderStage.Vertex(vertexModule),
                     Presets.ShaderStage.Fragment(fragmentModule)
                 ], null);
+            BootTrace.Step($"Vulkan.ShaderStages.Create DONE stageCount={stages.Count}");
 
             VkPushConstantRange pushRange = new()
             {
@@ -426,6 +477,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Size = (ByteSize32)64
             };
             VkDescriptorSetLayout setLayout = _entityDescriptorSetLayout;
+            BootTrace.Step("Vulkan.CreatePipelineLayout BEGIN setLayoutCount=1 pushConstantRangeCount=1");
             _entityPipelineLayout = _device.CreatePipelineLayout(
                 new VkPipelineLayoutCreateInfo
                 {
@@ -435,6 +487,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     PushConstantRanges = &pushRange
                 }, null);
             _entityPipelineLayoutCreated = true;
+            BootTrace.Step("Vulkan.CreatePipelineLayout DONE");
 
             VkPipelineVertexInputStateCreateInfo vertexInput = new();
             VkViewport viewport = new()
@@ -481,6 +534,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     FrontFace = VkFrontFace.Clockwise
                 });
 
+            BootTrace.Step($"Vulkan.vkCreateGraphicsPipelines BEGIN stageCount={stages.Count} viewportCount={viewportState.ViewportCount} scissorCount={viewportState.ScissorCount} colorAttachments={blendState.AttachmentCount}");
             VkPipeline pipeline = _device.CreateGraphicsPipeline(
                 VkPipelineCache.NullHandle,
                 new VkGraphicsPipelineCreateInfo
@@ -498,6 +552,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     RenderPass = _renderPass,
                     Subpass = 0
                 }, null);
+            BootTrace.Step("Vulkan.vkCreateGraphicsPipelines DONE");
             _entityPipeline = pipeline;
             _entityPipelineCreated = true;
             _entityPipelineWidth = _extent.Width;
@@ -505,8 +560,18 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
         finally
         {
-            _device.DestroyShaderModule(vertexModule, null);
-            _device.DestroyShaderModule(fragmentModule, null);
+            if (!vertexModule.IsNull())
+            {
+                BootTrace.Step("Vulkan.DestroyVertexShaderModule BEGIN");
+                _device.DestroyShaderModule(vertexModule, null);
+                BootTrace.Step("Vulkan.DestroyVertexShaderModule DONE");
+            }
+            if (!fragmentModule.IsNull())
+            {
+                BootTrace.Step("Vulkan.DestroyFragmentShaderModule BEGIN");
+                _device.DestroyShaderModule(fragmentModule, null);
+                BootTrace.Step("Vulkan.DestroyFragmentShaderModule DONE");
+            }
         }
     }
 
