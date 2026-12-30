@@ -7,33 +7,25 @@ using RimClone.Engine.Simulation;
 namespace RimClone.Engine.Gameplay;
 
 /// <summary>
-/// Loads static glTF meshes, flattens their node transforms and normalizes their
-/// bounds into the engine's meter-based local coordinate space.
-/// NPC assets are 1.8 m tall with a sole-level pivot; block assets fit a 2 m cube
-/// and are centered. Geometry is uploaded by VulkanTerrainRenderer at first use.
+/// Imports all static GLB/GLTF assets recursively. Node world transforms are baked
+/// into vertices and glTF BaseColor factors survive as per-vertex geometry colors.
 /// </summary>
 internal sealed class ModelAssetCatalog
 {
     private static readonly int BuiltInMeshCount =
         Enum.GetValues<BlueprintPrimitive>().Length;
     private const int MaximumVerticesPerAsset = 65_532;
-    private static readonly string[] AssetNames =
-    [
-        "npc",
-        "block_armor",
-        "block_thruster",
-        "block_reactor",
-        "block_storage"
-    ];
+    private static readonly string[] NpcParts = ["head", "body", "arm", "leg"];
 
     private readonly Dictionary<string, ModelRoot> _models =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _meshTypes =
         new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<EntityMeshAsset> _meshAssets = new(AssetNames.Length);
+    private readonly List<EntityMeshAsset> _meshAssets = new(16);
+    private readonly List<string> _loadedFiles = new(16);
 
     public bool HasNpcModel => _meshTypes.ContainsKey("npc");
-    public int LoadedModelCount => _meshAssets.Count;
+    public int LoadedModelCount => _loadedFiles.Count;
     public IReadOnlyList<EntityMeshAsset> MeshAssets => _meshAssets;
 
     public int LoadOptionalModels()
@@ -44,57 +36,111 @@ internal sealed class ModelAssetCatalog
         _models.Clear();
         _meshTypes.Clear();
         _meshAssets.Clear();
+        _loadedFiles.Clear();
 
-        foreach (string name in AssetNames)
+        string[] files = Directory.GetFiles(directory, "*.glb", SearchOption.AllDirectories)
+            .Concat(Directory.GetFiles(directory, "*.gltf", SearchOption.AllDirectories))
+            .OrderBy(static path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        foreach (string path in files)
         {
-            string glb = Path.Combine(directory, name + ".glb");
-            string gltf = Path.Combine(directory, name + ".gltf");
-            string path = File.Exists(glb) ? glb : File.Exists(gltf) ? gltf : string.Empty;
-            if (path.Length == 0)
-                continue;
-
+            string name = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+            string relativePath = Path.GetRelativePath(directory, path).Replace('\\', '/');
+            bool character = IsCharacterPath(relativePath);
             try
             {
                 ModelRoot model = ModelRoot.Load(path);
-                EntityMeshAsset? mesh = BuildNormalizedMesh(name, model);
+                EntityMeshAsset? mesh = BuildNormalizedMesh(
+                    name, model, partFilter: null, normalizeCharacter: character);
                 if (mesh is null || mesh.Positions.Length < 3)
                 {
                     TerrainDiagnostics.Sim(
-                        $"GLTF_MODEL_REJECTED name={name} path={path} reason=no-triangle-geometry");
+                        $"GLTF_MODEL_REJECTED name={name} path={relativePath} reason=no-triangle-geometry");
                     continue;
                 }
 
-                _models[name] = model;
-                _meshTypes[name] = BuiltInMeshCount + _meshAssets.Count;
-                _meshAssets.Add(mesh);
+                int meshType = AddMesh(relativePath, mesh);
+                _models[relativePath] = model;
+                _loadedFiles.Add(relativePath);
+                _meshTypes.TryAdd(name, meshType);
+                RegisterBlockAlias(name, relativePath, meshType);
+
+                if (character && !_meshTypes.ContainsKey("npc"))
+                {
+                    _meshTypes["npc"] = meshType;
+                    for (int partIndex = 0; partIndex < NpcParts.Length; partIndex++)
+                    {
+                        string part = NpcParts[partIndex];
+                        EntityMeshAsset? partMesh = BuildNormalizedMesh(
+                            "npc_" + part, model, part, normalizeCharacter: false);
+                        if (partMesh is null || partMesh.Positions.Length < 3)
+                            continue;
+
+                        int partType = AddMesh(relativePath + "#" + part, partMesh);
+                        _meshTypes["npc_" + part] = partType;
+                    }
+                }
+
                 TerrainDiagnostics.Sim(
-                    $"GLTF_MODEL_LOADED name={name} path={path} " +
-                    $"meshes={model.LogicalMeshes.Count} nodes={model.LogicalNodes.Count} " +
-                    $"vertices={mesh.Positions.Length} targetMeters={(name == "npc" ? 1.8f : 2f):0.###} " +
-                    $"pivot={(name == "npc" ? "sole" : "center")} renderer=entity-geometry-ssbo");
+                    $"GLTF_MODEL_LOADED name={name} path={relativePath} " +
+                    $"nodes={model.LogicalNodes.Count} meshes={model.LogicalMeshes.Count} " +
+                    $"vertices={mesh.Positions.Length} baseColor=per-vertex renderer=entity-geometry-ssbo");
             }
             catch (Exception exception)
             {
                 TerrainDiagnostics.Sim(
-                    $"GLTF_MODEL_REJECTED name={name} path={path} " +
+                    $"GLTF_MODEL_REJECTED name={name} path={relativePath} " +
                     $"error={exception.GetBaseException().Message} fallback=procedural");
             }
         }
 
-        if (_meshAssets.Count == 0)
+        if (_loadedFiles.Count == 0)
+        {
             TerrainDiagnostics.Sim(
                 $"GLTF_ASSETS_NONE path={directory} fallback=procedural-meshes");
-        return _meshAssets.Count;
+        }
+        else
+        {
+            TerrainDiagnostics.Sim(
+                $"GLTF_ASSETS_LOADED count={_loadedFiles.Count} files=[{string.Join(",", _loadedFiles)}]");
+        }
+
+        return _loadedFiles.Count;
     }
 
     public bool TryGetMeshType(string name, out int meshType) =>
         _meshTypes.TryGetValue(name, out meshType);
 
+    public bool TryGetNpcPartMesh(
+        string part,
+        out int meshType,
+        out Vector3 sourceSize)
+    {
+        if (_meshTypes.TryGetValue("npc_" + part, out meshType))
+        {
+            int assetIndex = meshType - BuiltInMeshCount;
+            if ((uint)assetIndex < (uint)_meshAssets.Count)
+            {
+                sourceSize = _meshAssets[assetIndex].Size;
+                return true;
+            }
+        }
+
+        meshType = 0;
+        sourceSize = Vector3.Zero;
+        return false;
+    }
+
     public int GetMeshTypeForBlock(GridBlockType type)
     {
+        if (type == GridBlockType.Wedge)
+            return (int)BlueprintPrimitive.Wedge;
+
         string assetName = type switch
         {
             GridBlockType.ArmorBlock => "block_armor",
+            GridBlockType.Cockpit => "cockpit",
             GridBlockType.Thruster => "block_thruster",
             GridBlockType.Reactor => "block_reactor",
             GridBlockType.Storage => "block_storage",
@@ -102,14 +148,78 @@ internal sealed class ModelAssetCatalog
         };
         return assetName.Length > 0 && _meshTypes.TryGetValue(assetName, out int meshType)
             ? meshType
-            : 0;
+            : (int)BlueprintPrimitive.Box;
     }
 
-    private static EntityMeshAsset? BuildNormalizedMesh(string name, ModelRoot model)
+    private int AddMesh(string name, EntityMeshAsset mesh)
+    {
+        int type = BuiltInMeshCount + _meshAssets.Count;
+        _meshAssets.Add(mesh);
+        _meshTypes.TryAdd(name, type);
+        return type;
+    }
+
+    private void RegisterBlockAlias(string name, string relativePath, int meshType)
+    {
+        if (relativePath.StartsWith("blocky-characters/", StringComparison.OrdinalIgnoreCase) &&
+            name == "character-a")
+            _meshTypes.TryAdd("npc", meshType);
+
+        if (relativePath.StartsWith("space/", StringComparison.OrdinalIgnoreCase))
+        {
+            switch (name)
+            {
+                case "structure":
+                    _meshTypes.TryAdd("block_armor", meshType);
+                    break;
+                case "rocket_basea":
+                    _meshTypes.TryAdd("block_thruster", meshType);
+                    break;
+                case "machine_generator":
+                    _meshTypes.TryAdd("block_reactor", meshType);
+                    break;
+                case "turret_single":
+                    _meshTypes.TryAdd("cockpit", meshType);
+                    break;
+            }
+        }
+
+        if (relativePath.StartsWith("space-station/", StringComparison.OrdinalIgnoreCase) &&
+            name == "container")
+            _meshTypes.TryAdd("block_storage", meshType);
+    }
+
+    private static bool IsCharacterPath(string relativePath) =>
+        relativePath.StartsWith("blocky-characters/", StringComparison.OrdinalIgnoreCase) ||
+        relativePath.StartsWith("mini-characters/", StringComparison.OrdinalIgnoreCase);
+
+    private static string? ClassifyNpcPart(string nodeName)
+    {
+        string value = nodeName.ToLowerInvariant();
+        if (value.Contains("head") || value.Contains("helmet") || value.Contains("skull"))
+            return "head";
+        if (value.Contains("arm") || value.Contains("hand") || value.Contains("shoulder"))
+            return "arm";
+        if (value.Contains("leg") || value.Contains("foot") || value.Contains("knee"))
+            return "leg";
+        if (value.Contains("body") || value.Contains("torso") ||
+            value.Contains("chest") || value.Contains("pelvis") || value.Contains("hip"))
+            return "body";
+        return null;
+    }
+
+    private static EntityMeshAsset? BuildNormalizedMesh(
+        string name,
+        ModelRoot model,
+        string? partFilter,
+        bool normalizeCharacter)
     {
         var positions = new List<Vector3>(4096);
         var normals = new List<Vector3>(4096);
+        var colors = new List<Vector4>(4096);
         bool reachedLimit = false;
+        bool foundNodeMesh = false;
+        bool matchedPartNode = false;
 
         void AppendMesh(Mesh sourceMesh, Matrix4x4 worldMatrix)
         {
@@ -130,6 +240,13 @@ internal sealed class ModelAssetCatalog
                 var sourcePositions = positionAccessor.AsVector3Array();
                 var normalAccessor = primitive.GetVertexAccessor("NORMAL");
                 var sourceNormals = normalAccessor?.AsVector3Array();
+                Vector4 baseColor = Vector4.One;
+                MaterialChannel? baseColorChannel = primitive.Material?.FindChannel("BaseColor");
+                if (baseColorChannel.HasValue)
+                {
+                    try { baseColor = baseColorChannel.Value.Color; }
+                    catch { baseColor = Vector4.One; }
+                }
 
                 foreach ((int A, int B, int C) triangle in primitive.GetTriangleIndices())
                 {
@@ -162,7 +279,8 @@ internal sealed class ModelAssetCatalog
                     void AddVertex(int sourceIndex, Vector3 point, Vector3 faceNormal)
                     {
                         Vector3 normal = faceNormal;
-                        if (sourceNormals is not null && sourceIndex < sourceNormals.Count)
+                        if (sourceNormals is not null &&
+                            (uint)sourceIndex < (uint)sourceNormals.Count)
                         {
                             Vector3 transformed = Vector3.TransformNormal(
                                 sourceNormals[sourceIndex], normalMatrix);
@@ -172,6 +290,7 @@ internal sealed class ModelAssetCatalog
 
                         positions.Add(point);
                         normals.Add(normal);
+                        colors.Add(baseColor);
                     }
                 }
 
@@ -180,21 +299,31 @@ internal sealed class ModelAssetCatalog
             }
         }
 
-        bool foundNodeMesh = false;
         foreach (Node node in model.LogicalNodes)
         {
             if (node.Mesh is not Mesh mesh)
                 continue;
-
             foundNodeMesh = true;
+
+            if (partFilter is not null)
+            {
+                if (!string.Equals(
+                    ClassifyNpcPart(node.Name ?? string.Empty),
+                    partFilter,
+                    StringComparison.OrdinalIgnoreCase))
+                    continue;
+                matchedPartNode = true;
+            }
+
             AppendMesh(mesh, node.WorldMatrix);
             if (reachedLimit)
                 break;
         }
 
-        // A valid glTF may contain mesh data without a scene node. Keep that case
-        // usable by importing the logical meshes in their local coordinates.
-        if (!foundNodeMesh)
+        if (partFilter is not null && !matchedPartNode)
+            return null;
+
+        if (partFilter is null && !foundNodeMesh)
         {
             foreach (Mesh mesh in model.LogicalMeshes)
             {
@@ -216,19 +345,28 @@ internal sealed class ModelAssetCatalog
         }
 
         Vector3 size = max - min;
-        bool npc = string.Equals(name, "npc", StringComparison.OrdinalIgnoreCase);
-        float sourceExtent = npc ? size.Y : MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+        float sourceExtent = normalizeCharacter
+            ? size.Y
+            : MathF.Max(size.X, MathF.Max(size.Y, size.Z));
         if (!float.IsFinite(sourceExtent) || sourceExtent < 1e-5f)
             return null;
 
-        float targetExtent = npc ? 1.8f : 2.0f;
+        float targetExtent = normalizeCharacter ? 1.8f : name switch
+        {
+            "npc_head" => 0.30f,
+            "npc_body" => 0.72f,
+            "npc_arm" => 0.58f,
+            "npc_leg" => 0.68f,
+            _ => 2f
+        };
         float scale = targetExtent / sourceExtent;
-        Vector3 pivot = npc
+        Vector3 pivot = normalizeCharacter
             ? new Vector3((min.X + max.X) * 0.5f, min.Y, (min.Z + max.Z) * 0.5f)
             : (min + max) * 0.5f;
 
         var normalizedPositions = new Vector3[positions.Count];
         var normalizedNormals = new Vector3[normals.Count];
+        var normalizedColors = colors.ToArray();
         for (int i = 0; i < positions.Count; i++)
         {
             normalizedPositions[i] = (positions[i] - pivot) * scale;
@@ -238,6 +376,11 @@ internal sealed class ModelAssetCatalog
                 : Vector3.UnitY;
         }
 
-        return new EntityMeshAsset(name, normalizedPositions, normalizedNormals);
+        return new EntityMeshAsset(
+            name,
+            normalizedPositions,
+            normalizedNormals,
+            normalizedColors,
+            size * scale);
     }
 }
