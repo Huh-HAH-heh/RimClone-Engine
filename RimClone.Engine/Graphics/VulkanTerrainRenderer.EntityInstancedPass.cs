@@ -247,6 +247,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         for (int i = 0; i < indices.Length; i++)
             indices[i] = (uint)i;
 
+        if (sizeof(EntityGpuVertex) != 32 ||
+            sizeof(EntityGpuInstance) != 80 ||
+            sizeof(EntityPushConstants) != 64)
+            throw new InvalidOperationException("Entity GPU structs no longer match the std430 shader layout.");
+
         int vertexBytes = checked(MemoryMarshal.AsBytes(vertices.AsSpan()).Length);
         int indexBytes = checked(MemoryMarshal.AsBytes(indices.AsSpan()).Length);
         if (vertexBytes <= 0 || indexBytes <= 0 || (vertexBytes % sizeof(uint)) != 0)
@@ -563,7 +568,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 viewportState.ViewportCount != 1 ||
                 viewportState.ScissorCount != 1 ||
                 blendState.AttachmentCount != 1 ||
-                pushRange.Size != (ByteSize32)sizeof(EntityPushConstants))
+                sizeof(EntityPushConstants) != 64)
                 throw new InvalidOperationException(
                     $"Invalid entity pipeline counts: stages={stages.Count}, viewport={viewportState.ViewportCount}, " +
                     $"scissor={viewportState.ScissorCount}, colorAttachments={blendState.AttachmentCount}, " +
