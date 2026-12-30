@@ -943,21 +943,28 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         uint subShapeIndex)
     {
         float3 previousCenterOfMass;
+        Activation activation = Activation.DontActivate;
         using (BodyLockWrite bodyLock = BodyLockWrite.Create(
                    _physicsSystem.GetBodyLockInterface(), bodyId))
         {
             if (!bodyLock.Succeeded())
                 return false;
 
+            Body body = bodyLock.GetBody();
+            // Static grids have no active island to wake. Dynamic grids and
+            // fragments are activated after their compound topology changes.
+            if (body.GetMotionType() == MotionType.Dynamic)
+                activation = Activation.Activate;
+
             // Jolt needs the old local COM to preserve the body's world transform
             // when removing a child shifts the compound shape's center of mass.
-            using Shape previousShape = bodyLock.GetBody().GetShape();
+            using Shape previousShape = body.GetShape();
             previousCenterOfMass = previousShape.GetCenterOfMass();
             compound.RemoveShape(subShapeIndex);
         }
 
         _bodyInterface.NotifyShapeChanged(
-            bodyId, previousCenterOfMass, true, Activation.Activate);
+            bodyId, previousCenterOfMass, true, activation);
         return true;
     }
 
