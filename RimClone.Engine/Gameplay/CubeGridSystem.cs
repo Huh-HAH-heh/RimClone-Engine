@@ -25,7 +25,15 @@ internal enum GridBlockType : byte
     Reactor,
     Storage,
     Cockpit,
-    Wedge
+    Wedge,
+    ArmorWedge,
+    DeckFloor,
+    BulkheadWall,
+    HullCeiling,
+    CockpitGlass,
+    InteriorConsole,
+    CargoRack,
+    ReactorCore
 }
 
 internal struct GridBlock
@@ -35,19 +43,22 @@ internal struct GridBlock
     public float BuildProgress;
     public int ShapeIndex;
     public Vector3I Facing;
+    public Vector3 HalfExtents;
 
     public GridBlock(
         GridBlockType type,
         float hp,
         float buildProgress,
         int shapeIndex,
-        Vector3I facing = default)
+        Vector3I facing = default,
+        Vector3 halfExtents = default)
     {
         Type = type;
         Hp = hp;
         BuildProgress = buildProgress;
         ShapeIndex = shapeIndex;
         Facing = facing;
+        HalfExtents = halfExtents;
     }
 }
 
@@ -427,16 +438,17 @@ internal sealed class CubeGridSystem : IDisposable
         CubeGrid grid, Vector3 rootPosition, Quaternion rootRotation,
         Vector3 minimum, Vector3 maximum)
     {
-        foreach (Vector3I cell in grid.Blocks.Keys)
+        foreach ((Vector3I cell, GridBlock block) in grid.Blocks)
         {
             Vector3 worldCenter = rootPosition +
                 Vector3.Transform(cell.ToVector3() * CellSize, rootRotation);
-            if (worldCenter.X + BlockHalfExtent >= minimum.X &&
-                worldCenter.X - BlockHalfExtent <= maximum.X &&
-                worldCenter.Y + BlockHalfExtent >= minimum.Y &&
-                worldCenter.Y - BlockHalfExtent <= maximum.Y &&
-                worldCenter.Z + BlockHalfExtent >= minimum.Z &&
-                worldCenter.Z - BlockHalfExtent <= maximum.Z)
+            Vector3 half = GetBlockHalfExtents(block);
+            if (worldCenter.X + half.X >= minimum.X &&
+                worldCenter.X - half.X <= maximum.X &&
+                worldCenter.Y + half.Y >= minimum.Y &&
+                worldCenter.Y - half.Y <= maximum.Y &&
+                worldCenter.Z + half.Z >= minimum.Z &&
+                worldCenter.Z - half.Z <= maximum.Z)
                 return true;
         }
         return false;
@@ -490,7 +502,9 @@ internal sealed class CubeGridSystem : IDisposable
                     return count;
 
                 Quaternion blockRotation = rootRotation;
-                if ((block.Type == GridBlockType.Thruster || block.Type == GridBlockType.Wedge) &&
+                if ((block.Type == GridBlockType.Thruster ||
+                     block.Type == GridBlockType.Wedge ||
+                     block.Type == GridBlockType.ArmorWedge) &&
                     block.Facing != default)
                     blockRotation = Quaternion.Normalize(
                         rootRotation * RotationFromForward(block.Facing.ToVector3()));
@@ -505,7 +519,7 @@ internal sealed class CubeGridSystem : IDisposable
                 destination[count++] = new EntityRenderData(
                     worldCenter,
                     blockRotation,
-                    new Vector3(BlockHalfExtent * 0.998f),
+                    GetBlockHalfExtents(block) * 0.998f,
                     baseColor,
                     meshType,
                     0,
@@ -588,19 +602,22 @@ internal sealed class CubeGridSystem : IDisposable
         Vector3[] centers = new Vector3[blocks.Count];
         bool[] wedgeBlocks = new bool[blocks.Count];
         Quaternion[] localRotations = new Quaternion[blocks.Count];
+        Vector3[] blockHalfExtents = new Vector3[blocks.Count];
         int cursor = 0;
         foreach ((Vector3I cell, GridBlock block) in blocks)
         {
             centers[cursor] = cell.ToVector3() * CellSize;
-            wedgeBlocks[cursor] = block.Type == GridBlockType.Wedge;
+            wedgeBlocks[cursor] =
+                block.Type == GridBlockType.Wedge || block.Type == GridBlockType.ArmorWedge;
             localRotations[cursor] =
-                block.Type == GridBlockType.Wedge && block.Facing != default
+                wedgeBlocks[cursor] && block.Facing != default
                     ? RotationFromForward(block.Facing.ToVector3())
                     : Quaternion.Identity;
+            blockHalfExtents[cursor] = GetBlockHalfExtents(block);
             cursor++;
         }
         MutableCompoundShape shape = _physics.CreateGridShape(
-            centers, wedgeBlocks, localRotations, new Vector3(BlockHalfExtent));
+            centers, wedgeBlocks, localRotations, blockHalfExtents, new Vector3(BlockHalfExtent));
         uint bodyId = uint.MaxValue;
         Entity rootEntity = default;
         bool rootCreated = false;
@@ -764,6 +781,15 @@ internal sealed class CubeGridSystem : IDisposable
         out Quaternion rotation) =>
         _physics.GetBodyTransform(grid.BodyId, out position, out rotation);
 
+    private static Vector3 GetBlockHalfExtents(GridBlock block)
+    {
+        Vector3 value = block.HalfExtents;
+        return value.X > 0f && value.Y > 0f && value.Z > 0f &&
+               float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z)
+            ? value
+            : new Vector3(BlockHalfExtent);
+    }
+
     private static Vector3[] GetLocalCenters(CubeGrid grid)
     {
         var centers = new Vector3[grid.Blocks.Count];
@@ -789,10 +815,19 @@ internal sealed class CubeGridSystem : IDisposable
     private static Vector4 ColorFor(GridBlockType type) => type switch
     {
         GridBlockType.Thruster => new Vector4(0.94f, 0.38f, 0.16f, 1f),
-        GridBlockType.Reactor => new Vector4(0.20f, 0.78f, 0.63f, 1f),
-        GridBlockType.Storage => new Vector4(0.58f, 0.62f, 0.72f, 1f),
+        GridBlockType.Reactor or GridBlockType.ReactorCore =>
+            new Vector4(0.20f, 0.78f, 0.63f, 1f),
+        GridBlockType.Storage or GridBlockType.CargoRack =>
+            new Vector4(0.58f, 0.62f, 0.72f, 1f),
         GridBlockType.FrameScaffold => new Vector4(0.32f, 0.72f, 0.88f, 1f),
-        GridBlockType.Cockpit => new Vector4(0.10f, 0.78f, 0.98f, 1f),
+        GridBlockType.Cockpit or GridBlockType.CockpitGlass =>
+            new Vector4(0.10f, 0.78f, 0.98f, 1f),
+        GridBlockType.InteriorConsole => new Vector4(0.96f, 0.43f, 0.10f, 1f),
+        GridBlockType.DeckFloor => new Vector4(0.23f, 0.28f, 0.32f, 1f),
+        GridBlockType.BulkheadWall => new Vector4(0.34f, 0.39f, 0.43f, 1f),
+        GridBlockType.HullCeiling => new Vector4(0.42f, 0.46f, 0.49f, 1f),
+        GridBlockType.ArmorWedge or GridBlockType.Wedge =>
+            new Vector4(0.46f, 0.52f, 0.58f, 1f),
         _ => new Vector4(0.42f, 0.52f, 0.62f, 1f)
     };
 

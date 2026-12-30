@@ -119,7 +119,7 @@ internal sealed class DroneSystem : IDisposable
                 height * (0.17f + (float)visualRandom.NextDouble() * 0.03f),
                 0.22f + (float)visualRandom.NextDouble() * 0.08f);
 
-            var worker = new Worker
+            var worker = new Drone
             {
                 Id = workerId,
                 Character = character,
@@ -537,16 +537,16 @@ internal sealed class DroneSystem : IDisposable
             new Vector3(0.085f, 0.045f, 0.05f), optic, worker.Id, 4);
 
         AppendHydraulicLeg(output, ref count,
-            position + right * 0.34f + forward * 0.34f + Vector3.UnitY * 0.18f,
+            position - Vector3.UnitY * 0.54f + right * 0.34f + forward * 0.34f,
             worker.FrontLeftKnee, worker.FrontLeftFoot, armor, darkArmor, worker.Id, 8);
         AppendHydraulicLeg(output, ref count,
-            position - right * 0.34f + forward * 0.34f + Vector3.UnitY * 0.18f,
+            position - Vector3.UnitY * 0.54f - right * 0.34f + forward * 0.34f,
             worker.FrontRightKnee, worker.FrontRightFoot, armor, darkArmor, worker.Id, 12);
         AppendHydraulicLeg(output, ref count,
-            position + right * 0.34f - forward * 0.34f + Vector3.UnitY * 0.18f,
+            position - Vector3.UnitY * 0.54f + right * 0.34f - forward * 0.34f,
             worker.RearLeftKnee, worker.RearLeftFoot, armor, darkArmor, worker.Id, 16);
         AppendHydraulicLeg(output, ref count,
-            position - right * 0.34f - forward * 0.34f + Vector3.UnitY * 0.18f,
+            position - Vector3.UnitY * 0.54f - right * 0.34f - forward * 0.34f,
             worker.RearRightKnee, worker.RearRightFoot, armor, darkArmor, worker.Id, 20);
 
         if (worker.Welding)

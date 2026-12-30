@@ -874,12 +874,14 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         ReadOnlySpan<Vector3> localCenters,
         ReadOnlySpan<bool> wedgeBlocks,
         ReadOnlySpan<Quaternion> localRotations,
+        ReadOnlySpan<Vector3> perBlockHalfExtents,
         Vector3 halfExtents)
     {
         if (localCenters.IsEmpty)
             throw new ArgumentException("A CubeGrid needs at least one block.", nameof(localCenters));
         if (wedgeBlocks.Length != localCenters.Length ||
-            localRotations.Length != localCenters.Length)
+            localRotations.Length != localCenters.Length ||
+            perBlockHalfExtents.Length != localCenters.Length)
             throw new ArgumentException("CubeGrid collider metadata must match its block count.");
 
         MutableCompoundShape compound = MutableCompoundShape.Create();
@@ -887,17 +889,22 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         {
             for (int i = 0; i < localCenters.Length; i++)
             {
+                Vector3 blockHalf = perBlockHalfExtents[i];
+                if (blockHalf.X <= 0f || blockHalf.Y <= 0f || blockHalf.Z <= 0f ||
+                    !float.IsFinite(blockHalf.X) || !float.IsFinite(blockHalf.Y) || !float.IsFinite(blockHalf.Z))
+                    blockHalf = halfExtents;
+
                 Shape child;
                 if (wedgeBlocks[i])
                 {
                     Span<float3> points = stackalloc float3[6]
                     {
-                        new(-halfExtents.X, -halfExtents.Y, -halfExtents.Z),
-                        new(-halfExtents.X, -halfExtents.Y, halfExtents.Z),
-                        new(-halfExtents.X, halfExtents.Y, halfExtents.Z),
-                        new(halfExtents.X, -halfExtents.Y, -halfExtents.Z),
-                        new(halfExtents.X, -halfExtents.Y, halfExtents.Z),
-                        new(halfExtents.X, halfExtents.Y, halfExtents.Z)
+                        new(-blockHalf.X, -blockHalf.Y, -blockHalf.Z),
+                        new(-blockHalf.X, -blockHalf.Y, blockHalf.Z),
+                        new(-blockHalf.X, blockHalf.Y, blockHalf.Z),
+                        new(blockHalf.X, -blockHalf.Y, -blockHalf.Z),
+                        new(blockHalf.X, -blockHalf.Y, blockHalf.Z),
+                        new(blockHalf.X, blockHalf.Y, blockHalf.Z)
                     };
                     using var settings = ConvexHullShapeSettings.Create(points, 0.035f, default);
                     child = settings.CreateShape();
@@ -905,7 +912,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 else
                 {
                     using var settings = BoxShapeSettings.Create(
-                        new float3(halfExtents.X, halfExtents.Y, halfExtents.Z), 0.035f, default);
+                        new float3(blockHalf.X, blockHalf.Y, blockHalf.Z), 0.035f, default);
                     child = settings.CreateShape();
                 }
 
