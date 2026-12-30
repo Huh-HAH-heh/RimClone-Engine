@@ -472,6 +472,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         VkShaderModule vertexModule = default;
         VkShaderModule fragmentModule = default;
+        bool shaderStagesOwnModules = false;
         try
         {
             BootTrace.Step("Vulkan.CreateVertexShaderModule BEGIN");
@@ -495,6 +496,13 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     Presets.ShaderStage.Vertex(vertexModule),
                     Presets.ShaderStage.Fragment(fragmentModule)
                 ], null);
+
+            // ShaderStages takes ownership of the supplied shader modules and
+            // destroys them from Dispose. Clear our local handles immediately
+            // so the fallback cleanup below cannot release them a second time.
+            shaderStagesOwnModules = true;
+            vertexModule = default;
+            fragmentModule = default;
             BootTrace.Step($"Vulkan.ShaderStages.Create DONE stageCount={stages.Count}");
 
             VkPushConstantRange pushRange = new()
@@ -597,9 +605,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _entityPipelineCreated = true;
             _entityPipelineWidth = _extent.Width;
             _entityPipelineHeight = _extent.Height;
+            if (shaderStagesOwnModules)
+                BootTrace.Step("Vulkan.ShaderStages.Dispose BEGIN");
         }
         finally
         {
+            // A using declaration disposes ShaderStages before entering this
+            // outer finally block. That disposal releases both shader modules.
+            if (shaderStagesOwnModules)
+                BootTrace.Step("Vulkan.ShaderStages.Dispose DONE");
+
             if (!vertexModule.IsNull())
             {
                 BootTrace.Step("Vulkan.DestroyVertexShaderModule BEGIN");
