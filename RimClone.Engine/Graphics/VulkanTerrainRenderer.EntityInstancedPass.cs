@@ -229,6 +229,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         }
         catch (Exception exception)
         {
+            BootTrace.Step(
+                $"EntityInstancedPass.INIT_FAILED type={exception.GetType().FullName} " +
+                $"error={exception.GetBaseException().Message}");
             TerrainDiagnostics.Gpu(
                 $"INSTANCED_PASS_INIT_FAILED elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###} " +
                 $"error={exception.GetBaseException().Message}");
@@ -323,6 +326,20 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
     private void CreateEntityDescriptorResources()
     {
+        if (!_entityGeometryCreated || _entityGeometryBuffer.IsNull())
+            throw new InvalidOperationException("Entity geometry buffer must exist before descriptor creation.");
+        if (_entityInstanceBuffers.Length != FramesInFlight)
+            throw new InvalidOperationException(
+                $"Expected {FramesInFlight} frame-local instance buffers, got {_entityInstanceBuffers.Length}.");
+
+        int geometryRange = checked(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex));
+        int instanceRange = Math.Max(256, checked(EntityInstanceCapacity * sizeof(EntityGpuInstance)));
+        for (int i = 0; i < FramesInFlight; i++)
+        {
+            if (_entityInstanceBuffers[i].Buffer.IsNull() || _entityInstanceBuffers[i].Mapped == null)
+                throw new InvalidOperationException($"Entity instance buffer {i} is null or unmapped.");
+        }
+
         VkDescriptorSetLayoutBinding* bindings = stackalloc VkDescriptorSetLayoutBinding[2];
         for (int i = 0; i < 2; i++)
         {
@@ -380,14 +397,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         VkDescriptorBufferInfo* infos = stackalloc VkDescriptorBufferInfo[FramesInFlight * 2];
         VkWriteDescriptorSet* writes = stackalloc VkWriteDescriptorSet[FramesInFlight * 2];
-        int instanceRange = checked(EntityInstanceCapacity * sizeof(EntityGpuInstance));
+        if (geometryRange <= 0 || instanceRange <= 0)
+            throw new InvalidOperationException(
+                $"Invalid descriptor ranges: geometry={geometryRange}, instances={instanceRange}.");
+        BootTrace.Step(
+            $"Vulkan.EntityDescriptorArrays READY layouts={FramesInFlight} infos={FramesInFlight * 2} " +
+            $"writes={FramesInFlight * 2} geometryRange={geometryRange} instanceRange={instanceRange}");
         for (int frame = 0; frame < FramesInFlight; frame++)
         {
             infos[frame * 2] = new VkDescriptorBufferInfo
             {
                 Buffer = _entityGeometryBuffer,
                 Offset = ByteSize.Zero,
-                Range = ByteSize.Of(EntityVerticesPerMesh * EntityMeshCount * sizeof(EntityGpuVertex))
+                Range = ByteSize.Of(geometryRange)
             };
             infos[frame * 2 + 1] = new VkDescriptorBufferInfo
             {
@@ -489,6 +511,9 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _entityPipelineLayoutCreated = true;
             BootTrace.Step("Vulkan.CreatePipelineLayout DONE");
 
+            // Geometry is fetched from SSBO binding 0 in the vertex shader.
+            // No VkVertexInputBindingDescription / AttributeDescription arrays are required:
+            // both counts and both pointers stay zero/null.
             VkPipelineVertexInputStateCreateInfo vertexInput = new();
             VkViewport viewport = new()
             {
@@ -533,6 +558,16 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                     LineWidth = 1f,
                     FrontFace = VkFrontFace.Clockwise
                 });
+
+            if (stages.Count != 2 ||
+                viewportState.ViewportCount != 1 ||
+                viewportState.ScissorCount != 1 ||
+                blendState.AttachmentCount != 1 ||
+                pushRange.Size != (ByteSize32)sizeof(EntityPushConstants))
+                throw new InvalidOperationException(
+                    $"Invalid entity pipeline counts: stages={stages.Count}, viewport={viewportState.ViewportCount}, " +
+                    $"scissor={viewportState.ScissorCount}, colorAttachments={blendState.AttachmentCount}, " +
+                    $"pushBytes={sizeof(EntityPushConstants)}.");
 
             BootTrace.Step($"Vulkan.vkCreateGraphicsPipelines BEGIN stageCount={stages.Count} viewportCount={viewportState.ViewportCount} scissorCount={viewportState.ScissorCount} colorAttachments={blendState.AttachmentCount}");
             VkPipeline pipeline = _device.CreateGraphicsPipeline(
