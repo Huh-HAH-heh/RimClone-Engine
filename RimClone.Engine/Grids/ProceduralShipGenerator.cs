@@ -83,9 +83,9 @@ internal static class ProceduralShipGenerator
         {
             const int sternZ = -8, bowZ = 8, sideX = 2;
             const int floorY = 0, ceilingY = 2;
-            Vector3 deck = new(0.98f, 0.125f, 0.98f);
-            Vector3 sideWall = new(0.125f, 0.98f, 0.98f);
-            Vector3 crossWall = new(0.98f, 0.98f, 0.125f);
+            Vector3 deck = new(1.0f, 0.125f, 1.0f);
+            Vector3 sideWall = new(0.125f, 1.0f, 1.0f);
+            Vector3 crossWall = new(1.0f, 1.0f, 0.125f);
 
             ShipRoom[] rooms =
             [
@@ -110,13 +110,15 @@ internal static class ProceduralShipGenerator
 
             // Port/starboard pressure walls (0.25m across X).
             for (int z = sternZ + 1; z < bowZ; z++)
-            for (int y = 0; y <= ceilingY; y++)
+            for (int y = 0; y < ceilingY; y++)
             {
-                Vector3 lowerOffset = y == 0 ? Vector3.UnitY * 1.105f : Vector3.Zero;
+                // Each row is 2m tall. Both rows are lifted by 1.125m so the
+                // bottom row meets the deck and the upper row starts at 2.125m.
+                Vector3 wallOffset = Vector3.UnitY * 1.125f;
                 Put(new Vector3I(-sideX, y, z), GridBlockType.BulkheadWall, halfExtents: sideWall,
-                    localOffset: lowerOffset);
+                    localOffset: wallOffset);
                 Put(new Vector3I(sideX, y, z), GridBlockType.BulkheadWall, halfExtents: sideWall,
-                    localOffset: lowerOffset);
+                    localOffset: wallOffset);
             }
 
             // Room chain bulkheads with a centered 2x2m opening at floor level.
@@ -124,23 +126,23 @@ internal static class ProceduralShipGenerator
             foreach (int z in bulkheads)
             {
                 for (int x = -sideX; x <= sideX; x++)
-                for (int y = 0; y <= ceilingY; y++)
+                for (int y = 0; y < ceilingY; y++)
                 {
                     if (x == 0 && y == 0)
                         continue;
                     Put(new Vector3I(x, y, z), GridBlockType.BulkheadWall, halfExtents: crossWall,
-                        localOffset: y == 0 ? Vector3.UnitY * 1.105f : Vector3.Zero);
+                        localOffset: Vector3.UnitY * 1.125f);
                 }
             }
 
             // Rear pressure wall has the 2x2m open hangar throat; no door leaf.
             for (int x = -sideX; x <= sideX; x++)
-            for (int y = 0; y <= ceilingY; y++)
+            for (int y = 0; y < ceilingY; y++)
             {
                 if (x == 0 && y == 0)
                     continue;
                 Put(new Vector3I(x, y, sternZ), GridBlockType.BulkheadWall, halfExtents: crossWall,
-                    localOffset: y == 0 ? Vector3.UnitY * 1.105f : Vector3.Zero);
+                    localOffset: Vector3.UnitY * 1.125f);
             }
 
             // Glazed bridge viewport and bow armour wedges.
@@ -156,13 +158,13 @@ internal static class ProceduralShipGenerator
 
             // Exterior armor skin, no bulk fill through the cabin.
             for (int z = sternZ + 1; z < bowZ; z++)
-            for (int y = 0; y <= ceilingY; y++)
+            for (int y = 0; y < ceilingY; y++)
             {
-                Vector3 offset = y == 0 ? Vector3.UnitY * 1.105f : Vector3.Zero;
+                Vector3 offset = Vector3.UnitY * 1.125f;
                 Put(new Vector3I(-sideX - 1, y, z), GridBlockType.ArmorBlock,
-                    halfExtents: new Vector3(0.125f, 0.98f, 0.98f), localOffset: offset);
+                    halfExtents: new Vector3(0.125f, 1.0f, 1.0f), localOffset: offset);
                 Put(new Vector3I(sideX + 1, y, z), GridBlockType.ArmorBlock,
-                    halfExtents: new Vector3(0.125f, 0.98f, 0.98f), localOffset: offset);
+                    halfExtents: new Vector3(0.125f, 1.0f, 1.0f), localOffset: offset);
             }
 
             // Bridge consoles, cargo racks and the reactor core are floor modules.
