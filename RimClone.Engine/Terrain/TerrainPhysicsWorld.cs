@@ -953,6 +953,43 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         return InstallChunkBuildResult(result);
     }
 
+    internal float FindSurfaceHeightNear(Vector3 referencePosition)
+    {
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        Vector3 origin = source.OriginMeters;
+        int x = Math.Clamp(
+            (int)MathF.Round((referencePosition.X - origin.X) / TerrainGrid.SampleSpacingMeters),
+            0, source.WidthSamples - 1);
+        int z = Math.Clamp(
+            (int)MathF.Round((referencePosition.Z - origin.Z) / TerrainGrid.SampleSpacingMeters),
+            0, source.DepthSamples - 1);
+
+        float targetY = (referencePosition.Y - origin.Y) / TerrainGrid.SampleSpacingMeters;
+        int minY = Math.Clamp((int)MathF.Floor(targetY - 8f), 0, source.HeightSamples - 2);
+        int maxY = Math.Clamp((int)MathF.Ceiling(targetY + 8f), 0, source.HeightSamples - 2);
+        float bestDistance = float.PositiveInfinity;
+        float bestHeight = referencePosition.Y;
+
+        for (int y = minY; y <= maxY; y++)
+        {
+            float lower = source.GetDensity(x, y, z);
+            float upper = source.GetDensity(x, y + 1, z);
+            if ((lower > 0f) == (upper > 0f))
+                continue;
+
+            float t = lower / (lower - upper);
+            float height = origin.Y + (y + t) * TerrainGrid.SampleSpacingMeters;
+            float distance = MathF.Abs(height - referencePosition.Y);
+            if (distance >= bestDistance)
+                continue;
+
+            bestDistance = distance;
+            bestHeight = height;
+        }
+
+        return bestHeight;
+    }
+
     private float FindSurfaceHeight(float worldX, float worldZ)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
