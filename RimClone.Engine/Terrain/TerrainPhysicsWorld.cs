@@ -140,6 +140,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             BootTrace.Step("Jolt.PhysicsSystem.SetGravity DONE");
             _bodyInterface = _physicsSystem.GetBodyInterface();
 
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_LAYER_FILTER_READY static={StaticTerrainLayer} dynamic={DynamicObjectLayer} " +
+                "staticDynamic=true dynamicDynamic=true");
             BootTrace.Step("Jolt.TerrainPhysicsWorld READY - PhysicsSystem.Init completed");
             TerrainDiagnostics.Engine(
                 $"PHYSICS_JOLT_READY gravity={_physicsSystem.GetGravity()} " +
@@ -222,7 +225,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             camera.Distance * MathF.Cos(camera.Pitch) * MathF.Cos(camera.Yaw));
         Vector3 forward = Vector3.Normalize(-cameraOffset);
         Vector3 spawn = camera.Target + forward * 8f;
-        spawn.Y = Math.Max(spawn.Y, FindSurfaceHeight(spawn.X, spawn.Z) + 10f);
+        float surfaceY = FindSurfaceHeight(spawn.X, spawn.Z);
+        EnsureTerrainCollidersAt(new Vector3(spawn.X, surfaceY, spawn.Z), 3f);
+        spawn.Y = Math.Max(spawn.Y, surfaceY + 10f);
 
         AddTestBody(
             TerrainPhysicsTestShape.Sphere,
@@ -493,6 +498,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 continue;
 
             uint firstVertex = (uint)vertices.Count;
+            // TerrainChunkMesher winds every triangle toward air (outward from
+            // positive density). Preserve this order for Jolt's triangle mesh.
             foreach (Vector3 point in packet.Positions)
             {
                 vertices.Add(new float3(
