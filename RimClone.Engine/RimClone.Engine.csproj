@@ -51,16 +51,27 @@
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/structure.glb')
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/container.glb')
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/Textures/colormap.png')
-          )">
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/cesium/CesiumDrone.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/cesium/LICENSE.md')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet.gltf')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet.bin')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_BaseColor.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_Normal.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_MetallicRoughness.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_AmbientOcclusion.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/LICENSE.md')
+          )">>
     <Exec Command="powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../scripts/download_kenney_glb.ps1&quot;"
           WorkingDirectory="$(MSBuildProjectDirectory)"
-          ConsoleToMsBuild="true" />
+          ConsoleToMsBuild="true"
+          ContinueOnError="WarnAndContinue" />
     <ItemGroup>
       <KenneyModelFiles Include="$(MSBuildProjectDirectory)/Assets/Models/**/*.*" />
     </ItemGroup>
     <Copy SourceFiles="@(KenneyModelFiles)"
           DestinationFiles="@(KenneyModelFiles->'$(OutDir)Assets/Models/%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
+          SkipUnchangedFiles="true"
+          Condition="'@(KenneyModelFiles)' != ''" />
   </Target>
 
   <ItemGroup>

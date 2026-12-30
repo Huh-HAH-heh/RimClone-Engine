@@ -593,41 +593,83 @@ glTF skinning и animation tracks не вычисляются. Если моде
 по seed, включать незавершённый каркас и создавать рабочих. HUD и Entity Sandbox задают
 фиксированную позицию с X=16 px, чтобы их левые границы не выходили за левый край окна.
 
-## Reactive terrain collision, wedge ships and Kenney GLB assets
+## Reactive terrain collision, hard-surface PBR, drones and modular ships
 
-A committed density edit passes its `SourceVersion` and exact
-`TerrainSampleBounds` to `TerrainPhysicsWorld.MarkDirty`. Resident intersecting
-chunks are marked in a camera-prioritized dirty queue. The mesh build expands source
-bounds by at least 2 m for triangle extraction and normal sampling. A build is
-discarded when a newer source version reaches the same chunk while it is in flight.
-Existing Jolt terrain bodies keep their BodyID: after a successful rebuild,
-`BodyInterface.SetShape` replaces the immutable `MeshShape` with
-`Activation.DontActivate`. Empty results remove the obsolete collider. The edited
-region is expanded by 3 m and passed to `ActivateBodiesInAABox` after the shape
-update. CubeGrids intersecting that region are immediately rechecked against the SDF
-support test; a static grid that no longer has voxel support becomes dynamic.
-Useful events are `PHYSICS_DIRTY_EDIT`, `PHYSICS_EDIT_ACTIVATION`,
-`PHYSICS_CHUNK_INSTALLED` and `GRID_SUPPORT_LOST`.
+### Jolt terrain collision and residency
 
-Ship layouts are deterministic from the seed. A 4-7 section two-cell-long spine
-varies hull height and width and narrows at the bow and stern. Wings and engine
-gondolas are extruded symmetrically along X with reducing chord and thickness.
-Nose, stern, hull shoulders, wing edges and tips use the built-in `Wedge` primitive.
-Wedge blocks have both an indexed Vulkan mesh and a Jolt convex-hull collider; they
-are not cube-only collision placeholders. The bridge uses a contrasting cockpit
-asset/palette. Main engines face aft, with side and vertical maneuvering thrusters.
-The generator checks every block and facing against its X-mirrored counterpart.
+A density edit passes its `SourceVersion` and exact `TerrainSampleBounds` to
+`TerrainPhysicsWorld.MarkDirty`. Dirty-chunk selection expands by a 4 m halo
+so edits close to 16 m boundaries select resident chunks on both sides. Mesh
+sampling owns the half-open start-cell range `0..Cells-1` and samples the end
+vertex at `Cells`; this preserves the shared 0..16 boundary samples without
+emitting duplicate boundary quads. Triangle winding follows the solid-to-air
+transition, including negative density gradients.
 
-The CC0 asset downloader is `scripts/download_kenney_glb.ps1`. It pins the
-`shorepine/kenney` source revision and downloads existing GLBs from the `space`,
-`space-station`, `mini-characters` and `blocky-characters` packs while preserving
-the directory structure and adjacent texture files. On Windows the project invokes
-the script on first build when the blocky-character GLB is missing, then copies the
-downloaded content into `OutputDirectory/Assets/Models`.
+When a rebuilt static terrain mesh has triangles, the old static Jolt body is
+removed and destroyed and a new static body is created from the new
+`MeshShape`. The updated chunk AABB is expanded by 4 m and passed to
+`ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result
+removes the previous collider. Dynamic rigid bodies use
+`MotionQuality.LinearCast`; awake test bodies, dynamic blueprint/debris bodies
+and dynamic CubeGrids contribute 16 m terrain residency windows. Sleeping
+bodies do not keep distant terrain pinned. Useful events include
+`PHYSICS_DIRTY_EDIT`, `PHYSICS_CHUNK_ACTIVATION`,
+`PHYSICS_CHUNK_INSTALLED`, and `GRID_SUPPORT_LOST`.
 
-The model catalog imports all nested GLB/GLTF files, bakes node world transforms,
-and stores each primitive's glTF `BaseColor` factor per vertex in the persistent
-entity geometry SSBO. Named NPC head/body/arm/leg nodes are registered as separate
-meshes and placed using the existing gait/IK positions; when semantic nodes are not
-present, the whole-character GLB or procedural skeleton remains the fallback.
-The telemetry HUD is fixed at window position (16,16) and disables window dragging.
+### Cook-Torrance entity rendering
+
+Each imported mesh retains glTF UV0, base color factors, metallic/roughness
+factors, normal scale, emissive factor and compressed BaseColor, Normal,
+MetallicRoughness and Emissive images. Four fixed 2D texture arrays are decoded
+to 256x256 RGBA layers and uploaded once during entity-renderer initialization;
+they are not rebuilt or re-uploaded per frame. The entity GPU vertex stride is
+96 bytes (six vec4 lanes), and the descriptor set contains two geometry/
+instance storage buffers plus four combined image samplers. The entity shader
+uses GGX Cook-Torrance, Schlick Fresnel, the active environment Sun direction
+and direct intensity, matching terrain sun chromaticity and sky/ground
+hemisphere ambient. Procedural modules also get restrained triplanar micrograin,
+panel seams and edge wear driven by `fwidth`.
+
+The model catalog scans both `.glb` and `.gltf` recursively. The optional
+asset downloader keeps the pinned Kenney CC0 models and also attempts the
+CesiumDrone sample and Khronos SciFiHelmet glTF package. SciFiHelmet is a glTF
+scene with adjacent BIN and texture files, not a standalone GLB. Its folder is
+kept intact so SharpGLTF resolves the referenced images. External sample
+downloads are optional and use MSBuild `ContinueOnError="WarnAndContinue"`;
+they cannot block the main build. Khronos GearboxAssy is not downloaded because
+it was removed from the sample set due licensing status. Kenney
+`machine_generator.glb` remains the fallback reactor/engine module.
+
+### WorkerDrone and QuadrupedDrone
+
+`DroneSystem` replaces the humanoid worker renderer while retaining the
+working Jolt `CharacterVirtual` controller and RoyT.AStar task navigation.
+Press `N` to spawn a WorkerDrone; press `M` for a QuadrupedDrone. The VTOL
+drone uses CesiumDrone.glb when available, with a procedural fallback body,
+four separately-instanced vectoring nozzle pods, a rotating sensor head and a
+multi-joint welding arm. The four nozzles tilt from measured acceleration and
+the visible chassis uses a critically damped hover spring. The quadruped has a
+cargo/turret chassis and four analytic two-bone leg chains whose feet query the
+terrain surface.
+
+Press `T` while targeting a nearby drone to detach the nearest rotor/leg,
+sensor or manipulator/cargo module. `Shift+T` applies an area detach. Detached
+modules disappear from the instance graph and leave an emissive spark stub;
+the body leans and the VTOL hover height drops when drive modules are lost.
+The Jolt CharacterVirtual body remains the authoritative locomotion/collision
+controller, so this damage graph currently models visual module detachment and
+attitude loss rather than removing separate rigid-body parts.
+
+### Hollow room-and-bulkhead ships
+
+Procedural ship grids use a 2 m logical cell size but allow per-block physical
+half-extents. The interior is not a solid-filled volume: deck, ceiling and
+pressure walls use 0.25 m plates (`0.125 m` half-thickness) as individual
+MutableCompoundShape children. The room graph is a linear chain of bridge,
+cargo hold, engineering and aft hangar compartments, separated by bulkheads
+with centered 2 m x 2 m passages. The bridge has glazing and consoles, cargo
+has racks, engineering has a reactor-core module and the aft hangar remains
+open through a 2 m x 2 m throat. Exterior wedge armor and aft thrusters sit
+outside the walkable room volume. Rendering scales each module from its
+per-block extents; Jolt builds each child collider from the same extents.
+

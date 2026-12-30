@@ -146,16 +146,17 @@ internal sealed class ModelAssetCatalog
 
     public int GetMeshTypeForBlock(GridBlockType type)
     {
-        if (type == GridBlockType.Wedge)
+        if (type is GridBlockType.Wedge or GridBlockType.ArmorWedge)
             return (int)BlueprintPrimitive.Wedge;
 
         string assetName = type switch
         {
             GridBlockType.ArmorBlock => "block_armor",
-            GridBlockType.Cockpit => "cockpit",
+            GridBlockType.Cockpit or GridBlockType.CockpitGlass => "cockpit",
             GridBlockType.Thruster => "block_thruster",
-            GridBlockType.Reactor => "block_reactor",
-            GridBlockType.Storage => "block_storage",
+            GridBlockType.Reactor or GridBlockType.ReactorCore => "block_reactor",
+            GridBlockType.Storage or GridBlockType.CargoRack => "block_storage",
+            GridBlockType.InteriorConsole => "turret_single",
             _ => string.Empty
         };
         return assetName.Length > 0 && _meshTypes.TryGetValue(assetName, out int meshType)

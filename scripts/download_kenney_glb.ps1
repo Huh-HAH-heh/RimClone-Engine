@@ -222,7 +222,89 @@ try {
         }
     }
 
-    Set-Content -LiteralPath $ReadyMarker -Value "revision=$Revision; downloaded=$Downloaded; kept=$Kept" -Encoding ASCII
+
+    # Optional real PBR models. GearboxAssy is deliberately not listed:
+    # Khronos removed it from glTF-Sample-Assets because its licensing status
+    # does not permit redistributing it as a verified sample.
+    $ExternalAssets = @(
+        @{
+            Uri = "https://raw.githubusercontent.com/CesiumGS/cesium/11c2f951814fc4e01257bfce2e5b2bbbb5e96164/Apps/SampleData/models/CesiumDrone/CesiumDrone.glb"
+            Relative = "cesium/CesiumDrone.glb"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/CesiumGS/cesium/11c2f951814fc4e01257bfce2e5b2bbbb5e96164/LICENSE.md"
+            Relative = "cesium/LICENSE.md"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet.gltf"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet.gltf"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet.bin"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet.bin"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet_BaseColor.png"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet_BaseColor.png"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet_Normal.png"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet_Normal.png"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet_MetallicRoughness.png"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet_MetallicRoughness.png"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/glTF/SciFiHelmet_AmbientOcclusion.png"
+            Relative = "khronos/SciFiHelmet/glTF/SciFiHelmet_AmbientOcclusion.png"
+        },
+        @{
+            Uri = "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/6927e3f720516e33929f0361d564a2c075f4b3d2/Models/SciFiHelmet/LICENSE.md"
+            Relative = "khronos/SciFiHelmet/LICENSE.md"
+        }
+    )
+
+    $OptionalDownloaded = 0
+    $OptionalFailed = 0
+    foreach ($External in $ExternalAssets) {
+        $Relative = $External.Relative
+        $Target = Join-Path $Destination ($Relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
+        $ParentDirectory = Split-Path -Parent $Target
+        New-Item -ItemType Directory -Force -Path $ParentDirectory | Out-Null
+
+        if (Test-KenneyAsset -Path $Target -RelativePath $Relative) {
+            Write-Log "KEEP  optional/$Relative"
+            continue
+        }
+
+        $Temporary = "$Target.download"
+        if (Test-Path -LiteralPath $Temporary) {
+            Remove-Item -LiteralPath $Temporary -Force
+        }
+
+        Write-Log "GET   optional $($External.Uri)"
+        try {
+            Invoke-KenneyDownload -Uri $External.Uri -Target $Temporary
+            if (-not (Test-KenneyAsset -Path $Temporary -RelativePath $Relative)) {
+                throw "Optional download is empty or invalid."
+            }
+            Move-Item -LiteralPath $Temporary -Destination $Target -Force
+            $OptionalDownloaded++
+            Write-Log "OK    optional/$Relative"
+        }
+        catch {
+            if (Test-Path -LiteralPath $Temporary) {
+                Remove-Item -LiteralPath $Temporary -Force
+            }
+            $OptionalFailed++
+            Write-Log "OPTIONAL-FAILED $Relative : $($_.Exception.Message)"
+        }
+    }
+
+    Write-Log "OPTIONAL summary downloaded=$OptionalDownloaded failed=$OptionalFailed total=$($ExternalAssets.Count)"
+
+    Set-Content -LiteralPath $ReadyMarker -Value "revision=$Revision; downloaded=$Downloaded; kept=$Kept; optionalDownloaded=$OptionalDownloaded; optionalFailed=$OptionalFailed" -Encoding ASCII
     Write-Log "DONE  downloaded=$Downloaded kept=$Kept total=$($Assets.Count)"
     Write-Log "READY $ReadyMarker"
 }

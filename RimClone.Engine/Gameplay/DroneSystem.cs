@@ -54,6 +54,8 @@ internal sealed class DroneSystem : IDisposable
         public Vector3 RightFoot;
         public bool Welding;
         public bool IsQuadruped;
+        public uint DetachedModules;
+        public float DamageRoll;
         public NpcVisualProfile Visual;
         public Vector3 DisplayPosition;
         public Vector3 SmoothedVelocity;
@@ -140,6 +142,105 @@ internal sealed class DroneSystem : IDisposable
         }
 
         return spawned;
+    }
+
+    public bool ApplyDamageAt(Vector3 impactPosition, bool explosive)
+    {
+        if (_disposed || _drones.Count == 0)
+            return false;
+
+        Drone? target = null;
+        float nearestBodyDistance = float.PositiveInfinity;
+        for (int i = 0; i < _drones.Count; i++)
+        {
+            Drone candidate = _drones[i];
+            float distance = Vector3.DistanceSquared(candidate.DisplayPosition, impactPosition);
+            if (distance >= nearestBodyDistance)
+                continue;
+            nearestBodyDistance = distance;
+            target = candidate;
+        }
+
+        float bodyLimit = explosive ? 36f : 16f;
+        if (target is null || nearestBodyDistance > bodyLimit)
+            return false;
+
+        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, target.Yaw);
+        Vector3 right = Vector3.Transform(Vector3.UnitX, yaw);
+        Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
+        Vector3 body = target.DisplayPosition;
+
+        Span<Vector3> modulePositions = stackalloc Vector3[6];
+        if (target.IsQuadruped)
+        {
+            modulePositions[0] = target.FrontLeftFoot;
+            modulePositions[1] = target.FrontRightFoot;
+            modulePositions[2] = target.RearLeftFoot;
+            modulePositions[3] = target.RearRightFoot;
+            modulePositions[4] = body + Vector3.UnitY * 0.50f - forward * 0.32f;
+            modulePositions[5] = body + Vector3.UnitY * 0.36f - forward * 0.18f;
+        }
+        else
+        {
+            modulePositions[0] = body - right * 0.58f - forward * 0.46f;
+            modulePositions[1] = body - right * 0.58f + forward * 0.46f;
+            modulePositions[2] = body + right * 0.58f - forward * 0.46f;
+            modulePositions[3] = body + right * 0.58f + forward * 0.46f;
+            modulePositions[4] = body + Vector3.UnitY * 0.32f - forward * 0.04f;
+            modulePositions[5] = body + right * 0.22f - forward * 0.12f - Vector3.UnitY * 0.12f;
+        }
+
+        uint before = target.DetachedModules;
+        int detached = 0;
+        int nearestIndex = -1;
+        float nearestModuleDistance = float.PositiveInfinity;
+        float detachRadiusSquared = explosive ? 30.25f : 9f;
+        for (int i = 0; i < modulePositions.Length; i++)
+        {
+            float distance = Vector3.DistanceSquared(modulePositions[i], impactPosition);
+            if (distance < nearestModuleDistance)
+            {
+                nearestModuleDistance = distance;
+                nearestIndex = i;
+            }
+
+            if (explosive && distance <= detachRadiusSquared)
+            {
+                uint bit = 1u << i;
+                if ((target.DetachedModules & bit) == 0)
+                {
+                    target.DetachedModules |= bit;
+                    detached++;
+                }
+            }
+        }
+
+        if (!explosive && nearestIndex >= 0 &&
+            nearestModuleDistance <= detachRadiusSquared)
+        {
+            uint bit = 1u << nearestIndex;
+            if ((target.DetachedModules & bit) == 0)
+            {
+                target.DetachedModules |= bit;
+                detached++;
+            }
+        }
+
+        if (detached == 0)
+            return false;
+
+        // A missing rotor/leg biases the visual attitude. Jolt CharacterVirtual
+        // remains the locomotion controller; damage changes the articulated shell.
+        int missingDriveModules = System.Numerics.BitOperations.PopCount(target.DetachedModules & 0x0Fu);
+        target.DamageRoll = Math.Clamp(
+            target.DamageRoll + ((nearestIndex & 1) == 0 ? 0.12f : -0.12f),
+            -0.42f, 0.42f);
+
+        TerrainDiagnostics.Npc(
+            $"DRONE_MODULE_DETACHED id={target.Id} type={(target.IsQuadruped ? "QuadrupedDrone" : "WorkerDrone")} " +
+            $"modules=0x{target.DetachedModules:X2} new={detached} driveMissing={missingDriveModules} " +
+            $"explosive={explosive} impact={impactPosition}");
+        return true;
     }
 
     public void Update(float deltaTime)
@@ -353,7 +454,12 @@ internal sealed class DroneSystem : IDisposable
 
         // PD hover spring for WorkerDrone visual body; CharacterVirtual keeps
         // owning ground collision and streamed terrain contact.
-        float targetHover = worker.IsQuadruped ? 0.72f : 1.12f;
+        int missingDriveModules = System.Numerics.BitOperations.PopCount(worker.DetachedModules & 0x0Fu);
+        float targetHover = worker.IsQuadruped
+            ? 0.72f
+            : 1.12f - missingDriveModules * 0.075f;
+        worker.DamageRoll += (Math.Clamp(worker.DamageRoll, -0.42f, 0.42f) - worker.DamageRoll) *
+                             MathF.Min(1f, dt * 5f);
         float springError = targetHover - worker.HoverHeight;
         worker.HoverVelocity += (springError * 32f - worker.HoverVelocity * 11.5f) * dt;
         worker.HoverHeight = Math.Clamp(
@@ -449,7 +555,8 @@ internal sealed class DroneSystem : IDisposable
     private static void AppendWorkerDrone(Drone worker, ModelAssetCatalog models, Span<EntityRenderData> output, ref int count)
     {
         Vector3 position = worker.DisplayPosition;
-        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw);
+        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw) *
+                         Quaternion.CreateFromAxisAngle(Vector3.UnitZ, worker.DamageRoll);
         Vector3 right = Vector3.Transform(Vector3.UnitX, yaw);
         Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
         Vector4 armor = new(0.32f, 0.37f, 0.39f, 1f);
@@ -457,7 +564,8 @@ internal sealed class DroneSystem : IDisposable
         Vector4 safety = new(0.96f, 0.42f, 0.08f, 1f);
         Vector4 optics = new(0.12f, 0.82f, 0.92f, 1f);
 
-        if (models.TryGetMeshType("cesiumdrone", out int importedDrone))
+        bool anyRotorDetached = (worker.DetachedModules & 0x0Fu) != 0;
+        if (!anyRotorDetached && models.TryGetMeshType("cesiumdrone", out int importedDrone))
             AddInstance(output, ref count, position, yaw, new Vector3(0.72f, 0.56f, 0.72f),
                 Vector4.One, worker.Id, 0, importedDrone);
         else
@@ -474,6 +582,14 @@ internal sealed class DroneSystem : IDisposable
             float sz = fore == 0 ? -1f : 1f;
             Vector3 pod = position + right * (sx * 0.58f) + forward * (sz * 0.46f);
             uint node = (uint)(3 + side * 2 + fore);
+            int module = side * 2 + fore;
+            uint bit = 1u << module;
+            if ((worker.DetachedModules & bit) != 0)
+            {
+                AddSparks(output, ref count, pod, worker.Id, node + 30);
+                continue;
+            }
+
             AddInstance(output, ref count, pod, yaw, new Vector3(0.19f, 0.13f, 0.22f), darkArmor, worker.Id, node);
             AddInstance(output, ref count, pod + Vector3.UnitY * 0.09f, yaw,
                 new Vector3(0.15f, 0.055f, 0.16f), safety, worker.Id, node + 4);
@@ -490,21 +606,31 @@ internal sealed class DroneSystem : IDisposable
 
         Vector3 sensor = position + Vector3.UnitY * 0.32f - forward * 0.04f;
         Quaternion sensorRotation = yaw * Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.SensorYaw);
-        AddInstance(output, ref count, sensor, sensorRotation, new Vector3(0.16f, 0.13f, 0.17f),
-            darkArmor, worker.Id, 19, (int)BlueprintPrimitive.Cylinder);
-        AddInstance(output, ref count, sensor + Vector3.UnitY * 0.015f +
-                    Vector3.Transform(Vector3.UnitZ, sensorRotation) * 0.12f,
-            sensorRotation, new Vector3(0.085f, 0.055f, 0.035f), optics, worker.Id, 20);
+        if ((worker.DetachedModules & (1u << 4)) == 0)
+        {
+            AddInstance(output, ref count, sensor, sensorRotation, new Vector3(0.16f, 0.13f, 0.17f),
+                darkArmor, worker.Id, 19, (int)BlueprintPrimitive.Cylinder);
+            AddInstance(output, ref count, sensor + Vector3.UnitY * 0.015f +
+                        Vector3.Transform(Vector3.UnitZ, sensorRotation) * 0.12f,
+                sensorRotation, new Vector3(0.085f, 0.055f, 0.035f), optics, worker.Id, 20);
+        }
+        else
+            AddSparks(output, ref count, sensor, worker.Id, 49);
 
         Vector3 shoulder = position + right * 0.22f - forward * 0.12f - Vector3.UnitY * 0.12f;
         Vector3 elbow = shoulder + right * 0.15f + forward * 0.22f - Vector3.UnitY * 0.16f;
         Vector3 hand = elbow + forward * 0.16f - Vector3.UnitY * 0.10f;
-        AppendSegment(output, ref count, shoulder, elbow, 0.075f, armor, worker.Id, 21);
-        AddInstance(output, ref count, elbow, yaw, new Vector3(0.095f, 0.10f, 0.095f), safety, worker.Id, 22);
-        AppendSegment(output, ref count, elbow, hand, 0.055f, darkArmor, worker.Id, 23);
-        AddInstance(output, ref count, hand, yaw, new Vector3(0.065f, 0.055f, 0.075f), safety, worker.Id, 24);
+        if ((worker.DetachedModules & (1u << 5)) == 0)
+        {
+            AppendSegment(output, ref count, shoulder, elbow, 0.075f, armor, worker.Id, 21);
+            AddInstance(output, ref count, elbow, yaw, new Vector3(0.095f, 0.10f, 0.095f), safety, worker.Id, 22);
+            AppendSegment(output, ref count, elbow, hand, 0.055f, darkArmor, worker.Id, 23);
+            AddInstance(output, ref count, hand, yaw, new Vector3(0.065f, 0.055f, 0.075f), safety, worker.Id, 24);
+        }
+        else
+            AddSparks(output, ref count, shoulder, worker.Id, 50);
 
-        if (worker.Welding)
+        if (worker.Welding && (worker.DetachedModules & (1u << 5)) == 0)
         {
             AppendSegment(output, ref count, hand, worker.WeldPosition, 0.022f,
                 new Vector4(0.12f, 0.72f, 1f, 1f), worker.Id, 25);
@@ -518,7 +644,8 @@ internal sealed class DroneSystem : IDisposable
     private static void AppendQuadruped(Drone worker, Span<EntityRenderData> output, ref int count)
     {
         Vector3 position = worker.DisplayPosition;
-        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw);
+        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, worker.Yaw) *
+                         Quaternion.CreateFromAxisAngle(Vector3.UnitZ, worker.DamageRoll);
         Vector3 right = Vector3.Transform(Vector3.UnitX, yaw);
         Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
         Vector4 armor = new(0.28f, 0.33f, 0.36f, 1f);
@@ -529,25 +656,34 @@ internal sealed class DroneSystem : IDisposable
         AddInstance(output, ref count, position, yaw, new Vector3(0.48f, 0.20f, 0.62f), armor, worker.Id, 0);
         AddInstance(output, ref count, position + Vector3.UnitY * 0.21f - forward * 0.02f, yaw,
             new Vector3(0.36f, 0.17f, 0.44f), darkArmor, worker.Id, 1);
-        AddInstance(output, ref count, position + Vector3.UnitY * 0.36f - forward * 0.18f, yaw,
-            new Vector3(0.30f, 0.17f, 0.32f), cargo, worker.Id, 2);
-        AddInstance(output, ref count, position + Vector3.UnitY * 0.50f - forward * 0.32f, yaw,
-            new Vector3(0.16f, 0.13f, 0.16f), darkArmor, worker.Id, 3, (int)BlueprintPrimitive.Cylinder);
-        AddInstance(output, ref count, position + Vector3.UnitY * 0.52f - forward * 0.32f, yaw,
-            new Vector3(0.085f, 0.045f, 0.05f), optic, worker.Id, 4);
+        if ((worker.DetachedModules & (1u << 5)) == 0)
+            AddInstance(output, ref count, position + Vector3.UnitY * 0.36f - forward * 0.18f, yaw,
+                new Vector3(0.30f, 0.17f, 0.32f), cargo, worker.Id, 2);
+        else
+            AddSparks(output, ref count, position + Vector3.UnitY * 0.36f - forward * 0.18f, worker.Id, 58);
 
-        AppendHydraulicLeg(output, ref count,
+        if ((worker.DetachedModules & (1u << 4)) == 0)
+        {
+            AddInstance(output, ref count, position + Vector3.UnitY * 0.50f - forward * 0.32f, yaw,
+                new Vector3(0.16f, 0.13f, 0.16f), darkArmor, worker.Id, 3, (int)BlueprintPrimitive.Cylinder);
+            AddInstance(output, ref count, position + Vector3.UnitY * 0.52f - forward * 0.32f, yaw,
+                new Vector3(0.085f, 0.045f, 0.05f), optic, worker.Id, 4);
+        }
+        else
+            AddSparks(output, ref count, position + Vector3.UnitY * 0.50f - forward * 0.32f, worker.Id, 59);
+
+        AppendQuadLegOrSparks(output, ref count, worker, 0,
             position - Vector3.UnitY * 0.54f + right * 0.34f + forward * 0.34f,
-            worker.FrontLeftKnee, worker.FrontLeftFoot, armor, darkArmor, worker.Id, 8);
-        AppendHydraulicLeg(output, ref count,
+            worker.FrontLeftKnee, worker.FrontLeftFoot, armor, darkArmor, 8);
+        AppendQuadLegOrSparks(output, ref count, worker, 1,
             position - Vector3.UnitY * 0.54f - right * 0.34f + forward * 0.34f,
-            worker.FrontRightKnee, worker.FrontRightFoot, armor, darkArmor, worker.Id, 12);
-        AppendHydraulicLeg(output, ref count,
+            worker.FrontRightKnee, worker.FrontRightFoot, armor, darkArmor, 12);
+        AppendQuadLegOrSparks(output, ref count, worker, 2,
             position - Vector3.UnitY * 0.54f + right * 0.34f - forward * 0.34f,
-            worker.RearLeftKnee, worker.RearLeftFoot, armor, darkArmor, worker.Id, 16);
-        AppendHydraulicLeg(output, ref count,
+            worker.RearLeftKnee, worker.RearLeftFoot, armor, darkArmor, 16);
+        AppendQuadLegOrSparks(output, ref count, worker, 3,
             position - Vector3.UnitY * 0.54f - right * 0.34f - forward * 0.34f,
-            worker.RearRightKnee, worker.RearRightFoot, armor, darkArmor, worker.Id, 20);
+            worker.RearRightKnee, worker.RearRightFoot, armor, darkArmor, 20);
 
         if (worker.Welding)
         {
@@ -555,6 +691,44 @@ internal sealed class DroneSystem : IDisposable
             AppendSegment(output, ref count, tool, worker.WeldPosition,
                 0.022f, optic, worker.Id, 24);
         }
+    }
+
+    private static void AppendQuadLegOrSparks(
+        Span<EntityRenderData> output,
+        ref int count,
+        Drone worker,
+        int module,
+        Vector3 hip,
+        Vector3 knee,
+        Vector3 foot,
+        Vector4 armor,
+        Vector4 darkArmor,
+        uint node)
+    {
+        if ((worker.DetachedModules & (1u << module)) != 0)
+        {
+            AddSparks(output, ref count, foot, worker.Id, node + 30);
+            return;
+        }
+
+        AppendHydraulicLeg(output, ref count, hip, knee, foot,
+            armor, darkArmor, worker.Id, node);
+    }
+
+    private static void AppendSparks(
+        Span<EntityRenderData> output,
+        ref int count,
+        Vector3 position,
+        int owner,
+        uint node)
+    {
+        AddInstance(output, ref count, position, Quaternion.Identity,
+            new Vector3(0.045f, 0.075f, 0.045f),
+            new Vector4(1f, 0.34f, 0.055f, 1f), owner, node);
+        AddInstance(output, ref count, position + Vector3.UnitY * 0.055f,
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.7f),
+            new Vector3(0.025f, 0.085f, 0.025f),
+            new Vector4(1f, 0.76f, 0.28f, 1f), owner, node + 1);
     }
 
     private static void AppendHydraulicLeg(

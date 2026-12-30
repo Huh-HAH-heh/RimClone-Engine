@@ -1294,9 +1294,15 @@ internal static class Program
                 else if (!liveTargetHit)
                     TerrainDiagnostics.Sim("SANDBOX_HOTKEY_REJECTED reason=no-live-sdf-hit");
                 else if (sandboxExplosionRequested)
+                {
                     simulationSandboxPanel.ApplyExplosion(simulation);
+                    drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: true);
+                }
                 else if (sandboxShotRequested)
+                {
                     simulationSandboxPanel.ApplyShot(simulation, cubeGrids);
+                    drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: false);
+                }
                 else if (sandboxSquadRequested)
                     simulationSandboxPanel.SpawnRobotSquad(terrainPhysics, simulation);
                 else if (sandboxStructureRequested)
