@@ -404,12 +404,10 @@ internal sealed class WorkerNpcSystem : IDisposable
             Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
             NpcVisualProfile profile = worker.Visual;
 
-            bool hasNpcParts =
-                models.TryGetNpcPartMesh("head", out int headMesh, out Vector3 headSize) &&
+            if (models.TryGetNpcPartMesh("head", out int headMesh, out Vector3 headSize) &&
                 models.TryGetNpcPartMesh("body", out int bodyMesh, out Vector3 bodySize) &&
                 models.TryGetNpcPartMesh("arm", out int armMesh, out Vector3 armSize) &&
-                models.TryGetNpcPartMesh("leg", out int legMesh, out Vector3 legSize);
-            if (hasNpcParts)
+                models.TryGetNpcPartMesh("leg", out int legMesh, out Vector3 legSize))
             {
                 float torsoY = profile.Height * 0.56f - 0.72f + worker.BodyBob;
                 float shoulderY = torsoY + profile.TorsoHeight * 0.38f;
