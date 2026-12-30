@@ -359,14 +359,6 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             _nextDesiredChunks.Add(new TerrainPhysicsChunkCoord(x, y, z));
     }
 
-    private static int WorldToChunkX(float worldX, Vector3 origin) =>
-        Math.Clamp((int)MathF.Floor((worldX - origin.X) / ChunkSizeMeters),
-            0, (int)(TerrainWorldData.WorldSizeMeters / ChunkSizeMeters) - 1);
-
-    private static int WorldToChunkZ(float worldZ, Vector3 origin) =>
-        Math.Clamp((int)MathF.Floor((worldZ - origin.Z) / ChunkSizeMeters),
-            0, (int)(TerrainWorldData.WorldSizeMeters / ChunkSizeMeters) - 1);
-
     private void QueueBuild(TerrainPhysicsChunkCoord chunk)
     {
         if (!_desiredChunks.Contains(chunk) ||
