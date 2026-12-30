@@ -17,8 +17,6 @@ internal sealed class ModelAssetCatalog
     private const int MaximumVerticesPerAsset = 65_532;
     private static readonly string[] NpcParts = ["head", "body", "arm", "leg"];
 
-    private readonly Dictionary<string, ModelRoot> _models =
-        new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> _meshTypes =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly List<EntityMeshAsset> _meshAssets = new(16);
@@ -33,7 +31,6 @@ internal sealed class ModelAssetCatalog
         string directory = Path.Combine(AppContext.BaseDirectory, "Assets", "Models");
         Directory.CreateDirectory(directory);
 
-        _models.Clear();
         _meshTypes.Clear();
         _meshAssets.Clear();
         _loadedFiles.Clear();
@@ -61,7 +58,6 @@ internal sealed class ModelAssetCatalog
                 }
 
                 int meshType = AddMesh(relativePath, mesh);
-                _models[relativePath] = model;
                 _loadedFiles.Add(relativePath);
                 _meshTypes.TryAdd(name, meshType);
                 RegisterBlockAlias(name, relativePath, meshType);
@@ -196,6 +192,8 @@ internal sealed class ModelAssetCatalog
     private static string? ClassifyNpcPart(string nodeName)
     {
         string value = nodeName.ToLowerInvariant();
+        if (value.Contains("armature"))
+            return null;
         if (value.Contains("head") || value.Contains("helmet") || value.Contains("skull"))
             return "head";
         if (value.Contains("arm") || value.Contains("hand") || value.Contains("shoulder"))
@@ -307,10 +305,13 @@ internal sealed class ModelAssetCatalog
 
             if (partFilter is not null)
             {
-                if (!string.Equals(
-                    ClassifyNpcPart(node.Name ?? string.Empty),
-                    partFilter,
-                    StringComparison.OrdinalIgnoreCase))
+                // Arm/leg nodes often exist as left and right siblings. Import one
+                // canonical limb mesh and place instances at both gait endpoints.
+                if (matchedPartNode ||
+                    !string.Equals(
+                        ClassifyNpcPart(node.Name ?? string.Empty),
+                        partFilter,
+                        StringComparison.OrdinalIgnoreCase))
                     continue;
                 matchedPartNode = true;
             }
