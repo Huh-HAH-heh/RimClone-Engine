@@ -9,10 +9,6 @@ internal enum ProceduralStructureClass : byte
     PlanetaryOutpost
 }
 
-/// <summary>
-/// Deterministic voxel layout generator. X is mirrored exactly around the keel,
-/// Z runs bow(+Z) to stern(-Z), and all random decisions are derived only from seed.
-/// </summary>
 internal static class ProceduralShipGenerator
 {
     public static Dictionary<Vector3I, GridBlock> Generate(
@@ -21,20 +17,19 @@ internal static class ProceduralShipGenerator
         bool partiallyBuilt)
     {
         var random = new Random(seed);
-        int halfWidth = structureClass switch
-        {
-            ProceduralStructureClass.IndustrialHauler => 4,
-            ProceduralStructureClass.PlanetaryOutpost => 4,
-            _ => 2
-        };
-        var blocks = new Dictionary<Vector3I, GridBlock>(256);
+        var blocks = new Dictionary<Vector3I, GridBlock>(512);
+        int maximumHalfWidth = 2;
+        int maximumHeight = 3;
+        int wingSpan = 4;
+        int sternZ = -6;
+        int bowZ = 6;
 
         void Put(Vector3I cell, GridBlockType type, Vector3I facing = default)
         {
-            GridBlock block = new(type, 100f, 1f, -1, facing);
+            GridBlock next = new(type, 100f, 1f, -1, facing);
             if (!blocks.TryGetValue(cell, out GridBlock previous) ||
                 Priority(type) >= Priority(previous.Type))
-                blocks[cell] = block;
+                blocks[cell] = next;
         }
 
         void PutSymmetric(int x, int y, int z, GridBlockType type, Vector3I facing = default)
@@ -45,10 +40,11 @@ internal static class ProceduralShipGenerator
                 Put(new Vector3I(-side, y, z), type, MirrorFacing(facing));
         }
 
+        void PutWedge(int x, int y, int z, Vector3I facing) =>
+            PutSymmetric(x, y, z, GridBlockType.Wedge, facing);
+
         if (structureClass == ProceduralStructureClass.PlanetaryOutpost)
-        {
             BuildOutpost();
-        }
         else
         {
             BuildShip();
@@ -60,10 +56,9 @@ internal static class ProceduralShipGenerator
             foreach (Vector3I cell in blocks.Keys.ToArray())
             {
                 GridBlock block = blocks[cell];
-                if (block.Type != GridBlockType.ArmorBlock || cell.X == 0 && cell.Z == 0)
+                if (block.Type != GridBlockType.ArmorBlock || (cell.X == 0 && cell.Z == 0))
                     continue;
 
-                // Use |X| so both sides always receive identical construction progress.
                 if ((StableCellHash(seed, Math.Abs(cell.X), cell.Y, cell.Z) & 0xFFu) < 58u)
                 {
                     block.BuildProgress = 0.25f;
@@ -72,7 +67,6 @@ internal static class ProceduralShipGenerator
             }
         }
 
-        // Fail fast if a future generator rule breaks exact bilateral symmetry.
         foreach ((Vector3I cell, GridBlock block) in blocks)
         {
             Vector3I mirroredCell = new(-cell.X, cell.Y, cell.Z);
@@ -88,77 +82,97 @@ internal static class ProceduralShipGenerator
 
         void BuildShip()
         {
-            int rear = structureClass == ProceduralStructureClass.IndustrialHauler ? -9 : -5;
-            int nose = structureClass == ProceduralStructureClass.IndustrialHauler ? 7 : 5;
-            int width = structureClass == ProceduralStructureClass.IndustrialHauler ? 4 : 2;
+            int sectionCount = random.Next(4, 8);
+            maximumHalfWidth = random.Next(1, 3);
+            maximumHeight = random.Next(2, 5);
+            wingSpan = structureClass == ProceduralStructureClass.IndustrialHauler
+                ? random.Next(4, 7)
+                : random.Next(3, 6);
 
-            // Reinforced central keel and protected engineering core.
-            for (int z = rear + 1; z < nose; z++)
-                Put(new Vector3I(0, -1, z), GridBlockType.ArmorBlock);
-            Put(new Vector3I(0, 0, rear / 2), GridBlockType.Reactor);
-            Put(new Vector3I(0, 0, rear / 2 - 1), GridBlockType.Storage);
-            Put(new Vector3I(0, 0, rear / 2 + 1), GridBlockType.Storage);
+            sternZ = -sectionCount;
+            bowZ = sectionCount - 1;
+            int wingRootX = maximumHalfWidth + 1;
 
-            for (int z = rear; z <= nose; z++)
+            // Each section is two blocks long and has its own width and height.
+            for (int section = 0; section < sectionCount; section++)
             {
-                int taperedWidth = width;
-                if (z >= nose - 2)
-                    taperedWidth = Math.Max(0, width - (z - (nose - 2) + 1));
+                int endDistance = Math.Min(section, sectionCount - 1 - section);
+                int widthTaper = endDistance switch { 0 => 2, 1 => 1, _ => 0 };
+                int halfWidth = Math.Max(1, maximumHalfWidth - widthTaper);
+                int height = Math.Max(2, maximumHeight - (endDistance == 0 ? 1 : 0));
+                int bottomY = -1;
+                int topY = bottomY + height - 1;
+                int zStart = sternZ + section * 2;
 
-                for (int x = 0; x <= taperedWidth; x++)
+                for (int z = zStart; z <= zStart + 1; z++)
                 {
-                    PutSymmetric(x, 0, z, GridBlockType.ArmorBlock);
+                    for (int x = 0; x <= halfWidth; x++)
+                    for (int y = bottomY; y <= topY; y++)
+                        PutSymmetric(x, y, z, GridBlockType.ArmorBlock);
 
-                    // A lower stepped hull adds a real volume around the keel.
-                    if (x <= Math.Max(0, taperedWidth - 1) && z < nose - 1)
-                        PutSymmetric(x, -1, z, GridBlockType.ArmorBlock);
-
-                    if (structureClass == ProceduralStructureClass.IndustrialHauler &&
-                        x >= 2 && z >= -5 && z <= 2)
+                    Put(new Vector3I(0, bottomY - 1, z), GridBlockType.ArmorBlock);
+                    if (halfWidth > 1)
                     {
-                        PutSymmetric(x, 1, z, GridBlockType.Storage);
+                        Vector3I transition = section < sectionCount / 2
+                            ? new Vector3I(0, 0, 1)
+                            : new Vector3I(0, 0, -1);
+                        PutWedge(halfWidth, topY, z, transition);
+                        PutWedge(halfWidth, bottomY, z, transition);
                     }
                 }
+
+                if (section > 0 && section < sectionCount - 1 && widthTaper > 0)
+                    PutWedge(Math.Max(1, halfWidth), 0, zStart, new Vector3I(0, 0, 1));
             }
 
-            // Seed controls sponson length and cockpit placement without breaking bilateral symmetry.
-            int wingTail = 3 + random.Next(2, 5);
-            int wingNose = random.Next(2, 5);
+            PutWedge(0, 0, bowZ + 1, new Vector3I(0, 0, -1));
+            PutWedge(0, 0, sternZ - 1, new Vector3I(0, 0, 1));
 
-            // Symmetric wings / sponsons with stepped leading and trailing edges.
-            for (int wing = 0; wing < 2; wing++)
+            int coreZ = (sternZ + bowZ) / 2;
+            Put(new Vector3I(0, -1, coreZ), GridBlockType.Reactor);
+            Put(new Vector3I(0, -1, coreZ - 1), GridBlockType.Storage);
+            Put(new Vector3I(0, -1, coreZ + 1), GridBlockType.Storage);
+
+            // Wing chord and thickness reduce with each outward extrusion step.
+            int wingCenterZ = -1;
+            int wingHalfChord = structureClass == ProceduralStructureClass.IndustrialHauler
+                ? 3
+                : random.Next(2, 4);
+            for (int xOffset = 0; xOffset < wingSpan; xOffset++)
             {
-                int x = width + 1 + wing;
-                for (int z = -wingTail + wing; z <= wingNose - wing; z++)
-                {
-                    PutSymmetric(x, 0, z, GridBlockType.ArmorBlock);
-                    if (random.NextDouble() < 0.18)
-                        PutSymmetric(x, 1, z, GridBlockType.ArmorBlock);
-                }
+                int x = wingRootX + xOffset;
+                int halfChord = Math.Max(1, wingHalfChord - xOffset / 2);
+                int halfThickness = xOffset >= wingSpan - 2 ? 0 : 1;
 
-                PutSymmetric(x, -1, -2, GridBlockType.Storage);
-                PutSymmetric(x, 0, -1, GridBlockType.Thruster, new Vector3I(0, 0, -1));
+                for (int z = wingCenterZ - halfChord; z <= wingCenterZ + halfChord; z++)
+                for (int y = -halfThickness; y <= halfThickness; y++)
+                    PutSymmetric(x, y, z, GridBlockType.ArmorBlock);
+
+                PutWedge(x, 0, wingCenterZ + halfChord + 1, new Vector3I(0, 0, -1));
+                PutWedge(x, 0, wingCenterZ - halfChord - 1, new Vector3I(0, 0, 1));
+                if (xOffset == wingSpan - 1)
+                    PutWedge(x + 1, 0, wingCenterZ, new Vector3I(1, 0, 0));
             }
 
-            // Raised cockpit / command tower above the bow half of the hull.
-            int cockpitStart = (structureClass == ProceduralStructureClass.IndustrialHauler ? 2 : 1) +
-                random.Next(0, 2);
-            for (int z = cockpitStart; z <= cockpitStart + 2; z++)
-            {
-                int cockpitWidth = z == cockpitStart + 2 ? 0 : 1;
-                for (int x = 0; x <= cockpitWidth; x++)
-                    PutSymmetric(x, 1, z, GridBlockType.ArmorBlock);
-            }
-            Put(new Vector3I(0, 2, cockpitStart + 1), GridBlockType.ArmorBlock);
+            int podX = wingRootX + Math.Max(1, wingSpan / 2);
+            PutSymmetric(podX, -1, sternZ + 2, GridBlockType.Storage);
+            PutSymmetric(podX, -1, sternZ + 1, GridBlockType.Storage);
+            PutWedge(podX, -1, sternZ, new Vector3I(0, 0, 1));
+            PutSymmetric(podX, 1, sternZ + 2, GridBlockType.Storage);
+            PutSymmetric(podX, 1, sternZ + 1, GridBlockType.Storage);
+            PutWedge(podX, 1, sternZ, new Vector3I(0, 0, 1));
+
+            int cockpitZ = Math.Max(1, bowZ - 2);
+            Put(new Vector3I(0, maximumHeight, cockpitZ), GridBlockType.Cockpit);
+            Put(new Vector3I(0, maximumHeight, cockpitZ + 1), GridBlockType.Cockpit);
+            PutSymmetric(1, maximumHeight, cockpitZ, GridBlockType.Cockpit);
 
             if (structureClass == ProceduralStructureClass.IndustrialHauler)
             {
-                // Large mirrored cargo containers and a raised bridge.
-                for (int x = 2; x <= 4; x++)
-                for (int z = -5; z <= 1; z++)
+                for (int x = 1; x <= maximumHalfWidth; x++)
+                for (int z = coreZ - 1; z <= coreZ + 1; z++)
                     PutSymmetric(x, 1, z, GridBlockType.Storage);
-                for (int z = 3; z <= 5; z++)
-                    Put(new Vector3I(0, 2, z), GridBlockType.ArmorBlock);
+                Put(new Vector3I(0, maximumHeight + 1, cockpitZ), GridBlockType.Cockpit);
             }
         }
 
@@ -182,53 +196,49 @@ internal static class ProceduralShipGenerator
                 }
             }
 
-            // Four symmetric utility modules and a seed-varied elevated control beacon.
             for (int offset = 0; offset <= 2; offset++)
             {
                 PutSymmetric(2, 1, offset, GridBlockType.Storage);
                 PutSymmetric(2, 1, -offset, GridBlockType.Storage);
             }
-            int extraModuleZ = 3 + random.Next(2);
-            PutSymmetric(2, 1, extraModuleZ, GridBlockType.Storage);
-            PutSymmetric(2, 1, -extraModuleZ, GridBlockType.Storage);
 
+            int moduleZ = 3 + random.Next(2);
+            PutSymmetric(2, 1, moduleZ, GridBlockType.Storage);
+            PutSymmetric(2, 1, -moduleZ, GridBlockType.Storage);
             Put(new Vector3I(0, 1, 0), GridBlockType.Reactor);
+
             int beaconHeight = 2 + random.Next(3);
             for (int y = 2; y <= beaconHeight; y++)
-                Put(new Vector3I(0, y, 0), GridBlockType.ArmorBlock);
+                Put(new Vector3I(0, y, 0), GridBlockType.Cockpit);
         }
 
         void AddSixAxisThrusters()
         {
-            int aft = structureClass == ProceduralStructureClass.IndustrialHauler ? -10 : -6;
-            int bow = structureClass == ProceduralStructureClass.IndustrialHauler ? 8 : 6;
-            int lateral = halfWidth + 2;
+            int lateral = maximumHalfWidth + wingSpan + 2;
+            Put(new Vector3I(0, 0, sternZ - 2),
+                GridBlockType.Thruster, new Vector3I(0, 0, -1));
+            PutSymmetric(Math.Max(1, lateral / 2), -1, sternZ,
+                GridBlockType.Thruster, new Vector3I(0, 0, -1));
+            Put(new Vector3I(0, 0, bowZ + 2),
+                GridBlockType.Thruster, new Vector3I(0, 0, 1));
 
-            // Main engines point out of the stern (-Z), brake jets point forward (+Z).
-            Put(new Vector3I(0, 0, aft), GridBlockType.Thruster, new Vector3I(0, 0, -1));
-            Put(new Vector3I(0, 0, bow), GridBlockType.Thruster, new Vector3I(0, 0, 1));
-            Put(new Vector3I(0, 1, aft + 1), GridBlockType.Thruster, new Vector3I(0, 0, -1));
-
-            // Side attitude jets, mirrored on port/starboard.
-            Put(new Vector3I(-lateral, 0, -2), GridBlockType.Thruster, new Vector3I(-1, 0, 0));
-            Put(new Vector3I(lateral, 0, -2), GridBlockType.Thruster, new Vector3I(1, 0, 0));
-            Put(new Vector3I(-lateral, 0, 2), GridBlockType.Thruster, new Vector3I(-1, 0, 0));
-            Put(new Vector3I(lateral, 0, 2), GridBlockType.Thruster, new Vector3I(1, 0, 0));
-
-            // Vertical translation jets (+Y lift / -Y landing brake), paired symmetrically.
-            Put(new Vector3I(-1, 2, -1), GridBlockType.Thruster, new Vector3I(0, 1, 0));
-            Put(new Vector3I(1, 2, -1), GridBlockType.Thruster, new Vector3I(0, 1, 0));
-            Put(new Vector3I(-1, -2, 2), GridBlockType.Thruster, new Vector3I(0, -1, 0));
-            Put(new Vector3I(1, -2, 2), GridBlockType.Thruster, new Vector3I(0, -1, 0));
+            PutSymmetric(lateral, 0, -1, GridBlockType.Thruster, new Vector3I(1, 0, 0));
+            PutSymmetric(lateral, 0, 2, GridBlockType.Thruster, new Vector3I(1, 0, 0));
+            PutSymmetric(1, maximumHeight + 1, 0,
+                GridBlockType.Thruster, new Vector3I(0, 1, 0));
+            PutSymmetric(1, -3, 1,
+                GridBlockType.Thruster, new Vector3I(0, -1, 0));
         }
     }
 
     private static int Priority(GridBlockType type) => type switch
     {
-        GridBlockType.Thruster => 5,
-        GridBlockType.Reactor => 4,
-        GridBlockType.Storage => 3,
-        GridBlockType.ArmorBlock => 2,
+        GridBlockType.Thruster => 8,
+        GridBlockType.Cockpit => 7,
+        GridBlockType.Reactor => 6,
+        GridBlockType.Storage => 5,
+        GridBlockType.Wedge => 4,
+        GridBlockType.ArmorBlock => 3,
         _ => 1
     };
 
