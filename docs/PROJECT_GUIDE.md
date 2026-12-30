@@ -372,6 +372,16 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 
 `StructuralIntegritySystem` запускает BFS от всех уцелевших `IsAnchor`-узлов. Компоненты, до которых anchor BFS не дошёл, становятся отдельными dynamic root entities с новым `MutableCompoundShape` и импульсом. Render-module entity передаётся новому fragment graph без повторного создания, так что каждый визуальный узел имеет ровно одного владельца. Фрагменты продолжают сталкиваться с terrain в общей Jolt simulation.
 
+**Единая система координат terrain / Jolt.** `TerrainWorldData.CreateDefault` задаёт `OriginMeters=(-2304, 0, -2304)` для мира 4608×4608 м. Индексы `TerrainPhysicsChunkCoord` — локальные индексы сетки, а не мировые метры. Начало коллайдера вычисляется строго как `OriginMeters + (chunk.X, chunk.Y, chunk.Z) * 16m`. Например, чанк `(143, y, 148)` начинается в мировых координатах `X=-16m, Z=64m`, а не около `(+2288m, +2368m)`.
+
+`TerrainChunkMesher` выдаёт вершины в мировых координатах с учётом `OriginMeters`. При сборке Jolt mesh эти позиции переводятся в локальные координаты чанка вычитанием `ChunkWorldOrigin`, а статическое тело размещается в Jolt в `ChunkWorldOrigin`. Динамические blueprint bodies, root transforms и F5 test bodies передают абсолютные world positions непосредственно в тот же Jolt world — к ним нельзя дополнительно прибавлять или вычитать `OriginMeters`. Поэтому преобразование чанкового индекса в world origin выполняется только для статических chunk bodies.
+
+Слои Jolt заданы так: `StaticTerrainLayer=0`, `DynamicObjectLayer=1`; broadphase layer 0 соответствует статическому террейну, 1 — динамическим объектам. `ObjectLayerPairFilterTable` явно разрешает пары StaticTerrain ↔ DynamicObject и DynamicObject ↔ DynamicObject. Событие `PHYSICS_LAYER_FILTER_READY` фиксирует эту конфигурацию. `TerrainChunkMesher.AddOwnedQuad` ориентирует треугольники от положительной плотности (solid) в сторону воздуха; при передаче индексов в `MeshShapeSettings` их порядок сохраняется, реверсировать winding нельзя.
+
+**Resident terrain под динамическими телами.** `PHYSICS_WINDOW` теперь является объединением полного вертикального окна вокруг камеры и локальных окон вокруг каждого активного test body и каждого зарегистрированного blueprint/fragment body. Динамические окна обновляются по текущим Jolt positions; их горизонтальный радиус — один 16-метровый чанк, вертикально удерживается слой тела и по одному слою выше/ниже. Чанк, находящийся в таком объединённом наборе, не выгружается при перемещении камеры.
+
+Перед созданием compound body `BlueprintSpawner.Spawn` синхронно вызывает `EnsureTerrainCollidersAt`: строятся и устанавливаются отсутствующие chunk colliders в пределах горизонтального габарита blueprint под переданной точкой SDF-hit; для покрытия quad ownership на вертикальной границе проверяются surface Y chunk и соседние Y chunks. Если collider не удалось установить непосредственно под центром spawn point, создание blueprint отклоняется. Корневая позиция понизу всего blueprint bounds поднимается так, чтобы нижняя точка формы имела зазор **0,5 м** над hit position. F5 test bodies также предварительно обеспечивают terrain support и создаются выше поверхности.
+
 ### 6.6. Vulkan instancing сущностей
 
 `VulkanTerrainRenderer.EntityInstancedPass.cs` один раз строит три procedural mesh (bevel-friendly box, низкополигональную капсулу и трёхгранный цилиндр) и записывает их в общий combined VMA buffer: geometry SSBO + index section. Для каждого frame-in-flight есть свой mapped instance SSBO и descriptor set; CPU пишет только в buffer кадра после ожидания его fence. Специальный VRAM allocator или отдельный draw call на каждый модуль не создаются.
@@ -379,6 +389,15 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 Один `vkCmdDrawIndexed` отправляет все видимые модули за кадр. Vertex shader применяет transforms из instance SSBO и использует ту же yaw/pitch/FOV camera basis. Terrain raymarch пишет `gl_FragDepth` по расстоянию до SDF hit; depth attachment сохраняется, entity pipeline использует `LESS_OR_EQUAL` с отключённой записью depth. Поэтому terrain скрывает модули за холмами, а объекты не перезаписывают depth террейна. ImGui рисуется после entity pass.
 
 `EnableAiVision` включает cyan Fresnel silhouette rim для сущностей; бит `Damaged` задаёт отдельный тёплый tint. Каждые 120 кадров `[GPU] INSTANCED_PASS_WINDOW` показывает число instance records, draw calls, состояние depth и AI Vision.
+
+**Путь Arch → SSBO за кадр:**
+
+1. `BlueprintSpawner` создаёт один Arch root с `PhysicsBodyLink` / `StructuralGraphRef` и по одной Arch module entity с `WorldTransform` / `RenderModuleInstance` для каждого узла blueprint.
+2. Главный цикл вызывает `terrainPhysics.Update`, затем `simulation.Update`. `StructuralIntegritySystem.SyncTransforms` читает позиции и ориентации Jolt root bodies и обновляет module `WorldTransform` с учётом локальных transform каждого узла.
+3. Перед `RenderFrame` `CollectRenderInstances` копирует каждый активный, не уничтоженный module в заранее выделенный staging array. Здесь намеренно нет CPU frustum-culling: окончательное отсечение выполняет GPU vertex shader. Это не даёт расхождению CPU camera basis ложно обнулить список инстансов.
+4. `PrepareEntityInstancedPass` после fence соответствующего frame-in-flight копирует staging records в его mapped instance SSBO, делает flush и host→shader barrier. `DrawEntityInstancedPass` передаёт полученный instance count в один `vkCmdDrawIndexed`.
+
+`[SIM] BLUEPRINT_SPAWNED` подтверждает создание Arch graph и модулей; `[SIM] SHOT_APPLIED` — попадание по модулю. `[SIM] ENTITY_RENDER_COLLECT_WINDOW` раз в 120 кадров показывает graphs, активные nodes, кандидатов и итоговый instance count до Vulkan. Сравнивайте его с `[GPU] INSTANCED_PASS_WINDOW`: первый диагностирует Arch → staging, второй — фактическую передачу и draw call.
 
 FPS в `summary.txt` считает только вызовы `RecordFrame`, расположенные после возврата из `RenderFrame` (submit/present). `Average FPS` вычисляется по `Frames - 1` реальным межкадровым интервалам между первым и последним завершёнными кадрами; benchmark samples остаются независимыми.
 ### 6.7. Нативная инициализация, boot_trace.log и владение ресурсами
@@ -419,7 +438,8 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `FRAME_FENCE_WINDOW` и `FRAME_FENCE_STALL` — ожидание fence и возможные задержки синхронизации при FIFO;
 - `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и максимальный `farMinStepMax=4` у горизонта;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
-- `PHYSICS_JOLT_READY`, `PHYSICS_WINDOW`, `PHYSICS_TEST_BODIES_SPAWNED` — состояние физики;
+- `PHYSICS_JOLT_READY`, `PHYSICS_LAYER_FILTER_READY`, `PHYSICS_WINDOW`, `PHYSICS_SPAWN_SUPPORT`, `PHYSICS_TEST_BODIES_SPAWNED` — инициализация слоёв, окно resident-коллайдеров вокруг камеры и динамических тел, а также синхронная гарантия опоры перед спавном;
+- `[SIM] BLUEPRINT_SPAWNED`, `[SIM] SHOT_APPLIED`, `[SIM] ENTITY_RENDER_COLLECT_WINDOW` — создание модулей, применение попадания и число records, прошедших из Arch в staging SSBO;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора; при включённой кисти raycast выполняется каждый кадр.
 - `RAW_LMB_DOWN` фиксирует видимость панели, включение кисти, GUI capture и причину блокировки; затем проверяйте `STROKE_REJECTED`, `STROKE_BEGIN` / `STROKE_END`, `STROKE_QUEUED` и `STROKE_APPLY`.
 - `SPARSE_EDIT_COMMIT_OBSERVED ... joltDirtyChunks=...` подтверждает передачу dirty bounds в Jolt; `PHYSICS_CHUNK_INSTALLED` фиксирует завершение пересборки collider.
