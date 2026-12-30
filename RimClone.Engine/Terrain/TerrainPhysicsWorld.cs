@@ -529,6 +529,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         {
             BootTrace.Step($"Jolt.MutableCompoundShape.Create BEGIN nodes={nodeIndices.Length}");
             compound = MutableCompoundShape.Create();
+            if (compound.IsNull())
+                throw new InvalidOperationException("Jolt returned a null MutableCompoundShape.");
             BootTrace.Step("Jolt.MutableCompoundShape.Create DONE");
 
             for (int i = 0; i < nodeIndices.Length; i++)
@@ -551,7 +553,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                         BootTrace.Step($"Jolt.BoxShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = BoxShapeSettings.Create(
                             new float3(sx, sy, sz), 0.035f, default);
+                        BootTrace.Step($"Jolt.BoxShapeSettings.Create DONE node={nodeIndex}");
+                        BootTrace.Step($"Jolt.BoxShapeSettings.CreateShape BEGIN node={nodeIndex}");
                         child = settings.CreateShape();
+                        if (child.IsNull())
+                            throw new InvalidOperationException($"Jolt returned a null BoxShape at node {nodeIndex}.");
                         BootTrace.Step($"Jolt.BoxShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
@@ -561,7 +567,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                         BootTrace.Step($"Jolt.CapsuleShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = CapsuleShapeSettings.Create(
                             MathF.Max(0f, sy - radius), radius, default);
+                        BootTrace.Step($"Jolt.CapsuleShapeSettings.Create DONE node={nodeIndex}");
+                        BootTrace.Step($"Jolt.CapsuleShapeSettings.CreateShape BEGIN node={nodeIndex}");
                         child = settings.CreateShape();
+                        if (child.IsNull())
+                            throw new InvalidOperationException($"Jolt returned a null CapsuleShape at node {nodeIndex}.");
                         BootTrace.Step($"Jolt.CapsuleShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
@@ -570,7 +580,11 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                         BootTrace.Step($"Jolt.CylinderShapeSettings.Create BEGIN node={nodeIndex}");
                         using var settings = CylinderShapeSettings.Create(
                             sy, MathF.Max(sx, sz), 0.035f, default);
+                        BootTrace.Step($"Jolt.CylinderShapeSettings.Create DONE node={nodeIndex}");
+                        BootTrace.Step($"Jolt.CylinderShapeSettings.CreateShape BEGIN node={nodeIndex}");
                         child = settings.CreateShape();
+                        if (child.IsNull())
+                            throw new InvalidOperationException($"Jolt returned a null CylinderShape at node {nodeIndex}.");
                         BootTrace.Step($"Jolt.CylinderShapeSettings.CreateShape DONE node={nodeIndex}");
                         break;
                     }
@@ -582,6 +596,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
                 // handle alive until every child has been attached, then release
                 // the temporary references once the compound owns its references.
                 temporaryChildShapes[temporaryChildShapeCount++] = child;
+                BootTrace.Step($"Jolt.ShapeHandle.Retained node={nodeIndex} retained={temporaryChildShapeCount}");
 
                 Quaternion localRotation = Quaternion.Normalize(node.LocalTransform.Rotation);
                 BootTrace.Step($"Jolt.MutableCompoundShape.AddShape BEGIN node={nodeIndex}");
@@ -615,7 +630,9 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             for (int i = 0; i < temporaryChildShapeCount; i++)
             {
                 Shape child = temporaryChildShapes[i];
+                BootTrace.Step($"Jolt.ChildShape.ReleaseTemporaryReference BEGIN index={i}");
                 child.Dispose();
+                BootTrace.Step($"Jolt.ChildShape.ReleaseTemporaryReference DONE index={i}");
             }
         }
     }
