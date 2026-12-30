@@ -33,8 +33,26 @@
 
   <Target Name="DownloadKenneyModelsIfMissing"
           BeforeTargets="CopyFilesToOutputDirectory"
-          Condition="'$(OS)' == 'Windows_NT' and !Exists('$(MSBuildProjectDirectory)/Assets/Models/blocky-characters/character-a.glb')">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../scripts/download_kenney_glb.ps1&quot;" />
+          Condition="'$(OS)' == 'Windows_NT' and (
+            !Exists('$(MSBuildProjectDirectory)/obj/kenney-assets.ready')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/blocky-characters/character-a.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/blocky-characters/Textures/texture-a.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/mini-characters/character-male-a.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/mini-characters/Textures/colormap.png')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/craft_racer.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/craft_cargoA.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/turret_single.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/turret_double.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/hangar_smallA.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/hangar_largeA.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/rocket_baseA.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/machine_generator.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space/structure.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/structure.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/container.glb')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/space-station/Textures/colormap.png')
+          )">
+    <Exec Command="powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../scripts/download_kenney_glb.ps1&quot;" />
     <ItemGroup>
       <KenneyModelFiles Include="$(MSBuildProjectDirectory)/Assets/Models/**/*.*" />
     </ItemGroup>
