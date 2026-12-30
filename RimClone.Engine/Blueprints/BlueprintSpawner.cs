@@ -98,11 +98,11 @@ internal sealed class BlueprintSpawner
             for (int i = 0; i < createdModules; i++)
             {
                 Entity module = moduleEntities[i];
-                _entities.Destroy(in module);
+                _entities.Destroy(module);
             }
 
             if (rootCreated)
-                _entities.Destroy(in root);
+                _entities.Destroy(root);
             _physics.DestroyDynamicCompoundBody(bodyId, shape);
             throw;
         }
@@ -180,7 +180,7 @@ internal sealed class BlueprintSpawner
             }
 
             if (rootCreated)
-                _entities.Destroy(in root);
+                _entities.Destroy(root);
             if (bodyId != uint.MaxValue)
                 _physics.DestroyDynamicCompoundBody(bodyId, shape);
             else
