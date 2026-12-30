@@ -409,18 +409,18 @@ internal sealed class WorkerNpcSystem : IDisposable
                 models.TryGetNpcPartMesh("arm", out int armMesh, out Vector3 armSize) &&
                 models.TryGetNpcPartMesh("leg", out int legMesh, out Vector3 legSize))
             {
-                float torsoY = profile.Height * 0.56f - 0.72f + worker.BodyBob;
-                float shoulderY = torsoY + profile.TorsoHeight * 0.38f;
-                float headY = profile.Height - 0.72f - profile.HeadScale * 0.15f;
+                float importedTorsoY = profile.Height * 0.56f - 0.72f + worker.BodyBob;
+                float importedShoulderY = importedTorsoY + profile.TorsoHeight * 0.38f;
+                float importedHeadY = profile.Height - 0.72f - profile.HeadScale * 0.15f;
 
                 AddInstance(destination, ref count,
-                    position + Vector3.UnitY * torsoY,
+                    position + Vector3.UnitY * importedTorsoY,
                     yaw,
                     FitMeshScale(bodySize, new Vector3(
                         profile.TorsoWidth, profile.TorsoHeight, profile.TorsoDepth)),
                     Vector4.One, worker.Id, 2, bodyMesh);
                 AddInstance(destination, ref count,
-                    position + Vector3.UnitY * headY,
+                    position + Vector3.UnitY * importedHeadY,
                     yaw,
                     FitMeshScale(headSize, new Vector3(
                         profile.HeadScale * 0.30f,
@@ -428,41 +428,41 @@ internal sealed class WorkerNpcSystem : IDisposable
                         profile.HeadScale * 0.30f)),
                     Vector4.One, worker.Id, 7, headMesh);
 
-                Vector3 shoulderLeft = position + right * (profile.ShoulderWidth * 0.5f) +
-                    Vector3.UnitY * shoulderY;
-                Vector3 shoulderRight = position - right * (profile.ShoulderWidth * 0.5f) +
-                    Vector3.UnitY * shoulderY;
-                Vector3 elbowLeft = shoulderLeft - right * (profile.UpperArmLength * 0.35f) -
+                Vector3 importedShoulderLeft = position + right * (profile.ShoulderWidth * 0.5f) +
+                    Vector3.UnitY * importedShoulderY;
+                Vector3 importedShoulderRight = position - right * (profile.ShoulderWidth * 0.5f) +
+                    Vector3.UnitY * importedShoulderY;
+                Vector3 importedElbowLeft = importedShoulderLeft - right * (profile.UpperArmLength * 0.35f) -
                     Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
-                Vector3 elbowRight = shoulderRight + right * (profile.UpperArmLength * 0.35f) -
+                Vector3 importedElbowRight = importedShoulderRight + right * (profile.UpperArmLength * 0.35f) -
                     Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
-                Vector3 handLeft = elbowLeft - right * (profile.LowerArmLength * 0.35f) -
+                Vector3 importedHandLeft = importedElbowLeft - right * (profile.LowerArmLength * 0.35f) -
                     Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
-                Vector3 handRight = elbowRight + right * (profile.LowerArmLength * 0.35f) -
+                Vector3 importedHandRight = importedElbowRight + right * (profile.LowerArmLength * 0.35f) -
                     Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
 
-                AppendImportedSegment(destination, ref count, shoulderLeft, elbowLeft,
+                AppendImportedSegment(destination, ref count, importedShoulderLeft, importedElbowLeft,
                     new Vector3(0.17f, profile.UpperArmLength, 0.17f),
                     armMesh, armSize, Vector4.One, worker.Id, 11);
-                AppendImportedSegment(destination, ref count, elbowLeft, handLeft,
+                AppendImportedSegment(destination, ref count, importedElbowLeft, importedHandLeft,
                     new Vector3(0.14f, profile.LowerArmLength, 0.14f),
                     armMesh, armSize, Vector4.One, worker.Id, 12);
-                AppendImportedSegment(destination, ref count, shoulderRight, elbowRight,
+                AppendImportedSegment(destination, ref count, importedShoulderRight, importedElbowRight,
                     new Vector3(0.17f, profile.UpperArmLength, 0.17f),
                     armMesh, armSize, Vector4.One, worker.Id, 13);
-                AppendImportedSegment(destination, ref count, elbowRight, handRight,
+                AppendImportedSegment(destination, ref count, importedElbowRight, importedHandRight,
                     new Vector3(0.14f, profile.LowerArmLength, 0.14f),
                     armMesh, armSize, Vector4.One, worker.Id, 14);
 
-                Vector3 hipLeft = position + right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
-                Vector3 hipRight = position - right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
-                AppendImportedSegment(destination, ref count, hipLeft, worker.LeftKnee,
+                Vector3 importedHipLeft = position + right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+                Vector3 importedHipRight = position - right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+                AppendImportedSegment(destination, ref count, importedHipLeft, worker.LeftKnee,
                     new Vector3(0.19f, profile.UpperLegLength, 0.19f),
                     legMesh, legSize, Vector4.One, worker.Id, 18);
                 AppendImportedSegment(destination, ref count, worker.LeftKnee, worker.LeftFoot,
                     new Vector3(0.16f, profile.LowerLegLength, 0.16f),
                     legMesh, legSize, Vector4.One, worker.Id, 19);
-                AppendImportedSegment(destination, ref count, hipRight, worker.RightKnee,
+                AppendImportedSegment(destination, ref count, importedHipRight, worker.RightKnee,
                     new Vector3(0.19f, profile.UpperLegLength, 0.19f),
                     legMesh, legSize, Vector4.One, worker.Id, 20);
                 AppendImportedSegment(destination, ref count, worker.RightKnee, worker.RightFoot,
@@ -470,7 +470,7 @@ internal sealed class WorkerNpcSystem : IDisposable
                     legMesh, legSize, Vector4.One, worker.Id, 21);
 
                 if (worker.Welding)
-                    AppendSegment(destination, ref count, handRight, worker.WeldPosition,
+                    AppendSegment(destination, ref count, importedHandRight, worker.WeldPosition,
                         0.025f, new Vector4(0.92f, 0.54f, 0.18f, 1f), worker.Id, 26);
                 continue;
             }

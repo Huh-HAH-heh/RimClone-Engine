@@ -1726,7 +1726,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             }
         }
 
-        return InstallChunkBuildResult(result);
+        return InstallChunkBuildResult(result, TerrainSampleBounds.Empty);
     }
 
     internal float FindSurfaceHeightNear(Vector3 referencePosition)
