@@ -8,6 +8,7 @@ using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
 using RimClone.Engine.WorldEnvironment;
 
