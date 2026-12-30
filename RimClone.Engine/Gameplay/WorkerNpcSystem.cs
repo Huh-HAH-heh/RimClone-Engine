@@ -404,6 +404,79 @@ internal sealed class WorkerNpcSystem : IDisposable
             Vector3 forward = Vector3.Transform(Vector3.UnitZ, yaw);
             NpcVisualProfile profile = worker.Visual;
 
+            bool hasNpcParts =
+                models.TryGetNpcPartMesh("head", out int headMesh, out Vector3 headSize) &&
+                models.TryGetNpcPartMesh("body", out int bodyMesh, out Vector3 bodySize) &&
+                models.TryGetNpcPartMesh("arm", out int armMesh, out Vector3 armSize) &&
+                models.TryGetNpcPartMesh("leg", out int legMesh, out Vector3 legSize);
+            if (hasNpcParts)
+            {
+                float torsoY = profile.Height * 0.56f - 0.72f + worker.BodyBob;
+                float shoulderY = torsoY + profile.TorsoHeight * 0.38f;
+                float headY = profile.Height - 0.72f - profile.HeadScale * 0.15f;
+
+                AddInstance(destination, ref count,
+                    position + Vector3.UnitY * torsoY,
+                    yaw,
+                    FitMeshScale(bodySize, new Vector3(
+                        profile.TorsoWidth, profile.TorsoHeight, profile.TorsoDepth)),
+                    Vector4.One, worker.Id, 2, bodyMesh);
+                AddInstance(destination, ref count,
+                    position + Vector3.UnitY * headY,
+                    yaw,
+                    FitMeshScale(headSize, new Vector3(
+                        profile.HeadScale * 0.30f,
+                        profile.HeadScale * 0.30f,
+                        profile.HeadScale * 0.30f)),
+                    Vector4.One, worker.Id, 7, headMesh);
+
+                Vector3 shoulderLeft = position + right * (profile.ShoulderWidth * 0.5f) +
+                    Vector3.UnitY * shoulderY;
+                Vector3 shoulderRight = position - right * (profile.ShoulderWidth * 0.5f) +
+                    Vector3.UnitY * shoulderY;
+                Vector3 elbowLeft = shoulderLeft - right * (profile.UpperArmLength * 0.35f) -
+                    Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
+                Vector3 elbowRight = shoulderRight + right * (profile.UpperArmLength * 0.35f) -
+                    Vector3.UnitY * (profile.UpperArmLength * 0.78f) + forward * 0.08f;
+                Vector3 handLeft = elbowLeft - right * (profile.LowerArmLength * 0.35f) -
+                    Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
+                Vector3 handRight = elbowRight + right * (profile.LowerArmLength * 0.35f) -
+                    Vector3.UnitY * (profile.LowerArmLength * 0.75f) + forward * 0.10f;
+
+                AppendImportedSegment(destination, ref count, shoulderLeft, elbowLeft,
+                    new Vector3(0.17f, profile.UpperArmLength, 0.17f),
+                    armMesh, armSize, Vector4.One, worker.Id, 11);
+                AppendImportedSegment(destination, ref count, elbowLeft, handLeft,
+                    new Vector3(0.14f, profile.LowerArmLength, 0.14f),
+                    armMesh, armSize, Vector4.One, worker.Id, 12);
+                AppendImportedSegment(destination, ref count, shoulderRight, elbowRight,
+                    new Vector3(0.17f, profile.UpperArmLength, 0.17f),
+                    armMesh, armSize, Vector4.One, worker.Id, 13);
+                AppendImportedSegment(destination, ref count, elbowRight, handRight,
+                    new Vector3(0.14f, profile.LowerArmLength, 0.14f),
+                    armMesh, armSize, Vector4.One, worker.Id, 14);
+
+                Vector3 hipLeft = position + right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+                Vector3 hipRight = position - right * (profile.HipWidth * 0.5f) + Vector3.UnitY * 0.02f;
+                AppendImportedSegment(destination, ref count, hipLeft, worker.LeftKnee,
+                    new Vector3(0.19f, profile.UpperLegLength, 0.19f),
+                    legMesh, legSize, Vector4.One, worker.Id, 18);
+                AppendImportedSegment(destination, ref count, worker.LeftKnee, worker.LeftFoot,
+                    new Vector3(0.16f, profile.LowerLegLength, 0.16f),
+                    legMesh, legSize, Vector4.One, worker.Id, 19);
+                AppendImportedSegment(destination, ref count, hipRight, worker.RightKnee,
+                    new Vector3(0.19f, profile.UpperLegLength, 0.19f),
+                    legMesh, legSize, Vector4.One, worker.Id, 20);
+                AppendImportedSegment(destination, ref count, worker.RightKnee, worker.RightFoot,
+                    new Vector3(0.16f, profile.LowerLegLength, 0.16f),
+                    legMesh, legSize, Vector4.One, worker.Id, 21);
+
+                if (worker.Welding)
+                    AppendSegment(destination, ref count, handRight, worker.WeldPosition,
+                        0.025f, new Vector4(0.92f, 0.54f, 0.18f, 1f), worker.Id, 26);
+                continue;
+            }
+
             if (models.TryGetMeshType("npc", out int npcMeshType))
             {
                 // Imported NPC mesh has a 1.8 m normalized height and sole-level pivot.
@@ -527,6 +600,40 @@ internal sealed class WorkerNpcSystem : IDisposable
         }
 
         return count;
+    }
+
+    private static Vector3 FitMeshScale(Vector3 sourceSize, Vector3 targetSize) =>
+        new(
+            targetSize.X / MathF.Max(sourceSize.X, 1e-4f),
+            targetSize.Y / MathF.Max(sourceSize.Y, 1e-4f),
+            targetSize.Z / MathF.Max(sourceSize.Z, 1e-4f));
+
+    private static void AppendImportedSegment(
+        Span<EntityRenderData> output,
+        ref int count,
+        Vector3 from,
+        Vector3 to,
+        Vector3 targetSize,
+        int meshType,
+        Vector3 sourceSize,
+        Vector4 color,
+        int owner,
+        uint node)
+    {
+        Vector3 delta = to - from;
+        float length = delta.Length();
+        if (length < 0.015f || count >= output.Length)
+            return;
+
+        output[count++] = new EntityRenderData(
+            (from + to) * 0.5f,
+            RotationFromUp(delta / length),
+            FitMeshScale(sourceSize, targetSize),
+            color,
+            meshType,
+            0,
+            unchecked((uint)owner),
+            node);
     }
 
     private static void AppendSegment(
