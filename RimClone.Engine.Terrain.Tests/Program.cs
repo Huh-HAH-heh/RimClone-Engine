@@ -55,8 +55,8 @@ using (Arch.Core.World ecsWorld = Arch.Core.World.Create())
           rootEntity.Get<PhysicsBodyLink>().BodyId == 123u &&
           rootEntity.Get<StructuralGraphRef>().GraphHandle == 7,
         "Arch stores transform, Jolt link, graph ref and render-module components");
-    ecsWorld.Destroy(in childEntity);
-    ecsWorld.Destroy(in rootEntity);
+    ecsWorld.Destroy(childEntity);
+    ecsWorld.Destroy(rootEntity);
 }
 
 int diagnosticToolCount = 0;
