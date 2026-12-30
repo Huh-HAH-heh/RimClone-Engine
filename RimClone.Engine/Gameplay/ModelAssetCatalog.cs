@@ -108,6 +108,22 @@ internal sealed class ModelAssetCatalog
     public bool TryGetMeshType(string name, out int meshType) =>
         _meshTypes.TryGetValue(name, out meshType);
 
+    public bool TryGetMeshSize(string name, out Vector3 size)
+    {
+        if (_meshTypes.TryGetValue(name, out int meshType))
+        {
+            int assetIndex = meshType - BuiltInMeshCount;
+            if ((uint)assetIndex < (uint)_meshAssets.Count)
+            {
+                size = _meshAssets[assetIndex].Size;
+                return true;
+            }
+        }
+
+        size = Vector3.Zero;
+        return false;
+    }
+
     public bool TryGetNpcPartMesh(
         string part,
         out int meshType,
@@ -183,6 +199,10 @@ internal sealed class ModelAssetCatalog
         if (relativePath.StartsWith("space-station/", StringComparison.OrdinalIgnoreCase) &&
             name == "container")
             _meshTypes.TryAdd("block_storage", meshType);
+
+        if (relativePath.StartsWith("cesium/", StringComparison.OrdinalIgnoreCase) &&
+            name == "cesiumdrone")
+            _meshTypes.TryAdd("worker_drone", meshType);
     }
 
     private static EntityPbrMaterial ImportPbrMaterial(Material? material)

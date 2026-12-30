@@ -538,7 +538,7 @@ internal static class Program
         BootTrace.Step("SimulationWorld.EntitySimulation.Initialize DONE");
         // Reused staging arrays avoid allocating a per-frame entity collection.
         using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
-        using var workers = new WorkerNpcSystem(terrainPhysics, cubeGrids);
+        using var drones = new DroneSystem(terrainPhysics, cubeGrids);
 
         var entityRenderInstances = new EntityRenderData[8192];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
@@ -650,19 +650,35 @@ internal static class Program
                 simulationSandboxPanel.RotateBuildPreview();
                 return;
             }
+            if (key == GlfwKey.M)
+            {
+                try
+                {
+                    if (simulationSandboxPanel.HasTarget)
+                        drones.Spawn(simulationSandboxPanel.SandboxTargetPos, 1, quadruped: true);
+                    else
+                        TerrainDiagnostics.Npc("DRONE_SPAWN_REJECTED type=QuadrupedDrone reason=no-sandbox-target");
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Npc(
+                        $"DRONE_SPAWN_FAILED type=QuadrupedDrone error={exception.GetBaseException().Message}");
+                }
+                return;
+            }
             if (key == GlfwKey.N)
             {
                 try
                 {
                     if (simulationSandboxPanel.HasTarget)
-                        workers.Spawn(simulationSandboxPanel.SandboxTargetPos, 1);
+                        drones.Spawn(simulationSandboxPanel.SandboxTargetPos, 1);
                     else
-                        TerrainDiagnostics.Npc("NPC_SPAWN_REJECTED reason=no-sandbox-target");
+                        TerrainDiagnostics.Npc("DRONE_SPAWN_REJECTED reason=no-sandbox-target");
                 }
                 catch (Exception exception)
                 {
                     TerrainDiagnostics.Npc(
-                        $"NPC_SPAWN_FAILED error={exception.GetBaseException().Message}");
+                        $"DRONE_SPAWN_FAILED error={exception.GetBaseException().Message}");
                 }
                 return;
             }
@@ -1235,7 +1251,7 @@ internal static class Program
                     sparseCommittedEdits.Count > 0 ||
                     sparsePagePatchTask is not null);
 
-            simulationSandboxPanel.Draw(terrainPhysics, simulation, cubeGrids, workers, modelAssets);
+            simulationSandboxPanel.Draw(terrainPhysics, simulation, cubeGrids, drones, modelAssets);
             bool sandboxTargetCanTrack =
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
@@ -1419,7 +1435,7 @@ internal static class Program
             while (terrainPhysics.TryDequeueColliderEdit(out TerrainSampleBounds colliderEditBounds))
                 cubeGrids.RefreshTerrainSupport(colliderEditBounds);
             cubeGrids.RefreshTerrainSupport();
-            workers.Update(deltaTime);
+            drones.Update(deltaTime);
             int physicsDebugBodyCount = 0;
             if (settings.ShowCameraTool || settings.CameraMode != 0)
                 physicsDebugBodyCount = terrainPhysics.CopyDebugBodies(physicsDebugBodies);
@@ -1484,7 +1500,7 @@ internal static class Program
                 entityRenderInstances, visibleEntityCount);
             visibleEntityCount += cubeGrids.CollectRenderInstances(
                 entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
-            visibleEntityCount += workers.CollectRenderInstances(
+            visibleEntityCount += drones.CollectRenderInstances(
                 entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
 
             // Render a static target plate aligned with the SDF surface normal.
