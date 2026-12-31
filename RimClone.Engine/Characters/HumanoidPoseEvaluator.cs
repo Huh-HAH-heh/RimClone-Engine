@@ -38,6 +38,12 @@ internal sealed class HumanoidPoseEvaluator
         return new Vector3(matrix.M41, matrix.M42, matrix.M43);
     }
 
+    public float GetFootSoleOffset(HumanoidBone foot)
+    {
+        float ankleY = GetBindPoseBonePosition(foot).Y;
+        return MathF.Max(0f, ankleY - _rig.BindPoseMinY);
+    }
+
     public float GetLegLength(HumanoidBone upper, HumanoidBone lower, HumanoidBone foot)
     {
         Vector3 upperPosition = GetBindPoseBonePosition(upper);
@@ -124,8 +130,12 @@ internal sealed class HumanoidPoseEvaluator
         if (!Matrix4x4.Invert(modelToWorld, out Matrix4x4 worldToModel))
             worldToModel = Matrix4x4.Identity;
 
-        Vector3 leftTarget = Vector3.Transform(leftFoot.WorldPosition, worldToModel);
-        Vector3 rightTarget = Vector3.Transform(rightFoot.WorldPosition, worldToModel);
+        float leftFootOffset = _rig.GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
+        float rightFootOffset = _rig.GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
+        Vector3 leftFootWorld = leftFoot.WorldPosition + leftFoot.WorldNormal * leftFootOffset;
+        Vector3 rightFootWorld = rightFoot.WorldPosition + rightFoot.WorldNormal * rightFootOffset;
+        Vector3 leftTarget = Vector3.Transform(leftFootWorld, worldToModel);
+        Vector3 rightTarget = Vector3.Transform(rightFootWorld, worldToModel);
         Vector3 leftNormal = NormalizeOrUp(
             Vector3.TransformNormal(leftFoot.WorldNormal, worldToModel));
         Vector3 rightNormal = NormalizeOrUp(
