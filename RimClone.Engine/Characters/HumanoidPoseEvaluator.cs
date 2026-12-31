@@ -130,8 +130,8 @@ internal sealed class HumanoidPoseEvaluator
         if (!Matrix4x4.Invert(modelToWorld, out Matrix4x4 worldToModel))
             worldToModel = Matrix4x4.Identity;
 
-        float leftFootOffset = _rig.GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
-        float rightFootOffset = _rig.GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
+        float leftFootOffset = GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
+        float rightFootOffset = GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
         Vector3 leftFootWorld = leftFoot.WorldPosition + leftFoot.WorldNormal * leftFootOffset;
         Vector3 rightFootWorld = rightFoot.WorldPosition + rightFoot.WorldNormal * rightFootOffset;
         Vector3 leftTarget = Vector3.Transform(leftFootWorld, worldToModel);
