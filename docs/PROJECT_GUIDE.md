@@ -776,3 +776,68 @@ open through a 2 m x 2 m throat. Exterior wedge armor and aft thrusters sit
 outside the walkable room volume. Rendering scales each module from its
 per-block extents; Jolt builds each child collider from the same extents.
 
+
+## SS3D-inspired humanoid units: body parts, clothing and hands
+
+The character runtime now separates body state, equipment and pose in the same
+way SS3D separates its body-state bridge, hands/inventory and animation
+orchestrator. The implementation is adapted to the engine's shared glTF rig,
+Arch-owned unit records, Jolt CharacterVirtual locomotion and Vulkan SSBO
+skinning; it does not import Unity components or FishNet.
+
+### BodyParts and visibility
+
+HumanoidRigAsset.BuildGeometry classifies every triangle from its weighted
+joint influences and packs the immutable index buffer into eight contiguous
+ranges: Head, Torso, LeftArm, RightArm, LeftHand, RightHand, LeftLeg and
+RightLeg (feet and toes belong to their respective legs). Triangles are
+duplicated into per-triangle vertices during asset loading, not during
+simulation, so the three corners share one unambiguous part id.
+BodyPartRanges records the first index and index count for each part.
+
+Each spawned unit owns eight HumanoidBodyPartState records (Hp, MaxHp,
+DamageType, Attached/Severed/Prosthetic) and derives a VisibleBodyPartsMask.
+The part id and geometry-layer id use the eight bytes that were padding inside
+the UV vec4; HumanoidSkinVertex remains 112 bytes, and the seven std430 lanes
+remain at offsets 0, 16, 32, 48, 64, 80 and 96. The GPU instance SSBO is 112 bytes (mat4 model, vec4 tint, uvec4 metadata
+and uvec4 body masks); its descriptor bindings are unchanged. It carries the
+visible mask, garment coverage mask and cloth-layer flags. The vertex/fragment
+stages discard detached parts per unit, without rebuilding or re-uploading the
+rig mesh.
+
+### ClothLayers
+
+WardrobeSystem describes six equipment layers: Underwear, Jumpsuit,
+ArmorVest, HeadgearMask, GlovesBoots and BackpackBelt. The presets Civilian,
+Worker, Security and EvaSuit compose those slots, lower-layer suppression
+flags, and the body-part coverage mask. The renderer draws the source-body
+range and garment-shell range for all units in the same batch: uncovered
+parts show the source surface, covered parts show the outer PBR shell. The
+same vertex data and cached GPU geometry serve all presets.
+
+ArmorRating is the sum of active layer ratings. IsAirtight becomes true only
+for the EVA preset when both the pressure suit and sealed headgear layers are
+present. Current presets are presentation/data profiles; individual
+equipment item meshes and per-item inventory persistence remain separate work.
+
+### Hands, sockets and reach
+
+HumanoidHands keeps LeftItem, RightItem and ActiveHand independently from the
+skeleton. The evaluator exposes final world matrices LeftHandSocketWorld and
+RightHandSocketWorld after pose and IK. A held Rifle solves the opposite arm
+to a foregrip target (two-bone shoulder/elbow/wrist IK); a Welder uses the
+active hand. Interaction reach is a separate 2.2 m intent from LookAt, so
+looking at a distant target does not pull both arms out of the idle pose. The
+target is transformed into rig/model space before solving, and world hand
+sockets are transformed back only after the local pose is complete.
+
+### Coordinate-space invariant
+
+Feet remain world-locked in SporeGaitSolver; HumanoidPoseEvaluator converts
+them through the inverse instance transform before FABRIK. Pelvis height is
+measured relative to the CharacterVirtual capsule base and clamped to
+-0.45..0 m. On level support at full standing height it is zero. Hips, FABRIK
+points, bone rotations and skinning matrices stay in model space; only
+HumanoidRenderInstance.Position/Rotation/Scale place the character in the
+world. The visor emissive contribution is multiplied by a per-triangle visor
+mask at every stage, so unmasked body/clothing fragments cannot glow cyan.

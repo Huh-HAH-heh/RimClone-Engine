@@ -2,6 +2,44 @@ using System.Numerics;
 
 namespace RimClone.Engine.Characters;
 
+[Flags]
+internal enum ClothLayerMask : uint
+{
+    None = 0,
+    Underwear = 1u << 0,
+    Jumpsuit = 1u << 1,
+    ArmorVest = 1u << 2,
+    HeadgearMask = 1u << 3,
+    GlovesBoots = 1u << 4,
+    BackpackBelt = 1u << 5,
+    All = (1u << 6) - 1u
+}
+
+internal enum WardrobePreset : byte
+{
+    None,
+    Civilian,
+    Worker,
+    Security,
+    EvaSuit
+}
+
+internal readonly record struct WardrobeLoadout(
+    WardrobePreset Preset,
+    ClothLayerMask VisibleLayersMask,
+    ClothLayerMask HiddenLowerLayersMask,
+    VisibleBodyPartsMask HideBodyPartsMask,
+    float ArmorRating,
+    bool IsAirtight,
+    Vector4 Tint);
+
+internal readonly record struct ClothLayerDefinition(
+    ClothLayerMask Layer,
+    ClothLayerMask HidesLowerLayers,
+    float ArmorRating,
+    bool RequiresHelmetForSeal,
+    VisibleBodyPartsMask CoveredParts);
+
 internal readonly record struct WardrobeGeometry(
     HumanoidSkinVertex[] Vertices,
     uint[] Indices,
@@ -11,6 +49,79 @@ internal readonly record struct WardrobeGeometry(
 
 internal static class WardrobeSystem
 {
+    // The shell mesh is uploaded once; these profiles only change per-instance
+    // visibility, coverage and PBR tint. No animation or gear change re-uploads it.
+    private static readonly ClothLayerDefinition[] LayerDefinitions =
+    [
+        new(ClothLayerMask.Underwear, ClothLayerMask.None, 0f, false,
+            VisibleBodyPartsMask.Torso | VisibleBodyPartsMask.LeftArm |
+            VisibleBodyPartsMask.RightArm | VisibleBodyPartsMask.LeftLeg |
+            VisibleBodyPartsMask.RightLeg),
+        new(ClothLayerMask.Jumpsuit, ClothLayerMask.Underwear, 1f, false,
+            VisibleBodyPartsMask.Torso | VisibleBodyPartsMask.LeftArm |
+            VisibleBodyPartsMask.RightArm | VisibleBodyPartsMask.LeftLeg |
+            VisibleBodyPartsMask.RightLeg),
+        new(ClothLayerMask.ArmorVest, ClothLayerMask.Jumpsuit, 18f, false,
+            VisibleBodyPartsMask.Torso),
+        new(ClothLayerMask.HeadgearMask, ClothLayerMask.None, 8f, true,
+            VisibleBodyPartsMask.Head),
+        new(ClothLayerMask.GlovesBoots, ClothLayerMask.None, 3f, false,
+            VisibleBodyPartsMask.LeftHand | VisibleBodyPartsMask.RightHand |
+            VisibleBodyPartsMask.LeftLeg | VisibleBodyPartsMask.RightLeg),
+        new(ClothLayerMask.BackpackBelt, ClothLayerMask.None, 1f, false,
+            VisibleBodyPartsMask.Torso)
+    ];
+
+    public static WardrobeLoadout GetLoadout(WardrobePreset preset)
+    {
+        ClothLayerMask layers = preset switch
+        {
+            WardrobePreset.None => ClothLayerMask.None,
+            WardrobePreset.Civilian =>
+                ClothLayerMask.Underwear | ClothLayerMask.Jumpsuit |
+                ClothLayerMask.GlovesBoots | ClothLayerMask.BackpackBelt,
+            WardrobePreset.Worker =>
+                ClothLayerMask.Underwear | ClothLayerMask.Jumpsuit |
+                ClothLayerMask.HeadgearMask | ClothLayerMask.GlovesBoots |
+                ClothLayerMask.BackpackBelt,
+            WardrobePreset.Security => ClothLayerMask.All,
+            WardrobePreset.EvaSuit => ClothLayerMask.All,
+            _ => ClothLayerMask.None
+        };
+
+        float armor = 0f;
+        ClothLayerMask hiddenLower = ClothLayerMask.None;
+        VisibleBodyPartsMask coveredParts = VisibleBodyPartsMask.None;
+        for (int i = 0; i < LayerDefinitions.Length; i++)
+        {
+            ClothLayerDefinition layer = LayerDefinitions[i];
+            if ((layers & layer.Layer) == 0)
+                continue;
+            armor += layer.ArmorRating;
+            hiddenLower |= layer.HidesLowerLayers;
+            coveredParts |= layer.CoveredParts;
+        }
+
+        bool airtight = preset == WardrobePreset.EvaSuit &&
+                        (layers & (ClothLayerMask.ArmorVest | ClothLayerMask.HeadgearMask)) ==
+                        (ClothLayerMask.ArmorVest | ClothLayerMask.HeadgearMask);
+        Vector4 tint = preset switch
+        {
+            WardrobePreset.Civilian => new Vector4(0.86f, 0.88f, 0.91f, 1f),
+            WardrobePreset.Worker => new Vector4(0.88f, 0.76f, 0.40f, 1f),
+            WardrobePreset.Security => Vector4.One,
+            WardrobePreset.EvaSuit => new Vector4(0.80f, 0.91f, 0.96f, 1f),
+            _ => Vector4.One
+        };
+        return new WardrobeLoadout(
+            preset,
+            layers,
+            hiddenLower,
+            coveredParts,
+            armor,
+            airtight,
+            tint);
+    }
 
     public static WardrobeGeometry AppendShell(
         HumanoidSkinVertex[] bodyVertices,
@@ -93,6 +204,9 @@ internal static class WardrobeSystem
                     vertex.Material.Z = 0.35f;
                 }
 
+                // The second index range is the outer garment shell; its
+                // body-part id remains identical to the underlying body triangle.
+                vertex.GeometryLayer = 1f;
                 // All three triangle corners carry the same flat mask.
                 vertex.Material.W = visorTriangle ? 0.78f : 0f;
 

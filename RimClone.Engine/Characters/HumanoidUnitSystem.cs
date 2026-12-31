@@ -22,6 +22,9 @@ internal struct HumanoidRenderInstance
     public int BoneOffset;
     public uint OwnerId;
     public bool WardrobeEnabled;
+    public uint VisibleBodyPartsMask;
+    public uint HideBodyPartsMask;
+    public uint ClothLayersMask;
 }
 
 internal sealed class HumanoidUnitSystem : IDisposable
@@ -39,6 +42,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public HumanoidPoseEvaluator Pose = null!;
         public Matrix4x4[] SkinMatrices = [];
         public SporeGaitSolver Gait = new();
+        public HumanoidHands Hands = new();
+        public HumanoidBodyPartState[] BodyParts = new HumanoidBodyPartState[(int)HumanoidBodyPart.Count];
+        public Matrix4x4 LeftHandSocketWorld;
+        public Matrix4x4 RightHandSocketWorld;
+        public WardrobeLoadout Loadout;
         public Vector3 SpawnPosition;
         public Vector3 Position;
         public Vector3 LastPinnedPosition;
@@ -62,6 +70,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private HumanoidRigAsset? _rig;
     private Vector3 _lookTarget;
     private bool _hasLookTarget;
+    private Vector3 _interactionTarget;
+    private bool _hasInteractionTarget;
+    private WardrobePreset _gearPreset = WardrobePreset.None;
     private int _count;
     private int _nextId;
     private bool _disposed;
@@ -71,7 +82,22 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public int JointCount => _rig?.JointCount ?? 0;
     public float StanceHeight { get; private set; } = 1f;
     public float Lean { get; private set; }
-    public bool WardrobeEnabled { get; set; }
+    public bool WardrobeEnabled
+    {
+        get => _gearPreset != WardrobePreset.None;
+        set => SetGearPreset(value ? WardrobePreset.Security : WardrobePreset.None);
+    }
+    public WardrobePreset GearPreset => _gearPreset;
+    public ClothLayerMask ActiveClothLayers =>
+        _count > 0 ? _units[0]!.Loadout.VisibleLayersMask : ClothLayerMask.None;
+    public VisibleBodyPartsMask ActiveHideBodyPartsMask =>
+        _count > 0 ? _units[0]!.Loadout.HideBodyPartsMask : VisibleBodyPartsMask.None;
+    public float ArmorRating => _count > 0 ? _units[0]!.Loadout.ArmorRating : 0f;
+    public bool IsAirtight => _count > 0 && _units[0]!.Loadout.IsAirtight;
+    public HumanoidHandSide ActiveHand =>
+        _count > 0 ? _units[0]!.Hands.ActiveHand : HumanoidHandSide.Right;
+    public HumanoidHeldItem ActiveItem =>
+        _count > 0 ? _units[0]!.Hands.ActiveItem : HumanoidHeldItem.None;
     public string Status => _rig is null ? "loading rig" : $"{_count}/{MaximumUnits}";
 
     public HumanoidUnitSystem(TerrainPhysicsWorld physics, World entities)
@@ -144,10 +170,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 PatrolPhase = id * 1.71f,
                 CurrentStanceHeight = StanceHeight,
                 CurrentLean = Lean,
+                Loadout = WardrobeSystem.GetLoadout(_gearPreset),
                 CapsuleHeight = 1.80f,
                 ModelScale = 1.80f / _rig.SourceHeight
             };
 
+            HumanoidBodyParts.Initialize(unit.BodyParts);
             Vector3 root = GetModelRootWorld(unit);
             Vector3 hip = GetBoneWorld(unit, HumanoidBone.Hips, root);
             GetAxes(unit.Yaw, out Vector3 right, out Vector3 forward);
@@ -260,6 +288,97 @@ internal sealed class HumanoidUnitSystem : IDisposable
         _hasLookTarget = enabled && IsFinite(worldPosition);
         if (_hasLookTarget)
             _lookTarget = worldPosition;
+    }
+
+    public void SetInteractionTarget(Vector3 worldPosition, bool enabled)
+    {
+        bool valid = enabled && IsFinite(worldPosition);
+        if (!valid)
+        {
+            _hasInteractionTarget = false;
+            return;
+        }
+
+        bool started = !_hasInteractionTarget;
+        _interactionTarget = worldPosition;
+        _hasInteractionTarget = true;
+        if (started && _count > 0)
+        {
+            Unit unit = _units[0]!;
+            TerrainDiagnostics.Sim(
+                $"[UNIT] HAND_INTERACT unit={unit.Id} action=reach-start " +
+                $"hand={unit.Hands.ActiveHand} item={unit.Hands.ActiveItem}");
+        }
+    }
+
+    public void SetGearPreset(WardrobePreset preset)
+    {
+        if (!Enum.IsDefined(preset))
+            preset = WardrobePreset.None;
+        _gearPreset = preset;
+        WardrobeLoadout loadout = WardrobeSystem.GetLoadout(preset);
+        for (int i = 0; i < _count; i++)
+        {
+            Unit unit = _units[i]!;
+            unit.Loadout = loadout;
+            TerrainDiagnostics.Sim(
+                $"[UNIT] GEAR_EQUIPPED unit={unit.Id} preset={preset} " +
+                $"layers=0x{(uint)loadout.VisibleLayersMask:X2} armor={loadout.ArmorRating:0.##} airtight={loadout.IsAirtight}");
+        }
+    }
+
+    public void ToggleActiveHand()
+    {
+        if (_count == 0)
+            return;
+        Unit unit = _units[0]!;
+        unit.Hands.ToggleActiveHand();
+        TerrainDiagnostics.Sim(
+            $"[UNIT] HAND_INTERACT unit={unit.Id} action=select-active hand={unit.Hands.ActiveHand}");
+    }
+
+    public void SetActiveHand(HumanoidHandSide side)
+    {
+        if (_count == 0)
+            return;
+        Unit unit = _units[0]!;
+        if (unit.Hands.SetActiveHand(side))
+            TerrainDiagnostics.Sim(
+                $"[UNIT] HAND_INTERACT unit={unit.Id} action=select-active hand={side}");
+    }
+
+    public void CycleHeldItem()
+    {
+        if (_count == 0)
+            return;
+        Unit unit = _units[0]!;
+        HumanoidHeldItem next = unit.Hands.ActiveItem switch
+        {
+            HumanoidHeldItem.None => HumanoidHeldItem.Welder,
+            HumanoidHeldItem.Welder => HumanoidHeldItem.Rifle,
+            _ => HumanoidHeldItem.None
+        };
+        unit.Hands.SetActiveItem(next);
+        TerrainDiagnostics.Sim(
+            $"[UNIT] GEAR_EQUIPPED unit={unit.Id} item={next} hand={unit.Hands.ActiveHand}");
+    }
+
+    public bool TryGetHandSockets(
+        int unitIndex,
+        out Matrix4x4 leftSocketWorld,
+        out Matrix4x4 rightSocketWorld)
+    {
+        if ((uint)unitIndex < (uint)_count)
+        {
+            Unit unit = _units[unitIndex]!;
+            leftSocketWorld = unit.LeftHandSocketWorld;
+            rightSocketWorld = unit.RightHandSocketWorld;
+            return true;
+        }
+
+        leftSocketWorld = Matrix4x4.Identity;
+        rightSocketWorld = Matrix4x4.Identity;
+        return false;
     }
 
     public void SetStanceHeight(float value) =>
@@ -391,7 +510,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Gait.GaitPhase,
             _lookTarget,
             _hasLookTarget,
-            unit.SkinMatrices);
+            unit.Hands,
+            _interactionTarget,
+            _hasInteractionTarget,
+            unit.SkinMatrices,
+            out unit.LeftHandSocketWorld,
+            out unit.RightHandSocketWorld);
     }
 
     private static Vector3 GetCapsuleBaseWorld(Unit unit) =>
@@ -480,10 +604,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 Position = GetModelRootWorld(unit),
                 Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw),
                 Scale = new Vector3(unit.ModelScale),
-                Tint = Vector4.One,
+                Tint = unit.Loadout.Tint,
                 BoneOffset = boneOffset,
                 OwnerId = checked((uint)unit.Id),
-                WardrobeEnabled = WardrobeEnabled
+                WardrobeEnabled = unit.Loadout.VisibleLayersMask != ClothLayerMask.None,
+                VisibleBodyPartsMask = (uint)HumanoidBodyParts.BuildVisibleMask(unit.BodyParts),
+                HideBodyPartsMask = (uint)unit.Loadout.HideBodyPartsMask,
+                ClothLayersMask = (uint)unit.Loadout.VisibleLayersMask
             };
         }
 
@@ -497,6 +624,17 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float.IsFinite(value.X) &&
         float.IsFinite(value.Y) &&
         float.IsFinite(value.Z);
+
+    public bool TryGetBodyPartState(HumanoidBodyPart part, out HumanoidBodyPartState state)
+    {
+        if (_count > 0 && (uint)part < (uint)HumanoidBodyPart.Count)
+        {
+            state = _units[0]!.BodyParts[(int)part];
+            return true;
+        }
+        state = default;
+        return false;
+    }
 
     public void Dispose()
     {

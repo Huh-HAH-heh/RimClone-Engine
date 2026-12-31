@@ -1356,6 +1356,9 @@ internal static class Program
             humanoids.SetLookTarget(
                 simulationSandboxPanel.SandboxTargetPos,
                 simulationSandboxPanel.HasTarget);
+            humanoids.SetInteractionTarget(
+                simulationSandboxPanel.SandboxTargetPos,
+                simulationSandboxPanel.HasTarget);
 
             bool sandboxCommandRequested =
                 sandboxShotRequested || sandboxExplosionRequested ||

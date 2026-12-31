@@ -16,7 +16,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int SkinnedInstanceCapacity = HumanoidUnitSystem.MaximumUnits;
     private const int SkinnedVertexStride = 112;
-    private const int SkinnedInstanceStride = 96;
+    private const int SkinnedInstanceStride = 112;
 
     // std430 SkinnedVertex:
     // vec4 Position, vec4 Normal, vec4 UV, vec4 BaseColor,
@@ -36,8 +36,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(96)] public Vector4 Material;
     }
 
-    // std430 SkinnedInstance: mat4 model, vec4 tint, uvec4 metadata.
-    // metadata.x is the base element in the shared boneMatrices[] SSBO.
+    // std430 SkinnedInstance: mat4 model, vec4 tint, uvec4 metadata, uvec4 bodyMasks.
+    // bodyMasks contain visible parts, clothing coverage and active cloth layers.
     [StructLayout(LayoutKind.Explicit, Size = SkinnedInstanceStride)]
     private struct SkinnedGpuInstance
     {
@@ -46,7 +46,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(80)] public uint BoneOffset;
         [FieldOffset(84)] public uint OwnerId;
         [FieldOffset(88)] public uint Flags;
-        [FieldOffset(92)] public uint Padding;
+        [FieldOffset(92)] public uint MetadataPadding;
+        [FieldOffset(96)] public uint VisibleBodyPartsMask;
+        [FieldOffset(100)] public uint HideBodyPartsMask;
+        [FieldOffset(104)] public uint ClothLayersMask;
+        [FieldOffset(108)] public uint Padding;
     }
 
     private HumanoidRigAsset? _humanoidRig;
@@ -69,7 +73,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private bool _skinnedPipelineCreated;
     private bool _skinnedResourcesReady;
     private bool _skinnedInitAttempted;
-    private bool _skinnedDrawWardrobeEnabled;
     private int _skinnedPipelineWidth;
     private int _skinnedPipelineHeight;
     private int _skinnedWindowFrames;
@@ -105,6 +108,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.Position)) == 0 &&
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.Normal)) == 16 &&
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.TexCoord)) == 32 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.BodyPartId)) == 40 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.GeometryLayer)) == 44 &&
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.BaseColor)) == 48 &&
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.JointIndices)) == 64 &&
             Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.JointWeights)) == 80 &&
@@ -126,7 +131,11 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.BoneOffset)) == 80 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.OwnerId)) == 84 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Flags)) == 88 &&
-            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Padding)) == 92 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.MetadataPadding)) == 92 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.VisibleBodyPartsMask)) == 96 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.HideBodyPartsMask)) == 100 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.ClothLayersMask)) == 104 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Padding)) == 108 &&
             sizeof(Matrix4x4) == 64;
 
         if (!valid)
@@ -198,7 +207,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 Position = new Vector4(source.Position, 1f),
                 Normal = new Vector4(source.Normal, 0f),
-                TexCoord = new Vector4(source.TexCoord, 0f, 0f),
+                TexCoord = new Vector4(
+                    source.TexCoord, source.BodyPartId, source.GeometryLayer),
                 BaseColor = source.BaseColor,
                 JointX = checked((uint)source.JointIndices.X),
                 JointY = checked((uint)source.JointIndices.Y),
@@ -600,12 +610,6 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 nameof(instances),
                 $"Skinned upload exceeds capacity: instances={instances.Length}, bones={boneMatrices.Length}.");
 
-        _skinnedDrawWardrobeEnabled = instances[0].WardrobeEnabled;
-        for (int i = 1; i < instances.Length; i++)
-            if (instances[i].WardrobeEnabled != _skinnedDrawWardrobeEnabled)
-                throw new InvalidOperationException(
-                    "A skinned draw batch must use one wardrobe visibility state.");
-
         EntityFrameBuffer instanceFrame = _skinnedInstanceBuffers[frameIndex];
         Span<SkinnedGpuInstance> gpuInstances =
             new((SkinnedGpuInstance*)instanceFrame.Mapped, instances.Length);
@@ -629,7 +633,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Tint = source.Tint,
                 BoneOffset = checked((uint)source.BoneOffset),
                 OwnerId = source.OwnerId,
-                Flags = source.WardrobeEnabled ? 1u : 0u
+                Flags = source.WardrobeEnabled ? 1u : 0u,
+                MetadataPadding = 0u,
+                VisibleBodyPartsMask = source.VisibleBodyPartsMask,
+                HideBodyPartsMask = source.HideBodyPartsMask,
+                ClothLayersMask = source.ClothLayersMask,
+                Padding = 0u
             };
         }
 
@@ -738,20 +747,31 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _skinnedGeometryBuffer,
                 ByteSize.Of(_skinnedIndexOffset),
                 VkIndexType.UInt32);
-            int firstIndex = _skinnedDrawWardrobeEnabled
-                ? _humanoidRig!.WardrobeFirstIndex
-                : 0;
-            int indexCount = _skinnedDrawWardrobeEnabled
-                ? _humanoidRig!.WardrobeIndexCount
-                : _humanoidRig!.BodyIndexCount;
+            // Draw both immutable index ranges once. The vertex shader tags
+            // each triangle with its source layer and body-part id; each
+            // instance discards the wrong range and hidden/severed parts.
             commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
                 commandBuffer.Handle,
-                indexCount,
+                _humanoidRig!.BodyIndexCount,
                 instanceCount,
-                firstIndex,
+                0,
                 0,
                 0);
-            drawCalls = 1;
+            if (_humanoidRig.WardrobeIndexCount > 0)
+            {
+                commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
+                    commandBuffer.Handle,
+                    _humanoidRig.WardrobeIndexCount,
+                    instanceCount,
+                    _humanoidRig.WardrobeFirstIndex,
+                    0,
+                    0);
+                drawCalls = 2;
+            }
+            else
+            {
+                drawCalls = 1;
+            }
         }
 
         _skinnedWindowFrames++;

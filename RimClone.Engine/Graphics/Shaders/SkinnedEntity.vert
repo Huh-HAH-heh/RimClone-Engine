@@ -18,6 +18,7 @@ struct SkinnedInstance
     mat4 model;
     vec4 tint;
     uvec4 metadata; // x: boneOffset, y: ownerId, z: flags
+    uvec4 bodyMasks; // x: attached/visible, y: covered by garments, z: active cloth layers
 };
 
 layout(set=0, binding=0, std430) readonly buffer SkinnedGeometryBuffer
@@ -54,6 +55,7 @@ layout(location=4) out vec2 outTextureCoordinate;
 layout(location=5) flat out vec4 outMaterial;
 layout(location=6) flat out vec4 outEmissive;
 layout(location=7) out vec3 outWorldPosition;
+layout(location=8) flat out uvec2 outBodyMasks;
 
 void main()
 {
@@ -107,8 +109,17 @@ void main()
     outNormal = worldNormal;
     outBaseColor = instance.tint * vertex.baseColor;
     outViewDirection = normalize(pc.cameraPosition.xyz - worldPosition);
-    outMetadata = uvec4(0u, instance.metadata.z, instance.metadata.y, 0u);
     outTextureCoordinate = vertex.texCoord.xy;
+    // TexCoord.z/w carry the anatomical part id and geometry layer.
+    // metadata.z bit 0 selects the wardrobe shell; bit 1 is the source layer.
+    uint bodyPartId = uint(clamp(round(vertex.texCoord.z), 0.0, 7.0));
+    uint geometryLayer = uint(clamp(round(vertex.texCoord.w), 0.0, 1.0));
+    outMetadata = uvec4(
+        bodyPartId,
+        geometryLayer,
+        instance.metadata.y,
+        instance.bodyMasks.x);
+    outBodyMasks = uvec2(instance.bodyMasks.y, instance.bodyMasks.z);
     // Per-vertex PBR channels survive the immutable geometry upload.
     outMaterial = vec4(vertex.material.x, vertex.material.y, vertex.material.z, 0.0);
     outEmissive = vec4(0.035, 0.68, 1.0, clamp(vertex.material.w, 0.0, 1.0));

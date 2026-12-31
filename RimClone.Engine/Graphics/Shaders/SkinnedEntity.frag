@@ -13,6 +13,7 @@ layout(location=4) in vec2 inTextureCoordinate;
 layout(location=5) flat in vec4 inMaterial;
 layout(location=6) flat in vec4 inEmissive;
 layout(location=7) in vec3 inWorldPosition;
+layout(location=8) flat in uvec2 inBodyMasks;
 layout(location=0) out vec4 outColor;
 
 layout(push_constant) uniform EntityPush
@@ -109,6 +110,15 @@ vec3 perturbNormalFromMap(vec3 geometricNormal, vec3 worldPosition, vec2 uv, vec
 
 void main()
 {
+    uint geometryLayer = inMetadata.y & 1u;
+    uint bodyPartBit = 1u << min(inMetadata.x, 7u);
+    bool partVisible = (inMetadata.w & bodyPartBit) != 0u;
+    bool coveredByClothing = (inBodyMasks.x & bodyPartBit) != 0u;
+    // The uncovered source body and the garment shell share one skeleton
+    // but draw independently per anatomical part and per unit loadout.
+    if (!partVisible || ((geometryLayer == 1u) != coveredByClothing))
+        discard;
+
     float materialLayer = max(inMaterial.x, 0.0);
     vec4 baseMap = texture(baseColorTextures, vec3(inTextureCoordinate, materialLayer));
     vec4 surfaceMap = texture(metallicRoughnessTextures, vec3(inTextureCoordinate, materialLayer));

@@ -67,7 +67,12 @@ internal sealed class HumanoidPoseEvaluator
         float gaitPhase,
         Vector3 lookTargetWorld,
         bool hasLookTarget,
-        Span<Matrix4x4> skinningMatrices)
+        HumanoidHands hands,
+        Vector3 interactionTargetWorld,
+        bool hasInteractionTarget,
+        Span<Matrix4x4> skinningMatrices,
+        out Matrix4x4 leftHandSocketWorld,
+        out Matrix4x4 rightHandSocketWorld)
     {
         ValidatePalette(skinningMatrices);
         pelvisDropMeters = Math.Clamp(
@@ -90,7 +95,8 @@ internal sealed class HumanoidPoseEvaluator
         Quaternion inverseYaw = Quaternion.Inverse(yawRotation);
         float lookYaw = 0f;
         float lookPitch = 0f;
-        bool reaching = false;
+        bool reaching = hasInteractionTarget &&
+                        Vector3.DistanceSquared(interactionTargetWorld, modelRootWorld) <= 2.2f * 2.2f;
 
         if (hasLookTarget)
         {
@@ -103,7 +109,6 @@ internal sealed class HumanoidPoseEvaluator
                     MathF.Atan2(look.Y, MathF.Max(horizontal, 1e-4f)),
                     -0.55f,
                     0.55f);
-                reaching = look.LengthSquared() <= 2.4f * 2.4f;
             }
         }
 
@@ -166,20 +171,34 @@ internal sealed class HumanoidPoseEvaluator
 
         if (reaching)
         {
-            Vector3 reachTarget = Vector3.Transform(lookTargetWorld, worldToModel);
+            Vector3 reachTarget = Vector3.Transform(interactionTargetWorld, worldToModel);
             SolveArm(
-                HumanoidBone.LeftArm,
-                HumanoidBone.LeftForeArm,
-                HumanoidBone.LeftHand,
-                reachTarget + Vector3.UnitX * 0.08f);
+                HumanoidHands.ActiveArmBone(hands.ActiveHand),
+                HumanoidHands.ActiveForeArmBone(hands.ActiveHand),
+                HumanoidHands.ActiveHandBone(hands.ActiveHand),
+                reachTarget);
+        }
+
+        if (hands.HasTwoHandGrip &&
+            _rig.TryGetBoneNodeIndex(
+                HumanoidHands.ActiveHandBone(hands.ActiveHand),
+                out int weaponHandNode))
+        {
+            HumanoidHandSide supportSide = hands.SupportHand;
+            Vector3 weaponHand = NodePosition(weaponHandNode);
+            // Xbot faces +Z in model space. The support hand meets the weapon
+            // just ahead of the selected firing/grip hand.
+            Vector3 foreGrip = weaponHand + Vector3.UnitZ * 0.24f - Vector3.UnitY * 0.025f;
             SolveArm(
-                HumanoidBone.RightArm,
-                HumanoidBone.RightForeArm,
-                HumanoidBone.RightHand,
-                reachTarget - Vector3.UnitX * 0.08f);
+                HumanoidHands.ActiveArmBone(supportSide),
+                HumanoidHands.ActiveForeArmBone(supportSide),
+                HumanoidHands.ActiveHandBone(supportSide),
+                foreGrip);
         }
 
         WriteSkinMatrices(skinningMatrices);
+        leftHandSocketWorld = GetHandSocketWorld(HumanoidBone.LeftHand, modelToWorld);
+        rightHandSocketWorld = GetHandSocketWorld(HumanoidBone.RightHand, modelToWorld);
     }
 
     private void SolveLeg(
@@ -335,6 +354,13 @@ internal sealed class HumanoidPoseEvaluator
     {
         Matrix4x4 matrix = _nodeWorldMatrices[nodeIndex];
         return new Vector3(matrix.M41, matrix.M42, matrix.M43);
+    }
+
+    private Matrix4x4 GetHandSocketWorld(HumanoidBone bone, Matrix4x4 modelToWorld)
+    {
+        if (!_rig.TryGetBoneNodeIndex(bone, out int nodeIndex))
+            return modelToWorld;
+        return _nodeWorldMatrices[nodeIndex] * modelToWorld;
     }
 
     private void WriteSkinMatrices(Span<Matrix4x4> skinningMatrices)

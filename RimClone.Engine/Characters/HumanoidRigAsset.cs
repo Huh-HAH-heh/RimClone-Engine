@@ -56,6 +56,8 @@ internal struct HumanoidSkinVertex
     [FieldOffset(0)] public Vector3 Position;
     [FieldOffset(16)] public Vector3 Normal;
     [FieldOffset(32)] public Vector2 TexCoord;
+    [FieldOffset(40)] public float BodyPartId;
+    [FieldOffset(44)] public float GeometryLayer;
     [FieldOffset(48)] public Vector4 BaseColor;
     [FieldOffset(64)] public Vector4 JointIndices;
     [FieldOffset(80)] public Vector4 JointWeights;
@@ -73,6 +75,8 @@ internal struct HumanoidSkinVertex
         Position = position;
         Normal = normal;
         TexCoord = texCoord;
+        BodyPartId = 0f;
+        GeometryLayer = 0f;
         BaseColor = baseColor;
         JointIndices = jointIndices;
         JointWeights = jointWeights;
@@ -136,6 +140,7 @@ internal sealed class HumanoidRigAsset
     public HumanoidSkinVertex[] Vertices { get; }
     public uint[] Indices { get; }
     public HumanoidAnatomicalZone[] TriangleZones { get; }
+    public HumanoidBodyPartRange[] BodyPartRanges { get; }
     public string[] JointNames { get; }
     public IReadOnlyList<HumanoidJointInfo> Joints { get; }
     public int JointCount => JointNames.Length;
@@ -154,6 +159,7 @@ internal sealed class HumanoidRigAsset
         HumanoidSkinVertex[] vertices,
         uint[] indices,
         HumanoidAnatomicalZone[] triangleZones,
+        HumanoidBodyPartRange[] bodyPartRanges,
         string[] jointNames,
         HumanoidRigNode[] nodes,
         int[] nodeEvaluationOrder,
@@ -172,6 +178,7 @@ internal sealed class HumanoidRigAsset
         Vertices = vertices;
         Indices = indices;
         TriangleZones = triangleZones;
+        BodyPartRanges = bodyPartRanges;
         JointNames = jointNames;
         _nodes = nodes;
         _nodeEvaluationOrder = nodeEvaluationOrder;
@@ -415,6 +422,7 @@ internal sealed class HumanoidRigAsset
             out HumanoidSkinVertex[] bodyVertices,
             out uint[] bodyIndices,
             out HumanoidAnatomicalZone[] zones,
+            out HumanoidBodyPartRange[] bodyPartRanges,
             out float sourceHeight,
             out float bindPoseMinY);
 
@@ -432,6 +440,7 @@ internal sealed class HumanoidRigAsset
             vertices,
             indices,
             zones,
+            bodyPartRanges,
             joints.Select((node, index) => node.Name ?? $"joint_{index}").ToArray(),
             rigNodes,
             evaluationOrder,
@@ -679,6 +688,7 @@ internal sealed class HumanoidRigAsset
         out HumanoidSkinVertex[] vertices,
         out uint[] indices,
         out HumanoidAnatomicalZone[] triangleZones,
+        out HumanoidBodyPartRange[] bodyPartRanges,
         out float sourceHeight,
         out float bindPoseMinY)
     {
@@ -811,13 +821,55 @@ internal sealed class HumanoidRigAsset
             }
         }
 
-        vertices = vertexList.ToArray();
-        indices = indexList.ToArray();
-        triangleZones = zoneList.ToArray();
         bindPoseMinY = vertexList.Count == 0 ? 0f : minimum.Y;
         sourceHeight = vertexList.Count == 0 ? 0f : maximum.Y - minimum.Y;
         if (!float.IsFinite(sourceHeight) || sourceHeight <= 1e-4f)
             throw new InvalidDataException("Bind-pose skinned mesh has an invalid height.");
+
+        // Pack triangles into eight contiguous intervals. A vertex is copied
+        // per triangle so all three corners carry one unambiguous anatomical id.
+        var partTriangles = new List<int>[(int)HumanoidBodyPart.Count];
+        for (int part = 0; part < partTriangles.Length; part++)
+            partTriangles[part] = new List<int>();
+        for (int triangle = 0; triangle < zoneList.Count; triangle++)
+        {
+            int source = triangle * 3;
+            HumanoidSkinVertex a = vertexList[checked((int)indexList[source])];
+            HumanoidSkinVertex b = vertexList[checked((int)indexList[source + 1])];
+            HumanoidSkinVertex c = vertexList[checked((int)indexList[source + 2])];
+            HumanoidBodyPart part = ClassifyBodyPart(a, b, c, jointBones);
+            partTriangles[(int)part].Add(triangle);
+        }
+
+        vertices = new HumanoidSkinVertex[indexList.Count];
+        indices = new uint[indexList.Count];
+        triangleZones = new HumanoidAnatomicalZone[zoneList.Count];
+        bodyPartRanges = new HumanoidBodyPartRange[(int)HumanoidBodyPart.Count];
+        int cursor = 0;
+        for (int part = 0; part < partTriangles.Length; part++)
+        {
+            int firstIndex = cursor;
+            List<int> triangles = partTriangles[part];
+            for (int i = 0; i < triangles.Count; i++)
+            {
+                int triangle = triangles[i];
+                int source = triangle * 3;
+                for (int corner = 0; corner < 3; corner++)
+                {
+                    HumanoidSkinVertex vertex =
+                        vertexList[checked((int)indexList[source + corner])];
+                    vertex.BodyPartId = part;
+                    vertex.GeometryLayer = 0f;
+                    vertices[cursor] = vertex;
+                    indices[cursor] = checked((uint)cursor);
+                    cursor++;
+                }
+                triangleZones[(cursor / 3) - 1] = zoneList[triangle];
+            }
+
+            bodyPartRanges[part] = new HumanoidBodyPartRange(
+                firstIndex, cursor - firstIndex);
+        }
 
     }
 
@@ -853,6 +905,62 @@ internal sealed class HumanoidRigAsset
                 dominant = zone;
         return (HumanoidAnatomicalZone)dominant;
     }
+
+    private static HumanoidBodyPart ClassifyBodyPart(
+        in HumanoidSkinVertex a,
+        in HumanoidSkinVertex b,
+        in HumanoidSkinVertex c,
+        ReadOnlySpan<HumanoidBone> jointBones)
+    {
+        Span<float> weights = stackalloc float[(int)HumanoidBodyPart.Count];
+        weights.Clear();
+        AccumulateBodyParts(a.JointIndices, a.JointWeights, weights, jointBones);
+        AccumulateBodyParts(b.JointIndices, b.JointWeights, weights, jointBones);
+        AccumulateBodyParts(c.JointIndices, c.JointWeights, weights, jointBones);
+
+        int dominant = (int)HumanoidBodyPart.Torso;
+        for (int i = 0; i < weights.Length; i++)
+            if (weights[i] > weights[dominant])
+                dominant = i;
+        return (HumanoidBodyPart)dominant;
+    }
+
+    private static void AccumulateBodyParts(
+        Vector4 joints,
+        Vector4 weights,
+        Span<float> output,
+        ReadOnlySpan<HumanoidBone> jointBones)
+    {
+        AccumulateBodyPart((int)joints.X, weights.X, output, jointBones);
+        AccumulateBodyPart((int)joints.Y, weights.Y, output, jointBones);
+        AccumulateBodyPart((int)joints.Z, weights.Z, output, jointBones);
+        AccumulateBodyPart((int)joints.W, weights.W, output, jointBones);
+    }
+
+    private static void AccumulateBodyPart(
+        int jointIndex,
+        float weight,
+        Span<float> output,
+        ReadOnlySpan<HumanoidBone> jointBones)
+    {
+        if (weight <= 0f || (uint)jointIndex >= (uint)jointBones.Length)
+            return;
+        output[(int)ResolveBodyPart(jointBones[jointIndex])] += weight;
+    }
+
+    private static HumanoidBodyPart ResolveBodyPart(HumanoidBone bone) => bone switch
+    {
+        HumanoidBone.Head => HumanoidBodyPart.Head,
+        HumanoidBone.LeftArm or HumanoidBone.LeftForeArm => HumanoidBodyPart.LeftArm,
+        HumanoidBone.RightArm or HumanoidBone.RightForeArm => HumanoidBodyPart.RightArm,
+        HumanoidBone.LeftHand => HumanoidBodyPart.LeftHand,
+        HumanoidBone.RightHand => HumanoidBodyPart.RightHand,
+        HumanoidBone.LeftUpLeg or HumanoidBone.LeftLeg or
+        HumanoidBone.LeftFoot or HumanoidBone.LeftToeBase => HumanoidBodyPart.LeftLeg,
+        HumanoidBone.RightUpLeg or HumanoidBone.RightLeg or
+        HumanoidBone.RightFoot or HumanoidBone.RightToeBase => HumanoidBodyPart.RightLeg,
+        _ => HumanoidBodyPart.Torso
+    };
 
     private static void AccumulateZones(
         Vector4 joints,

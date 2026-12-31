@@ -145,10 +145,33 @@ internal sealed class SimulationSandboxPanel
             if (ImGui.SliderFloat("Lean"u8, ref lean, -1f, 1f, "%+.2f"u8))
                 humanoids.SetLean(lean);
 
-            bool wardrobeEnabled = humanoids.WardrobeEnabled;
-            if (ImGui.Checkbox("Tactical wardrobe / shell"u8, ref wardrobeEnabled))
-                humanoids.WardrobeEnabled = wardrobeEnabled;
+            ImGui.Text("SS3D clothing layers");
+            if (ImGui.Button("Civilian"u8))
+                humanoids.SetGearPreset(WardrobePreset.Civilian);
+            ImGui.SameLine();
+            if (ImGui.Button("Worker"u8))
+                humanoids.SetGearPreset(WardrobePreset.Worker);
+            ImGui.SameLine();
+            if (ImGui.Button("Security"u8))
+                humanoids.SetGearPreset(WardrobePreset.Security);
+            ImGui.SameLine();
+            if (ImGui.Button("EVA Suit"u8))
+                humanoids.SetGearPreset(WardrobePreset.EvaSuit);
+            if (ImGui.Button("Remove clothing"u8))
+                humanoids.SetGearPreset(WardrobePreset.None);
+            ImGui.Text(
+                $"Gear={humanoids.GearPreset} | layers=0x{(uint)humanoids.ActiveClothLayers:X2} " +
+                $"| covered=0x{(uint)humanoids.ActiveHideBodyPartsMask:X2}");
+            ImGui.Text(
+                $"Armor={humanoids.ArmorRating:0.#} | airtight={humanoids.IsAirtight}");
 
+            ImGui.Text("Hands / interaction");
+            if (ImGui.Button("Active hand: Left/Right"u8))
+                humanoids.ToggleActiveHand();
+            ImGui.SameLine();
+            if (ImGui.Button("Cycle item: None/Welder/Rifle"u8))
+                humanoids.CycleHeldItem();
+            ImGui.Text($"Active={humanoids.ActiveHand} | item={humanoids.ActiveItem} | reach=2.2m");
             ImGui.Text("C: crouch | Z: prone | Q/E: lean | Ctrl+wheel: stance");
             ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
             ImGui.Text($"V: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
