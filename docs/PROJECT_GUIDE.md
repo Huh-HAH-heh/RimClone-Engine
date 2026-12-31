@@ -511,8 +511,9 @@ stance changes do not rebuild or re-upload the source mesh. The pass shares
 the entity PBR texture arrays, terrain depth attachment, camera projection,
 Sun push constants and AI Digital Vision flag. Xbot `Beta_Surface` is mapped
 to matte olive tactical material; `Beta_Joints` is mapped to dark metallic
-steel. Metallic/roughness values travel in unused UV.zw components of the
-112-byte skinned vertex ABI; C# Vulkan descriptor bindings and descriptor-set layout remain unchanged.
+steel. Metallic/roughness and visor-emission data travel in a dedicated
+material vec4 in the 112-byte skinned vertex ABI; C# Vulkan descriptor bindings
+and descriptor-set layout remain unchanged.
 
 `WardrobeSystem` creates an outer skinned shell from the source triangles.
 It offsets the vertices by 18 mm in normalized world scale and copies each
