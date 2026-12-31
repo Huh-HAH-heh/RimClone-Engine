@@ -1,6 +1,5 @@
 using System.Numerics;
 using Arch.Core;
-using Brutal.JoltApi;
 using Brutal.Numerics;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
@@ -39,9 +38,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public HumanoidPoseEvaluator Pose = null!;
         public Matrix4x4[] SkinMatrices = [];
         public SporeGaitSolver Gait = new();
-        public SkeletonPose RagdollPose;
-        public Ragdoll Ragdoll;
-        public bool IsRagdoll;
         public Vector3 SpawnPosition;
         public Vector3 Position;
         public Vector3 LastPinnedPosition;
@@ -64,8 +60,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private readonly World _entities;
     private readonly Unit?[] _units = new Unit[MaximumUnits];
     private HumanoidRigAsset? _rig;
-    private RagdollSettings _ragdollSettings;
-    private Skeleton _ragdollSkeleton;
     private Vector3 _lookTarget;
     private bool _hasLookTarget;
     private int _count;
@@ -75,13 +69,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public int Count => _count;
     public bool IsReady => _rig is not null;
     public int JointCount => _rig?.JointCount ?? 0;
-    public int RagdollCount { get; private set; }
     public float StanceHeight { get; private set; } = 1f;
     public float Lean { get; private set; }
     public bool WardrobeEnabled { get; set; }
-    public string Status => _rig is null
-        ? "loading rig"
-        : $"{_count}/{MaximumUnits}" + (RagdollCount > 0 ? $" | ragdoll {RagdollCount}" : string.Empty);
+    public string Status => _rig is null ? "loading rig" : $"{_count}/{MaximumUnits}";
 
     public HumanoidUnitSystem(TerrainPhysicsWorld physics, World entities)
     {
@@ -103,20 +94,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
             throw new InvalidOperationException("Assign the humanoid rig before spawning units.");
 
         _rig = rig;
-        try
-        {
-            _ragdollSettings = _physics.CreateHumanoidRagdollSettings(rig, out _ragdollSkeleton);
-            TerrainDiagnostics.Sim(
-                $"[UNIT] RAGDOLL_SETTINGS_READY bones={SporeRagdollLayout.Bones.Length} " +
-                $"constraints={SporeRagdollLayout.Bones.Length - 1}");
-        }
-        catch (Exception exception)
-        {
-            _ragdollSettings = default;
-            _ragdollSkeleton = default;
-            TerrainDiagnostics.Sim(
-                $"[UNIT] RAGDOLL_SETTINGS_FAILED error={exception.GetBaseException().Message}");
-        }
     }
 
     public bool Spawn(Vector3 surfacePosition)
@@ -180,8 +157,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             _units[_count++] = unit;
             TerrainDiagnostics.Sim(
                 $"[UNIT] UNIT_SPAWNED id={id} entity={entity} position={spawn} " +
-                $"controller=CharacterVirtual joints={_rig.JointCount} animation=spore-bind-pose " +
-                $"ragdoll={(!_ragdollSettings.IsNull())}");
+                $"controller=CharacterVirtual joints={_rig.JointCount} animation=spore-bind-pose");
             return true;
         }
         catch
@@ -202,19 +178,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
         for (int i = 0; i < _count; i++)
         {
             Unit unit = _units[i]!;
-            if (unit.IsRagdoll)
-            {
-                unit.Ragdoll.GetPose(unit.RagdollPose);
-                unit.Position = ToVector3(unit.RagdollPose.GetRootOffset());
-                unit.Pose.EvaluateRagdoll(
-                    unit.RagdollPose,
-                    unit.ModelScale,
-                    unit.SkinMatrices);
-                continue;
-            }
-
             Vector3 position = ToVector3(unit.Character.GetPosition());
             unit.Position = position;
+
             unit.CurrentStanceHeight = MoveTowards(
                 unit.CurrentStanceHeight, StanceHeight, dt * 2.8f);
             float leanBlend = 1f - MathF.Exp(-dt * 12f);
@@ -267,12 +233,19 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
             UpdateBodySprings(unit, velocity, dt);
             GetAxes(unit.Yaw, out Vector3 right, out Vector3 forward);
+
             float pelvisOffset = GetPelvisOffset(unit);
-            Vector3 hipWorld = GetBoneWorld(unit, HumanoidBone.Hips, GetModelRootWorld(unit)) +
-                               Vector3.UnitY * pelvisOffset;
+            Vector3 hipWorld = GetBoneWorld(
+                unit,
+                HumanoidBone.Hips,
+                GetModelRootWorld(unit)) + Vector3.UnitY * pelvisOffset;
+
+            // Step prediction uses planar CharacterVirtual velocity only. The
+            // foot solver owns the planted world coordinates independently.
+            Vector3 planarVelocity = new(velocity.X, 0f, velocity.Z);
             unit.Gait.Update(
                 hipWorld,
-                velocity,
+                planarVelocity,
                 unit.Yaw,
                 unit.CurrentStanceHeight,
                 dt,
@@ -289,82 +262,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         _hasLookTarget = enabled && IsFinite(worldPosition);
         if (_hasLookTarget)
             _lookTarget = worldPosition;
-    }
-
-    public void ApplyImpact(Vector3 impactPosition, Vector3 impactNormal, bool explosive)
-    {
-        if (_disposed || _rig is null || _ragdollSettings.IsNull())
-        {
-            if (_count > 0 && _ragdollSettings.IsNull())
-                TerrainDiagnostics.Sim("[UNIT] RAGDOLL_IMPACT_IGNORED reason=settings-unavailable");
-            return;
-        }
-
-        float radius = explosive ? 5.5f : 2.2f;
-        float impulseStrength = explosive ? 170f : 72f;
-        int converted = 0;
-
-        for (int i = 0; i < _count; i++)
-        {
-            Unit unit = _units[i]!;
-            if (unit.IsRagdoll)
-                continue;
-
-            Vector3 delta = unit.Position - impactPosition;
-            float distanceSquared = delta.LengthSquared();
-            if (distanceSquared > radius * radius)
-                continue;
-
-            float distance = MathF.Sqrt(MathF.Max(distanceSquared, 0f));
-            Vector3 direction = distance > 1e-4f
-                ? delta / distance
-                : NormalizeOrUp(impactNormal);
-            direction = NormalizeOrUp(direction + Vector3.UnitY * (explosive ? 0.36f : 0.18f));
-            float falloff = 1f - Math.Clamp(distance / radius, 0f, 1f);
-            Vector3 impulse = direction * (impulseStrength * MathF.Max(0.18f, falloff));
-
-            SkeletonPose pose = SkeletonPose.Create();
-            Ragdoll ragdoll = default;
-            bool addedToPhysics = false;
-            try
-            {
-                pose.SetSkeleton(_ragdollSkeleton);
-                Vector3 modelRoot = GetModelRootWorld(unit);
-                unit.Pose.WriteRagdollPose(pose, modelRoot, unit.ModelScale);
-                ragdoll = _physics.CreateHumanoidRagdoll(_ragdollSettings, (ulong)unit.Id);
-                ragdoll.SetPose(pose);
-                ragdoll.AddToPhysicsSystem(Activation.Activate);
-                addedToPhysics = true;
-                ragdoll.AddImpulse(new float3(impulse.X, impulse.Y, impulse.Z));
-
-                unit.Character.Dispose();
-                unit.Character = default;
-                unit.Ragdoll = ragdoll;
-                unit.RagdollPose = pose;
-                unit.IsRagdoll = true;
-                unit.Ragdoll.GetPose(unit.RagdollPose);
-                unit.Position = ToVector3(unit.RagdollPose.GetRootOffset());
-                unit.Pose.EvaluateRagdoll(unit.RagdollPose, unit.ModelScale, unit.SkinMatrices);
-                converted++;
-                RagdollCount++;
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] RAGDOLL_ENTER id={unit.Id} type={(explosive ? "explosion" : "impact")} " +
-                    $"distance={distance:0.###} impulse={impulse}");
-            }
-            catch (Exception exception)
-            {
-                if (addedToPhysics && !ragdoll.IsNull())
-                    ragdoll.RemoveFromPhysicsSystem();
-                if (!ragdoll.IsNull())
-                    ragdoll.Dispose();
-                pose.Dispose();
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] RAGDOLL_ENTER_FAILED id={unit.Id} error={exception.GetBaseException().Message}");
-            }
-        }
-
-        TerrainDiagnostics.Sim(
-            $"[UNIT] RAGDOLL_IMPACT type={(explosive ? "explosion" : "impact")} converted={converted}");
     }
 
     public void SetStanceHeight(float value) =>
@@ -407,12 +304,22 @@ internal sealed class HumanoidUnitSystem : IDisposable
             MathF.Sqrt(MathF.Max(0f, rightLength * rightLength - rightHorizontalSquared));
 
         float lowestFootY = MathF.Min(left.WorldPosition.Y, right.WorldPosition.Y);
-        float standingHipY = MathF.Min(leftStandingY, rightStandingY);
-        float crouchHeight = Math.Clamp((standingHipY - lowestFootY) * 0.66f, 0.38f, 0.68f);
+        // The minimum admissible hip height makes the most extended leg reach
+        // its full segment length; the other leg bends through FABRIK.
+        float fullyExtendedHipY = MathF.Min(leftStandingY, rightStandingY);
+        float crouchHeight = Math.Clamp(
+            (fullyExtendedHipY - lowestFootY) * 0.66f,
+            0.38f,
+            0.68f);
+
         float targetHipY = unit.CurrentStanceHeight <= 0.35f
-            ? Lerp(lowestFootY + 0.22f, lowestFootY + crouchHeight,
+            ? Lerp(
+                lowestFootY + 0.22f,
+                lowestFootY + crouchHeight,
                 SmoothStep(0f, 0.35f, unit.CurrentStanceHeight))
-            : Lerp(lowestFootY + crouchHeight, standingHipY,
+            : Lerp(
+                lowestFootY + crouchHeight,
+                fullyExtendedHipY,
                 SmoothStep(0.35f, 1f, unit.CurrentStanceHeight));
 
         Vector3 hips = GetBoneWorld(unit, HumanoidBone.Hips, root);
@@ -503,7 +410,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
     private static float SmoothStep(float min, float max, float value)
     {
-        float t = Math.Clamp((value - min) / MathF.Max(max - min, 1e-5f), 0f, 1f);
+        float t = Math.Clamp(
+            (value - min) / MathF.Max(max - min, 1e-5f),
+            0f,
+            1f);
         return t * t * (3f - 2f * t);
     }
 
@@ -531,12 +441,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
             instances[i] = new HumanoidRenderInstance
             {
-                Position = unit.IsRagdoll
-                    ? ToVector3(unit.RagdollPose.GetRootOffset())
-                    : GetModelRootWorld(unit),
-                Rotation = unit.IsRagdoll
-                    ? Quaternion.Identity
-                    : Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw),
+                Position = GetModelRootWorld(unit),
+                Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw),
                 Scale = new Vector3(unit.ModelScale),
                 Tint = Vector4.One,
                 BoneOffset = boneOffset,
@@ -551,13 +457,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private static Vector3 ToVector3(float3 value) =>
         new(value.X, value.Y, value.Z);
 
-    private static Vector3 NormalizeOrUp(Vector3 value) =>
-        value.LengthSquared() > 1e-8f && IsFinite(value)
-            ? Vector3.Normalize(value)
-            : Vector3.UnitY;
-
     private static bool IsFinite(Vector3 value) =>
-        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+        float.IsFinite(value.X) &&
+        float.IsFinite(value.Y) &&
+        float.IsFinite(value.Z);
 
     public void Dispose()
     {
@@ -568,25 +471,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
         for (int i = _count - 1; i >= 0; i--)
         {
             Unit unit = _units[i]!;
-            if (unit.IsRagdoll)
-            {
-                unit.Ragdoll.RemoveFromPhysicsSystem();
-                unit.Ragdoll.Dispose();
-                unit.RagdollPose.Dispose();
-            }
-            else if (!unit.Character.IsNull())
-            {
-                unit.Character.Dispose();
-            }
+            unit.Character.Dispose();
             _entities.Destroy(unit.Entity);
             _units[i] = null;
         }
 
         _count = 0;
-        RagdollCount = 0;
-        if (!_ragdollSettings.IsNull())
-            _ragdollSettings.Dispose();
-        if (!_ragdollSkeleton.IsNull())
-            _ragdollSkeleton.Dispose();
     }
 }
