@@ -242,36 +242,3 @@ internal sealed class SporeGaitSolver
         float.IsFinite(value.Y) &&
         float.IsFinite(value.Z);
 }
-
-internal static class SporeRagdollLayout
-{
-    internal static readonly HumanoidBone[] Bones =
-    [
-        HumanoidBone.Hips,
-        HumanoidBone.Spine2,
-        HumanoidBone.Head,
-        HumanoidBone.LeftArm,
-        HumanoidBone.LeftForeArm,
-        HumanoidBone.RightArm,
-        HumanoidBone.RightForeArm,
-        HumanoidBone.LeftUpLeg,
-        HumanoidBone.LeftLeg,
-        HumanoidBone.RightUpLeg,
-        HumanoidBone.RightLeg
-    ];
-
-    internal static readonly int[] Parents =
-    [
-        -1,
-        0,
-        1,
-        1,
-        3,
-        1,
-        5,
-        0,
-        7,
-        0,
-        9
-    ];
-}
