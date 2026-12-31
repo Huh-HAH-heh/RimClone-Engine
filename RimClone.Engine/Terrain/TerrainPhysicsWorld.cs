@@ -368,13 +368,6 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
-    private static TerrainSampleBounds UnionBounds(
-        in TerrainSampleBounds a,
-        in TerrainSampleBounds b) =>
-        new(
-            Math.Min(a.MinX, b.MinX), Math.Min(a.MinY, b.MinY), Math.Min(a.MinZ, b.MinZ),
-            Math.Max(a.MaxX, b.MaxX), Math.Max(a.MaxY, b.MaxY), Math.Max(a.MaxZ, b.MaxZ));
-
     public int MarkDirty(in TerrainSampleBounds changedBounds, long sourceVersion = 0)
     {
         if (_disposed || changedBounds.IsEmpty)
