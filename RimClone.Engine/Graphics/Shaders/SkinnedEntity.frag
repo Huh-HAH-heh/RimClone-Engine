@@ -127,6 +127,26 @@ void main()
     float roughness = clamp(inMaterial.z, 0.045, 1.0);
     float metallic = clamp(inMaterial.y, 0.0, 1.0);
 
+    // High-frequency warp/weft fibers are world-space, so they stay stable
+    // while the skeleton moves and never require a per-unit texture upload.
+    float clothMask = (1.0 - metallic) * smoothstep(0.48, 0.82, roughness);
+    float warpFiber = sin(inWorldPosition.y * 620.0 +
+                          sin(inWorldPosition.x * 74.0) * 0.55);
+    float weftFiber = sin(inWorldPosition.x * 610.0 +
+                          sin(inWorldPosition.z * 68.0) * 0.48);
+    float fiberNoise = valueNoise(inWorldPosition * vec3(155.0, 285.0, 155.0));
+    float weave = 0.965 + (max(warpFiber, weftFiber) * 0.5 + 0.5) * 0.025 +
+                  (fiberNoise - 0.5) * 0.08;
+    albedo *= mix(1.0, weave, clothMask * 0.78);
+    roughness = mix(roughness, 0.88, clothMask * 0.62);
+
+    // Curvature darkens cloth in compressed folds (knees, elbows, armpits),
+    // without baking AO into the animated mesh or changing the vertex cache.
+    float normalCurvature = clamp(
+        (length(dFdx(normal)) + length(dFdy(normal))) * 3.2, 0.0, 1.0);
+    float jointFolds = smoothstep(0.10, 0.42, normalCurvature) * clothMask;
+    albedo *= 1.0 - jointFolds * 0.24;
+
     // Triplanar grain, panel seams and edge wear are deliberately restrained on
     // imported UV materials; they add a common industrial finish to all modules.
     vec3 micro = triplanarMicro(inWorldPosition, normal);
@@ -183,7 +203,9 @@ void main()
         (wrapNdotL * 0.045 + backScatter * 0.11);
 
     vec3 emissiveMap = texture(emissiveTextures, vec3(inTextureCoordinate, materialLayer)).rgb;
-    vec3 emissive = emissiveMap * inEmissive.rgb;
+    float visorMask = clamp(inEmissive.a, 0.0, 1.0);
+    vec3 emissive = emissiveMap * inEmissive.rgb +
+                    vec3(0.035, 0.68, 1.0) * visorMask * 2.8;
     vec3 linearColor = direct + ambientDiffuse + ambientSpecular + wrapLight + emissive;
     vec3 color = linearColor / (linearColor + vec3(1.0));
 
