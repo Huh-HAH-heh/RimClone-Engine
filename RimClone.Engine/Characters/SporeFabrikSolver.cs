@@ -3,9 +3,9 @@ using System.Numerics;
 namespace RimClone.Engine.Characters;
 
 /// <summary>
-/// Allocation-free three-joint FABRIK solver for a hip-knee-ankle chain.
-/// The endpoint remains the world-foot-lock target; the pole vector resolves
-/// the otherwise ambiguous knee plane (model +Z is the humanoid forward axis).
+/// Allocation-free 3-joint FABRIK solver. All vectors and segment lengths are
+/// in rig/model-local units; callers must convert world foot locks first.
+/// The model-space +Z pole vector keeps knees facing forward.
 /// </summary>
 internal static class SporeFabrikSolver
 {
@@ -13,57 +13,55 @@ internal static class SporeFabrikSolver
     private const float SolveToleranceSquared = 1e-8f;
 
     public static void Solve(
-        Vector3 root,
-        Vector3 initialMiddle,
-        Vector3 target,
+        Vector3 hipModel,
+        Vector3 kneeModel,
+        Vector3 ankleTargetModel,
         float upperLength,
         float lowerLength,
-        Vector3 poleForward,
-        out Vector3 solvedMiddle,
-        out Vector3 solvedEnd)
+        Vector3 poleForwardModel,
+        out Vector3 solvedKneeModel,
+        out Vector3 solvedAnkleModel)
     {
         upperLength = MathF.Max(upperLength, 1e-4f);
         lowerLength = MathF.Max(lowerLength, 1e-4f);
 
-        Vector3 rootToTarget = target - root;
-        float distance = rootToTarget.Length();
-        Vector3 axis = NormalizeOr(rootToTarget, initialMiddle - root);
+        Vector3 hipToTarget = ankleTargetModel - hipModel;
+        float distance = hipToTarget.Length();
+        Vector3 axis = NormalizeOr(hipToTarget, kneeModel - hipModel);
         if (axis.LengthSquared() < 1e-8f)
             axis = Vector3.UnitY;
 
-        Vector3 pole = ProjectPole(poleForward, axis);
-        Vector3 p0 = root;
-        Vector3 p1 = initialMiddle;
-        Vector3 p2 = target;
+        float minReach = MathF.Abs(upperLength - lowerLength) + 1e-4f;
+        float maxReach = MathF.Max(minReach, upperLength + lowerLength - 1e-4f);
+        float reach = Math.Clamp(distance, minReach, maxReach);
+        Vector3 reachableAnkle = hipModel + axis * reach;
 
-        // FABRIK backward/forward passes. The root is fixed to the hip and
-        // the terminal point is kept on the locked foot target.
+        Vector3 pole = ProjectPole(poleForwardModel, axis);
+        Vector3 p0 = hipModel;
+        Vector3 p1 = kneeModel;
+        Vector3 p2 = reachableAnkle;
+
+        // Backward/forward passes keep the hip fixed and the endpoint in the
+        // reachable annulus of the two-segment chain.
         for (int iteration = 0; iteration < IterationCount; iteration++)
         {
-            p2 = target;
+            p2 = reachableAnkle;
             p1 = p2 + NormalizeOr(p1 - p2, -axis) * lowerLength;
-            p0 = p1 + NormalizeOr(root - p1, -axis) * upperLength;
+            p0 = p1 + NormalizeOr(hipModel - p1, -axis) * upperLength;
 
-            p0 = root;
+            p0 = hipModel;
             p1 = p0 + NormalizeOr(p1 - p0, pole) * upperLength;
-            p2 = p1 + NormalizeOr(target - p1, axis) * lowerLength;
+            p2 = p1 + NormalizeOr(reachableAnkle - p1, axis) * lowerLength;
 
-            if (Vector3.DistanceSquared(p2, target) <= SolveToleranceSquared)
+            if (Vector3.DistanceSquared(p2, reachableAnkle) <= SolveToleranceSquared)
                 break;
         }
 
-        // Resolve the knee around the hip-to-ankle axis. This final pole pass
-        // preserves both segment lengths exactly on a reachable target while
-        // preventing knee flips when the chain passes through vertical.
-        float minReach = MathF.Abs(upperLength - lowerLength) + 1e-4f;
-        float maxReach = upperLength + lowerLength;
-        float reach = Math.Clamp(distance, minReach, maxReach);
         float along = (upperLength * upperLength - lowerLength * lowerLength +
                        reach * reach) / (2f * reach);
         float bend = MathF.Sqrt(MathF.Max(0f, upperLength * upperLength - along * along));
-
-        solvedMiddle = root + axis * along + pole * bend;
-        solvedEnd = target;
+        solvedKneeModel = hipModel + axis * along + pole * bend;
+        solvedAnkleModel = reachableAnkle;
     }
 
     private static Vector3 ProjectPole(Vector3 pole, Vector3 axis)

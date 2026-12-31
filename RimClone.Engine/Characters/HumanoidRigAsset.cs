@@ -50,17 +50,16 @@ internal enum HumanoidClipId : byte
     SneakPose
 }
 
-[StructLayout(LayoutKind.Sequential, Pack = 4)]
+[StructLayout(LayoutKind.Explicit, Size = 112)]
 internal struct HumanoidSkinVertex
 {
-    public Vector3 Position;
-    public Vector3 Normal;
-    public Vector2 TexCoord;
-    public Vector4 BaseColor;
-    public Vector4 JointIndices;
-    public Vector4 JointWeights;
-    public Vector4 Material;
-    public bool IsWardrobeShell;
+    [FieldOffset(0)] public Vector3 Position;
+    [FieldOffset(16)] public Vector3 Normal;
+    [FieldOffset(32)] public Vector2 TexCoord;
+    [FieldOffset(48)] public Vector4 BaseColor;
+    [FieldOffset(64)] public Vector4 JointIndices;
+    [FieldOffset(80)] public Vector4 JointWeights;
+    [FieldOffset(96)] public Vector4 Material;
 
     public HumanoidSkinVertex(
         Vector3 position,
@@ -69,8 +68,7 @@ internal struct HumanoidSkinVertex
         Vector4 baseColor,
         Vector4 jointIndices,
         Vector4 jointWeights,
-        Vector4 material,
-        bool isWardrobeShell = false)
+        Vector4 material)
     {
         Position = position;
         Normal = normal;
@@ -79,7 +77,6 @@ internal struct HumanoidSkinVertex
         JointIndices = jointIndices;
         JointWeights = jointWeights;
         Material = material;
-        IsWardrobeShell = isWardrobeShell;
     }
 }
 

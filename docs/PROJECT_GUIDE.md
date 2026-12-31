@@ -503,7 +503,12 @@ the rest-pose hierarchy, evaluates each joint matrix using the inverse-bind
 matrices, and measures the weighted skinned vertex bounds. The model scale is
 `1.80 / BindPoseHeight`; the render pivot uses the measured bind-pose minimum
 Y, so the nominal sole plane is at the sampled ground contact rather than a
-fixed capsule-center offset. The 67-joint rig fits the 128-joint palette limit.
+fixed capsule-center offset. The render pivot is the physical lower plane of
+CharacterVirtual (center position minus half the current capsule height),
+shifted by BindPoseMinY. Terrain elevation affects only
+HumanoidRenderInstance.Position; it is removed before pelvis/IK math and never
+enters local Hips translation or the skinning palette. The 67-joint rig fits
+the 128-joint palette limit.
 
 `VulkanTerrainRenderer.SkinnedEntityPass` uploads immutable geometry/index
 data once. Frame-in-flight instance and bone SSBOs are updated independently;
@@ -513,7 +518,13 @@ Sun push constants and AI Digital Vision flag. Xbot `Beta_Surface` is mapped
 to matte olive tactical material; `Beta_Joints` is mapped to dark metallic
 steel. Metallic/roughness and visor-emission data travel in a dedicated
 material vec4 in the 112-byte skinned vertex ABI; C# Vulkan descriptor bindings
-and descriptor-set layout remain unchanged.
+and descriptor-set layout remain unchanged. HumanoidSkinVertex and
+SkinnedGpuVertex are both asserted as 112 bytes with seven 16-byte lanes at
+offsets 0, 16, 32, 48, 64, 80 and 96. The source-to-GPU copy is field-by-field,
+with the four joint indices written as the uvec4 lane. Skinned geometry is
+read through the std430 SSBO (set=0,binding=0), so Vulkan vertex-input
+binding/attribute counts intentionally remain zero. GLSL layout(location=0..7)
+in the vertex shader declares stage outputs, not vertex inputs.
 
 `WardrobeSystem` creates an outer skinned shell from the source triangles.
 It offsets the vertices by 18 mm in normalized world scale and copies each
@@ -530,15 +541,26 @@ are not sampled by the runtime animator. `SporeGaitSolver` owns per-foot world
 support points, terrain normals and 0.28 s swing arcs. A planted foot stays in
 world space while `CharacterVirtual` moves. New targets use Jolt
 `NarrowPhaseQuery.CastRay` with the terrain SDF as a fallback and normal
-source. `SporeFabrikSolver` solves the 3D hip-knee-ankle chain with a forward
-pole vector; the pelvis is lowered against the lowest support foot so the
-limiting leg reaches full extension at Stance Height 1.0.
+source. Foot locks remain world-space; HumanoidPoseEvaluator converts them
+through the inverse instance transform before IK. SporeFabrikSolver receives
+only model-local hip, knee, ankle and segment lengths and clamps unreachable
+endpoints to the two-segment reach.
+
+GetPelvisDrop converts support points to metres relative to the capsule lower
+plane, clamps the result to [-0.45, 0.0] m, and cannot raise the pelvis above
+BindPose. On level terrain at StanceHeight=1.0 it returns exactly zero. The
+pose evaluator converts this bounded metre offset into source-rig units; the
+bone palette stays model-local and world placement comes only from the
+HumanoidRenderInstance transform.
 
 Stance Height is continuous from 0..1: 0..0.35 blends prone/crawl with the
 pelvis close to the ground, while 0.35..1 blends deep crouch through
 intermediate half-squats to full standing. Lean is -1..1: hips shift laterally,
-the spine rolls and the head/arms counter-rotate. Acceleration and turning
-drive spring-damper body pitch/roll; the head and upper chest track the sandbox
+the spine rolls and the head/arms counter-rotate. In upright stance the Xbot
+shoulders are rotated from BindPose to approximately 68 degrees below
+horizontal, with approximately 15 degrees of elbow bend; the arms counter-swing
+in opposite phases to the legs. Acceleration and turning drive spring-damper
+body pitch/roll; the head and upper chest track the sandbox
 cursor with `LookAt`, and nearby targets activate arm reach IK. The prone
 pose lays the spine forward and adds a crawl arm cycle.
 

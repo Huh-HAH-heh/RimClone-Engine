@@ -59,7 +59,7 @@ internal sealed class HumanoidPoseEvaluator
         float modelScale,
         float yaw,
         Vector3 modelRootWorld,
-        float pelvisOffsetMeters,
+        float pelvisDropMeters,
         in SporeFootPose leftFoot,
         in SporeFootPose rightFoot,
         float bodyPitch,
@@ -70,6 +70,10 @@ internal sealed class HumanoidPoseEvaluator
         Span<Matrix4x4> skinningMatrices)
     {
         ValidatePalette(skinningMatrices);
+        pelvisDropMeters = Math.Clamp(
+            float.IsFinite(pelvisDropMeters) ? pelvisDropMeters : 0f,
+            -0.45f,
+            0f);
         ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
 
         // Strict reset: no transforms from the previous frame or glTF clips
@@ -112,7 +116,7 @@ internal sealed class HumanoidPoseEvaluator
                 stanceHeight,
                 lean,
                 modelScale,
-                pelvisOffsetMeters,
+                pelvisDropMeters,
                 bodyPitch,
                 bodyRoll,
                 lookYaw,
@@ -123,6 +127,8 @@ internal sealed class HumanoidPoseEvaluator
 
         RebuildWorldMatrices();
 
+        // World-locked feet are converted once into rig-local coordinates here.
+        // FABRIK and the skinning palette never receive absolute world positions.
         Matrix4x4 modelToWorld =
             Matrix4x4.CreateScale(modelScale) *
             Matrix4x4.CreateFromQuaternion(yawRotation) *
@@ -337,6 +343,8 @@ internal sealed class HumanoidPoseEvaluator
         ReadOnlySpan<Matrix4x4> inverseBinds = _rig.InverseBindMatrices;
         Matrix4x4 inverseRootWorld = _rig.InverseBindRootWorld;
 
+        // Palette matrices are rig/model-local; instance world placement is
+        // applied separately by SkinnedEntity.vert through HumanoidRenderInstance.
         for (int i = 0; i < _rig.JointCount; i++)
         {
             Matrix4x4 jointWorld = _nodeWorldMatrices[jointNodeIndices[i]];

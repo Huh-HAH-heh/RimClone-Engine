@@ -50,7 +50,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float CurrentStanceHeight = 1f;
         public float CurrentLean;
         public float CapsuleHeight = 1.8f;
-        public float GroundY;
         public float BodyPitch;
         public float BodyPitchVelocity;
         public float BodyRoll;
@@ -142,7 +141,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 SpawnPosition = spawn,
                 Position = spawn,
                 LastPinnedPosition = spawn,
-                GroundY = surfaceY,
                 PatrolPhase = id * 1.71f,
                 CurrentStanceHeight = StanceHeight,
                 CurrentLean = Lean,
@@ -223,7 +221,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
             _physics.UpdateWorkerCharacter(ref unit.Character, desired, dt);
             position = ToVector3(unit.Character.GetPosition());
             unit.Position = position;
-            unit.GroundY = position.Y - unit.CapsuleHeight * 0.5f;
 
             float3 rawVelocity = unit.Character.GetLinearVelocity();
             Vector3 velocity = ToVector3(rawVelocity);
@@ -235,11 +232,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
             UpdateBodySprings(unit, velocity, dt);
             GetAxes(unit.Yaw, out Vector3 right, out Vector3 forward);
 
-            float pelvisOffset = GetPelvisOffset(unit);
+            float pelvisDrop = GetPelvisDrop(unit);
             Vector3 hipWorld = GetBoneWorld(
                 unit,
                 HumanoidBone.Hips,
-                GetModelRootWorld(unit)) + Vector3.UnitY * pelvisOffset;
+                GetModelRootWorld(unit)) + Vector3.UnitY * pelvisDrop;
 
             // Step prediction uses planar CharacterVirtual velocity only. The
             // foot solver owns the planted world coordinates independently.
@@ -254,7 +251,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 forward,
                 _physics);
 
-            EvaluatePose(unit, pelvisOffset);
+            EvaluatePose(unit, pelvisDrop);
         }
     }
 
@@ -277,41 +274,64 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public void AdjustLean(float delta) =>
         SetLean(Lean + delta);
 
-    private float GetPelvisOffset(Unit unit)
+    private float GetPelvisDrop(Unit unit)
     {
-        Vector3 root = GetModelRootWorld(unit);
-        Quaternion yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw);
-        Vector3 leftHip = root + Vector3.Transform(
-            unit.Pose.GetBindPoseBonePosition(HumanoidBone.LeftUpLeg) * unit.ModelScale, yaw);
-        Vector3 rightHip = root + Vector3.Transform(
-            unit.Pose.GetBindPoseBonePosition(HumanoidBone.RightUpLeg) * unit.ModelScale, yaw);
+        if (_rig is null)
+            return 0f;
+
+        const float maxPelvisDropMeters = 0.45f;
+        float scale = MathF.Max(unit.ModelScale, 1e-4f);
+        Quaternion inverseYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -unit.Yaw);
+        Vector3 capsuleBaseWorld = GetCapsuleBaseWorld(unit);
+        float bindPoseMinY = _rig.BindPoseMinY;
+
+        // Work in metres relative to the capsule lower plane. Absolute terrain
+        // elevation is removed before calculating any pelvis or leg height.
+        Vector3 ToCapsuleLocal(Vector3 worldPosition) =>
+            Vector3.Transform(worldPosition - capsuleBaseWorld, inverseYaw);
+
+        Vector3 BindBoneLocal(HumanoidBone bone) =>
+            (unit.Pose.GetBindPoseBonePosition(bone) - Vector3.UnitY * bindPoseMinY) * scale;
 
         SporeFootPose left = unit.Gait.Left;
         SporeFootPose right = unit.Gait.Right;
-        float leftLength = unit.Pose.GetLegLength(
-            HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) * unit.ModelScale;
-        float rightLength = unit.Pose.GetLegLength(
-            HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) * unit.ModelScale;
+        float leftFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.LeftFoot) * scale;
+        float rightFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.RightFoot) * scale;
 
-        float leftFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.LeftFoot) * unit.ModelScale;
-        float rightFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.RightFoot) * unit.ModelScale;
-        Vector3 leftAnkleTarget = left.WorldPosition + left.WorldNormal * leftFootOffset;
-        Vector3 rightAnkleTarget = right.WorldPosition + right.WorldNormal * rightFootOffset;
+        Vector3 leftContact = ToCapsuleLocal(left.WorldPosition);
+        Vector3 rightContact = ToCapsuleLocal(right.WorldPosition);
+        Vector3 leftAnkle = ToCapsuleLocal(left.WorldPosition + left.WorldNormal * leftFootOffset);
+        Vector3 rightAnkle = ToCapsuleLocal(right.WorldPosition + right.WorldNormal * rightFootOffset);
+        Vector3 leftHip = BindBoneLocal(HumanoidBone.LeftUpLeg);
+        Vector3 rightHip = BindBoneLocal(HumanoidBone.RightUpLeg);
+        Vector3 bindHips = BindBoneLocal(HumanoidBone.Hips);
+
+        float leftLength = unit.Pose.GetLegLength(
+            HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) * scale;
+        float rightLength = unit.Pose.GetLegLength(
+            HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) * scale;
 
         float leftHorizontalSquared =
-            Square(leftAnkleTarget.X - leftHip.X) +
-            Square(leftAnkleTarget.Z - leftHip.Z);
+            Square(leftAnkle.X - leftHip.X) +
+            Square(leftAnkle.Z - leftHip.Z);
         float rightHorizontalSquared =
-            Square(rightAnkleTarget.X - rightHip.X) +
-            Square(rightAnkleTarget.Z - rightHip.Z);
-        float leftStandingY = leftAnkleTarget.Y +
+            Square(rightAnkle.X - rightHip.X) +
+            Square(rightAnkle.Z - rightHip.Z);
+        float leftStandingY = leftAnkle.Y +
             MathF.Sqrt(MathF.Max(0f, leftLength * leftLength - leftHorizontalSquared));
-        float rightStandingY = rightAnkleTarget.Y +
+        float rightStandingY = rightAnkle.Y +
             MathF.Sqrt(MathF.Max(0f, rightLength * rightLength - rightHorizontalSquared));
 
-        float lowestFootY = MathF.Min(left.WorldPosition.Y, right.WorldPosition.Y);
-        // The minimum admissible hip height makes the most extended leg reach
-        // its full segment length; the other leg bends through FABRIK.
+        // Preserve the imported BindPose exactly for level, upright support.
+        bool levelStandingSupport =
+            unit.CurrentStanceHeight >= 0.999f &&
+            MathF.Abs(leftContact.Y - rightContact.Y) <= 0.025f &&
+            left.WorldNormal.Y >= 0.98f &&
+            right.WorldNormal.Y >= 0.98f;
+        if (levelStandingSupport)
+            return 0f;
+
+        float lowestFootY = MathF.Min(leftContact.Y, rightContact.Y);
         float fullyExtendedHipY = MathF.Min(leftStandingY, rightStandingY);
         float crouchHeight = Math.Clamp(
             (fullyExtendedHipY - lowestFootY) * 0.66f,
@@ -328,10 +348,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 fullyExtendedHipY,
                 SmoothStep(0.35f, 1f, unit.CurrentStanceHeight));
 
-        Vector3 hips = GetBoneWorld(unit, HumanoidBone.Hips, root);
-        return targetHipY - hips.Y;
-    }
+        float dropMeters = targetHipY - bindHips.Y;
+        if (!float.IsFinite(dropMeters))
+            return 0f;
 
+        // Pelvis is allowed to descend only; it cannot rise above BindPose.
+        return Math.Clamp(dropMeters, -maxPelvisDropMeters, 0f);
+    }
     private void UpdateBodySprings(Unit unit, Vector3 velocity, float deltaTime)
     {
         if (deltaTime <= 1e-5f)
@@ -349,7 +372,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         Spring(ref unit.BodyRoll, ref unit.BodyRollVelocity, targetRoll, deltaTime, 13f);
     }
 
-    private void EvaluatePose(Unit unit, float? pelvisOffset = null)
+    private void EvaluatePose(Unit unit, float? pelvisDrop = null)
     {
         if (_rig is null)
             return;
@@ -360,7 +383,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.ModelScale,
             unit.Yaw,
             GetModelRootWorld(unit),
-            pelvisOffset ?? GetPelvisOffset(unit),
+            pelvisDrop ?? GetPelvisDrop(unit),
             unit.Gait.Left,
             unit.Gait.Right,
             unit.BodyPitch,
@@ -371,11 +394,18 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.SkinMatrices);
     }
 
-    private Vector3 GetModelRootWorld(Unit unit) =>
+    private static Vector3 GetCapsuleBaseWorld(Unit unit) =>
         new(
             unit.Position.X,
-            unit.GroundY - _rig!.BindPoseMinY * unit.ModelScale,
+            unit.Position.Y - unit.CapsuleHeight * 0.5f,
             unit.Position.Z);
+
+    private Vector3 GetModelRootWorld(Unit unit)
+    {
+        Vector3 capsuleBase = GetCapsuleBaseWorld(unit);
+        capsuleBase.Y -= _rig!.BindPoseMinY * unit.ModelScale;
+        return capsuleBase;
+    }
 
     private Vector3 GetBoneWorld(Unit unit, HumanoidBone bone, Vector3 modelRoot)
     {

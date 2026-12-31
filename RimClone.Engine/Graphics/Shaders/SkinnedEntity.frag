@@ -204,8 +204,9 @@ void main()
 
     vec3 emissiveMap = texture(emissiveTextures, vec3(inTextureCoordinate, materialLayer)).rgb;
     float visorMask = clamp(inEmissive.a, 0.0, 1.0);
-    vec3 emissive = emissiveMap * inEmissive.rgb +
-                    vec3(0.035, 0.68, 1.0) * visorMask * 2.8;
+    // Material emissive texture and the cyan boost are both visor-only.
+    vec3 emissive = (emissiveMap * inEmissive.rgb +
+                     vec3(0.035, 0.68, 1.0) * 2.8) * visorMask;
     vec3 linearColor = direct + ambientDiffuse + ambientSpecular + wrapLight + emissive;
     vec3 color = linearColor / (linearColor + vec3(1.0));
 
@@ -214,7 +215,7 @@ void main()
         color = mix(color, vec3(1.0, 0.24, 0.035), 0.42);
 
     // Keep cyan optics/visors and welding emitters luminous under the sun.
-    if (emissive.r + emissive.g + emissive.b > 0.001)
+    if (visorMask > 0.001)
         color = max(color, emissive);
 
     if (pc.effects.x > 0.5)

@@ -3,6 +3,7 @@ using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Characters;
 
+/// <summary>World-space planted/swing foot target; converted to rig-local only by HumanoidPoseEvaluator.</summary>
 internal readonly record struct SporeFootPose(
     Vector3 WorldPosition,
     Vector3 WorldNormal,
@@ -11,6 +12,7 @@ internal readonly record struct SporeFootPose(
     public bool IsPlanted => SwingProgress >= 1f;
 }
 
+/// <summary>Maintains foot support and swing arcs in world space; never writes skeleton or pelvis transforms.</summary>
 internal sealed class SporeGaitSolver
 {
     private const float StepDuration = 0.28f;

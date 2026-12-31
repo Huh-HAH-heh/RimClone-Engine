@@ -101,6 +101,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Marshal.OffsetOf<T>(field).ToInt32();
 
         bool valid =
+            sizeof(HumanoidSkinVertex) == SkinnedVertexStride &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.Position)) == 0 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.Normal)) == 16 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.TexCoord)) == 32 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.BaseColor)) == 48 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.JointIndices)) == 64 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.JointWeights)) == 80 &&
+            Offset<HumanoidSkinVertex>(nameof(HumanoidSkinVertex.Material)) == 96 &&
             sizeof(SkinnedGpuVertex) == SkinnedVertexStride &&
             Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.Position)) == 0 &&
             Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.Normal)) == 16 &&
@@ -492,6 +500,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 }, null);
             _skinnedPipelineLayoutCreated = true;
 
+            // Vertex data is read from std430 SSBO set=0,binding=0, not a Vulkan vertex buffer.
+            // Binding/attribute counts intentionally remain zero; C# validates the seven lanes.
             VkPipelineVertexInputStateCreateInfo vertexInput = new();
             VkViewport viewport = new()
             {

@@ -48,6 +48,18 @@ internal static class WardrobeSystem
                 ? Vector3.Normalize(faceNormal)
                 : Vector3.UnitY;
 
+            Vector3 triangleNormal = a.Normal + b.Normal + c.Normal;
+            triangleNormal = triangleNormal.LengthSquared() > 1e-12f
+                ? Vector3.Normalize(triangleNormal)
+                : faceNormal;
+            Vector3 triangleCenter = (a.Position + b.Position + c.Position) / 3f;
+            bool visorTriangle =
+                triangleZones[triangle] == HumanoidAnatomicalZone.Head &&
+                triangleNormal.Z > 0.60f &&
+                MathF.Abs(triangleNormal.X) < 0.58f &&
+                triangleCenter.Y > sourceHeight * 0.80f &&
+                triangleCenter.Y < sourceHeight * 0.97f;
+
             Vector4 color = ZoneColor(triangleZones[triangle]);
             Vector4 material = ZoneMaterial(triangleZones[triangle]);
 
@@ -81,16 +93,8 @@ internal static class WardrobeSystem
                     vertex.Material.Z = 0.35f;
                 }
 
-                if (triangleZones[triangle] == HumanoidAnatomicalZone.Head)
-                {
-                    bool visorSurface =
-                        MathF.Abs(normal.Z) > 0.60f &&
-                        MathF.Abs(normal.X) < 0.58f &&
-                        vertex.Position.Y > sourceHeight * 0.80f &&
-                        vertex.Position.Y < sourceHeight * 0.97f;
-                    vertex.Material.W = visorSurface ? 0.78f : 0f;
-                }
-                vertex.IsWardrobeShell = true;
+                // All three triangle corners carry the same flat mask.
+                vertex.Material.W = visorTriangle ? 0.78f : 0f;
 
                 int outputVertex = shellVertexBase + source + corner;
                 vertices[outputVertex] = vertex;
