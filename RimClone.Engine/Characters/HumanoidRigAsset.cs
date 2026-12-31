@@ -27,6 +27,8 @@ internal enum HumanoidBone : byte
     RightLeg,
     LeftFoot,
     RightFoot,
+    LeftToeBase,
+    RightToeBase,
     Count
 }
 
@@ -128,6 +130,7 @@ internal sealed class HumanoidRigAsset
     private readonly HumanoidJointInfo[] _jointInfo;
     private readonly HumanoidRigNode[] _nodes;
     private readonly int[] _nodeEvaluationOrder;
+    private readonly Matrix4x4[] _bindPoseNodeWorldMatrices;
     private readonly Matrix4x4[] _inverseBindMatrices;
     private readonly Matrix4x4 _inverseBindRootWorld;
     private readonly HumanoidAnimationClip[] _clips;
@@ -175,6 +178,7 @@ internal sealed class HumanoidRigAsset
         JointNames = jointNames;
         _nodes = nodes;
         _nodeEvaluationOrder = nodeEvaluationOrder;
+        _bindPoseNodeWorldMatrices = BuildBindPoseNodeWorldMatrices(nodes, nodeEvaluationOrder);
         _jointNodeIndices = jointNodeIndices;
         _inverseBindMatrices = inverseBindMatrices;
         _inverseBindRootWorld = inverseBindRootWorld;
@@ -426,9 +430,6 @@ internal sealed class HumanoidRigAsset
             throw new InvalidDataException("Skinned GLB produced no triangle geometry.");
 
         HumanoidAnimationClip[] clips = BuildAnimationClips(model, rigNodes, nodeIndices);
-        if (clips.Length == 0)
-            throw new InvalidDataException("Skinned GLB has no skeletal animation clips.");
-
         return new HumanoidRigAsset(
             path,
             vertices,
@@ -447,6 +448,27 @@ internal sealed class HumanoidRigAsset
             wardrobe.FirstIndex,
             wardrobe.IndexCount,
             skinnedMeshNodes.Length);
+    }
+
+    private static Matrix4x4[] BuildBindPoseNodeWorldMatrices(
+        HumanoidRigNode[] nodes,
+        ReadOnlySpan<int> evaluationOrder)
+    {
+        var nodeWorld = new Matrix4x4[nodes.Length];
+        for (int i = 0; i < evaluationOrder.Length; i++)
+        {
+            int nodeIndex = evaluationOrder[i];
+            HumanoidRigNode node = nodes[nodeIndex];
+            Matrix4x4 local =
+                Matrix4x4.CreateScale(node.BaseScale) *
+                Matrix4x4.CreateFromQuaternion(node.BaseRotation) *
+                Matrix4x4.CreateTranslation(node.BaseTranslation);
+            nodeWorld[nodeIndex] = node.ParentIndex >= 0
+                ? local * nodeWorld[node.ParentIndex]
+                : local;
+        }
+
+        return nodeWorld;
     }
 
     private static Matrix4x4[] BuildBindPoseSkinMatrices(
@@ -904,6 +926,8 @@ internal sealed class HumanoidRigAsset
         if (value.Equals("RightLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightLeg;
         if (value.Equals("LeftFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftFoot;
         if (value.Equals("RightFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightFoot;
+        if (value.Equals("LeftToeBase", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftToeBase;
+        if (value.Equals("RightToeBase", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightToeBase;
         return HumanoidBone.Count;
     }
 
@@ -984,6 +1008,24 @@ internal sealed class HumanoidRigAsset
 
     internal HumanoidAnimationClip? GetClip(HumanoidClipId clip) =>
         TryGetClipIndex(clip, out int index) ? _clips[index] : null;
+
+    internal bool TryGetBoneNodeIndex(HumanoidBone bone, out int nodeIndex)
+    {
+        if (_boneIndices.TryGetValue(bone, out int jointIndex))
+        {
+            nodeIndex = _jointNodeIndices[jointIndex];
+            return true;
+        }
+
+        nodeIndex = -1;
+        return false;
+    }
+
+    internal Matrix4x4 GetBindPoseNodeWorldMatrix(int nodeIndex) =>
+        _bindPoseNodeWorldMatrices[nodeIndex];
+
+    internal int GetNodeParentIndex(int nodeIndex) =>
+        _nodes[nodeIndex].ParentIndex;
 
     internal ReadOnlySpan<HumanoidBone> JointBones => _jointBones;
     internal ReadOnlySpan<HumanoidRigNode> RigNodes => _nodes;
