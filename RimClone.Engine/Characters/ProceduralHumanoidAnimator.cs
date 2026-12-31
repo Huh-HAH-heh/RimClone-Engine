@@ -47,7 +47,10 @@ internal sealed class ProceduralHumanoidAnimator
         float prone = 1f - SmoothStep(0f, 0.35f, stance);
         float crouch = 1f - SmoothStep(0.35f, 1f, stance);
         float scale = MathF.Max(modelScale, 1e-4f);
-        float armSwing = MathF.Sin(gaitPhase) * (0.26f * (1f - prone));
+        float gaitWave = MathF.Sin(gaitPhase);
+        float armSwing = gaitWave * 0.26f * (1f - prone);
+        float crawlSwing = gaitWave * 0.34f * prone;
+        float leanRoll = lean * (12f * MathF.PI / 180f);
 
         switch (bone)
         {
@@ -63,22 +66,22 @@ internal sealed class ProceduralHumanoidAnimator
             case HumanoidBone.Spine:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.22f + prone * 0.34f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * 0.10f + bodyRoll * 0.20f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.22f + prone * 0.48f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, leanRoll * 0.18f + bodyRoll * 0.20f));
                 break;
 
             case HumanoidBone.Spine1:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.34f + prone * 0.52f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * (12f * MathF.PI / 180f) + bodyRoll * 0.36f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.34f + prone * 0.64f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, leanRoll * 0.46f + bodyRoll * 0.36f));
                 break;
 
             case HumanoidBone.Spine2:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.24f + prone * 0.30f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * (12f * MathF.PI / 180f) * 0.35f + bodyRoll * 0.28f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.24f + prone * 0.43f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, leanRoll * 0.36f + bodyRoll * 0.28f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.28f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.22f));
                 break;
@@ -94,28 +97,28 @@ internal sealed class ProceduralHumanoidAnimator
                 rotation = Compose(
                     rotation,
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.72f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.72f - prone * 0.12f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f)));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.72f - prone * 0.12f + bodyPitch * 0.10f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f) + bodyRoll * 0.14f));
                 break;
 
             case HumanoidBone.LeftArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : armSwing + prone * 0.78f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * 0.08f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : armSwing + crawlSwing + prone * 0.78f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f) + bodyRoll * 0.12f));
                 break;
 
             case HumanoidBone.RightArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : -armSwing + prone * 0.78f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * 0.08f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : -armSwing - crawlSwing + prone * 0.78f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f) + bodyRoll * 0.12f));
                 break;
 
             case HumanoidBone.LeftForeArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f + crawlSwing * 0.45f));
                 break;
 
             case HumanoidBone.RightForeArm:
