@@ -293,15 +293,20 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float rightLength = unit.Pose.GetLegLength(
             HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) * unit.ModelScale;
 
+        float leftFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.LeftFoot) * unit.ModelScale;
+        float rightFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.RightFoot) * unit.ModelScale;
+        Vector3 leftAnkleTarget = left.WorldPosition + left.WorldNormal * leftFootOffset;
+        Vector3 rightAnkleTarget = right.WorldPosition + right.WorldNormal * rightFootOffset;
+
         float leftHorizontalSquared =
-            Square(left.WorldPosition.X - leftHip.X) +
-            Square(left.WorldPosition.Z - leftHip.Z);
+            Square(leftAnkleTarget.X - leftHip.X) +
+            Square(leftAnkleTarget.Z - leftHip.Z);
         float rightHorizontalSquared =
-            Square(right.WorldPosition.X - rightHip.X) +
-            Square(right.WorldPosition.Z - rightHip.Z);
-        float leftStandingY = left.WorldPosition.Y +
+            Square(rightAnkleTarget.X - rightHip.X) +
+            Square(rightAnkleTarget.Z - rightHip.Z);
+        float leftStandingY = leftAnkleTarget.Y +
             MathF.Sqrt(MathF.Max(0f, leftLength * leftLength - leftHorizontalSquared));
-        float rightStandingY = right.WorldPosition.Y +
+        float rightStandingY = rightAnkleTarget.Y +
             MathF.Sqrt(MathF.Max(0f, rightLength * rightLength - rightHorizontalSquared));
 
         float lowestFootY = MathF.Min(left.WorldPosition.Y, right.WorldPosition.Y);
