@@ -462,8 +462,26 @@ internal sealed class HumanoidRigAsset
             out float normalizeScale,
             out int sceneRootNodeIndex,
             out Vector3 rootTranslationOffset);
-        sourceHeight = StandardizedHeightMeters;
-        bindPoseMinY = 0f;
+        Matrix4x4[] standardizedBindMatrices = BuildBindPoseSkinMatrices(
+            rigNodes,
+            evaluationOrder,
+            jointNodeIndices,
+            inverseBindMatrices,
+            inverseRootWorld);
+        MeasureBindPoseBounds(
+            bodyVertices,
+            standardizedBindMatrices,
+            out Vector3 standardizedMinimum,
+            out Vector3 standardizedMaximum);
+
+        sourceHeight = standardizedMaximum.Y - standardizedMinimum.Y;
+        bindPoseMinY = standardizedMinimum.Y;
+        if (MathF.Abs(sourceHeight - StandardizedHeightMeters) > 0.005f ||
+            MathF.Abs(bindPoseMinY) > 0.005f ||
+            MathF.Abs(standardizedMaximum.Y - StandardizedHeightMeters) > 0.005f)
+            throw new InvalidDataException(
+                $"Metric rig validation failed: minY={bindPoseMinY:0.000}m " +
+                $"maxY={standardizedMaximum.Y:0.000}m height={sourceHeight:0.000}m.");
 
         WardrobeGeometry wardrobe = WardrobeSystem.AppendShell(
             bodyVertices, bodyIndices, zones, sourceHeight);
@@ -979,6 +997,33 @@ internal sealed class HumanoidRigAsset
                 firstIndex, cursor - firstIndex);
         }
 
+    }
+
+    private static void MeasureBindPoseBounds(
+        ReadOnlySpan<HumanoidSkinVertex> vertices,
+        ReadOnlySpan<Matrix4x4> bindPoseSkinMatrices,
+        out Vector3 minimum,
+        out Vector3 maximum)
+    {
+        minimum = new Vector3(float.PositiveInfinity);
+        maximum = new Vector3(float.NegativeInfinity);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            HumanoidSkinVertex vertex = vertices[i];
+            Vector3 position = TransformBindPose(
+                vertex.Position,
+                vertex.JointIndices,
+                vertex.JointWeights,
+                bindPoseSkinMatrices);
+            if (!IsFinite(position))
+                throw new InvalidDataException(
+                    $"Normalized bind-pose vertex {i} is non-finite.");
+            minimum = Vector3.Min(minimum, position);
+            maximum = Vector3.Max(maximum, position);
+        }
+
+        if (vertices.Length == 0)
+            throw new InvalidDataException("Normalized humanoid rig contains no vertices.");
     }
 
     private static Vector3 TransformBindPose(
