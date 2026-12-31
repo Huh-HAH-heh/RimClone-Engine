@@ -7,6 +7,7 @@ using Brutal.Numerics;
 using Brutal.VulkanApi;
 using Brutal.VulkanApi.Abstractions;
 
+using RimClone.Engine.Characters;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Terrain;
@@ -33,6 +34,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         ImDrawDataPtr drawData,
         TerrainVolumeBenchMode volumeBenchMode,
         ReadOnlySpan<EntityRenderData> entityInstances,
+        ReadOnlySpan<HumanoidRenderInstance> humanoidInstances,
+        ReadOnlySpan<Matrix4x4> humanoidBoneMatrices,
         bool aiVisionEnabled)
     {
         FrameContext frame = _frames[_frameIndex];
@@ -87,6 +90,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         ResetGpuTimestampQueries(frame);
         int preparedEntityCount = PrepareEntityInstancedPass(
             _commandBuffer, _frameIndex, entityInstances);
+        int preparedSkinnedEntityCount = PrepareSkinnedEntityPass(
+            _commandBuffer, _frameIndex, humanoidInstances, humanoidBoneMatrices);
 
         WriteGpuTimestamp(frame, GpuTimestampFrameStart, VkPipelineStageFlags.TopOfPipeBit);
         WriteGpuTimestamp(frame, GpuTimestampSkyStart, VkPipelineStageFlags.BottomOfPipeBit);
@@ -155,6 +160,19 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             _commandBuffer,
             _frameIndex,
             preparedEntityCount,
+            yaw,
+            pitch,
+            cameraDistance,
+            cameraFovDegrees,
+            new Vector3(cameraTarget.X, cameraTarget.Y, cameraTarget.Z),
+            aiVisionEnabled,
+            environment.Sun.DirectionToSun,
+            environment.Sun.DirectIntensity);
+
+        DrawSkinnedEntityPass(
+            _commandBuffer,
+            _frameIndex,
+            preparedSkinnedEntityCount,
             yaw,
             pitch,
             cameraDistance,

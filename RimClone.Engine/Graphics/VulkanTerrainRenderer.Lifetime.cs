@@ -14,6 +14,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         _device.WaitIdle();
         ReleaseAllSparsePageUploads();
+        DestroySkinnedEntityPass();
         DestroyEntityInstancedPass();
         DestroyTerrainVolumeBenchResources();
 

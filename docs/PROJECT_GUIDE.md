@@ -488,6 +488,56 @@ Shader resources включены в сборку как EmbeddedResource. По�
 При изменении render path сначала проверьте обычный Beauty mode, затем сравните Material ID, Unlit albedo, Lighting only, SDF normal и Sample grid. При изменении источника данных отдельно проверяйте edit commit, GPU page patch и пересоздание dirty Jolt chunks.
 
 
+## Skinned humanoids: Xbot rig, Vulkan skinning and CharacterVirtual
+
+The optional humanoid source asset is
+`RimClone.Engine/Assets/Models/human_base.glb`. On Windows the existing
+asset downloader attempts the same Xbot GLB before copy-to-output. The runtime
+also checks `AppContext.BaseDirectory/Assets/Models/human_base.glb`: if it is
+missing, `HumanoidRigAsset.LoadOptionalAsync` requests the three.js Xbot GLB
+with a 10 second HTTP timeout, verifies the GLB 2.0 header and writes it
+atomically. Download and SharpGLTF parsing run asynchronously away from the
+GLFW/render loop. Failure is optional; the static entity pass and terrain
+continue to run without the rig.
+
+`HumanoidRigAsset` keeps the skinned meshes as one vertex/index collection.
+It reads POSITION, NORMAL, TEXCOORD_0, BaseColor, JOINTS_0 and WEIGHTS_0,
+the shared Skin.Joints hierarchy and InverseBindMatrices. The vertex input is
+packed into an explicitly validated 96-byte std430 layout: position, normal,
+UV, color, four uint joint indices and four weights. The 67-joint Mixamo rig
+is below the 128-joint palette limit. Triangles are labeled Head, Torso, Arms,
+Hands, Legs or Feet by their dominant skin influences. glTF animation samplers
+are cached at import and expose the standard idle, walk, run and sneak_pose
+clips when present.
+
+`HumanoidPoseEvaluator` samples the cached transform curves, evaluates the
+parent-first joint hierarchy and writes one skin matrix per Skin.Joints entry.
+It supports looped clips and smooth TRS blending. `HumanoidUnitSystem` stores
+one Arch entity and one Jolt CharacterVirtual per mannequin. The Jolt capsule
+uses the same terrain collider residency and ExtendedUpdate path as the
+existing virtual workers. A slow circular waypoint patrol drives the capsule;
+the actual horizontal CharacterVirtual velocity selects and blends idle/walk/run.
+The skinned render root is aligned to the capsule's ground contact and the
+imported source height is normalized to 1.8 m. The current limit is 24 units.
+
+`VulkanTerrainRenderer.SkinnedEntityPass` uploads the immutable GLB geometry
+and index data once. Each frame-in-flight has a separate instance SSBO and
+boneMatrices SSBO; each instance record contains a model matrix and
+`boneOffset`. The vertex shader performs four-weight Linear Blend Skinning.
+Its descriptor set shares the static entity PBR texture arrays and the pass
+uses the same render pass, terrain depth attachment, camera projection, live
+Sun push constants and AI Digital Vision flag as `EntityInstancedPass`.
+The explicit C# ABI checks enforce the 96-byte vertex and instance records
+before GPU resource creation; missing rig files skip this pass without
+failing renderer startup. GPU diagnostics report
+`[GPU] SKINNED_PASS_WINDOW`; runtime loading and spawn report
+`[UNIT] RIG_LOADED` and `[UNIT] UNIT_SPAWNED`.
+
+In Entity Sandbox, `Spawn Humanoid (U)` or hotkey `U` spawns at the current
+`SandboxTargetPos`. The mannequin then patrols around its spawn point.
+This stage intentionally does not include wardrobe meshes, stance modes,
+IK interaction or ragdoll physics.
+
 ## Игровой слой: процедурные CubeGrid и рабочие NPC
 
 Игровой слой использует общий Arch/Jolt/Vulkan pipeline: один Arch root entity и один Jolt
@@ -559,9 +609,12 @@ scene nodes, применяет мировые transforms узлов, получ
 При первой инициализации entity pass встроенные примитивы и импортированные треугольники
 упаковываются в общий постоянный geometry SSBO. Импорты загружаются один раз, а instanced
 records группируются по mesh и отрисовываются отдельными indexed batch вызовами. Повторных
-GPU uploads на кадр нет. Импорт сейчас статический: узловые transforms поддержаны, но
-glTF skinning и animation tracks не вычисляются. Если модель отсутствует, некорректна или
-не содержит треугольников, для неё используется процедурный fallback. Jolt collision shape
+GPU uploads на кадр нет. Общий ModelAssetCatalog остаётся статическим: узловые transforms поддержаны, но
+он не вычисляет glTF skinning и animation tracks. Skinned humanoid использует
+отдельные HumanoidRigAsset, HumanoidPoseEvaluator и SkinnedEntityPass (см. раздел
+Skinned humanoids выше). Если обычная статическая модель отсутствует, для неё
+может использоваться предусмотренный процедурный fallback; для humanoid fallback
+из примитивов не создаётся. Jolt collision shape
 блоков остаётся регулярным кубом 2×2×2 м независимо от визуального glTF. Источник
 геометрии не обязан содержать PBR-материалы или текстуры: текущий importer передаёт
 позиции/нормали, а цвет задаётся tint инстанса; material/texture channels пока не

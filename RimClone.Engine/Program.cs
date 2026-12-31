@@ -10,6 +10,7 @@ using Brutal.VulkanApi;
 using RimClone.Camera.Core;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Gameplay;
+using RimClone.Engine.Characters;
 using RimClone.Engine.WorldEnvironment;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Simulation;
@@ -536,8 +537,16 @@ internal static class Program
         // Reused staging arrays avoid allocating a per-frame entity collection.
         using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
         using var drones = new DroneSystem(terrainPhysics, cubeGrids);
+        using var humanoids = new HumanoidUnitSystem(terrainPhysics, simulation.Entities);
+
+        Task<HumanoidRigAsset?> humanoidRigLoad = HumanoidRigAsset.LoadOptionalAsync(
+            Path.Combine(AppContext.BaseDirectory, "Assets", "Models", "human_base.glb"));
+        bool humanoidRigLoadConsumed = false;
 
         var entityRenderInstances = new EntityRenderData[65536];
+        var humanoidRenderInstances = new HumanoidRenderInstance[HumanoidUnitSystem.MaximumUnits];
+        var humanoidBoneMatrices = new Matrix4x4[
+            HumanoidUnitSystem.MaximumUnits * HumanoidRigAsset.MaximumJointCount];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
@@ -648,6 +657,22 @@ internal static class Program
             if (mainMenu.IsOpen || settingsVisible || ImGui.GetIO().WantCaptureKeyboard)
                 return;
 
+            if (key == GlfwKey.U)
+            {
+                try
+                {
+                    if (simulationSandboxPanel.HasTarget)
+                        humanoids.Spawn(simulationSandboxPanel.SandboxTargetPos);
+                    else
+                        TerrainDiagnostics.Sim("[UNIT] UNIT_SPAWN_REJECTED reason=no-sandbox-target source=hotkey");
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Sim(
+                        $"[UNIT] UNIT_SPAWN_FAILED source=hotkey error={exception.GetBaseException().Message}");
+                }
+                return;
+            }
             if (key == GlfwKey.C)
             {
                 simulationSandboxPanel.ToggleBuildMode();
@@ -840,6 +865,31 @@ internal static class Program
 
         while (!window.ShouldClose)
         {
+            if (!humanoidRigLoadConsumed && humanoidRigLoad.IsCompleted)
+            {
+                humanoidRigLoadConsumed = true;
+                try
+                {
+                    // IsCompleted is checked before GetResult, so the frame
+                    // thread never waits for the optional network or GLB parser.
+                    HumanoidRigAsset? rig = humanoidRigLoad.GetAwaiter().GetResult();
+                    if (rig is not null)
+                    {
+                        bool passReady = renderer.SetHumanoidRig(rig);
+                        if (passReady)
+                            humanoids.SetRig(rig);
+                        TerrainDiagnostics.Sim(
+                            $"[UNIT] RIG_READY units={humanoids.Count} joints={rig.JointCount} " +
+                            $"gpuSkinnedPassReady={passReady}");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    TerrainDiagnostics.Sim(
+                        $"[UNIT] RIG_READY_FAILED error={exception.GetBaseException().Message}");
+                }
+            }
+
             if (volumeBenchRequested &&
                 volumeBench is null &&
                 !terrainEditor.IsPainting &&
@@ -1257,7 +1307,7 @@ internal static class Program
                 worldScene.IsSynchronizingEdits);
 
             simulationSandboxPanel.Draw(
-                terrainPhysics, simulation, cubeGrids, drones, modelAssets, settings);
+                terrainPhysics, simulation, cubeGrids, drones, modelAssets, settings, humanoids);
             bool sandboxTargetCanTrack =
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
@@ -1500,6 +1550,7 @@ internal static class Program
                 cubeGrids.RefreshTerrainSupport(colliderEditBounds);
             cubeGrids.RefreshTerrainSupport();
             drones.Update(deltaTime);
+            humanoids.Update(deltaTime);
             int physicsDebugBodyCount = 0;
             if (settings.ShowCameraTool || settings.CameraMode != 0)
                 physicsDebugBodyCount = terrainPhysics.CopyDebugBodies(physicsDebugBodies);
@@ -1620,6 +1671,13 @@ internal static class Program
 
             ReadOnlySpan<EntityRenderData> visibleEntities =
                 entityRenderInstances.AsSpan(0, visibleEntityCount);
+            int humanoidCount = humanoids.CollectRenderData(
+                humanoidRenderInstances, humanoidBoneMatrices);
+            int humanoidBoneCount = checked(humanoidCount * humanoids.JointCount);
+            ReadOnlySpan<HumanoidRenderInstance> visibleHumanoids =
+                humanoidRenderInstances.AsSpan(0, humanoidCount);
+            ReadOnlySpan<Matrix4x4> visibleHumanoidBones =
+                humanoidBoneMatrices.AsSpan(0, humanoidBoneCount);
 
             renderer.RenderFrame(
                 cameraState.Yaw,
@@ -1641,6 +1699,8 @@ internal static class Program
                 ImGui.GetDrawData(),
                 volumeBenchMode,
                 visibleEntities,
+                visibleHumanoids,
+                visibleHumanoidBones,
                 settings.EnableAiVision);
 
             // Exactly one diagnostics record for this completed RenderFrame.

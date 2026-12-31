@@ -29,6 +29,10 @@
                       LogicalName="RimClone.Engine.Graphics.Shaders.EntityInstanced.vert" />
     <EmbeddedResource Include="Graphics/Shaders/EntityInstanced.frag"
                       LogicalName="RimClone.Engine.Graphics.Shaders.EntityInstanced.frag" />
+    <EmbeddedResource Include="Graphics/Shaders/SkinnedEntity.vert"
+                      LogicalName="RimClone.Engine.Graphics.Shaders.SkinnedEntity.vert" />
+    <EmbeddedResource Include="Graphics/Shaders/SkinnedEntity.frag"
+                      LogicalName="RimClone.Engine.Graphics.Shaders.SkinnedEntity.frag" />
   </ItemGroup>
 
   <Target Name="DownloadKenneyModelsIfMissing"

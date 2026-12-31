@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Net.Http;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using RimClone.Engine.Diagnostics;
@@ -252,6 +254,69 @@ internal sealed class HumanoidRigAsset
                 $"[UNIT] RIG_LOAD_FAILED path={path} error={exception.GetBaseException().Message}");
             return null;
         }
+    }
+
+
+    private const string OptionalRigDownloadUri =
+        "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb";
+
+    private static readonly HttpClient OptionalRigHttpClient = new()
+    {
+        Timeout = TimeSpan.FromSeconds(10)
+    };
+
+    /// <summary>
+    /// Loads a local rig off-thread. If it is absent, downloads the optional
+    /// GLB asynchronously with a hard 10 second timeout, validates its GLB
+    /// header and then parses it away from the render thread.
+    /// </summary>
+    public static async Task<HumanoidRigAsset?> LoadOptionalAsync(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        path = Path.GetFullPath(path);
+
+        if (!File.Exists(path))
+        {
+            string temporaryPath = path + ".download";
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                byte[] bytes = await OptionalRigHttpClient.GetByteArrayAsync(
+                    OptionalRigDownloadUri,
+                    timeout.Token).ConfigureAwait(false);
+
+                if (bytes.Length < 12 ||
+                    bytes[0] != 0x67 || bytes[1] != 0x6C ||
+                    bytes[2] != 0x54 || bytes[3] != 0x46 ||
+                    BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4, 4)) != 2 ||
+                    BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8, 4)) != (uint)bytes.Length)
+                    throw new InvalidDataException("Downloaded Xbot asset is not a valid GLB 2.0 file.");
+
+                string? directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+
+                await File.WriteAllBytesAsync(temporaryPath, bytes).ConfigureAwait(false);
+                File.Move(temporaryPath, path, overwrite: true);
+                TerrainDiagnostics.Sim(
+                    $"[UNIT] RIG_DOWNLOADED file={Path.GetFileName(path)} bytes={bytes.Length} timeout=10s");
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    if (File.Exists(temporaryPath))
+                        File.Delete(temporaryPath);
+                }
+                catch { }
+
+                TerrainDiagnostics.Sim(
+                    $"[UNIT] RIG_OPTIONAL_DOWNLOAD_FAILED timeout=10s error={exception.GetBaseException().Message}");
+                return null;
+            }
+        }
+
+        return await Task.Run(() => TryLoad(path)).ConfigureAwait(false);
     }
 
     private static HumanoidRigAsset Load(string path)
