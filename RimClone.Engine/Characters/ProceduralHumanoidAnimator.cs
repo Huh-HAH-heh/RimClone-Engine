@@ -126,12 +126,24 @@ internal sealed class ProceduralHumanoidAnimator
         }
     }
 
-    private static Quaternion Compose(Quaternion source, params Quaternion[] offsets)
-    {
-        foreach (Quaternion offset in offsets)
-            source = Quaternion.Normalize(source * offset);
-        return source;
-    }
+    private static Quaternion Compose(Quaternion source, Quaternion a, Quaternion b) =>
+        Quaternion.Normalize(Quaternion.Normalize(source * a) * b);
+
+    private static Quaternion Compose(
+        Quaternion source,
+        Quaternion a,
+        Quaternion b,
+        Quaternion c) =>
+        Quaternion.Normalize(Quaternion.Normalize(Quaternion.Normalize(source * a) * b) * c);
+
+    private static Quaternion Compose(
+        Quaternion source,
+        Quaternion a,
+        Quaternion b,
+        Quaternion c,
+        Quaternion d) =>
+        Quaternion.Normalize(Quaternion.Normalize(
+            Quaternion.Normalize(Quaternion.Normalize(source * a) * b) * c) * d);
 
     private static float SmoothStep(float min, float max, float value)
     {
