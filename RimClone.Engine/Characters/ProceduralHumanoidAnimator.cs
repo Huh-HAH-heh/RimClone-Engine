@@ -3,7 +3,8 @@ using System.Numerics;
 namespace RimClone.Engine.Characters;
 
 /// <summary>
-/// Continuous stance, foot IK and lean offsets layered over sampled glTF pose.
+/// Adds stance, lean, look and inertial offsets to a bind-pose skeleton.
+/// Locomotion leg rotations are solved later from world-locked foot targets.
 /// </summary>
 internal sealed class ProceduralHumanoidAnimator
 {
@@ -11,13 +12,16 @@ internal sealed class ProceduralHumanoidAnimator
 
     public ProceduralHumanoidAnimator(HumanoidRigAsset rig)
     {
-        _nodeBones = new HumanoidBone[rig.RigNodes.Length];
+        ReadOnlySpan<HumanoidRigNode> nodes = rig.RigNodes;
+        _nodeBones = new HumanoidBone[nodes.Length];
         Array.Fill(_nodeBones, HumanoidBone.Count);
 
-        ReadOnlySpan<HumanoidBone> bones = rig.JointBones;
-        ReadOnlySpan<int> nodeIndices = rig.JointNodeIndices;
-        for (int i = 0; i < bones.Length; i++)
-            _nodeBones[nodeIndices[i]] = bones[i];
+        for (int i = 0; i < rig.JointCount; i++)
+        {
+            HumanoidBone bone = rig.JointBones[i];
+            if (bone != HumanoidBone.Count)
+                _nodeBones[rig.JointNodeIndices[i]] = bone;
+        }
     }
 
     public void Apply(
@@ -27,169 +31,111 @@ internal sealed class ProceduralHumanoidAnimator
         float stanceHeight,
         float lean,
         float modelScale,
-        float leftFootHeightDelta,
-        float rightFootHeightDelta)
+        float pelvisOffsetMeters,
+        float bodyPitch,
+        float bodyRoll,
+        float lookYaw,
+        float lookPitch,
+        float gaitPhase,
+        bool reaching)
     {
         HumanoidBone bone = _nodeBones[nodeIndex];
         if (bone == HumanoidBone.Count)
             return;
 
-        float stance = Math.Clamp(float.IsFinite(stanceHeight) ? stanceHeight : 1f, 0f, 1f);
-        float sideLean = Math.Clamp(float.IsFinite(lean) ? lean : 0f, -1f, 1f);
-        float localScale = Math.Max(float.IsFinite(modelScale) ? modelScale : 1f, 1e-4f);
-
-        float crouch = 1f - SmoothStep(0.35f, 1f, stance);
+        float stance = Math.Clamp(stanceHeight, 0f, 1f);
         float prone = 1f - SmoothStep(0f, 0.35f, stance);
-        float radians = MathF.PI / 180f;
-
-        float pelvisLowering = 0.25f * crouch + 0.66f * prone;
-        float pelvisHeight = Math.Max(0.20f, 0.88f - pelvisLowering);
-        float forwardReach = 0.06f * crouch + 0.34f * prone;
-
-        SolveTwoBone(
-            0.45f, 0.45f,
-            Math.Max(0.06f, pelvisHeight - leftFootHeightDelta),
-            forwardReach,
-            out float leftHip,
-            out float leftKnee);
-        SolveTwoBone(
-            0.45f, 0.45f,
-            Math.Max(0.06f, pelvisHeight - rightFootHeightDelta),
-            forwardReach,
-            out float rightHip,
-            out float rightKnee);
-
-        // The solver is additive to the imported animation. Subtract the
-        // straight standing solution so stance=1 on flat ground is neutral.
-        SolveTwoBone(0.45f, 0.45f, 0.88f, 0f,
-            out float standingHip, out float standingKnee);
-        leftHip -= standingHip;
-        rightHip -= standingHip;
-        leftKnee -= standingKnee;
-        rightKnee -= standingKnee;
+        float crouch = 1f - SmoothStep(0.35f, 1f, stance);
+        float scale = MathF.Max(modelScale, 1e-4f);
+        float armSwing = MathF.Sin(gaitPhase) * (0.26f * (1f - prone));
 
         switch (bone)
         {
             case HumanoidBone.Hips:
-                translation.Y -= pelvisLowering / localScale;
-                translation.X += sideLean * 0.12f / localScale;
+                translation.Y += pelvisOffsetMeters / scale;
+                translation.X += lean * 0.12f / scale;
+                rotation = Compose(
+                    rotation,
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, -lookYaw * 0.06f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * 0.05f));
                 break;
 
             case HumanoidBone.Spine:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, prone * 0.40f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.22f + prone * 0.34f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * 0.10f + bodyRoll * 0.20f));
                 break;
 
             case HumanoidBone.Spine1:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, prone * 0.72f) *
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, sideLean * 12f * radians));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.34f + prone * 0.52f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * (12f * MathF.PI / 180f) + bodyRoll * 0.36f));
                 break;
 
             case HumanoidBone.Spine2:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, prone * 0.36f) *
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, sideLean * 12f * radians));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.24f + prone * 0.30f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, lean * (12f * MathF.PI / 180f) * 0.35f + bodyRoll * 0.28f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.28f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.22f));
                 break;
 
             case HumanoidBone.Neck:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -prone * 0.25f) *
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -sideLean * 0.12f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.28f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.28f - prone * 0.16f));
                 break;
 
             case HumanoidBone.Head:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -prone * 0.38f) *
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -sideLean * 18f * radians));
-                break;
-
-            case HumanoidBone.LeftUpLeg:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, leftHip));
-                break;
-
-            case HumanoidBone.RightUpLeg:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, rightHip));
-                break;
-
-            case HumanoidBone.LeftLeg:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, leftKnee));
-                break;
-
-            case HumanoidBone.RightLeg:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, rightKnee));
-                break;
-
-            case HumanoidBone.LeftFoot:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -leftHip - leftKnee * 0.72f));
-                break;
-
-            case HumanoidBone.RightFoot:
-                rotation = Compose(
-                    rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -rightHip - rightKnee * 0.72f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.72f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.72f - prone * 0.12f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f)));
                 break;
 
             case HumanoidBone.LeftArm:
+                rotation = Compose(
+                    rotation,
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : armSwing + prone * 0.78f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * 0.08f));
+                break;
+
             case HumanoidBone.RightArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, prone * 0.24f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : -armSwing + prone * 0.78f),
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * 0.08f));
+                break;
+
+            case HumanoidBone.LeftForeArm:
+                rotation = Compose(
+                    rotation,
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f));
+                break;
+
+            case HumanoidBone.RightForeArm:
+                rotation = Compose(
+                    rotation,
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f));
                 break;
         }
     }
 
-    private static void SolveTwoBone(
-        float upperLength,
-        float lowerLength,
-        float verticalReach,
-        float forwardReach,
-        out float hipAngle,
-        out float kneeAngle)
+    private static Quaternion Compose(Quaternion source, params Quaternion[] offsets)
     {
-        float distance = MathF.Sqrt(
-            verticalReach * verticalReach + forwardReach * forwardReach);
-        distance = Math.Clamp(
-            distance,
-            MathF.Abs(upperLength - lowerLength) + 1e-3f,
-            upperLength + lowerLength - 1e-3f);
-
-        float kneeCosine = Math.Clamp(
-            (upperLength * upperLength + lowerLength * lowerLength - distance * distance) /
-            (2f * upperLength * lowerLength),
-            -1f,
-            1f);
-        kneeAngle = MathF.PI - MathF.Acos(kneeCosine);
-
-        float hipCosine = Math.Clamp(
-            (upperLength * upperLength + distance * distance - lowerLength * lowerLength) /
-            (2f * upperLength * distance),
-            -1f,
-            1f);
-        hipAngle = MathF.Atan2(forwardReach, verticalReach) - MathF.Acos(hipCosine);
+        foreach (Quaternion offset in offsets)
+            source = Quaternion.Normalize(source * offset);
+        return source;
     }
 
-    private static float SmoothStep(float start, float end, float value)
+    private static float SmoothStep(float min, float max, float value)
     {
-        float t = Math.Clamp((value - start) / Math.Max(end - start, 1e-5f), 0f, 1f);
+        float t = Math.Clamp((value - min) / MathF.Max(max - min, 1e-5f), 0f, 1f);
         return t * t * (3f - 2f * t);
     }
-
-    private static Quaternion Compose(Quaternion current, Quaternion offset) =>
-        Quaternion.Normalize(current * offset);
 }
