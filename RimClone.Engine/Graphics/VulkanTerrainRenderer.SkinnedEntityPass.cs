@@ -15,12 +15,12 @@ namespace RimClone.Engine.Graphics;
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
     private const int SkinnedInstanceCapacity = HumanoidUnitSystem.MaximumUnits;
-    private const int SkinnedVertexStride = 96;
+    private const int SkinnedVertexStride = 112;
     private const int SkinnedInstanceStride = 96;
 
     // std430 SkinnedVertex:
     // vec4 Position, vec4 Normal, vec4 UV, vec4 BaseColor,
-    // uvec4 JointIndices, vec4 JointWeights.
+    // uvec4 JointIndices, vec4 JointWeights, vec4 Material.
     [StructLayout(LayoutKind.Explicit, Size = SkinnedVertexStride)]
     private struct SkinnedGpuVertex
     {
@@ -33,6 +33,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(72)] public uint JointZ;
         [FieldOffset(76)] public uint JointW;
         [FieldOffset(80)] public Vector4 JointWeights;
+        [FieldOffset(96)] public Vector4 Material;
     }
 
     // std430 SkinnedInstance: mat4 model, vec4 tint, uvec4 metadata.
@@ -110,6 +111,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.JointZ)) == 72 &&
             Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.JointW)) == 76 &&
             Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.JointWeights)) == 80 &&
+            Offset<SkinnedGpuVertex>(nameof(SkinnedGpuVertex.Material)) == 96 &&
             sizeof(SkinnedGpuInstance) == SkinnedInstanceStride &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Model)) == 0 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Tint)) == 64 &&
@@ -188,14 +190,14 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 Position = new Vector4(source.Position, 1f),
                 Normal = new Vector4(source.Normal, 0f),
-                TexCoord = new Vector4(
-                    source.TexCoord, source.Material.Y, source.Material.Z),
+                TexCoord = new Vector4(source.TexCoord, 0f, 0f),
                 BaseColor = source.BaseColor,
                 JointX = checked((uint)source.JointIndices.X),
                 JointY = checked((uint)source.JointIndices.Y),
                 JointZ = checked((uint)source.JointIndices.Z),
                 JointW = checked((uint)source.JointIndices.W),
-                JointWeights = source.JointWeights
+                JointWeights = source.JointWeights,
+                Material = source.Material
             };
         }
 
