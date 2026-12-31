@@ -65,10 +65,22 @@ internal static class WardrobeSystem
                     : faceNormal;
 
                 // Preserve the original JOINTS_0 / WEIGHTS_0 exactly.
+                Vector4 sourceMaterial = vertex.Material;
                 vertex.Position += normal * shellOffset;
                 vertex.Normal = normal;
                 vertex.BaseColor = color;
                 vertex.Material = material;
+
+                // Preserve the source GLB's Beta_Joints mask when clothing is
+                // enabled: those hinge triangles stay dark brushed steel rather
+                // than being painted over as fabric sleeves or trousers.
+                if (sourceMaterial.Y >= 0.60f)
+                {
+                    vertex.BaseColor = new Vector4(0.10f, 0.12f, 0.14f, 1f);
+                    vertex.Material.Y = 0.85f;
+                    vertex.Material.Z = 0.35f;
+                }
+
                 if (triangleZones[triangle] == HumanoidAnatomicalZone.Head)
                 {
                     bool visorSurface =
