@@ -3,6 +3,7 @@ using Brutal.ImGuiApi;
 using RimClone.Camera.Core;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Graphics;
 using RimClone.Engine.Gameplay;
 using RimClone.Engine.Characters;
 using RimClone.Engine.Grids;
