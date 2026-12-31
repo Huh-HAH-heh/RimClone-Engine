@@ -38,7 +38,8 @@ internal readonly record struct ClothLayerDefinition(
     ClothLayerMask HidesLowerLayers,
     float ArmorRating,
     bool RequiresHelmetForSeal,
-    VisibleBodyPartsMask CoveredParts);
+    VisibleBodyPartsMask CoveredParts,
+    float ShellOffsetMeters);
 
 internal readonly record struct WardrobeGeometry(
     HumanoidSkinVertex[] Vertices,
@@ -62,20 +63,20 @@ internal static class WardrobeSystem
         new(ClothLayerMask.Underwear, ClothLayerMask.None, 0f, false,
             VisibleBodyPartsMask.Torso | VisibleBodyPartsMask.LeftArm |
             VisibleBodyPartsMask.RightArm | VisibleBodyPartsMask.LeftLeg |
-            VisibleBodyPartsMask.RightLeg),
+            VisibleBodyPartsMask.RightLeg, 0f),
         new(ClothLayerMask.Jumpsuit, ClothLayerMask.Underwear, 1f, false,
             VisibleBodyPartsMask.Torso | VisibleBodyPartsMask.LeftArm |
             VisibleBodyPartsMask.RightArm | VisibleBodyPartsMask.LeftLeg |
-            VisibleBodyPartsMask.RightLeg),
+            VisibleBodyPartsMask.RightLeg, JumpsuitOffsetMeters),
         new(ClothLayerMask.ArmorVest, ClothLayerMask.Jumpsuit, 18f, false,
-            VisibleBodyPartsMask.Torso),
+            VisibleBodyPartsMask.Torso, ArmorVestOffsetMeters),
         new(ClothLayerMask.HeadgearMask, ClothLayerMask.None, 8f, true,
-            VisibleBodyPartsMask.Head),
+            VisibleBodyPartsMask.Head, HelmetOffsetMeters),
         new(ClothLayerMask.GlovesBoots, ClothLayerMask.None, 3f, false,
             VisibleBodyPartsMask.LeftHand | VisibleBodyPartsMask.RightHand |
-            VisibleBodyPartsMask.LeftLeg | VisibleBodyPartsMask.RightLeg),
+            VisibleBodyPartsMask.LeftLeg | VisibleBodyPartsMask.RightLeg, BootsBackpackOffsetMeters),
         new(ClothLayerMask.BackpackBelt, ClothLayerMask.None, 1f, false,
-            VisibleBodyPartsMask.Torso)
+            VisibleBodyPartsMask.Torso, BootsBackpackOffsetMeters)
     ];
 
     public static WardrobeLoadout GetLoadout(WardrobePreset preset)
@@ -235,13 +236,28 @@ internal static class WardrobeSystem
             bodyIndices.Length);
     }
 
+    private static float GetLayerOffset(ClothLayerMask layer)
+    {
+        for (int i = 0; i < LayerDefinitions.Length; i++)
+            if (LayerDefinitions[i].Layer == layer)
+                return LayerDefinitions[i].ShellOffsetMeters;
+        return 0f;
+    }
+
+    // The renderer shares one immutable torso shell between vest and backpack.
+    // Where layers overlap, use their maximum clearance so the shell cannot
+    // collapse into another layer or require a per-preset GPU mesh upload.
     private static float GetShellOffset(HumanoidAnatomicalZone zone) => zone switch
     {
-        HumanoidAnatomicalZone.Head => HelmetOffsetMeters,
-        HumanoidAnatomicalZone.Torso => ArmorVestOffsetMeters,
-        HumanoidAnatomicalZone.Hands or HumanoidAnatomicalZone.Feet => BootsBackpackOffsetMeters,
-        HumanoidAnatomicalZone.Arms or HumanoidAnatomicalZone.Legs => JumpsuitOffsetMeters,
-        _ => JumpsuitOffsetMeters
+        HumanoidAnatomicalZone.Head => GetLayerOffset(ClothLayerMask.HeadgearMask),
+        HumanoidAnatomicalZone.Torso => MathF.Max(
+            GetLayerOffset(ClothLayerMask.ArmorVest),
+            GetLayerOffset(ClothLayerMask.BackpackBelt)),
+        HumanoidAnatomicalZone.Hands or HumanoidAnatomicalZone.Feet =>
+            GetLayerOffset(ClothLayerMask.GlovesBoots),
+        HumanoidAnatomicalZone.Arms or HumanoidAnatomicalZone.Legs =>
+            GetLayerOffset(ClothLayerMask.Jumpsuit),
+        _ => GetLayerOffset(ClothLayerMask.Jumpsuit)
     };
 
     private static Vector4 ZoneColor(HumanoidAnatomicalZone zone) => zone switch

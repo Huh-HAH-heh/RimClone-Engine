@@ -950,8 +950,8 @@ plane, and the unit returns to procedural BindPose/IK control.
 
 The humanoid import path normalizes the skinned bind-pose bounds to **1.80 m** before the wardrobe shell is generated. Vertex positions, skeleton-node translations, inverse-bind translations, the inverse root translation, and translation animation samples use the same normalization factor. The source rig is vertically rebased so the bind-pose sole plane is Y=0; runtime humanoid instances therefore use `ModelScale = 1.0`.
 
-At startup, the event log emits `[UNIT] RIG_STANDARDIZED` with the resulting height, minimum/maximum Y, and maximum wardrobe shell offset. The wardrobe shell remains a triangle-only copy of the source skinned surface: jumpsuit limbs use 0.012 m, the torso outer shell 0.025 m, the helmet 0.022 m, and hands/feet 0.020 m. No sphere or other primitive geometry is generated for clothing.
+At startup, the event log emits `[UNIT] RIG_STANDARDIZED` with the resulting height, minimum/maximum Y, and maximum wardrobe shell offset. The wardrobe shell remains a triangle-only copy of the source skinned surface: jumpsuit uses 0.012 m, armor vest 0.025 m, helmet 0.022 m, and gloves/boots/backpack 0.020 m. Because vest and backpack share one immutable torso shell today, the torso uses the larger 0.025 m clearance. No sphere or other primitive geometry is generated for clothing.
 
-Metallic skinned surfaces use a procedural reflection direction (`reflect(-V, N))) against a ground/sky hemisphere, with a roughness-controlled sun lobe. This gives metal a readable environment response without a reflection cubemap.
+Metallic skinned surfaces use a procedural reflection direction (`reflect(-V, N)`) against a ground/sky hemisphere, with a roughness-controlled sun lobe. This gives metal a readable environment response without a reflection cubemap.
 
 The `Entity Sandbox` UI is grouped into `Humanoid (SS3D)`, `Humanoid Physics & Ragdoll`, and `Terrain & CubeGrid`. The U spawn hotkey is rising-edge gated: a held key or GLFW repeat events cannot enqueue additional humanoid spawns; releasing and pressing U again allows one new spawn.
