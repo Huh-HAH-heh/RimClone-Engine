@@ -138,7 +138,7 @@ void main()
     float weave = 0.965 + (max(warpFiber, weftFiber) * 0.5 + 0.5) * 0.025 +
                   (fiberNoise - 0.5) * 0.08;
     albedo *= mix(1.0, weave, clothMask * 0.78);
-    roughness = mix(roughness, 0.88, clothMask * 0.62);
+    roughness = mix(roughness, 0.88, clothMask);
 
     // Curvature darkens cloth in compressed folds (knees, elbows, armpits),
     // without baking AO into the animated mesh or changing the vertex cache.
