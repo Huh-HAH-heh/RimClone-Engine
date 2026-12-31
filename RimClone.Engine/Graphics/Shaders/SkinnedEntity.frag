@@ -205,6 +205,33 @@ void main()
     vec3 ambientDiffuse = diffuseWeight * albedo * hemisphere * 0.96;
     vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * hemisphere *
         (0.055 + (1.0 - roughness) * 0.12);
+
+    // Procedural hemisphere reflection for metal: reflect the view vector
+    // into a sky/ground environment so steel never falls to charcoal black
+    // when no reflection probe or environment cubemap is bound.
+    vec3 metallicReflection = vec3(0.0);
+    if (metallic > 0.3)
+    {
+        vec3 reflectedDirection = normalize(reflect(-viewDirection, normal));
+        float reflectionSky = smoothstep(-0.18, 0.28, reflectedDirection.y);
+        vec3 groundReflection = vec3(0.24, 0.22, 0.19);
+        vec3 horizonReflection = vec3(0.43, 0.49, 0.57);
+        vec3 zenithReflection = vec3(0.72, 0.82, 0.96);
+        float zenith = smoothstep(0.12, 0.96, reflectedDirection.y);
+        vec3 skyReflection = mix(horizonReflection, zenithReflection, zenith);
+        vec3 environmentReflection = mix(groundReflection, skyReflection, reflectionSky);
+
+        float sunLobe = pow(
+            max(dot(reflectedDirection, lightDirection), 0.0),
+            mix(192.0, 12.0, roughness));
+        environmentReflection += sunRadiance * sunLobe * 0.52;
+        float metalBlend = smoothstep(0.3, 0.85, metallic);
+        metallicReflection = environmentReflection *
+            fresnelSchlick(nDotV, f0) *
+            metalBlend *
+            (0.20 + (1.0 - roughness) * 0.30);
+    }
+
     float signedNdotL = dot(normal, lightDirection);
     float wrapNdotL = clamp((signedNdotL + 0.45) / 1.45, 0.0, 1.0);
     float backScatter = max(-signedNdotL, 0.0) *
@@ -217,7 +244,7 @@ void main()
     // Material emissive texture and the cyan boost are both visor-only.
     vec3 emissive = (emissiveMap * inEmissive.rgb +
                      vec3(0.035, 0.68, 1.0) * 2.8) * visorMask;
-    vec3 linearColor = direct + ambientDiffuse + ambientSpecular + wrapLight + emissive;
+    vec3 linearColor = direct + ambientDiffuse + ambientSpecular + metallicReflection + wrapLight + emissive;
     vec3 color = linearColor / (linearColor + vec3(1.0));
 
     // Bit 1 is the persistent Damaged marker. Destroyed modules are filtered on CPU.

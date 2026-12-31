@@ -49,6 +49,12 @@ internal readonly record struct WardrobeGeometry(
 
 internal static class WardrobeSystem
 {
+    public const float JumpsuitOffsetMeters = 0.012f;
+    public const float ArmorVestOffsetMeters = 0.025f;
+    public const float HelmetOffsetMeters = 0.022f;
+    public const float BootsBackpackOffsetMeters = 0.020f;
+    public const float MaximumShellOffsetMeters = ArmorVestOffsetMeters;
+
     // The shell mesh is uploaded once; these profiles only change per-instance
     // visibility, coverage and PBR tint. No animation or gear change re-uploads it.
     private static readonly ClothLayerDefinition[] LayerDefinitions =
@@ -141,9 +147,13 @@ internal static class WardrobeSystem
         var indices = new uint[checked(bodyIndices.Length * 2)];
         bodyIndices.CopyTo(indices, 0);
 
+        if (!float.IsFinite(sourceHeight) ||
+            MathF.Abs(sourceHeight - HumanoidRigAsset.StandardizedHeightMeters) > 0.001f)
+            throw new InvalidDataException(
+                $"Wardrobe shell requires a metric 1.80m rig; received {sourceHeight:0.###}m.");
+
         int shellVertexBase = bodyVertices.Length;
         int shellIndexBase = bodyIndices.Length;
-        float shellOffset = Math.Clamp(sourceHeight * (0.018f / 1.80f), 1e-4f, sourceHeight * 0.03f);
 
         for (int triangle = 0; triangle < triangleZones.Length; triangle++)
         {
@@ -171,6 +181,7 @@ internal static class WardrobeSystem
                 triangleCenter.Y > sourceHeight * 0.80f &&
                 triangleCenter.Y < sourceHeight * 0.97f;
 
+            float shellOffset = GetShellOffset(triangleZones[triangle]);
             Vector4 color = ZoneColor(triangleZones[triangle]);
             Vector4 material = ZoneMaterial(triangleZones[triangle]);
 
@@ -223,6 +234,15 @@ internal static class WardrobeSystem
             bodyIndices.Length,
             bodyIndices.Length);
     }
+
+    private static float GetShellOffset(HumanoidAnatomicalZone zone) => zone switch
+    {
+        HumanoidAnatomicalZone.Head => HelmetOffsetMeters,
+        HumanoidAnatomicalZone.Torso => ArmorVestOffsetMeters,
+        HumanoidAnatomicalZone.Hands or HumanoidAnatomicalZone.Feet => BootsBackpackOffsetMeters,
+        HumanoidAnatomicalZone.Arms or HumanoidAnatomicalZone.Legs => JumpsuitOffsetMeters,
+        _ => JumpsuitOffsetMeters
+    };
 
     private static Vector4 ZoneColor(HumanoidAnatomicalZone zone) => zone switch
     {

@@ -3,7 +3,6 @@ using Brutal.ImGuiApi;
 using RimClone.Camera.Core;
 using RimClone.Engine.Blueprints;
 using RimClone.Engine.Diagnostics;
-using RimClone.Engine.Graphics;
 using RimClone.Engine.Gameplay;
 using RimClone.Engine.Characters;
 using RimClone.Engine.Grids;
@@ -28,7 +27,6 @@ internal sealed class SimulationSandboxPanel
 
     private int _shipSeed = 20261230;
     private ProceduralStructureClass _shipClass = ProceduralStructureClass.ShuttleFighter;
-    private bool _baseMode;
     private bool _partiallyBuilt = true;
 
     private unsafe void DrawSeedInput()
@@ -110,7 +108,6 @@ internal sealed class SimulationSandboxPanel
         EntitySimulation simulation,
         CubeGridSystem grids,
         DroneSystem drones,
-        ModelAssetCatalog models,
         EngineSettings settings,
         HumanoidUnitSystem humanoids)
     {
@@ -128,209 +125,156 @@ internal sealed class SimulationSandboxPanel
             ImGui.Text($"Graphs: {simulation.StructuralIntegrity.GraphCount} | " +
                        $"nodes: {simulation.StructuralIntegrity.ActiveNodeCount} | " +
                        $"dynamic bodies: {physics.TotalDynamicBodyCount}");
+            ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount}");
             ImGui.Text(HasTarget
                 ? $"Sandbox Target: {SandboxTargetPos}"
                 : "Move the cursor over the terrain to set Sandbox Target.");
-            ImGui.Text(PanelHoveredThisFrame
-                ? "Target locked while this panel is hovered."
-                : "Target follows the terrain cursor outside UI.");
-            ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | drones: {drones.Count}");
             ImGui.Text($"Humanoids: {humanoids.Status}");
 
-            float stanceHeight = humanoids.StanceHeight;
-            if (ImGui.SliderFloat("Stance Height"u8, ref stanceHeight, 0f, 1f, "%.2f"u8))
-                humanoids.SetStanceHeight(stanceHeight);
-
-            float lean = humanoids.Lean;
-            if (ImGui.SliderFloat("Lean"u8, ref lean, -1f, 1f, "%+.2f"u8))
-                humanoids.SetLean(lean);
-
-            ImGui.Text("SS3D clothing layers");
-            if (ImGui.Button("Civilian"u8))
-                humanoids.SetGearPreset(WardrobePreset.Civilian);
-            ImGui.SameLine();
-            if (ImGui.Button("Worker"u8))
-                humanoids.SetGearPreset(WardrobePreset.Worker);
-            ImGui.SameLine();
-            if (ImGui.Button("Security"u8))
-                humanoids.SetGearPreset(WardrobePreset.Security);
-            ImGui.SameLine();
-            if (ImGui.Button("EVA Suit"u8))
-                humanoids.SetGearPreset(WardrobePreset.EvaSuit);
-            if (ImGui.Button("Remove clothing"u8))
-                humanoids.SetGearPreset(WardrobePreset.None);
-            ImGui.Text(
-                $"Gear={humanoids.GearPreset} | layers=0x{(uint)humanoids.ActiveClothLayers:X2} " +
-                $"| covered=0x{(uint)humanoids.ActiveHideBodyPartsMask:X2}");
-            ImGui.Text(
-                $"Armor={humanoids.ArmorRating:0.#} | airtight={humanoids.IsAirtight}");
-
-            ImGui.Text("Hands / interaction");
-            if (ImGui.Button("Active hand: Left/Right"u8))
-                humanoids.ToggleActiveHand();
-            ImGui.SameLine();
-            if (ImGui.Button("Cycle item: None/Welder/Rifle"u8))
-                humanoids.CycleHeldItem();
-            ImGui.Text($"Active={humanoids.ActiveHand} | item={humanoids.ActiveItem} | reach=2.2m");
-
-            bool zeroG = humanoids.ZeroG;
-            if (ImGui.Checkbox("Zero-G / EVA (O)"u8, ref zeroG))
-                humanoids.SetZeroG(zeroG);
-            bool magBoots = humanoids.MagBoots;
-            if (ImGui.Checkbox("Magnetic boots (P)"u8, ref magBoots))
-                humanoids.SetMagBoots(magBoots);
-            ImGui.Text(
-                $"Ragdoll={humanoids.IsRagdoll} | unconscious={humanoids.IsUnconscious} | grabbed={humanoids.IsGrabbed}");
-            if (ImGui.Button("Toggle Ragdoll (Y)"u8))
-                humanoids.ToggleRagdoll();
-            ImGui.SameLine();
-            if (ImGui.Button("Sever nearest limb (T)"u8))
-                humanoids.SeverNearestBodyPart();
-            if (ImGui.Button("Grab / Drag nearest (F)"u8))
-                humanoids.ToggleGrabNearest();
-
-            ImGui.Text("EVA thrusters: translation");
-            if (ImGui.Button("X-"u8))
-                humanoids.ApplyEvaThrust(new Vector3(-2f, 0f, 0f), Vector3.Zero);
-            ImGui.SameLine();
-            if (ImGui.Button("X+"u8))
-                humanoids.ApplyEvaThrust(new Vector3(2f, 0f, 0f), Vector3.Zero);
-            ImGui.SameLine();
-            if (ImGui.Button("Y-"u8))
-                humanoids.ApplyEvaThrust(new Vector3(0f, -2f, 0f), Vector3.Zero);
-            ImGui.SameLine();
-            if (ImGui.Button("Y+"u8))
-                humanoids.ApplyEvaThrust(new Vector3(0f, 2f, 0f), Vector3.Zero);
-            ImGui.SameLine();
-            if (ImGui.Button("Z-"u8))
-                humanoids.ApplyEvaThrust(new Vector3(0f, 0f, -2f), Vector3.Zero);
-            ImGui.SameLine();
-            if (ImGui.Button("Z+"u8))
-                humanoids.ApplyEvaThrust(new Vector3(0f, 0f, 2f), Vector3.Zero);
-
-            ImGui.Text("EVA thrusters: rotation");
-            if (ImGui.Button("Pitch-"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(-1.2f, 0f, 0f));
-            ImGui.SameLine();
-            if (ImGui.Button("Pitch+"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(1.2f, 0f, 0f));
-            ImGui.SameLine();
-            if (ImGui.Button("Yaw-"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, -1.2f, 0f));
-            ImGui.SameLine();
-            if (ImGui.Button("Yaw+"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 1.2f, 0f));
-            ImGui.SameLine();
-            if (ImGui.Button("Roll-"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 0f, -1.2f));
-            ImGui.SameLine();
-            if (ImGui.Button("Roll+"u8))
-                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 0f, 1.2f));
-
-            ImGui.Text("C: crouch | Z: prone | Q/E: lean | Ctrl+wheel: stance");
-            ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
-            ImGui.Text($"V: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
-            ImGui.Text("B: Drop Test Cube | F6: Show Jolt Mesh | F7: Camera Tool");
-            bool showJoltMesh = settings.ShowJoltTerrainMesh;
-            if (ImGui.Checkbox("Show Jolt Mesh"u8, ref showJoltMesh))
+            if (ImGui.CollapsingHeader("Humanoid (SS3D)"u8))
             {
-                settings.ShowJoltTerrainMesh = showJoltMesh;
-                TerrainDiagnostics.Engine($"PHYSICS_JOLT_WIREFRAME enabled={showJoltMesh} radiusMeters=80");
-                if (HasTarget)
-                    physics.CheckSdfAlignment(SandboxTargetPos, "HUD");
-            }
-            ImGui.Text("T: hit / sever | Shift+T: explosion | Y: ragdoll | F: grab | O: Zero-G | P: MagBoots");
-            if (ImGui.Button("Spawn Humanoid (U)"u8))
-            {
-                if (!HasTarget)
+                if (ImGui.Button("Spawn Humanoid (U)"u8))
                 {
-                    TerrainDiagnostics.Sim("[UNIT] UNIT_SPAWN_REJECTED reason=no-sandbox-target source=ui");
-                }
-                else
-                {
-                    try { humanoids.Spawn(SandboxTargetPos); }
-                    catch (Exception exception)
+                    if (!HasTarget)
                     {
                         TerrainDiagnostics.Sim(
-                            $"[UNIT] UNIT_SPAWN_FAILED source=ui error={exception.GetBaseException().Message}");
+                            "[UNIT] UNIT_SPAWN_REJECTED reason=no-sandbox-target source=ui");
+                    }
+                    else
+                    {
+                        try { humanoids.Spawn(SandboxTargetPos); }
+                        catch (Exception exception)
+                        {
+                            TerrainDiagnostics.Sim(
+                                $"[UNIT] UNIT_SPAWN_FAILED source=ui error={exception.GetBaseException().Message}");
+                        }
+                    }
+                }
+
+                float stanceHeight = humanoids.StanceHeight;
+                if (ImGui.SliderFloat("Stance Height (0..1)"u8, ref stanceHeight, 0f, 1f, "%.2f"u8))
+                    humanoids.SetStanceHeight(stanceHeight);
+
+                float lean = humanoids.Lean;
+                if (ImGui.SliderFloat("Lean (-1..1)"u8, ref lean, -1f, 1f, "%+.2f"u8))
+                    humanoids.SetLean(lean);
+
+                ImGui.Text("Cloth Layers");
+                if (ImGui.Button("Civilian"u8))
+                    humanoids.SetGearPreset(WardrobePreset.Civilian);
+                ImGui.SameLine();
+                if (ImGui.Button("Worker"u8))
+                    humanoids.SetGearPreset(WardrobePreset.Worker);
+                ImGui.SameLine();
+                if (ImGui.Button("Security"u8))
+                    humanoids.SetGearPreset(WardrobePreset.Security);
+                ImGui.SameLine();
+                if (ImGui.Button("EVA Suit"u8))
+                    humanoids.SetGearPreset(WardrobePreset.EvaSuit);
+                ImGui.SameLine();
+                if (ImGui.Button("None"u8))
+                    humanoids.SetGearPreset(WardrobePreset.None);
+
+                ImGui.Text(
+                    $"Gear={humanoids.GearPreset} | layers=0x{(uint)humanoids.ActiveClothLayers:X2} " +
+                    $"| covered=0x{(uint)humanoids.ActiveHideBodyPartsMask:X2}");
+                ImGui.Text(
+                    $"Armor={humanoids.ArmorRating:0.#} | airtight={humanoids.IsAirtight}");
+
+                if (ImGui.Button("Toggle Active Hand"u8))
+                    humanoids.ToggleActiveHand();
+                ImGui.SameLine();
+                if (ImGui.Button("Cycle Item (None / Welder / Rifle)"u8))
+                    humanoids.CycleHeldItem();
+                ImGui.Text(
+                    $"Active Hand: {humanoids.ActiveHand} | Item (None / Welder / Rifle): {humanoids.ActiveItem}");
+            }
+
+            if (ImGui.CollapsingHeader("Humanoid Physics & Ragdoll"u8))
+            {
+                ImGui.Text(
+                    $"Ragdoll={humanoids.IsRagdoll} | unconscious={humanoids.IsUnconscious} | grabbed={humanoids.IsGrabbed}");
+
+                if (ImGui.Button("Toggle Ragdoll (Y)"u8))
+                    humanoids.ToggleRagdoll();
+
+                bool zeroG = humanoids.ZeroG;
+                if (ImGui.Checkbox("Zero-G (O)"u8, ref zeroG))
+                    humanoids.SetZeroG(zeroG);
+                ImGui.SameLine();
+                bool magBoots = humanoids.MagBoots;
+                if (ImGui.Checkbox("MagBoots (P)"u8, ref magBoots))
+                    humanoids.SetMagBoots(magBoots);
+
+                if (ImGui.Button("Grab / Drag (F)"u8))
+                    humanoids.ToggleGrabNearest();
+                ImGui.SameLine();
+                if (ImGui.Button("Hit (T)"u8))
+                {
+                    ApplyShot(simulation, grids);
+                    if (HasTarget)
+                    {
+                        humanoids.ApplyImpact(SandboxTargetPos, explosive: false);
+                        drones.ApplyDamageAt(SandboxTargetPos, explosive: false);
+                    }
+                }
+                ImGui.SameLine();
+                if (ImGui.Button("Explosion (Shift+T)"u8))
+                {
+                    ApplyExplosion(simulation);
+                    if (HasTarget)
+                    {
+                        humanoids.ApplyImpact(SandboxTargetPos, explosive: true);
+                        drones.ApplyDamageAt(SandboxTargetPos, explosive: true);
                     }
                 }
             }
 
-            if (ImGui.Button("Drop Test Cube"u8))
-                DropTestCube(physics);
-
-            if (BuildMode)
+            if (ImGui.CollapsingHeader("Terrain & CubeGrid"u8))
             {
-                if (ImGui.Button("Disable Build Mode"u8))
+                if (ImGui.Button("Drop Test Cube (B)"u8))
+                    DropTestCube(physics);
+
+                bool showJoltMesh = settings.ShowJoltTerrainMesh;
+                if (ImGui.Checkbox("Show Jolt Mesh (F6)"u8, ref showJoltMesh))
+                {
+                    settings.ShowJoltTerrainMesh = showJoltMesh;
+                    TerrainDiagnostics.Engine(
+                        $"PHYSICS_JOLT_WIREFRAME enabled={showJoltMesh} radiusMeters=80");
+                    if (HasTarget)
+                        physics.CheckSdfAlignment(SandboxTargetPos, "HUD");
+                }
+
+                if (ImGui.Button("Toggle Build Mode (V)"u8))
                     ToggleBuildMode();
-            }
-            else if (ImGui.Button("Enable Build Mode"u8))
-                ToggleBuildMode();
+                ImGui.SameLine();
+                ImGui.Text(BuildMode ? "Build Mode: ON" : "Build Mode: OFF");
 
-            ImGui.Text("Procedural grid generator");
-            DrawSeedInput();
-            ImGui.SameLine();
-            if (ImGui.Button("Randomize Seed"u8))
-                _shipSeed = Random.Shared.Next();
-
-            ImGui.Text("Structure type");
-            if (ImGui.Button("Ship"u8))
-                _baseMode = false;
-            ImGui.SameLine();
-            if (ImGui.Button("Base"u8))
-                _baseMode = true;
-
-            ImGui.Text(_baseMode ? "Selected type: Base" : "Selected type: Ship");
-            if (_baseMode)
-            {
-                ImGui.Text("Class: Planetary Outpost");
-            }
-            else
-            {
+                ImGui.Separator();
+                ImGui.Text($"Ship Type: {_shipClass}");
                 if (ImGui.Button("Shuttle / Fighter"u8))
                     _shipClass = ProceduralStructureClass.ShuttleFighter;
                 ImGui.SameLine();
                 if (ImGui.Button("Industrial Hauler"u8))
                     _shipClass = ProceduralStructureClass.IndustrialHauler;
+
+                if (ImGui.Button("Toggle Incomplete Hull"u8))
+                    _partiallyBuilt = !_partiallyBuilt;
+                ImGui.SameLine();
+                ImGui.Text(_partiallyBuilt ? "Incomplete: ON" : "Incomplete: OFF");
+
+                DrawSeedInput();
+                ImGui.SameLine();
+                if (ImGui.Button("Randomize Seed"u8))
+                    _shipSeed = Random.Shared.Next();
+
+                if (ImGui.Button("Generate Random Ship"u8))
+                    SpawnProceduralGrid(grids, _shipClass);
+                ImGui.Text("LMB: place / weld | RMB: remove | R: rotate");
             }
-
-            if (ImGui.Button("Toggle incomplete hull"u8))
-                _partiallyBuilt = !_partiallyBuilt;
-            ImGui.SameLine();
-            ImGui.Text(_partiallyBuilt ? "Incomplete: ON" : "Incomplete: OFF");
-            ImGui.Text($"Selected: {(_baseMode ? ProceduralStructureClass.PlanetaryOutpost : _shipClass)} | seed={_shipSeed}");
-            if (_baseMode)
-            {
-                if (ImGui.Button("Generate Random Base"u8))
-                    SpawnProceduralGrid(grids, ProceduralStructureClass.PlanetaryOutpost);
-            }
-            else if (ImGui.Button("Generate Random Ship"u8))
-            {
-                SpawnProceduralGrid(grids, _shipClass);
-            }
-
-            ImGui.SameLine();
-            if (ImGui.Button("Spawn VTOL Drone"u8))
-                SpawnDrones(drones);
-
-            if (ImGui.Button("Spawn structure"u8))
-                SpawnStructure(simulation);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Spawn robot squad"u8))
-                SpawnRobotSquad(physics, simulation);
-
-            if (ImGui.Button("Explosion at target"u8))
-                ApplyExplosion(simulation);
-
-            ImGui.SameLine();
-            if (ImGui.Button("Shot at target"u8))
-                ApplyShot(simulation, grids);
         }
         ImGui.End();
     }
-
 
     public void ToggleBuildMode()
     {
@@ -369,24 +313,6 @@ internal sealed class SimulationSandboxPanel
             TerrainDiagnostics.Grid(
                 $"PROCEDURAL_GRID_FAILED class={structureClass} seed={_shipSeed} " +
                 $"error={exception.GetBaseException().Message}");
-        }
-    }
-
-    private void SpawnDrones(DroneSystem drones)
-    {
-        if (!HasTarget)
-        {
-            TerrainDiagnostics.Npc("DRONE_SPAWN_REJECTED reason=no-sandbox-target");
-            return;
-        }
-
-        try
-        {
-            drones.Spawn(SandboxTargetPos, 1);
-        }
-        catch (Exception exception)
-        {
-            TerrainDiagnostics.Npc($"DRONE_SPAWN_FAILED error={exception.GetBaseException().Message}");
         }
     }
 

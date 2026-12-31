@@ -111,6 +111,13 @@ internal sealed class HumanoidNodeAnimationTrack
     public SharpGLTF.Animations.ICurveSampler<Vector3>? Scale;
     public SharpGLTF.Animations.ICurveSampler<Quaternion>? Rotation;
     public SharpGLTF.Animations.ICurveSampler<Vector3>? Translation;
+    public float TranslationScale = 1f;
+    public Vector3 TranslationOffset;
+
+    public Vector3 SampleTranslation(float time, Vector3 fallback) =>
+        Translation is null
+            ? fallback
+            : Translation.GetPoint(time) * TranslationScale + TranslationOffset;
 }
 
 internal sealed class HumanoidAnimationClip
@@ -122,6 +129,7 @@ internal sealed class HumanoidAnimationClip
 internal sealed class HumanoidRigAsset
 {
     public const int MaximumJointCount = 128;
+    public const float StandardizedHeightMeters = 1.80f;
 
     private readonly Dictionary<HumanoidBone, int> _boneIndices;
     private readonly Dictionary<string, int> _clipIndices;
@@ -260,6 +268,10 @@ internal sealed class HumanoidRigAsset
         try
         {
             HumanoidRigAsset rig = Load(path);
+            TerrainDiagnostics.Sim(
+                $"[UNIT] RIG_STANDARDIZED height={rig.SourceHeight:0.00}m " +
+                $"minY={rig.BindPoseMinY:0.00}m maxY={rig.BindPoseMinY + rig.SourceHeight:0.00}m " +
+                $"wardrobeMaxOffset={WardrobeSystem.MaximumShellOffsetMeters:0.000}m");
             string zones = string.Join(
                 ",",
                 Enum.GetValues<HumanoidAnatomicalZone>().Select(zone =>
@@ -426,6 +438,20 @@ internal sealed class HumanoidRigAsset
             out float sourceHeight,
             out float bindPoseMinY);
 
+        NormalizeRigToMeters(
+            rigNodes,
+            rigRoot,
+            ref inverseRootWorld,
+            inverseBindMatrices,
+            bodyVertices,
+            sourceHeight,
+            bindPoseMinY,
+            out float normalizeScale,
+            out int sceneRootNodeIndex,
+            out Vector3 rootTranslationOffset);
+        sourceHeight = StandardizedHeightMeters;
+        bindPoseMinY = 0f;
+
         WardrobeGeometry wardrobe = WardrobeSystem.AppendShell(
             bodyVertices, bodyIndices, zones, sourceHeight);
         HumanoidSkinVertex[] vertices = wardrobe.Vertices;
@@ -434,7 +460,8 @@ internal sealed class HumanoidRigAsset
         if (vertices.Length == 0 || indices.Length == 0 || indices.Length % 3 != 0)
             throw new InvalidDataException("Skinned GLB produced no triangle geometry.");
 
-        HumanoidAnimationClip[] clips = BuildAnimationClips(model, rigNodes, nodeIndices);
+        HumanoidAnimationClip[] clips = BuildAnimationClips(
+            model, rigNodes, nodeIndices, normalizeScale, sceneRootNodeIndex, rootTranslationOffset);
         return new HumanoidRigAsset(
             path,
             vertices,
@@ -454,6 +481,66 @@ internal sealed class HumanoidRigAsset
             wardrobe.FirstIndex,
             wardrobe.IndexCount,
             skinnedMeshNodes.Length);
+    }
+
+    private static void NormalizeRigToMeters(
+        HumanoidRigNode[] nodes,
+        Node rigRoot,
+        ref Matrix4x4 inverseRootWorld,
+        Matrix4x4[] inverseBindMatrices,
+        HumanoidSkinVertex[] vertices,
+        float rawHeight,
+        float rawMinY,
+        out float normalizeScale,
+        out int sceneRootNodeIndex,
+        out Vector3 rootTranslationOffset)
+    {
+        if (!float.IsFinite(rawHeight) || rawHeight <= 1e-4f ||
+            !float.IsFinite(rawMinY))
+            throw new InvalidDataException("Source rig has invalid bind-pose bounds.");
+
+        normalizeScale = StandardizedHeightMeters / rawHeight;
+        if (!float.IsFinite(normalizeScale) || normalizeScale <= 0f)
+            throw new InvalidDataException("Source rig produced an invalid metric normalization scale.");
+
+        float normalizedMinY = rawMinY * normalizeScale;
+        for (int i = 0; i < nodes.Length; i++)
+            nodes[i].BaseTranslation *= normalizeScale;
+
+        for (int i = 0; i < inverseBindMatrices.Length; i++)
+        {
+            Matrix4x4 matrix = inverseBindMatrices[i];
+            matrix.M41 *= normalizeScale;
+            matrix.M42 *= normalizeScale;
+            matrix.M43 *= normalizeScale;
+            inverseBindMatrices[i] = matrix;
+        }
+
+        inverseRootWorld.M41 *= normalizeScale;
+        inverseRootWorld.M42 *= normalizeScale;
+        inverseRootWorld.M43 *= normalizeScale;
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            HumanoidSkinVertex vertex = vertices[i];
+            vertex.Position *= normalizeScale;
+            vertices[i] = vertex;
+        }
+
+        // Move the highest scene ancestor by the corresponding world-space
+        // vector. Keeping inverseRootWorld based on the unshifted source root
+        // makes the final skin matrices land in a 0..1.80m local Y range.
+        sceneRootNodeIndex = Array.FindIndex(nodes, static node => node.ParentIndex < 0);
+        if (sceneRootNodeIndex < 0)
+            throw new InvalidDataException("Rig hierarchy has no scene root.");
+
+        rootTranslationOffset = Vector3.TransformNormal(
+            new Vector3(0f, -normalizedMinY, 0f),
+            rigRoot.WorldMatrix);
+        if (!IsFinite(rootTranslationOffset))
+            throw new InvalidDataException("Rig normalization produced a non-finite root offset.");
+
+        nodes[sceneRootNodeIndex].BaseTranslation += rootTranslationOffset;
     }
 
     private static Matrix4x4[] BuildBindPoseNodeWorldMatrices(
@@ -612,7 +699,10 @@ internal sealed class HumanoidRigAsset
     private static HumanoidAnimationClip[] BuildAnimationClips(
         ModelRoot model,
         HumanoidRigNode[] rigNodes,
-        Dictionary<Node, int> nodeIndices)
+        Dictionary<Node, int> nodeIndices,
+        float translationScale,
+        int sceneRootNodeIndex,
+        Vector3 rootTranslationOffset)
     {
         var result = new List<HumanoidAnimationClip>(model.LogicalAnimations.Count);
         foreach (Animation animation in model.LogicalAnimations)
@@ -631,7 +721,13 @@ internal sealed class HumanoidRigAsset
                 HumanoidNodeAnimationTrack? track = tracks[nodeIndex];
                 if (track is null)
                 {
-                    track = new HumanoidNodeAnimationTrack();
+                    track = new HumanoidNodeAnimationTrack
+                    {
+                        TranslationScale = translationScale,
+                        TranslationOffset = nodeIndex == sceneRootNodeIndex
+                            ? rootTranslationOffset
+                            : Vector3.Zero
+                    };
                     tracks[nodeIndex] = track;
                 }
 

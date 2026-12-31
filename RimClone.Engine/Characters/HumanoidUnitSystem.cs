@@ -198,7 +198,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 CurrentLean = Lean,
                 Loadout = WardrobeSystem.GetLoadout(_gearPreset),
                 CapsuleHeight = 1.80f,
-                ModelScale = 1.80f / _rig.SourceHeight
+                ModelScale = 1.0f
             };
 
             HumanoidBodyParts.Initialize(unit.BodyParts);

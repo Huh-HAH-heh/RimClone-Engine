@@ -503,6 +503,7 @@ internal static class Program
         var terrainEditorInput = new TerrainEditorInput();
         var terrainEditor = new TerrainEditorController();
         var simulationSandboxPanel = new SimulationSandboxPanel();
+        bool humanoidSpawnKeyHeld = false;
         bool sandboxShotRequested = false;
         bool sandboxExplosionRequested = false;
         bool sandboxSquadRequested = false;
@@ -612,6 +613,14 @@ internal static class Program
         {
             bool down = action != GlfwKeyAction.Release;
             cameraInputAdapter.OnKey(key, down);
+
+            if (key == GlfwKey.U)
+            {
+                bool risingEdge = action == GlfwKeyAction.Press && !humanoidSpawnKeyHeld;
+                humanoidSpawnKeyHeld = action != GlfwKeyAction.Release;
+                if (!risingEdge)
+                    return;
+            }
 
             if (action != GlfwKeyAction.Press)
                 return;
@@ -1355,7 +1364,7 @@ internal static class Program
                 worldScene.IsSynchronizingEdits);
 
             simulationSandboxPanel.Draw(
-                terrainPhysics, simulation, cubeGrids, drones, modelAssets, settings, humanoids);
+                terrainPhysics, simulation, cubeGrids, drones, settings, humanoids);
             bool sandboxTargetCanTrack =
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
