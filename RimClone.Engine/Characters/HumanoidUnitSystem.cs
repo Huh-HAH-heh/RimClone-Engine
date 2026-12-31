@@ -1,5 +1,6 @@
 using System.Numerics;
 using Arch.Core;
+using Brutal.JoltApi;
 using Brutal.Numerics;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Terrain;
