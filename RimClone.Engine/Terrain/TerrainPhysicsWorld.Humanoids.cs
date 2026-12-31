@@ -99,7 +99,7 @@ internal sealed partial class TerrainPhysicsWorld
         RagdollSettings settings = RagdollSettings.Create();
         try
         {
-            const float modelScale = 1.80f;
+            float modelScale = 1.80f / rig.SourceHeight;
             int count = SporeRagdollLayout.Bones.Length;
             Span<Vector3> jointPositions = stackalloc Vector3[count];
             Span<Vector3> bodyCenters = stackalloc Vector3[count];
