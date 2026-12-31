@@ -59,6 +59,15 @@ internal sealed class ProceduralHumanoidAnimator
             out float rightHip,
             out float rightKnee);
 
+        // The solver is additive to the imported animation. Subtract the
+        // straight standing solution so stance=1 on flat ground is neutral.
+        SolveTwoBone(0.45f, 0.45f, 0.88f, 0f,
+            out float standingHip, out float standingKnee);
+        leftHip -= standingHip;
+        rightHip -= standingHip;
+        leftKnee -= standingKnee;
+        rightKnee -= standingKnee;
+
         switch (bone)
         {
             case HumanoidBone.Hips:
