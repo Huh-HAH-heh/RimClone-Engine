@@ -126,6 +126,9 @@ internal sealed class ProceduralHumanoidAnimator
         }
     }
 
+    private static Quaternion Compose(Quaternion source, Quaternion a) =>
+        Quaternion.Normalize(source * a);
+
     private static Quaternion Compose(Quaternion source, Quaternion a, Quaternion b) =>
         Quaternion.Normalize(Quaternion.Normalize(source * a) * b);
 
