@@ -108,7 +108,7 @@ internal sealed class SimulationSandboxPanel
         TerrainPhysicsWorld physics,
         EntitySimulation simulation,
         CubeGridSystem grids,
-        WorkerNpcSystem workers,
+        DroneSystem drones,
         ModelAssetCatalog models)
     {
         PanelHoveredThisFrame = false;
@@ -129,9 +129,9 @@ internal sealed class SimulationSandboxPanel
             ImGui.Text(PanelHoveredThisFrame
                 ? "Target locked while this panel is hovered."
                 : "Target follows the terrain cursor outside UI.");
-            ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | workers: {workers.Count}");
+            ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | drones: {drones.Count}");
             ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
-            ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: worker");
+            ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
             ImGui.Text("B: Drop Test Cube | T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
 
             if (ImGui.Button("Drop Test Cube"u8))
@@ -188,8 +188,8 @@ internal sealed class SimulationSandboxPanel
             }
 
             ImGui.SameLine();
-            if (ImGui.Button("Spawn Worker NPC"u8))
-                SpawnWorker(workers);
+            if (ImGui.Button("Spawn VTOL Drone"u8))
+                SpawnDrones(drones);
 
             if (ImGui.Button("Spawn structure"u8))
                 SpawnStructure(simulation);
@@ -249,21 +249,21 @@ internal sealed class SimulationSandboxPanel
         }
     }
 
-    private void SpawnWorker(WorkerNpcSystem workers)
+    private void SpawnDrones(DroneSystem drones)
     {
         if (!HasTarget)
         {
-            TerrainDiagnostics.Npc("NPC_SPAWN_REJECTED reason=no-sandbox-target");
+            TerrainDiagnostics.Npc("DRONE_SPAWN_REJECTED reason=no-sandbox-target");
             return;
         }
 
         try
         {
-            workers.Spawn(SandboxTargetPos, 3);
+            drones.Spawn(SandboxTargetPos, 1);
         }
         catch (Exception exception)
         {
-            TerrainDiagnostics.Npc($"NPC_SPAWN_FAILED error={exception.GetBaseException().Message}");
+            TerrainDiagnostics.Npc($"DRONE_SPAWN_FAILED error={exception.GetBaseException().Message}");
         }
     }
 
