@@ -10,6 +10,7 @@ struct SkinnedVertex
     vec4 baseColor;
     uvec4 jointIndices;
     vec4 jointWeights;
+    vec4 material;
 };
 
 struct SkinnedInstance
@@ -108,8 +109,8 @@ void main()
     outViewDirection = normalize(pc.cameraPosition.xyz - worldPosition);
     outMetadata = uvec4(0u, instance.metadata.z, instance.metadata.y, 0u);
     outTextureCoordinate = vertex.texCoord.xy;
-    // Material layer zero, per-submesh metallic and roughness.
-    outMaterial = vec4(0.0, vertex.texCoord.z, vertex.texCoord.w, 0.0);
-    outEmissive = vec4(0.0);
+    // Per-vertex PBR channels survive the immutable geometry upload.
+    outMaterial = vec4(vertex.material.x, vertex.material.y, vertex.material.z, 0.0);
+    outEmissive = vec4(0.035, 0.68, 1.0, clamp(vertex.material.w, 0.0, 1.0));
     outWorldPosition = worldPosition;
 }
