@@ -106,18 +106,31 @@ internal sealed class HumanoidRigNode
     public required Vector3 BaseTranslation;
 }
 
+internal sealed class ScaledVector3CurveSampler : SharpGLTF.Animations.ICurveSampler<Vector3>
+{
+    private readonly SharpGLTF.Animations.ICurveSampler<Vector3> _source;
+    private readonly float _scale;
+    private readonly Vector3 _offset;
+
+    public ScaledVector3CurveSampler(
+        SharpGLTF.Animations.ICurveSampler<Vector3> source,
+        float scale,
+        Vector3 offset)
+    {
+        _source = source ?? throw new ArgumentNullException(nameof(source));
+        _scale = scale;
+        _offset = offset;
+    }
+
+    public Vector3 GetPoint(float time) =>
+        _source.GetPoint(time) * _scale + _offset;
+}
+
 internal sealed class HumanoidNodeAnimationTrack
 {
     public SharpGLTF.Animations.ICurveSampler<Vector3>? Scale;
     public SharpGLTF.Animations.ICurveSampler<Quaternion>? Rotation;
     public SharpGLTF.Animations.ICurveSampler<Vector3>? Translation;
-    public float TranslationScale = 1f;
-    public Vector3 TranslationOffset;
-
-    public Vector3 SampleTranslation(float time, Vector3 fallback) =>
-        Translation is null
-            ? fallback
-            : Translation.GetPoint(time) * TranslationScale + TranslationOffset;
 }
 
 internal sealed class HumanoidAnimationClip
@@ -721,13 +734,7 @@ internal sealed class HumanoidRigAsset
                 HumanoidNodeAnimationTrack? track = tracks[nodeIndex];
                 if (track is null)
                 {
-                    track = new HumanoidNodeAnimationTrack
-                    {
-                        TranslationScale = translationScale,
-                        TranslationOffset = nodeIndex == sceneRootNodeIndex
-                            ? rootTranslationOffset
-                            : Vector3.Zero
-                    };
+                    track = new HumanoidNodeAnimationTrack();
                     tracks[nodeIndex] = track;
                 }
 
@@ -750,7 +757,12 @@ internal sealed class HumanoidRigAsset
                 var translationSampler = channel.GetTranslationSampler();
                 if (translationSampler is not null)
                 {
-                    track.Translation = translationSampler.CreateCurveSampler(isolateMemory: true);
+                    SharpGLTF.Animations.ICurveSampler<Vector3> source =
+                        translationSampler.CreateCurveSampler(isolateMemory: true);
+                    track.Translation = new ScaledVector3CurveSampler(
+                        source,
+                        translationScale,
+                        nodeIndex == sceneRootNodeIndex ? rootTranslationOffset : Vector3.Zero);
                     boundChannels++;
                 }
             }
