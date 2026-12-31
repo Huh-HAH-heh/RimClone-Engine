@@ -306,7 +306,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             bindings[binding] = new VkDescriptorSetLayoutBinding
             {
-                Binding = (uint)binding,
+                Binding = binding,
                 DescriptorType = VkDescriptorType.StorageBuffer,
                 DescriptorCount = 1,
                 StageFlags = VkShaderStageFlags.VertexBit
@@ -316,7 +316,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         {
             bindings[storageBindings + texture] = new VkDescriptorSetLayoutBinding
             {
-                Binding = (uint)(storageBindings + texture),
+                Binding = storageBindings + texture,
                 DescriptorType = VkDescriptorType.CombinedImageSampler,
                 DescriptorCount = 1,
                 StageFlags = VkShaderStageFlags.FragmentBit
@@ -402,7 +402,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 writes[frame * bindingCount + binding] = new VkWriteDescriptorSet
                 {
                     DstSet = _skinnedDescriptorSets[frame],
-                    DstBinding = (uint)binding,
+                    DstBinding = binding,
                     DescriptorCount = 1,
                     DescriptorType = VkDescriptorType.StorageBuffer,
                     BufferInfo = &buffers[bufferBase + binding]
@@ -421,7 +421,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 writes[frame * bindingCount + storageBindings + texture] = new VkWriteDescriptorSet
                 {
                     DstSet = _skinnedDescriptorSets[frame],
-                    DstBinding = (uint)(storageBindings + texture),
+                    DstBinding = storageBindings + texture,
                     DescriptorCount = 1,
                     DescriptorType = VkDescriptorType.CombinedImageSampler,
                     ImageInfo = &images[imageIndex]
