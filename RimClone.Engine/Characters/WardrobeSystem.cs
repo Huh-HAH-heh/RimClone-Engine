@@ -69,6 +69,15 @@ internal static class WardrobeSystem
                 vertex.Normal = normal;
                 vertex.BaseColor = color;
                 vertex.Material = material;
+                if (triangleZones[triangle] == HumanoidAnatomicalZone.Head)
+                {
+                    bool visorSurface =
+                        MathF.Abs(normal.Z) > 0.60f &&
+                        MathF.Abs(normal.X) < 0.58f &&
+                        vertex.Position.Y > sourceHeight * 0.80f &&
+                        vertex.Position.Y < sourceHeight * 0.97f;
+                    vertex.Material.W = visorSurface ? 0.78f : 0f;
+                }
                 vertex.IsWardrobeShell = true;
 
                 int outputVertex = shellVertexBase + source + corner;
@@ -99,7 +108,7 @@ internal static class WardrobeSystem
     // x: texture layer, y: metallic, z: roughness, w: emissive visor mask.
     private static Vector4 ZoneMaterial(HumanoidAnatomicalZone zone) => zone switch
     {
-        HumanoidAnatomicalZone.Head => new Vector4(0f, 0.85f, 0.35f, 0.78f),
+        HumanoidAnatomicalZone.Head => new Vector4(0f, 0.85f, 0.35f, 0f),
         HumanoidAnatomicalZone.Torso => new Vector4(0f, 0.34f, 0.62f, 0f),
         HumanoidAnatomicalZone.Arms => new Vector4(0f, 0.08f, 0.88f, 0f),
         HumanoidAnatomicalZone.Hands => new Vector4(0f, 0.18f, 0.76f, 0f),
