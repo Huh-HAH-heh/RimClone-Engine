@@ -174,7 +174,7 @@ internal sealed class CubeGridSystem : IDisposable
         CubeGrid grid = CreateGrid(blocks, root, rotation);
         TerrainDiagnostics.Grid(
             $"PROCEDURAL_GRID_SPAWNED id={grid.Id} class={structureClass} seed={seed} " +
-            $"blocks={blocks.Count} minY={minimumY} partiallyBuilt={partiallyBuilt}");
+            $"blocks={blocks.Count} minLocalBottom={lowestLocalBottom} partiallyBuilt={partiallyBuilt}");
         return grid;
     }
 

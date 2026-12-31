@@ -726,7 +726,7 @@ internal sealed class DroneSystem : IDisposable
             armor, darkArmor, worker.Id, node);
     }
 
-    private static void AppendSparks(
+    private static void AddSparks(
         Span<EntityRenderData> output,
         ref int count,
         Vector3 position,
