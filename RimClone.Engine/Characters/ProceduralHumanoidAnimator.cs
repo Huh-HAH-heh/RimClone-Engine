@@ -124,7 +124,7 @@ internal sealed class ProceduralHumanoidAnimator
             case HumanoidBone.RightForeArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f));
+                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.75f : 0.10f + crouch * 0.12f - crawlSwing * 0.45f));
                 break;
         }
     }
