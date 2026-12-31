@@ -121,9 +121,9 @@ internal static class WardrobeSystem
     private static Vector4 ZoneMaterial(HumanoidAnatomicalZone zone) => zone switch
     {
         HumanoidAnatomicalZone.Head => new Vector4(0f, 0.85f, 0.35f, 0f),
-        HumanoidAnatomicalZone.Torso => new Vector4(0f, 0.34f, 0.62f, 0f),
+        HumanoidAnatomicalZone.Torso => new Vector4(0f, 0.16f, 0.88f, 0f),
         HumanoidAnatomicalZone.Arms => new Vector4(0f, 0.08f, 0.88f, 0f),
-        HumanoidAnatomicalZone.Hands => new Vector4(0f, 0.18f, 0.76f, 0f),
+        HumanoidAnatomicalZone.Hands => new Vector4(0f, 0.12f, 0.86f, 0f),
         HumanoidAnatomicalZone.Legs => new Vector4(0f, 0.04f, 0.89f, 0f),
         HumanoidAnatomicalZone.Feet => new Vector4(0f, 0.22f, 0.72f, 0f),
         _ => new Vector4(0f, 0.08f, 0.84f, 0f)
