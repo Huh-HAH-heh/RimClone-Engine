@@ -16,7 +16,7 @@ namespace RimClone.Engine.Terrain;
 /// Initial residency can cook one chunk on a worker; committed SparseBrick
 /// edits rebuild affected resident colliders synchronously on the frame thread.
 /// </summary>
-internal sealed class TerrainPhysicsWorld : IDisposable
+internal sealed partial class TerrainPhysicsWorld : IDisposable
 {
     public const int ChunkSizeMeters = 16;
     public const int HorizontalChunkRadius = 2;
@@ -2668,6 +2668,7 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
     private void CleanupNativeState()
     {
+        DisposeHumanoidCapsules();
         if (_physicsSystemCreated)
         {
             _physicsSystem.Dispose();

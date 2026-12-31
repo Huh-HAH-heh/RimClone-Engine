@@ -488,55 +488,65 @@ Shader resources включены в сборку как EmbeddedResource. По�
 При изменении render path сначала проверьте обычный Beauty mode, затем сравните Material ID, Unlit albedo, Lighting only, SDF normal и Sample grid. При изменении источника данных отдельно проверяйте edit commit, GPU page patch и пересоздание dirty Jolt chunks.
 
 
-## Skinned humanoids: Xbot rig, Vulkan skinning and CharacterVirtual
+## Skinned humanoids: Xbot rig, Vulkan skinning, procedural stance and wardrobe
 
 The optional humanoid source asset is
-`RimClone.Engine/Assets/Models/human_base.glb`. On Windows the existing
-asset downloader attempts the same Xbot GLB before copy-to-output. The runtime
-also checks `AppContext.BaseDirectory/Assets/Models/human_base.glb`: if it is
-missing, `HumanoidRigAsset.LoadOptionalAsync` requests the three.js Xbot GLB
-with a 10 second HTTP timeout, verifies the GLB 2.0 header and writes it
-atomically. Download and SharpGLTF parsing run asynchronously away from the
-GLFW/render loop. Failure is optional; the static entity pass and terrain
-continue to run without the rig.
+`RimClone.Engine/Assets/Models/human_base.glb`. If it is missing,
+`HumanoidRigAsset.LoadOptionalAsync` requests the three.js Xbot GLB with a
+10-second timeout, verifies its GLB 2.0 header and writes it atomically.
+Download and SharpGLTF parsing run asynchronously away from the GLFW/render
+loop. Failure remains optional; terrain and the static entity pass continue.
 
-`HumanoidRigAsset` keeps the skinned meshes as one vertex/index collection.
-It reads POSITION, NORMAL, TEXCOORD_0, BaseColor, JOINTS_0 and WEIGHTS_0,
-the shared Skin.Joints hierarchy and InverseBindMatrices. The vertex input is
-packed into an explicitly validated 96-byte std430 layout: position, normal,
-UV, color, four uint joint indices and four weights. The 67-joint Mixamo rig
-is below the 128-joint palette limit. Triangles are labeled Head, Torso, Arms,
-Hands, Legs or Feet by their dominant skin influences. glTF animation samplers
-are cached at import and expose the standard idle, walk, run and sneak_pose
-clips when present.
+`HumanoidRigAsset` reads POSITION, NORMAL, TEXCOORD_0, BaseColor, JOINTS_0,
+WEIGHTS_0, the shared Skin.Joints hierarchy and InverseBindMatrices. It builds
+the rest-pose hierarchy, evaluates each joint matrix using the inverse-bind
+matrices, and measures the weighted skinned vertex bounds. The model scale is
+`1.80 / BindPoseHeight`; the render pivot uses the measured bind-pose minimum
+Y, so the nominal sole plane is at the sampled ground contact rather than a
+fixed capsule-center offset. The 67-joint rig fits the 128-joint palette limit.
 
-`HumanoidPoseEvaluator` samples the cached transform curves, evaluates the
-parent-first joint hierarchy and writes one skin matrix per Skin.Joints entry.
-It supports looped clips and smooth TRS blending. `HumanoidUnitSystem` stores
-one Arch entity and one Jolt CharacterVirtual per mannequin. The Jolt capsule
-uses the same terrain collider residency and ExtendedUpdate path as the
-existing virtual workers. A slow circular waypoint patrol drives the capsule;
-the actual horizontal CharacterVirtual velocity selects and blends idle/walk/run.
-The skinned render root is aligned to the capsule's ground contact and the
-imported source height is normalized to 1.8 m. The current limit is 24 units.
+`VulkanTerrainRenderer.SkinnedEntityPass` uploads immutable geometry/index
+data once. Frame-in-flight instance and bone SSBOs are updated independently;
+stance changes do not rebuild or re-upload the source mesh. The pass shares
+the entity PBR texture arrays, terrain depth attachment, camera projection,
+Sun push constants and AI Digital Vision flag. Xbot `Beta_Surface` is mapped
+to matte olive tactical material; `Beta_Joints` is mapped to dark metallic
+steel. Metallic/roughness values travel in unused UV.zw components of the
+existing 96-byte skinned vertex ABI, preserving the GPU layout.
 
-`VulkanTerrainRenderer.SkinnedEntityPass` uploads the immutable GLB geometry
-and index data once. Each frame-in-flight has a separate instance SSBO and
-boneMatrices SSBO; each instance record contains a model matrix and
-`boneOffset`. The vertex shader performs four-weight Linear Blend Skinning.
-Its descriptor set shares the static entity PBR texture arrays and the pass
-uses the same render pass, terrain depth attachment, camera projection, live
-Sun push constants and AI Digital Vision flag as `EntityInstancedPass`.
-The explicit C# ABI checks enforce the 96-byte vertex and instance records
-before GPU resource creation; missing rig files skip this pass without
-failing renderer startup. GPU diagnostics report
-`[GPU] SKINNED_PASS_WINDOW`; runtime loading and spawn report
-`[UNIT] RIG_LOADED` and `[UNIT] UNIT_SPAWNED`.
+`WardrobeSystem` creates an outer skinned shell from the source triangles.
+It offsets the vertices by 18 mm in normalized world scale and copies each
+vertex's four joint indices and weights unchanged. The shell has its own index
+range and zone-specific colors/materials for helmet/head, torso armor, arms,
+gloves, trousers and boots. Wardrobe mode draws the shell range instead of
+the original body range; this is the body mask that prevents the base surface
+from z-fighting or showing through the clothing. Geometry is extracted once
+during import, not per frame.
+
+`ProceduralHumanoidAnimator` applies continuous pose offsets after glTF
+sampling. Stance Height is 0..1: 0..0.35 blends prone-to-low-crawl, while
+0.35..1 blends deep crouch through intermediate half-squats to full standing.
+A planar analytic two-bone leg solve adjusts hip/knee/foot rotations from the
+two Jolt ground samples. Lean is -1..1: hips shift laterally, spine roll is
+applied to Spine1/Spine2, and the head counter-rotates. Each mannequin owns a
+Jolt `CharacterVirtual`; its shape is selected from a cached 64-level capsule
+ramp between 0.55 m and 1.80 m. The exact transition landmarks are 0.55 m
+prone, 1.05 m at the crouch boundary, and 1.80 m standing. Capsule shape
+changes preserve the lower contact plane and use Jolt's penetration check.
 
 In Entity Sandbox, `Spawn Humanoid (U)` or hotkey `U` spawns at the current
 `SandboxTargetPos`. The mannequin then patrols around its spawn point.
-This stage intentionally does not include wardrobe meshes, stance modes,
-IK interaction or ragdoll physics.
+The panel exposes Stance Height, Lean and the tactical wardrobe toggle.
+`C` selects crouch, `Z` selects prone, `Q`/`E` adjust lean,
+`Ctrl+wheel` adjusts stance continuously, and `V` toggles grid construction.
+
+Jolt Ragdoll conversion is **not yet connected** to humanoid hit/explosion
+events. The repository contains generated Ragdoll bindings, but this requires
+a parent-first physics skeleton, body-part settings, joint constraints and a
+pose hand-off that have not yet been authored or runtime-validated. The
+existing `T`/`Shift+T` paths therefore retain their current sandbox damage
+behavior and do not claim to create a physical ragdoll. The current humanoid
+limit is 24 units.
 
 ## Игровой слой: процедурные CubeGrid и рабочие NPC
 
@@ -644,11 +654,12 @@ Skinned humanoids выше). Если обычная статическая мо
 
 ### Управление
 
-`C` включает/выключает строительство, `R` поворачивает призрак на 90°, ЛКМ размещает блок
-или сваривает каркас, ПКМ удаляет ближайший блок, `N` создаёт рабочего, `T` наносит урон
-ближайшему блоку (если он рядом). Панель Entity Sandbox позволяет строить корабли и базы
-по seed, включать незавершённый каркас и создавать рабочих. HUD и Entity Sandbox задают
-фиксированную позицию с X=16 px, чтобы их левые границы не выходили за левый край окна.
+`V` включает/выключает строительство, `R` поворачивает призрак на 90°, ЛКМ размещает блок
+или сваривает каркас, ПКМ удаляет ближайший блок, `N` создаёт WorkerDrone, `M` создаёт
+QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q`/`E` меняют Lean,
+а `Ctrl+wheel` плавно меняет Stance Height. `T` и `Shift+T` запускают существующие
+sandbox shot/explosion действия; Jolt Ragdoll пока не подключён. HUD и Entity Sandbox
+принудительно ограничивают позицию окна значением X >= 16 px.
 
 ## Reactive terrain collision, hard-surface PBR, drones and modular ships
 

@@ -22,12 +22,13 @@ internal struct HumanoidRenderInstance
     public Vector4 Tint;
     public int BoneOffset;
     public uint OwnerId;
+    public bool WardrobeEnabled;
 }
 
 internal sealed class HumanoidUnitSystem : IDisposable
 {
     public const int MaximumUnits = 24;
-    private const float CapsuleCenterOffset = 0.75f;
+    private const float CapsuleCenterOffset = 0.90f;
     private const float WalkSpeed = 1.7f;
     private const float PatrolRadius = 4f;
 
@@ -46,6 +47,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float Speed;
         public float Yaw;
         public float ModelScale;
+        public float CurrentStanceHeight = 1f;
+        public float CurrentLean;
+        public float CapsuleHeight = 1.8f;
+        public float GroundY;
+        public float LeftFootHeightDelta;
+        public float RightFootHeightDelta;
     }
 
     private readonly TerrainPhysicsWorld _physics;
@@ -59,6 +66,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public int Count => _count;
     public bool IsReady => _rig is not null;
     public int JointCount => _rig?.JointCount ?? 0;
+    public float StanceHeight { get; private set; } = 1f;
+    public float Lean { get; private set; }
+    public bool WardrobeEnabled { get; set; }
     public string Status => _rig is null ? "loading rig" : $"{_count}/{MaximumUnits}";
 
     public HumanoidUnitSystem(TerrainPhysicsWorld physics, World entities)
@@ -109,7 +119,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             surfaceY = surfacePosition.Y;
 
         Vector3 spawn = new(surfacePosition.X, surfaceY + CapsuleCenterOffset, surfacePosition.Z);
-        CharacterVirtual character = _physics.CreateWorkerCharacter(spawn);
+        CharacterVirtual character = _physics.CreateHumanoidCharacter(spawn);
         Entity entity = default;
         bool entityCreated = false;
         try
@@ -128,11 +138,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 SpawnPosition = spawn,
                 Position = spawn,
                 LastPinnedPosition = spawn,
+                GroundY = surfaceY,
                 PatrolPhase = id * 1.71f,
                 AnimationTime = 0f,
-                ModelScale = float.IsFinite(_rig.SourceHeight) && _rig.SourceHeight > 1e-4f
-                    ? 1.8f / _rig.SourceHeight
-                    : 1f
+                CurrentStanceHeight = StanceHeight,
+                CurrentLean = Lean,
+                CapsuleHeight = 1.80f,
+                ModelScale = 1.80f / _rig.SourceHeight
             };
 
             unit.Pose.Evaluate(HumanoidClipId.Idle, 0f, unit.SkinMatrices);
@@ -162,6 +174,25 @@ internal sealed class HumanoidUnitSystem : IDisposable
             Unit unit = _units[i]!;
             Vector3 position = ToVector3(unit.Character.GetPosition());
             unit.Position = position;
+
+            unit.CurrentStanceHeight = MoveTowards(
+                unit.CurrentStanceHeight, StanceHeight, dt * 2.8f);
+            float leanBlend = 1f - MathF.Exp(-dt * 12f);
+            unit.CurrentLean += (Lean - unit.CurrentLean) * leanBlend;
+
+            float requestedCapsuleHeight = TerrainPhysicsWorld.GetHumanoidCapsuleHeight(
+                unit.CurrentStanceHeight);
+            if (MathF.Abs(requestedCapsuleHeight - unit.CapsuleHeight) >= 0.008f &&
+                _physics.SetHumanoidCharacterHeight(
+                    ref unit.Character,
+                    unit.CapsuleHeight,
+                    requestedCapsuleHeight,
+                    out float appliedCapsuleHeight))
+            {
+                unit.CapsuleHeight = appliedCapsuleHeight;
+                position = ToVector3(unit.Character.GetPosition());
+                unit.Position = position;
+            }
 
             if (Vector3.DistanceSquared(position, unit.LastPinnedPosition) >= 64f)
             {
@@ -194,9 +225,61 @@ internal sealed class HumanoidUnitSystem : IDisposable
             if (unit.Speed > 0.06f)
                 unit.Yaw = MathF.Atan2(horizontalVelocity.X, horizontalVelocity.Y);
 
+            UpdateFootSupport(unit);
             unit.AnimationTime += dt;
             EvaluatePose(unit);
         }
+    }
+
+    public void SetStanceHeight(float value) =>
+        StanceHeight = Math.Clamp(float.IsFinite(value) ? value : 1f, 0f, 1f);
+
+    public void AdjustStanceHeight(float delta) =>
+        SetStanceHeight(StanceHeight + delta);
+
+    public void SetLean(float value) =>
+        Lean = Math.Clamp(float.IsFinite(value) ? value : 0f, -1f, 1f);
+
+    public void AdjustLean(float delta) =>
+        SetLean(Lean + delta);
+
+    private void UpdateFootSupport(Unit unit)
+    {
+        Vector3 localRight = new(
+            MathF.Cos(unit.Yaw), 0f, -MathF.Sin(unit.Yaw));
+        Vector3 center = unit.Position;
+        Vector3 leftOrigin = center - localRight * 0.14f + Vector3.UnitY * 1.5f;
+        Vector3 rightOrigin = center + localRight * 0.14f + Vector3.UnitY * 1.5f;
+
+        float leftY = unit.GroundY;
+        float rightY = unit.GroundY;
+        if (_physics.TryRaycastDown(leftOrigin, 4f, out Vector3 leftHit))
+            leftY = leftHit.Y;
+        else
+        {
+            float sdfHeight = _physics.FindSurfaceHeightNear(leftOrigin);
+            if (float.IsFinite(sdfHeight)) leftY = sdfHeight;
+        }
+
+        if (_physics.TryRaycastDown(rightOrigin, 4f, out Vector3 rightHit))
+            rightY = rightHit.Y;
+        else
+        {
+            float sdfHeight = _physics.FindSurfaceHeightNear(rightOrigin);
+            if (float.IsFinite(sdfHeight)) rightY = sdfHeight;
+        }
+
+        unit.GroundY = (leftY + rightY) * 0.5f;
+        unit.LeftFootHeightDelta = Math.Clamp(leftY - unit.GroundY, -0.30f, 0.30f);
+        unit.RightFootHeightDelta = Math.Clamp(rightY - unit.GroundY, -0.30f, 0.30f);
+    }
+
+    private static float MoveTowards(float current, float target, float maxDelta)
+    {
+        float delta = target - current;
+        return MathF.Abs(delta) <= maxDelta
+            ? target
+            : current + MathF.CopySign(maxDelta, delta);
     }
 
     private void EvaluatePose(Unit unit)
@@ -246,7 +329,14 @@ internal sealed class HumanoidUnitSystem : IDisposable
             to,
             unit.AnimationTime,
             blend,
-            unit.SkinMatrices);
+            unit.SkinMatrices,
+            fromLoop: true,
+            toLoop: true,
+            stanceHeight: unit.CurrentStanceHeight,
+            lean: unit.CurrentLean,
+            modelScale: unit.ModelScale,
+            leftFootHeightDelta: unit.LeftFootHeightDelta,
+            rightFootHeightDelta: unit.RightFootHeightDelta);
     }
 
     public int CollectRenderData(
@@ -270,12 +360,16 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
             instances[i] = new HumanoidRenderInstance
             {
-                Position = unit.Position - Vector3.UnitY * CapsuleCenterOffset,
+                Position = new Vector3(
+                    unit.Position.X,
+                    unit.GroundY - _rig.BindPoseMinY * unit.ModelScale,
+                    unit.Position.Z),
                 Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw),
                 Scale = new Vector3(unit.ModelScale),
                 Tint = Vector4.One,
                 BoneOffset = boneOffset,
-                OwnerId = checked((uint)unit.Id)
+                OwnerId = checked((uint)unit.Id),
+                WardrobeEnabled = WardrobeEnabled
             };
         }
 

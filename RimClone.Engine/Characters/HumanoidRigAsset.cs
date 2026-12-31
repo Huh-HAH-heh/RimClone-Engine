@@ -57,6 +57,8 @@ internal struct HumanoidSkinVertex
     public Vector4 BaseColor;
     public Vector4 JointIndices;
     public Vector4 JointWeights;
+    public Vector4 Material;
+    public bool IsWardrobeShell;
 
     public HumanoidSkinVertex(
         Vector3 position,
@@ -64,7 +66,9 @@ internal struct HumanoidSkinVertex
         Vector2 texCoord,
         Vector4 baseColor,
         Vector4 jointIndices,
-        Vector4 jointWeights)
+        Vector4 jointWeights,
+        Vector4 material,
+        bool isWardrobeShell = false)
     {
         Position = position;
         Normal = normal;
@@ -72,6 +76,8 @@ internal struct HumanoidSkinVertex
         BaseColor = baseColor;
         JointIndices = jointIndices;
         JointWeights = jointWeights;
+        Material = material;
+        IsWardrobeShell = isWardrobeShell;
     }
 }
 
@@ -134,8 +140,12 @@ internal sealed class HumanoidRigAsset
     public IReadOnlyList<HumanoidJointInfo> Joints { get; }
     public int JointCount => JointNames.Length;
     public int VertexCount => Vertices.Length;
-    public int TriangleCount => Indices.Length / 3;
+    public int TriangleCount => BodyIndexCount / 3;
     public float SourceHeight { get; }
+    public float BindPoseMinY { get; }
+    public int BodyIndexCount { get; }
+    public int WardrobeFirstIndex { get; }
+    public int WardrobeIndexCount { get; }
     public int SkinnedMeshNodeCount { get; }
     public IReadOnlyList<HumanoidAnimationClipInfo> Animations { get; }
 
@@ -152,6 +162,10 @@ internal sealed class HumanoidRigAsset
         Matrix4x4 inverseBindRootWorld,
         HumanoidAnimationClip[] clips,
         float sourceHeight,
+        float bindPoseMinY,
+        int bodyIndexCount,
+        int wardrobeFirstIndex,
+        int wardrobeIndexCount,
         int skinnedMeshNodeCount)
     {
         SourcePath = sourcePath;
@@ -166,6 +180,10 @@ internal sealed class HumanoidRigAsset
         _inverseBindRootWorld = inverseBindRootWorld;
         _clips = clips;
         SourceHeight = sourceHeight;
+        BindPoseMinY = bindPoseMinY;
+        BodyIndexCount = bodyIndexCount;
+        WardrobeFirstIndex = wardrobeFirstIndex;
+        WardrobeIndexCount = wardrobeIndexCount;
         SkinnedMeshNodeCount = skinnedMeshNodeCount;
 
         _jointBones = new HumanoidBone[jointNames.Length];
@@ -377,6 +395,13 @@ internal sealed class HumanoidRigAsset
             out int[] jointNodeIndices,
             out Dictionary<Node, int> nodeIndices);
 
+        Matrix4x4[] bindPoseSkinMatrices = BuildBindPoseSkinMatrices(
+            rigNodes,
+            evaluationOrder,
+            jointNodeIndices,
+            inverseBindMatrices,
+            inverseRootWorld);
+
         HumanoidBone[] jointBones = joints
             .Select(node => ResolveBone(node.Name ?? string.Empty))
             .ToArray();
@@ -385,10 +410,17 @@ internal sealed class HumanoidRigAsset
             skinnedMeshNodes,
             jointCount,
             jointBones,
-            out HumanoidSkinVertex[] vertices,
-            out uint[] indices,
+            bindPoseSkinMatrices,
+            out HumanoidSkinVertex[] bodyVertices,
+            out uint[] bodyIndices,
             out HumanoidAnatomicalZone[] zones,
-            out float sourceHeight);
+            out float sourceHeight,
+            out float bindPoseMinY);
+
+        WardrobeGeometry wardrobe = WardrobeSystem.AppendShell(
+            bodyVertices, bodyIndices, zones, sourceHeight);
+        HumanoidSkinVertex[] vertices = wardrobe.Vertices;
+        uint[] indices = wardrobe.Indices;
 
         if (vertices.Length == 0 || indices.Length == 0 || indices.Length % 3 != 0)
             throw new InvalidDataException("Skinned GLB produced no triangle geometry.");
@@ -410,7 +442,40 @@ internal sealed class HumanoidRigAsset
             inverseRootWorld,
             clips,
             sourceHeight,
+            bindPoseMinY,
+            wardrobe.BodyIndexCount,
+            wardrobe.FirstIndex,
+            wardrobe.IndexCount,
             skinnedMeshNodes.Length);
+    }
+
+    private static Matrix4x4[] BuildBindPoseSkinMatrices(
+        HumanoidRigNode[] nodes,
+        ReadOnlySpan<int> evaluationOrder,
+        ReadOnlySpan<int> jointNodeIndices,
+        ReadOnlySpan<Matrix4x4> inverseBinds,
+        Matrix4x4 inverseRootWorld)
+    {
+        var nodeWorld = new Matrix4x4[nodes.Length];
+        for (int i = 0; i < evaluationOrder.Length; i++)
+        {
+            int nodeIndex = evaluationOrder[i];
+            HumanoidRigNode node = nodes[nodeIndex];
+            Matrix4x4 local =
+                Matrix4x4.CreateScale(node.BaseScale) *
+                Matrix4x4.CreateFromQuaternion(node.BaseRotation) *
+                Matrix4x4.CreateTranslation(node.BaseTranslation);
+            nodeWorld[nodeIndex] = node.ParentIndex >= 0
+                ? local * nodeWorld[node.ParentIndex]
+                : local;
+        }
+
+        var matrices = new Matrix4x4[jointNodeIndices.Length];
+        for (int i = 0; i < matrices.Length; i++)
+            matrices[i] = inverseBinds[i] *
+                          nodeWorld[jointNodeIndices[i]] *
+                          inverseRootWorld;
+        return matrices;
     }
 
     private static Node FindCommonAncestor(IReadOnlyList<Node> joints)
@@ -591,10 +656,12 @@ internal sealed class HumanoidRigAsset
         IReadOnlyList<Node> skinnedMeshNodes,
         int jointCount,
         ReadOnlySpan<HumanoidBone> jointBones,
+        ReadOnlySpan<Matrix4x4> bindPoseSkinMatrices,
         out HumanoidSkinVertex[] vertices,
         out uint[] indices,
         out HumanoidAnatomicalZone[] triangleZones,
-        out float sourceHeight)
+        out float sourceHeight,
+        out float bindPoseMinY)
     {
         var vertexList = new List<HumanoidSkinVertex>(8192);
         var indexList = new List<uint>(12288);
@@ -625,13 +692,30 @@ internal sealed class HumanoidRigAsset
                     throw new InvalidDataException(
                         $"Mesh '{mesh.Name}' has an invalid POSITION/JOINTS_0/WEIGHTS_0 layout.");
 
+                string materialName = primitive.Material?.Name ?? string.Empty;
                 Vector4 baseColor = Vector4.One;
+                Vector4 material = new(0f, 0.02f, 0.76f, 0f);
+                if (materialName.Contains("Beta_Surface", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseColor = new Vector4(0.20f, 0.25f, 0.16f, 1f);
+                    material = new Vector4(0f, 0.14f, 0.80f, 0f);
+                }
+                else if (materialName.Contains("Beta_Joints", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseColor = new Vector4(0.10f, 0.12f, 0.14f, 1f);
+                    material = new Vector4(0f, 0.82f, 0.27f, 0f);
+                }
+
                 MaterialChannel? baseColorChannel = primitive.Material?.FindChannel("BaseColor");
                 if (baseColorChannel.HasValue)
                 {
                     try { baseColor = baseColorChannel.Value.Color; }
                     catch { baseColor = Vector4.One; }
                 }
+                if (materialName.Contains("Beta_Surface", StringComparison.OrdinalIgnoreCase))
+                    baseColor = new Vector4(0.20f, 0.25f, 0.16f, 1f);
+                else if (materialName.Contains("Beta_Joints", StringComparison.OrdinalIgnoreCase))
+                    baseColor = new Vector4(0.10f, 0.12f, 0.14f, 1f);
 
                 int vertexBase = vertexList.Count;
                 var normalSums = sourceNormals is null ? new Vector3[sourcePositions.Count] : null;
@@ -655,10 +739,13 @@ internal sealed class HumanoidRigAsset
                         ? sourceUvs[vertexIndex]
                         : Vector2.Zero;
 
+                    Vector3 bindPosition = TransformBindPose(
+                        position, jointIndices, jointWeights, bindPoseSkinMatrices);
+                    minimum = Vector3.Min(minimum, bindPosition);
+                    maximum = Vector3.Max(maximum, bindPosition);
+
                     vertexList.Add(new HumanoidSkinVertex(
-                        position, normal, uv, baseColor, jointIndices, jointWeights));
-                    minimum = Vector3.Min(minimum, position);
-                    maximum = Vector3.Max(maximum, position);
+                        position, normal, uv, baseColor, jointIndices, jointWeights, material));
                 }
 
                 foreach ((int A, int B, int C) triangle in primitive.GetTriangleIndices())
@@ -708,7 +795,25 @@ internal sealed class HumanoidRigAsset
         vertices = vertexList.ToArray();
         indices = indexList.ToArray();
         triangleZones = zoneList.ToArray();
+        bindPoseMinY = vertexList.Count == 0 ? 0f : minimum.Y;
         sourceHeight = vertexList.Count == 0 ? 0f : maximum.Y - minimum.Y;
+        if (!float.IsFinite(sourceHeight) || sourceHeight <= 1e-4f)
+            throw new InvalidDataException("Bind-pose skinned mesh has an invalid height.");
+
+    }
+
+    private static Vector3 TransformBindPose(
+        Vector3 position,
+        Vector4 jointIndices,
+        Vector4 jointWeights,
+        ReadOnlySpan<Matrix4x4> skinMatrices)
+    {
+        Vector3 a = Vector3.Transform(position, skinMatrices[(int)jointIndices.X]);
+        Vector3 b = Vector3.Transform(position, skinMatrices[(int)jointIndices.Y]);
+        Vector3 c = Vector3.Transform(position, skinMatrices[(int)jointIndices.Z]);
+        Vector3 d = Vector3.Transform(position, skinMatrices[(int)jointIndices.W]);
+        return a * jointWeights.X + b * jointWeights.Y +
+               c * jointWeights.Z + d * jointWeights.W;
     }
 
     private static HumanoidAnatomicalZone ClassifyTriangle(

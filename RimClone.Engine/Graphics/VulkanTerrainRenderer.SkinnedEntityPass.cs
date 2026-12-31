@@ -68,6 +68,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
     private bool _skinnedPipelineCreated;
     private bool _skinnedResourcesReady;
     private bool _skinnedInitAttempted;
+    private bool _skinnedDrawWardrobeEnabled;
     private int _skinnedPipelineWidth;
     private int _skinnedPipelineHeight;
     private int _skinnedWindowFrames;
@@ -187,7 +188,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             {
                 Position = new Vector4(source.Position, 1f),
                 Normal = new Vector4(source.Normal, 0f),
-                TexCoord = new Vector4(source.TexCoord, 0f, 0f),
+                TexCoord = new Vector4(
+                    source.TexCoord, source.Material.Y, source.Material.Z),
                 BaseColor = source.BaseColor,
                 JointX = checked((uint)source.JointIndices.X),
                 JointY = checked((uint)source.JointIndices.Y),
@@ -586,6 +588,12 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 nameof(instances),
                 $"Skinned upload exceeds capacity: instances={instances.Length}, bones={boneMatrices.Length}.");
 
+        _skinnedDrawWardrobeEnabled = instances[0].WardrobeEnabled;
+        for (int i = 1; i < instances.Length; i++)
+            if (instances[i].WardrobeEnabled != _skinnedDrawWardrobeEnabled)
+                throw new InvalidOperationException(
+                    "A skinned draw batch must use one wardrobe visibility state.");
+
         EntityFrameBuffer instanceFrame = _skinnedInstanceBuffers[frameIndex];
         Span<SkinnedGpuInstance> gpuInstances =
             new((SkinnedGpuInstance*)instanceFrame.Mapped, instances.Length);
@@ -608,7 +616,8 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Model = model,
                 Tint = source.Tint,
                 BoneOffset = checked((uint)source.BoneOffset),
-                OwnerId = source.OwnerId
+                OwnerId = source.OwnerId,
+                Flags = source.WardrobeEnabled ? 1u : 0u
             };
         }
 
@@ -717,11 +726,17 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 _skinnedGeometryBuffer,
                 ByteSize.Of(_skinnedIndexOffset),
                 VkIndexType.UInt32);
+            int firstIndex = _skinnedDrawWardrobeEnabled
+                ? _humanoidRig!.WardrobeFirstIndex
+                : 0;
+            int indexCount = _skinnedDrawWardrobeEnabled
+                ? _humanoidRig!.WardrobeIndexCount
+                : _humanoidRig!.BodyIndexCount;
             commandBuffer.PInvoke.vkCmdDrawIndexed.Invoke(
                 commandBuffer.Handle,
-                _humanoidRig!.Indices.Length,
+                indexCount,
                 instanceCount,
-                0,
+                firstIndex,
                 0,
                 0);
             drawCalls = 1;

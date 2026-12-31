@@ -108,8 +108,8 @@ void main()
     outViewDirection = normalize(pc.cameraPosition.xyz - worldPosition);
     outMetadata = uvec4(0u, instance.metadata.z, instance.metadata.y, 0u);
     outTextureCoordinate = vertex.texCoord.xy;
-    // Humanoid base model uses the shared neutral PBR layer (index zero).
-    outMaterial = vec4(0.0, 0.02, 0.78, 0.0);
+    // Material layer zero, per-submesh metallic and roughness.
+    outMaterial = vec4(0.0, vertex.texCoord.z, vertex.texCoord.w, 0.0);
     outEmissive = vec4(0.0);
     outWorldPosition = worldPosition;
 }

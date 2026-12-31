@@ -124,8 +124,8 @@ void main()
         normal = perturbNormalFromMap(normal, inWorldPosition, inTextureCoordinate, tangentNormal);
     }
 
-    float roughness = clamp(inMaterial.z * surfaceMap.g, 0.045, 1.0);
-    float metallic = clamp(inMaterial.y * surfaceMap.b, 0.0, 1.0);
+    float roughness = clamp(inMaterial.z, 0.045, 1.0);
+    float metallic = clamp(inMaterial.y, 0.0, 1.0);
 
     // Triplanar grain, panel seams and edge wear are deliberately restrained on
     // imported UV materials; they add a common industrial finish to all modules.
@@ -168,11 +168,11 @@ void main()
     vec3 diffuseWeight = (vec3(1.0) - fresnel) * (1.0 - metallic);
 
     // Match TerrainVolumeRaymarch.frag's sun chromaticity and sky/ground hemisphere.
-    vec3 sunRadiance = vec3(4.0, 3.82, 3.55) * directIntensity;
+    vec3 sunRadiance = vec3(4.6, 4.35, 4.05) * directIntensity;
     vec3 direct = (diffuseWeight * albedo / PI + specular) * sunRadiance * nDotL;
     float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 hemisphere = mix(vec3(0.34, 0.27, 0.22), vec3(0.62, 0.73, 0.88), skyFactor);
-    vec3 ambientDiffuse = diffuseWeight * albedo * hemisphere * 0.82;
+    vec3 hemisphere = mix(vec3(0.30, 0.28, 0.24), vec3(0.70, 0.79, 0.91), skyFactor);
+    vec3 ambientDiffuse = diffuseWeight * albedo * hemisphere * 0.96;
     vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * hemisphere *
         (0.055 + (1.0 - roughness) * 0.12);
     float signedNdotL = dot(normal, lightDirection);

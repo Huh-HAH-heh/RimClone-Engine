@@ -11,11 +11,13 @@ internal sealed class HumanoidPoseEvaluator
 {
     private readonly HumanoidRigAsset _rig;
     private readonly Matrix4x4[] _nodeWorldMatrices;
+    private readonly ProceduralHumanoidAnimator _procedural;
 
     public HumanoidPoseEvaluator(HumanoidRigAsset rig)
     {
         _rig = rig ?? throw new ArgumentNullException(nameof(rig));
         _nodeWorldMatrices = new Matrix4x4[rig.RigNodes.Length];
+        _procedural = new ProceduralHumanoidAnimator(rig);
     }
 
     public void Evaluate(
@@ -41,7 +43,12 @@ internal sealed class HumanoidPoseEvaluator
         float blend,
         Span<Matrix4x4> skinningMatrices,
         bool fromLoop = true,
-        bool toLoop = true)
+        bool toLoop = true,
+        float stanceHeight = 1f,
+        float lean = 0f,
+        float modelScale = 1f,
+        float leftFootHeightDelta = 0f,
+        float rightFootHeightDelta = 0f)
     {
         int jointCount = _rig.JointCount;
         if (skinningMatrices.Length < jointCount)
@@ -107,6 +114,16 @@ internal sealed class HumanoidPoseEvaluator
                 rotation = node.BaseRotation;
             else
                 rotation = Quaternion.Normalize(rotation);
+
+            _procedural.Apply(
+                nodeIndex,
+                ref rotation,
+                ref translation,
+                stanceHeight,
+                lean,
+                modelScale,
+                leftFootHeightDelta,
+                rightFootHeightDelta);
 
             Matrix4x4 local =
                 Matrix4x4.CreateScale(scale) *

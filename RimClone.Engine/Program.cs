@@ -675,6 +675,26 @@ internal static class Program
             }
             if (key == GlfwKey.C)
             {
+                humanoids.SetStanceHeight(0.35f);
+                return;
+            }
+            if (key == GlfwKey.Z)
+            {
+                humanoids.SetStanceHeight(0f);
+                return;
+            }
+            if (key == GlfwKey.Q)
+            {
+                humanoids.AdjustLean(-0.25f);
+                return;
+            }
+            if (key == GlfwKey.E)
+            {
+                humanoids.AdjustLean(0.25f);
+                return;
+            }
+            if (key == GlfwKey.V)
+            {
                 simulationSandboxPanel.ToggleBuildMode();
                 return;
             }
@@ -853,6 +873,12 @@ internal static class Program
 
         window.OnScroll += (_, offset) =>
         {
+            if (ImGui.GetIO().KeyCtrl)
+            {
+                humanoids.AdjustStanceHeight((float)offset.Y * 0.04f);
+                return;
+            }
+
             cameraInputAdapter.OnScroll(
                 (float)offset.Y,
                 settings.CameraBindings);
@@ -1179,7 +1205,9 @@ internal static class Program
             ImGui.SetNextWindowSizeConstraints(
                 new float2(Math.Min(280f, hudMaxWidth), 0f),
                 new float2(hudMaxWidth, hudMaxHeight));
-            ImGui.SetNextWindowPos(new float2(16f, 16f), ImGuiCond.Always);
+            var hudWindowPosition = new float2(16f, 16f);
+            hudWindowPosition.X = MathF.Max(hudWindowPosition.X, 16f);
+            ImGui.SetNextWindowPos(hudWindowPosition, ImGuiCond.Always);
             if (ImGui.Begin(
                     "Sparse Brick / Vulkan raymarch"u8,
                     ImGuiWindowFlags.NoCollapse |

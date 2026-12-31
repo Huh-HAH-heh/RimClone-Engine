@@ -115,7 +115,9 @@ internal sealed class SimulationSandboxPanel
         HumanoidUnitSystem humanoids)
     {
         PanelHoveredThisFrame = false;
-        ImGui.SetNextWindowPos(new Brutal.Numerics.float2(16f, 340f), ImGuiCond.Always);
+        var sandboxWindowPosition = new Brutal.Numerics.float2(16f, 340f);
+        sandboxWindowPosition.X = MathF.Max(sandboxWindowPosition.X, 16f);
+        ImGui.SetNextWindowPos(sandboxWindowPosition, ImGuiCond.Always);
         if (ImGui.Begin(
                 "Entity Sandbox"u8,
                 ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings))
@@ -134,8 +136,22 @@ internal sealed class SimulationSandboxPanel
                 : "Target follows the terrain cursor outside UI.");
             ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | drones: {drones.Count}");
             ImGui.Text($"Humanoids: {humanoids.Status}");
+
+            float stanceHeight = humanoids.StanceHeight;
+            if (ImGui.SliderFloat("Stance Height"u8, ref stanceHeight, 0f, 1f, "%.2f"u8))
+                humanoids.SetStanceHeight(stanceHeight);
+
+            float lean = humanoids.Lean;
+            if (ImGui.SliderFloat("Lean"u8, ref lean, -1f, 1f, "%+.2f"u8))
+                humanoids.SetLean(lean);
+
+            bool wardrobeEnabled = humanoids.WardrobeEnabled;
+            if (ImGui.Checkbox("Tactical wardrobe / shell"u8, ref wardrobeEnabled))
+                humanoids.WardrobeEnabled = wardrobeEnabled;
+
+            ImGui.Text("C: crouch | Z: prone | Q/E: lean | Ctrl+wheel: stance");
             ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
-            ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
+            ImGui.Text($"V: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
             ImGui.Text("B: Drop Test Cube | F6: Show Jolt Mesh | F7: Camera Tool");
             bool showJoltMesh = settings.ShowJoltTerrainMesh;
             if (ImGui.Checkbox("Show Jolt Mesh"u8, ref showJoltMesh))
