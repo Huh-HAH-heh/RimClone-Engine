@@ -512,7 +512,7 @@ the entity PBR texture arrays, terrain depth attachment, camera projection,
 Sun push constants and AI Digital Vision flag. Xbot `Beta_Surface` is mapped
 to matte olive tactical material; `Beta_Joints` is mapped to dark metallic
 steel. Metallic/roughness values travel in unused UV.zw components of the
-existing 96-byte skinned vertex ABI, preserving the GPU layout.
+112-byte skinned vertex ABI; C# Vulkan descriptor bindings and descriptor-set layout remain unchanged.
 
 `WardrobeSystem` creates an outer skinned shell from the source triangles.
 It offsets the vertices by 18 mm in normalized world scale and copies each
@@ -523,16 +523,29 @@ the original body range; this is the body mask that prevents the base surface
 from z-fighting or showing through the clothing. Geometry is extracted once
 during import, not per frame.
 
-`ProceduralHumanoidAnimator` applies continuous pose offsets after glTF
-sampling. Stance Height is 0..1: 0..0.35 blends prone-to-low-crawl, while
-0.35..1 blends deep crouch through intermediate half-squats to full standing.
-A planar analytic two-bone leg solve adjusts hip/knee/foot rotations from the
-two Jolt ground samples. Lean is -1..1: hips shift laterally, spine roll is
-applied to Spine1/Spine2, and the head counter-rotates. Each mannequin owns a
-Jolt `CharacterVirtual`; its shape is selected from a cached 64-level capsule
-ramp between 0.55 m and 1.80 m. The exact transition landmarks are 0.55 m
-prone, 1.05 m at the crouch boundary, and 1.80 m standing. Capsule shape
-changes preserve the lower contact plane and use Jolt's penetration check.
+`HumanoidPoseEvaluator` resets every relevant node to its imported
+`BindPose` each frame; glTF animation clips are retained as asset metadata but
+are not sampled by the runtime animator. `SporeGaitSolver` owns per-foot world
+support points, terrain normals and 0.28 s swing arcs. A planted foot stays in
+world space while `CharacterVirtual` moves. New targets use Jolt
+`NarrowPhaseQuery.CastRay` with the terrain SDF as a fallback and normal
+source. `SporeFabrikSolver` solves the 3D hip-knee-ankle chain with a forward
+pole vector; the pelvis is lowered against the lowest support foot so the
+limiting leg reaches full extension at Stance Height 1.0.
+
+Stance Height is continuous from 0..1: 0..0.35 blends prone/crawl with the
+pelvis close to the ground, while 0.35..1 blends deep crouch through
+intermediate half-squats to full standing. Lean is -1..1: hips shift laterally,
+the spine rolls and the head/arms counter-rotate. Acceleration and turning
+drive spring-damper body pitch/roll; the head and upper chest track the sandbox
+cursor with `LookAt`, and nearby targets activate arm reach IK. The prone
+pose lays the spine forward and adds a crawl arm cycle.
+
+Each mannequin owns a Jolt `CharacterVirtual`; its shape is selected from a
+cached 64-level capsule ramp between 0.55 m and 1.80 m. The exact transition
+landmarks are 0.55 m prone, 1.05 m at the crouch boundary, and 1.80 m standing.
+Capsule shape changes preserve the lower contact plane and use Jolt's
+penetration check.
 
 In Entity Sandbox, `Spawn Humanoid (U)` or hotkey `U` spawns at the current
 `SandboxTargetPos`. The mannequin then patrols around its spawn point.
