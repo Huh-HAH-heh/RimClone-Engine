@@ -60,11 +60,12 @@
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_MetallicRoughness.png')
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/glTF/SciFiHelmet_AmbientOcclusion.png')
             or !Exists('$(MSBuildProjectDirectory)/Assets/Models/khronos/SciFiHelmet/LICENSE.md')
+            or !Exists('$(MSBuildProjectDirectory)/Assets/Models/human_base.glb')
           )">
     <Exec Command="powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../scripts/download_kenney_glb.ps1&quot;"
           WorkingDirectory="$(MSBuildProjectDirectory)"
           ConsoleToMsBuild="true"
-          ContinueOnError="WarnAndContinue" />
+          ContinueOnError="true" />
     <ItemGroup>
       <KenneyModelFiles Include="$(MSBuildProjectDirectory)/Assets/Models/**/*.*" />
     </ItemGroup>

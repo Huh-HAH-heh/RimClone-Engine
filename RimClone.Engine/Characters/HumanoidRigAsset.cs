@@ -1,0 +1,825 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using RimClone.Engine.Diagnostics;
+using SharpGLTF.Schema2;
+
+namespace RimClone.Engine.Characters;
+
+internal enum HumanoidBone : byte
+{
+    Hips,
+    Spine,
+    Spine1,
+    Spine2,
+    Neck,
+    Head,
+    LeftArm,
+    RightArm,
+    LeftForeArm,
+    RightForeArm,
+    LeftHand,
+    RightHand,
+    LeftUpLeg,
+    RightUpLeg,
+    LeftLeg,
+    RightLeg,
+    LeftFoot,
+    RightFoot,
+    Count
+}
+
+internal enum HumanoidAnatomicalZone : byte
+{
+    Head,
+    Torso,
+    Arms,
+    Hands,
+    Legs,
+    Feet
+}
+
+internal enum HumanoidClipId : byte
+{
+    Idle,
+    Walk,
+    Run,
+    SneakPose
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+internal struct HumanoidSkinVertex
+{
+    public Vector3 Position;
+    public Vector3 Normal;
+    public Vector2 TexCoord;
+    public Vector4 BaseColor;
+    public Vector4 JointIndices;
+    public Vector4 JointWeights;
+
+    public HumanoidSkinVertex(
+        Vector3 position,
+        Vector3 normal,
+        Vector2 texCoord,
+        Vector4 baseColor,
+        Vector4 jointIndices,
+        Vector4 jointWeights)
+    {
+        Position = position;
+        Normal = normal;
+        TexCoord = texCoord;
+        BaseColor = baseColor;
+        JointIndices = jointIndices;
+        JointWeights = jointWeights;
+    }
+}
+
+internal readonly record struct HumanoidAnimationClipInfo(
+    int Index,
+    string Name,
+    float Duration,
+    int ChannelCount);
+
+internal readonly record struct HumanoidJointInfo(
+    string Name,
+    HumanoidBone Bone,
+    int NodeIndex,
+    int ParentJointIndex,
+    Matrix4x4 InverseBindMatrix);
+
+internal sealed class HumanoidRigNode
+{
+    public required string Name;
+    public required int ParentIndex;
+    public required Vector3 BaseScale;
+    public required Quaternion BaseRotation;
+    public required Vector3 BaseTranslation;
+}
+
+internal sealed class HumanoidNodeAnimationTrack
+{
+    public SharpGLTF.Animations.ICurveSampler<Vector3>? Scale;
+    public SharpGLTF.Animations.ICurveSampler<Quaternion>? Rotation;
+    public SharpGLTF.Animations.ICurveSampler<Vector3>? Translation;
+}
+
+internal sealed class HumanoidAnimationClip
+{
+    public required HumanoidAnimationClipInfo Info;
+    public required HumanoidNodeAnimationTrack?[] NodeTracks;
+}
+
+internal sealed class HumanoidRigAsset
+{
+    public const int MaximumJointCount = 128;
+
+    private readonly Dictionary<HumanoidBone, int> _boneIndices;
+    private readonly Dictionary<string, int> _clipIndices;
+    private readonly int[] _standardClipIndices;
+    private readonly int[] _jointNodeIndices;
+    private readonly HumanoidBone[] _jointBones;
+    private readonly HumanoidJointInfo[] _jointInfo;
+    private readonly HumanoidRigNode[] _nodes;
+    private readonly int[] _nodeEvaluationOrder;
+    private readonly Matrix4x4[] _inverseBindMatrices;
+    private readonly Matrix4x4 _inverseBindRootWorld;
+    private readonly HumanoidAnimationClip[] _clips;
+
+    public string SourcePath { get; }
+    public HumanoidSkinVertex[] Vertices { get; }
+    public uint[] Indices { get; }
+    public HumanoidAnatomicalZone[] TriangleZones { get; }
+    public string[] JointNames { get; }
+    public IReadOnlyList<HumanoidJointInfo> Joints { get; }
+    public int JointCount => JointNames.Length;
+    public int VertexCount => Vertices.Length;
+    public int TriangleCount => Indices.Length / 3;
+    public float SourceHeight { get; }
+    public int SkinnedMeshNodeCount { get; }
+    public IReadOnlyList<HumanoidAnimationClipInfo> Animations { get; }
+
+    private HumanoidRigAsset(
+        string sourcePath,
+        HumanoidSkinVertex[] vertices,
+        uint[] indices,
+        HumanoidAnatomicalZone[] triangleZones,
+        string[] jointNames,
+        HumanoidRigNode[] nodes,
+        int[] nodeEvaluationOrder,
+        int[] jointNodeIndices,
+        Matrix4x4[] inverseBindMatrices,
+        Matrix4x4 inverseBindRootWorld,
+        HumanoidAnimationClip[] clips,
+        float sourceHeight,
+        int skinnedMeshNodeCount)
+    {
+        SourcePath = sourcePath;
+        Vertices = vertices;
+        Indices = indices;
+        TriangleZones = triangleZones;
+        JointNames = jointNames;
+        _nodes = nodes;
+        _nodeEvaluationOrder = nodeEvaluationOrder;
+        _jointNodeIndices = jointNodeIndices;
+        _inverseBindMatrices = inverseBindMatrices;
+        _inverseBindRootWorld = inverseBindRootWorld;
+        _clips = clips;
+        SourceHeight = sourceHeight;
+        SkinnedMeshNodeCount = skinnedMeshNodeCount;
+
+        _jointBones = new HumanoidBone[jointNames.Length];
+        _jointInfo = new HumanoidJointInfo[jointNames.Length];
+        _boneIndices = new Dictionary<HumanoidBone, int>();
+        var nodeToJoint = new int[nodes.Length];
+        Array.Fill(nodeToJoint, -1);
+        for (int i = 0; i < jointNodeIndices.Length; i++)
+            nodeToJoint[jointNodeIndices[i]] = i;
+
+        for (int i = 0; i < jointNames.Length; i++)
+        {
+            HumanoidBone bone = ResolveBone(jointNames[i]);
+            _jointBones[i] = bone;
+            if (bone != HumanoidBone.Count)
+                _boneIndices.TryAdd(bone, i);
+
+            int parentNode = nodes[jointNodeIndices[i]].ParentIndex;
+            int parentJoint = -1;
+            while (parentNode >= 0)
+            {
+                if (nodeToJoint[parentNode] >= 0)
+                {
+                    parentJoint = nodeToJoint[parentNode];
+                    break;
+                }
+                parentNode = nodes[parentNode].ParentIndex;
+            }
+
+            _jointInfo[i] = new HumanoidJointInfo(
+                jointNames[i], bone, jointNodeIndices[i], parentJoint, inverseBindMatrices[i]);
+        }
+        Joints = Array.AsReadOnly(_jointInfo);
+
+        _clipIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        _standardClipIndices = new int[4];
+        Array.Fill(_standardClipIndices, -1);
+        var clipInfo = new HumanoidAnimationClipInfo[clips.Length];
+        for (int i = 0; i < clips.Length; i++)
+        {
+            clipInfo[i] = clips[i].Info;
+            string normalizedName = NormalizeClipName(clips[i].Info.Name);
+            _clipIndices.TryAdd(normalizedName, i);
+            int standardIndex = normalizedName switch
+            {
+                "idle" => (int)HumanoidClipId.Idle,
+                "walk" => (int)HumanoidClipId.Walk,
+                "run" => (int)HumanoidClipId.Run,
+                "sneakpose" => (int)HumanoidClipId.SneakPose,
+                _ => -1
+            };
+            if (standardIndex >= 0 && _standardClipIndices[standardIndex] < 0)
+                _standardClipIndices[standardIndex] = i;
+        }
+        Animations = Array.AsReadOnly(clipInfo);
+    }
+
+    public static HumanoidRigAsset? TryLoad(string path)
+    {
+        if (!File.Exists(path))
+        {
+            TerrainDiagnostics.Sim($"[UNIT] RIG_NOT_FOUND path={path}");
+            return null;
+        }
+
+        try
+        {
+            HumanoidRigAsset rig = Load(path);
+            string zones = string.Join(
+                ",",
+                Enum.GetValues<HumanoidAnatomicalZone>().Select(zone =>
+                    $"{zone}:{rig.TriangleZones.Count(value => value == zone)}"));
+            string clips = string.Join(
+                ",",
+                rig.Animations.Select(clip => $"{clip.Name}:{clip.Duration:0.###}s"));
+            TerrainDiagnostics.Sim(
+                $"[UNIT] RIG_LOADED file={Path.GetFileName(path)} " +
+                $"meshNodes={rig.SkinnedMeshNodeCount} vertices={rig.VertexCount} " +
+                $"triangles={rig.TriangleCount} joints={rig.JointCount} " +
+                $"clips=[{clips}] zones=[{zones}]");
+            return rig;
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Sim(
+                $"[UNIT] RIG_LOAD_FAILED path={path} error={exception.GetBaseException().Message}");
+            return null;
+        }
+    }
+
+    private static HumanoidRigAsset Load(string path)
+    {
+        ModelRoot model = ModelRoot.Load(path);
+        Node[] skinnedMeshNodes = model.LogicalNodes
+            .Where(node => node.Mesh is not null && node.Skin is not null)
+            .ToArray();
+        if (skinnedMeshNodes.Length == 0)
+            throw new InvalidDataException("GLB has no node with both Mesh and Skin.");
+
+        Skin skin = skinnedMeshNodes[0].Skin!;
+        for (int i = 1; i < skinnedMeshNodes.Length; i++)
+        {
+            if (!ReferenceEquals(skinnedMeshNodes[i].Skin, skin))
+                throw new InvalidDataException(
+                    $"Skinned mesh node '{skinnedMeshNodes[i].Name}' references a different Skin. " +
+                    "A single shared joint palette is required for this rig asset.");
+        }
+
+        IReadOnlyList<Node> joints = skin.Joints;
+        int jointCount = joints.Count;
+        if (jointCount is < 1 or > MaximumJointCount)
+            throw new InvalidDataException(
+                $"Skin has {jointCount} joints; supported range is 1..{MaximumJointCount}.");
+
+        var inverseBindMatrices = new Matrix4x4[jointCount];
+        IReadOnlyList<Matrix4x4> sourceInverseBinds = skin.InverseBindMatrices;
+        for (int i = 0; i < jointCount; i++)
+        {
+            Matrix4x4 inverseBind = i < sourceInverseBinds.Count
+                ? sourceInverseBinds[i]
+                : Matrix4x4.Identity;
+            if (!IsFinite(inverseBind))
+                throw new InvalidDataException($"Inverse bind matrix {i} contains a non-finite value.");
+            inverseBindMatrices[i] = inverseBind;
+        }
+
+        Node rigRoot = skin.Skeleton ?? FindCommonAncestor(joints);
+        if (!Matrix4x4.Invert(rigRoot.WorldMatrix, out Matrix4x4 inverseRootWorld))
+            throw new InvalidDataException("The common skeleton root transform is singular.");
+
+        for (int i = 0; i < joints.Count; i++)
+        {
+            Node? ancestor = joints[i];
+            while (ancestor is not null && !ReferenceEquals(ancestor, rigRoot))
+                ancestor = ancestor.VisualParent;
+            if (ancestor is null)
+                throw new InvalidDataException(
+                    $"Skin.Skeleton '{rigRoot.Name}' is not an ancestor of joint '{joints[i].Name}'.");
+        }
+
+        BuildRigNodeHierarchy(
+            rigRoot,
+            joints,
+            out HumanoidRigNode[] rigNodes,
+            out int[] evaluationOrder,
+            out int[] jointNodeIndices,
+            out Dictionary<Node, int> nodeIndices);
+
+        HumanoidBone[] jointBones = joints
+            .Select(node => ResolveBone(node.Name ?? string.Empty))
+            .ToArray();
+
+        BuildGeometry(
+            skinnedMeshNodes,
+            jointCount,
+            jointBones,
+            out HumanoidSkinVertex[] vertices,
+            out uint[] indices,
+            out HumanoidAnatomicalZone[] zones,
+            out float sourceHeight);
+
+        if (vertices.Length == 0 || indices.Length == 0 || indices.Length % 3 != 0)
+            throw new InvalidDataException("Skinned GLB produced no triangle geometry.");
+
+        HumanoidAnimationClip[] clips = BuildAnimationClips(model, rigNodes, nodeIndices);
+        if (clips.Length == 0)
+            throw new InvalidDataException("Skinned GLB has no skeletal animation clips.");
+
+        return new HumanoidRigAsset(
+            path,
+            vertices,
+            indices,
+            zones,
+            joints.Select((node, index) => node.Name ?? $"joint_{index}").ToArray(),
+            rigNodes,
+            evaluationOrder,
+            jointNodeIndices,
+            inverseBindMatrices,
+            inverseRootWorld,
+            clips,
+            sourceHeight,
+            skinnedMeshNodes.Length);
+    }
+
+    private static Node FindCommonAncestor(IReadOnlyList<Node> joints)
+    {
+        if (joints.Count == 0)
+            throw new InvalidDataException("Skin has no joints.");
+
+        for (Node? candidate = joints[0]; candidate is not null; candidate = candidate.VisualParent)
+        {
+            bool containsAll = true;
+            for (int i = 1; i < joints.Count; i++)
+            {
+                Node? ancestor = joints[i];
+                while (ancestor is not null && !ReferenceEquals(ancestor, candidate))
+                    ancestor = ancestor.VisualParent;
+                if (ancestor is null)
+                {
+                    containsAll = false;
+                    break;
+                }
+            }
+
+            if (containsAll)
+                return candidate;
+        }
+
+        throw new InvalidDataException("Skin joints do not have a common hierarchy root.");
+    }
+
+    private static void BuildRigNodeHierarchy(
+        Node rigRoot,
+        IReadOnlyList<Node> joints,
+        out HumanoidRigNode[] rigNodes,
+        out int[] evaluationOrder,
+        out int[] jointNodeIndices,
+        out Dictionary<Node, int> nodeIndices)
+    {
+        var relevant = new HashSet<Node>();
+        for (int i = 0; i < joints.Count; i++)
+        {
+            Node? node = joints[i];
+            while (node is not null)
+            {
+                relevant.Add(node);
+                node = node.VisualParent;
+            }
+        }
+        relevant.Add(rigRoot);
+
+        Node[] orderedNodes = relevant
+            .OrderBy(GetHierarchyDepth)
+            .ThenBy(node => node.LogicalIndex)
+            .ToArray();
+
+        nodeIndices = new Dictionary<Node, int>(orderedNodes.Length);
+        for (int i = 0; i < orderedNodes.Length; i++)
+            nodeIndices.Add(orderedNodes[i], i);
+
+        rigNodes = new HumanoidRigNode[orderedNodes.Length];
+        evaluationOrder = new int[orderedNodes.Length];
+        for (int i = 0; i < orderedNodes.Length; i++)
+        {
+            Node node = orderedNodes[i];
+            int parentIndex = node.VisualParent is not null &&
+                              nodeIndices.TryGetValue(node.VisualParent, out int parent)
+                ? parent
+                : -1;
+            if (!Matrix4x4.Decompose(
+                    node.LocalMatrix,
+                    out Vector3 scale,
+                    out Quaternion rotation,
+                    out Vector3 translation))
+                throw new InvalidDataException($"Could not decompose local transform for node '{node.Name}'.");
+
+            rigNodes[i] = new HumanoidRigNode
+            {
+                Name = node.Name ?? $"node_{node.LogicalIndex}",
+                ParentIndex = parentIndex,
+                BaseScale = scale,
+                BaseRotation = Quaternion.Normalize(rotation),
+                BaseTranslation = translation
+            };
+            evaluationOrder[i] = i;
+        }
+
+        jointNodeIndices = new int[joints.Count];
+        for (int i = 0; i < joints.Count; i++)
+        {
+            if (!nodeIndices.TryGetValue(joints[i], out jointNodeIndices[i]))
+                throw new InvalidDataException($"Joint '{joints[i].Name}' is not in the skeleton hierarchy.");
+        }
+    }
+
+    private static int GetHierarchyDepth(Node node)
+    {
+        int depth = 0;
+        Node? parent = node.VisualParent;
+        while (parent is not null && depth < 1024)
+        {
+            depth++;
+            parent = parent.VisualParent;
+        }
+        return depth;
+    }
+
+    private static HumanoidAnimationClip[] BuildAnimationClips(
+        ModelRoot model,
+        HumanoidRigNode[] rigNodes,
+        Dictionary<Node, int> nodeIndices)
+    {
+        var result = new List<HumanoidAnimationClip>(model.LogicalAnimations.Count);
+        foreach (Animation animation in model.LogicalAnimations)
+        {
+            if (animation.Channels.Count == 0)
+                continue;
+
+            var tracks = new HumanoidNodeAnimationTrack?[rigNodes.Length];
+            int boundChannels = 0;
+            foreach (AnimationChannel channel in animation.Channels)
+            {
+                Node? target = channel.TargetNode;
+                if (target is null || !nodeIndices.TryGetValue(target, out int nodeIndex))
+                    continue;
+
+                HumanoidNodeAnimationTrack? track = tracks[nodeIndex];
+                if (track is null)
+                {
+                    track = new HumanoidNodeAnimationTrack();
+                    tracks[nodeIndex] = track;
+                }
+
+                var scaleSampler = channel.GetScaleSampler();
+                if (scaleSampler is not null)
+                {
+                    track.Scale = scaleSampler.CreateCurveSampler(isolateMemory: true);
+                    boundChannels++;
+                    continue;
+                }
+
+                var rotationSampler = channel.GetRotationSampler();
+                if (rotationSampler is not null)
+                {
+                    track.Rotation = rotationSampler.CreateCurveSampler(isolateMemory: true);
+                    boundChannels++;
+                    continue;
+                }
+
+                var translationSampler = channel.GetTranslationSampler();
+                if (translationSampler is not null)
+                {
+                    track.Translation = translationSampler.CreateCurveSampler(isolateMemory: true);
+                    boundChannels++;
+                }
+            }
+
+            if (boundChannels == 0)
+                continue;
+
+            float duration = animation.Duration;
+            if (!float.IsFinite(duration) || duration <= 0f)
+                duration = 0f;
+            string name = string.IsNullOrWhiteSpace(animation.Name)
+                ? $"clip_{result.Count}"
+                : animation.Name.Trim();
+
+            result.Add(new HumanoidAnimationClip
+            {
+                Info = new HumanoidAnimationClipInfo(
+                    result.Count, name, duration, boundChannels),
+                NodeTracks = tracks
+            });
+        }
+
+        return result.ToArray();
+    }
+
+    private static void BuildGeometry(
+        IReadOnlyList<Node> skinnedMeshNodes,
+        int jointCount,
+        ReadOnlySpan<HumanoidBone> jointBones,
+        out HumanoidSkinVertex[] vertices,
+        out uint[] indices,
+        out HumanoidAnatomicalZone[] triangleZones,
+        out float sourceHeight)
+    {
+        var vertexList = new List<HumanoidSkinVertex>(8192);
+        var indexList = new List<uint>(12288);
+        var zoneList = new List<HumanoidAnatomicalZone>(4096);
+        Vector3 minimum = new(float.PositiveInfinity);
+        Vector3 maximum = new(float.NegativeInfinity);
+
+        foreach (Node meshNode in skinnedMeshNodes)
+        {
+            Mesh mesh = meshNode.Mesh!;
+            foreach (MeshPrimitive primitive in mesh.Primitives)
+            {
+                var positionAccessor = primitive.GetVertexAccessor("POSITION");
+                var jointAccessor = primitive.GetVertexAccessor("JOINTS_0");
+                var weightAccessor = primitive.GetVertexAccessor("WEIGHTS_0");
+                if (positionAccessor is null || jointAccessor is null || weightAccessor is null)
+                    continue;
+
+                var sourcePositions = positionAccessor.AsVector3Array();
+                var sourceJoints = jointAccessor.AsVector4Array();
+                var sourceWeights = weightAccessor.AsVector4Array();
+                var sourceNormals = primitive.GetVertexAccessor("NORMAL")?.AsVector3Array();
+                var sourceUvs = primitive.GetVertexAccessor("TEXCOORD_0")?.AsVector2Array();
+
+                if (sourcePositions.Count == 0 ||
+                    sourceJoints.Count != sourcePositions.Count ||
+                    sourceWeights.Count != sourcePositions.Count)
+                    throw new InvalidDataException(
+                        $"Mesh '{mesh.Name}' has an invalid POSITION/JOINTS_0/WEIGHTS_0 layout.");
+
+                Vector4 baseColor = Vector4.One;
+                MaterialChannel? baseColorChannel = primitive.Material?.FindChannel("BaseColor");
+                if (baseColorChannel.HasValue)
+                {
+                    try { baseColor = baseColorChannel.Value.Color; }
+                    catch { baseColor = Vector4.One; }
+                }
+
+                int vertexBase = vertexList.Count;
+                var normalSums = sourceNormals is null ? new Vector3[sourcePositions.Count] : null;
+                for (int vertexIndex = 0; vertexIndex < sourcePositions.Count; vertexIndex++)
+                {
+                    Vector3 position = sourcePositions[vertexIndex];
+                    if (!IsFinite(position))
+                        throw new InvalidDataException($"Mesh '{mesh.Name}' vertex {vertexIndex} is non-finite.");
+
+                    Vector4 jointIndices = sourceJoints[vertexIndex];
+                    Vector4 jointWeights = sourceWeights[vertexIndex];
+                    NormalizeInfluences(ref jointIndices, ref jointWeights, jointCount);
+
+                    Vector3 normal = sourceNormals is not null &&
+                                     vertexIndex < sourceNormals.Count &&
+                                     IsFinite(sourceNormals[vertexIndex]) &&
+                                     sourceNormals[vertexIndex].LengthSquared() > 1e-12f
+                        ? Vector3.Normalize(sourceNormals[vertexIndex])
+                        : Vector3.Zero;
+                    Vector2 uv = sourceUvs is not null && vertexIndex < sourceUvs.Count
+                        ? sourceUvs[vertexIndex]
+                        : Vector2.Zero;
+
+                    vertexList.Add(new HumanoidSkinVertex(
+                        position, normal, uv, baseColor, jointIndices, jointWeights));
+                    minimum = Vector3.Min(minimum, position);
+                    maximum = Vector3.Max(maximum, position);
+                }
+
+                foreach ((int A, int B, int C) triangle in primitive.GetTriangleIndices())
+                {
+                    if ((uint)triangle.A >= (uint)sourcePositions.Count ||
+                        (uint)triangle.B >= (uint)sourcePositions.Count ||
+                        (uint)triangle.C >= (uint)sourcePositions.Count)
+                        continue;
+
+                    Vector3 face = Vector3.Cross(
+                        sourcePositions[triangle.B] - sourcePositions[triangle.A],
+                        sourcePositions[triangle.C] - sourcePositions[triangle.A]);
+                    if (!IsFinite(face) || face.LengthSquared() < 1e-12f)
+                        continue;
+
+                    if (normalSums is not null)
+                    {
+                        normalSums[triangle.A] += face;
+                        normalSums[triangle.B] += face;
+                        normalSums[triangle.C] += face;
+                    }
+
+                    indexList.Add(checked((uint)(vertexBase + triangle.A)));
+                    indexList.Add(checked((uint)(vertexBase + triangle.B)));
+                    indexList.Add(checked((uint)(vertexBase + triangle.C)));
+                    zoneList.Add(ClassifyTriangle(
+                        vertexList[vertexBase + triangle.A],
+                        vertexList[vertexBase + triangle.B],
+                        vertexList[vertexBase + triangle.C],
+                        jointBones));
+                }
+
+                if (normalSums is not null)
+                {
+                    for (int i = 0; i < normalSums.Length; i++)
+                    {
+                        if (normalSums[i].LengthSquared() < 1e-12f)
+                            continue;
+                        HumanoidSkinVertex vertex = vertexList[vertexBase + i];
+                        vertex.Normal = Vector3.Normalize(normalSums[i]);
+                        vertexList[vertexBase + i] = vertex;
+                    }
+                }
+            }
+        }
+
+        vertices = vertexList.ToArray();
+        indices = indexList.ToArray();
+        triangleZones = zoneList.ToArray();
+        sourceHeight = vertexList.Count == 0 ? 0f : maximum.Y - minimum.Y;
+    }
+
+    private static HumanoidAnatomicalZone ClassifyTriangle(
+        in HumanoidSkinVertex a,
+        in HumanoidSkinVertex b,
+        in HumanoidSkinVertex c,
+        ReadOnlySpan<HumanoidBone> jointBones)
+    {
+        Span<float> zoneWeights = stackalloc float[6];
+        zoneWeights.Clear();
+        AccumulateZones(a.JointIndices, a.JointWeights, zoneWeights, jointBones);
+        AccumulateZones(b.JointIndices, b.JointWeights, zoneWeights, jointBones);
+        AccumulateZones(c.JointIndices, c.JointWeights, zoneWeights, jointBones);
+
+        int dominant = 0;
+        for (int zone = 1; zone < zoneWeights.Length; zone++)
+            if (zoneWeights[zone] > zoneWeights[dominant])
+                dominant = zone;
+        return (HumanoidAnatomicalZone)dominant;
+    }
+
+    private static void AccumulateZones(
+        Vector4 joints,
+        Vector4 weights,
+        Span<float> output,
+        ReadOnlySpan<HumanoidBone> jointBones)
+    {
+        AccumulateZone((int)joints.X, weights.X, jointBones, output);
+        AccumulateZone((int)joints.Y, weights.Y, jointBones, output);
+        AccumulateZone((int)joints.Z, weights.Z, jointBones, output);
+        AccumulateZone((int)joints.W, weights.W, jointBones, output);
+    }
+
+    private static void AccumulateZone(
+        int jointIndex,
+        float weight,
+        ReadOnlySpan<HumanoidBone> jointBones,
+        Span<float> output)
+    {
+        if (weight <= 0f || (uint)jointIndex >= (uint)jointBones.Length)
+            return;
+        output[(int)ResolveZone(jointBones[jointIndex])] += weight;
+    }
+
+    private static HumanoidAnatomicalZone ResolveZone(HumanoidBone bone) => bone switch
+    {
+        HumanoidBone.Head => HumanoidAnatomicalZone.Head,
+        HumanoidBone.LeftArm or HumanoidBone.RightArm or
+        HumanoidBone.LeftForeArm or HumanoidBone.RightForeArm => HumanoidAnatomicalZone.Arms,
+        HumanoidBone.LeftHand or HumanoidBone.RightHand => HumanoidAnatomicalZone.Hands,
+        HumanoidBone.LeftUpLeg or HumanoidBone.RightUpLeg or
+        HumanoidBone.LeftLeg or HumanoidBone.RightLeg => HumanoidAnatomicalZone.Legs,
+        HumanoidBone.LeftFoot or HumanoidBone.RightFoot => HumanoidAnatomicalZone.Feet,
+        _ => HumanoidAnatomicalZone.Torso
+    };
+
+    private static HumanoidBone ResolveBone(string name)
+    {
+        string value = name;
+        int colon = value.LastIndexOf(':');
+        if (colon >= 0 && colon + 1 < value.Length)
+            value = value[(colon + 1)..];
+        value = new string(value.Where(char.IsLetterOrDigit).ToArray());
+
+        if (value.Equals("Hips", StringComparison.OrdinalIgnoreCase) ||
+            value.Equals("Pelvis", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Hips;
+        if (value.Equals("Spine", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Spine;
+        if (value.Equals("Spine1", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Spine1;
+        if (value.Equals("Spine2", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Spine2;
+        if (value.Equals("Neck", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Neck;
+        if (value.Equals("Head", StringComparison.OrdinalIgnoreCase))
+            return HumanoidBone.Head;
+
+        if (value.Equals("LeftArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftArm;
+        if (value.Equals("RightArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightArm;
+        if (value.Equals("LeftForeArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftForeArm;
+        if (value.Equals("RightForeArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightForeArm;
+        if (value.Equals("LeftHand", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftHand;
+        if (value.Equals("RightHand", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightHand;
+        if (value.Equals("LeftUpLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftUpLeg;
+        if (value.Equals("RightUpLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightUpLeg;
+        if (value.Equals("LeftLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftLeg;
+        if (value.Equals("RightLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightLeg;
+        if (value.Equals("LeftFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftFoot;
+        if (value.Equals("RightFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightFoot;
+        return HumanoidBone.Count;
+    }
+
+    private static string NormalizeClipName(string name) =>
+        new string(name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+
+    private static void NormalizeInfluences(
+        ref Vector4 jointIndices,
+        ref Vector4 jointWeights,
+        int jointCount)
+    {
+        jointWeights = Vector4.Max(jointWeights, Vector4.Zero);
+        jointWeights = new Vector4(
+            float.IsFinite(jointWeights.X) ? jointWeights.X : 0f,
+            float.IsFinite(jointWeights.Y) ? jointWeights.Y : 0f,
+            float.IsFinite(jointWeights.Z) ? jointWeights.Z : 0f,
+            float.IsFinite(jointWeights.W) ? jointWeights.W : 0f);
+
+        static float ValidateJoint(float value, int count)
+        {
+            if (!float.IsFinite(value))
+                throw new InvalidDataException("JOINTS_0 contains a non-finite joint index.");
+            int index = (int)MathF.Round(value);
+            if ((uint)index >= (uint)count)
+                throw new InvalidDataException($"JOINTS_0 index {index} is outside Skin.Joints[0..{count - 1}].");
+            return index;
+        }
+
+        jointIndices = new Vector4(
+            ValidateJoint(jointIndices.X, jointCount),
+            ValidateJoint(jointIndices.Y, jointCount),
+            ValidateJoint(jointIndices.Z, jointCount),
+            ValidateJoint(jointIndices.W, jointCount));
+
+        float total = jointWeights.X + jointWeights.Y + jointWeights.Z + jointWeights.W;
+        jointWeights = total > 1e-8f
+            ? jointWeights / total
+            : new Vector4(1f, 0f, 0f, 0f);
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool IsFinite(Matrix4x4 value) =>
+        float.IsFinite(value.M11) && float.IsFinite(value.M12) &&
+        float.IsFinite(value.M13) && float.IsFinite(value.M14) &&
+        float.IsFinite(value.M21) && float.IsFinite(value.M22) &&
+        float.IsFinite(value.M23) && float.IsFinite(value.M24) &&
+        float.IsFinite(value.M31) && float.IsFinite(value.M32) &&
+        float.IsFinite(value.M33) && float.IsFinite(value.M34) &&
+        float.IsFinite(value.M41) && float.IsFinite(value.M42) &&
+        float.IsFinite(value.M43) && float.IsFinite(value.M44);
+
+    public bool TryGetBoneIndex(HumanoidBone bone, out int jointIndex) =>
+        _boneIndices.TryGetValue(bone, out jointIndex);
+
+    public bool TryGetClipIndex(string clipName, out int clipIndex)
+    {
+        if (string.IsNullOrWhiteSpace(clipName))
+        {
+            clipIndex = -1;
+            return false;
+        }
+        return _clipIndices.TryGetValue(NormalizeClipName(clipName), out clipIndex);
+    }
+
+    public bool TryGetClipIndex(HumanoidClipId clip, out int clipIndex)
+    {
+        int index = (int)clip;
+        if ((uint)index < (uint)_standardClipIndices.Length)
+        {
+            clipIndex = _standardClipIndices[index];
+            return clipIndex >= 0;
+        }
+        clipIndex = -1;
+        return false;
+    }
+
+    internal HumanoidAnimationClip? GetClip(HumanoidClipId clip) =>
+        TryGetClipIndex(clip, out int index) ? _clips[index] : null;
+
+    internal ReadOnlySpan<HumanoidBone> JointBones => _jointBones;
+    internal ReadOnlySpan<HumanoidRigNode> RigNodes => _nodes;
+    internal ReadOnlySpan<int> NodeEvaluationOrder => _nodeEvaluationOrder;
+    internal ReadOnlySpan<int> JointNodeIndices => _jointNodeIndices;
+    internal ReadOnlySpan<Matrix4x4> InverseBindMatrices => _inverseBindMatrices;
+    internal Matrix4x4 InverseBindRootWorld => _inverseBindRootWorld;
+    internal ReadOnlySpan<HumanoidAnimationClip> Clips => _clips;
+}

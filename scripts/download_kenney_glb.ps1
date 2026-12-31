@@ -228,6 +228,10 @@ try {
     # does not permit redistributing it as a verified sample.
     $ExternalAssets = @(
         @{
+            Uri = "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb"
+            Relative = "human_base.glb"
+        },
+        @{
             Uri = "https://raw.githubusercontent.com/CesiumGS/cesium/11c2f951814fc4e01257bfce2e5b2bbbb5e96164/Apps/SampleData/models/CesiumDrone/CesiumDrone.glb"
             Relative = "cesium/CesiumDrone.glb"
         },
