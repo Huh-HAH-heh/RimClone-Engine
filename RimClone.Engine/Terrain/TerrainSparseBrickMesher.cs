@@ -10,11 +10,11 @@ internal readonly record struct TerrainSparseBrickMeshData(
 /// <summary>
 /// Tessellates the same Q8-quantized, 4 m trilinear field sampled by
 /// TerrainVolumeSparseBrick.frag. Vertices are chunk-local [0, 16] coordinates.
-/// A 0.25 m micro-grid keeps the planar Jolt mesh close to the implicit surface.
+/// A 2 m micro-grid bounds Jolt mesh cost; alignment is measured by CastRay.
 /// </summary>
 internal static class TerrainSparseBrickMesher
 {
-    public const float MicroCellSizeMeters = 0.25f;
+    public const float MicroCellSizeMeters = 2.0f;
 
     private const int ChunkSizeMeters = TerrainPhysicsWorld.ChunkSizeMeters;
     private const int CoarseStrideMeters = (int)TerrainVolumeBenchSnapshot.VoxelSizeMeters;
@@ -277,7 +277,9 @@ internal static class TerrainSparseBrickMesher
         Vector3 origin = source.OriginMeters;
         float upperY = origin.Y + (TerrainVolumeBenchSnapshot.SampleCountY - 1) *
                       TerrainVolumeBenchSnapshot.VoxelSizeMeters;
-        const float scanStep = MicroCellSizeMeters;
+        // At fixed XZ, the 4 m trilinear field is linear inside each vertical
+        // source interval. Scan at source spacing, not the collision mesh LOD.
+        const float scanStep = TerrainVolumeBenchSnapshot.VoxelSizeMeters;
         float previousY = origin.Y;
         float previous = SampleSparseDistance(source, pageTable, worldX, previousY, worldZ);
         float bestDistance = float.PositiveInfinity;

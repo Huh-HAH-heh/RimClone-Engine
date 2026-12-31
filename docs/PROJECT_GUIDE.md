@@ -1,6 +1,6 @@
 # RimClone Engine — справочник разработчика
 
-> Сверено с кодом ветки `sandbox/main-clone` на 30 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
+> Сверено с кодом ветки `sandbox/main-clone` на 31 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
 
 ## 1. Быстрая схема проекта
 
@@ -85,7 +85,7 @@ Page table и два page SSBO имеют разную ёмкость: page tabl
 - Физический backend — `Ahwoo.Brutal.Jolt` (`Brutal.JoltApi`).
 - Статические коллайдеры террейна строятся блоками **16 м** (`ChunkSizeMeters = 16`).
 - Горизонтальный радиус активной области — 2 блока от центрального блока камеры: это до **5 × 5 колонок** по X/Z. Вертикальные блоки выбираются по всей высоте мира.
-- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 0,25 м; пересечения на рёбрах тетраэдров уточняются бисекцией по исходной трилинейной функции, координаты вершин локальны относительно начала 16-метрового чанка.
+- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 2 м (8 × 8 × 8 ячеек на полный 16-метровый чанк); пересечения на рёбрах тетраэдров уточняются по трилинейному полю, координаты вершин локальны относительно начала чанка. Шаг 2 м — компромисс количества треугольников, а не гарантия сантиметрового совпадения; фактическая ошибка измеряется через `PHYSICS_SDF_ALIGNMENT_CHECK`.
 - Начальная residency может собираться асинхронно. После commit кисти `Program` синхронно строит/применяет SparseBrick page patch, передаёт immutable page table в `TerrainPhysicsWorld.SetSparseBrickSnapshot`, затем вызывает `OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)`. Активные resident chunks в edit AABB + 4 м halo пересобираются и заменяются в том же кадре.
 - Гравитация: (0, -9.81, 0). Фиксированный шаг: 1/60 с; до четырёх подшагов за кадр.
 - Сэмплинг Jolt включает обе граничные плоскости чанка `0..16` м и положительный 4-метровый sample за концом для trilinear interpolation. Соседние чанки используют одинаковые граничные значения и tetrahedral decomposition.
@@ -472,8 +472,10 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и максимальный `farMinStepMax=4` у горизонта;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_LAYER_FILTER_READY`, `PHYSICS_WINDOW`, `PHYSICS_SPAWN_SUPPORT`, `PHYSICS_TEST_BODIES_SPAWNED` — инициализация слоёв, окно resident-коллайдеров вокруг камеры и динамических тел, а также синхронная гарантия опоры перед спавном;
-- `CUBE_DROP_SPAWN`, `CUBE_DROP_TRACE` — базовый B-test: ID и координаты куба, SDF Y под его XZ, clearance нижней грани, Jolt sleeping и вертикальная скорость; `pinnedChunks` / `residentColumns` подтверждают collider window 32 м;
-- `PHYSICS_SDF_ALIGNMENT_CHECK` — сравнение точного SparseBrick zero crossing и вертикального Jolt CastRay по terrain-only hits. Поля: `worldXZ`, `visualSdfY`, `joltPhysicsY`, `deltaY`, `triangles`, `trigger`; рабочая цель `abs(deltaY) < 0.15 м` до и после правки кистью. Проверка запускается при `B` и при каждом переключении `F6`.
+- `CUBE_DROP_SPAWN`, `CUBE_DROP_TRACE` — базовый B-test: ID и координаты куба, SDF Y под его XZ, clearance нижней грани, Jolt sleeping и вертикальная скорость; `coverage=3x3x3` / `pinnedChunks` подтверждают стартовое покрытие вокруг куба;
+- `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` — синхронная подготовка 3×3×3 чанков у каждой активной Dynamic rigid body и у прогнозной позиции `pos + velocity × 0.2 с` до шага Jolt;
+- `PHYSICS_SDF_ALIGNMENT_CHECK` — сравнение SparseBrick zero crossing и вертикального Jolt CastRay по terrain-only hits. Поля: `worldXZ`, `visualSdfY`, `joltPhysicsY`, `deltaY`, `triangles`, `trigger`; `abs(deltaY) < 0.15 м` — измеряемый критерий проверки, не предположение из размера микросетки. Проверка запускается при `B` и при каждом переключении `F6`;
+- `[SIM] BODY_FELL_THROUGH_TERRAIN` — аварийное событие, когда динамическое тело находится ниже найденной SDF-поверхности более чем на 5 м; включает `residentChunksAroundBody`, координаты, скорость и версию источника.
 - `INSTANCED_PASS_READY instanceStride=80 uboSize=96` — успешный запуск GPU instance pass с известным ABI; повторная инициализация после первой неудачи блокируется на время жизни renderer;
 - `[SIM] BLUEPRINT_SPAWNED`, `[SIM] SHOT_APPLIED`, `[SIM] ENTITY_RENDER_COLLECT_WINDOW` — создание модулей, применение попадания и число records, прошедших из Arch в staging SSBO;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора; при включённой кисти raycast выполняется каждый кадр.
@@ -599,16 +601,21 @@ glTF skinning и animation tracks не вычисляются. Если моде
 
 ### Jolt terrain collision and residency
 
-A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the exact visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 0.25 m micro-grid tessellates that field. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. Triangle winding points from positive Jolt interior toward SparseBrick air (`SDF > 0`). `F6` draws resident Jolt triangle edges and the B-test cube outline; `PHYSICS_SDF_ALIGNMENT_CHECK` compares a terrain-only Jolt multi-hit ray with the SparseBrick zero crossing and targets `abs(deltaY) < 0.15 m`.
+A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the same visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 2 m micro-grid (8 cells per chunk axis) tessellates that field. This reduces triangle generation/cooking cost but cannot represent every sub-cell feature or guarantee centimeter-level alignment. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. Triangle winding points from positive Jolt interior toward SparseBrick air (`SDF > 0`). `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B` and toggling `F6` run a terrain-only Jolt `CastRay`; inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK` (target `abs(deltaY) < 0.15 m`).
 
 When a rebuilt static terrain mesh has triangles, the old static Jolt body is
 removed and destroyed and a new static body is created from the new
 `MeshShape`. The updated chunk AABB is expanded by 4 m and passed to
 `ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result
 removes the previous collider. Dynamic rigid bodies use
-`MotionQuality.LinearCast`; awake test bodies, dynamic blueprint/debris bodies
-and dynamic CubeGrids contribute 16 m terrain residency windows. Sleeping
-bodies do not keep distant terrain pinned. Useful events include
+`MotionQuality.LinearCast`. Before each Jolt step, every active Dynamic rigid
+body synchronously ensures a 3×3×3 terrain neighborhood at its current position
+and a second neighborhood at `position + linearVelocity × 0.2 s`. Dynamic body
+spawn paths for test bodies, blueprint bodies and CubeGrids prepare coverage
+before adding the body; static-to-dynamic transitions do the same. Empty chunks
+are cached by source version. Sleeping bodies do not keep distant terrain pinned.
+Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`,
+`PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED`, `BODY_FELL_THROUGH_TERRAIN`,
 `PHYSICS_DIRTY_EDIT`, `PHYSICS_CHUNK_ACTIVATION`,
 `PHYSICS_CHUNK_INSTALLED`, and `GRID_SUPPORT_LOST`.
 
