@@ -1,7 +1,7 @@
 #version 450
 
 // std430 ABI is explicitly checked in SkinnedEntityPass:
-// 6 x 16-byte lanes: pos, normal, uv, baseColor, uvec4 joints, vec4 weights.
+// 7 x 16-byte lanes: pos, normal, uv, baseColor, joints, weights, material.
 struct SkinnedVertex
 {
     vec4 position;
