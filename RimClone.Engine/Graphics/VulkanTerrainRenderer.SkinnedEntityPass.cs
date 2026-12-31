@@ -14,7 +14,8 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
-    private const int SkinnedInstanceCapacity = HumanoidUnitSystem.MaximumUnits;
+    private const int SkinnedInstanceCapacity = HumanoidUnitSystem.MaximumRenderInstances;
+    private const int SkinnedBoneCapacity = HumanoidUnitSystem.MaximumUnits;
     private const int SkinnedVertexStride = 112;
     private const int SkinnedInstanceStride = 112;
 
@@ -264,7 +265,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int instanceBytes = checked(SkinnedInstanceCapacity * SkinnedInstanceStride);
         int boneBytes = checked(
-            SkinnedInstanceCapacity * HumanoidRigAsset.MaximumJointCount * sizeof(Matrix4x4));
+            SkinnedBoneCapacity * HumanoidRigAsset.MaximumJointCount * sizeof(Matrix4x4));
 
         for (int frame = 0; frame < FramesInFlight; frame++)
         {
@@ -395,7 +396,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
 
         int instanceRange = checked(SkinnedInstanceCapacity * SkinnedInstanceStride);
         int boneRange = checked(
-            SkinnedInstanceCapacity * HumanoidRigAsset.MaximumJointCount * sizeof(Matrix4x4));
+            SkinnedBoneCapacity * HumanoidRigAsset.MaximumJointCount * sizeof(Matrix4x4));
 
         for (int frame = 0; frame < FramesInFlight; frame++)
         {
@@ -605,7 +606,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             return 0;
 
         if (instances.Length > SkinnedInstanceCapacity ||
-            boneMatrices.Length > SkinnedInstanceCapacity * HumanoidRigAsset.MaximumJointCount)
+            boneMatrices.Length > SkinnedBoneCapacity * HumanoidRigAsset.MaximumJointCount)
             throw new ArgumentOutOfRangeException(
                 nameof(instances),
                 $"Skinned upload exceeds capacity: instances={instances.Length}, bones={boneMatrices.Length}.");

@@ -1,4 +1,6 @@
 using System.Numerics;
+using Brutal.JoltApi;
+using Brutal.Numerics;
 
 namespace RimClone.Engine.Characters;
 
@@ -15,6 +17,8 @@ internal sealed class HumanoidPoseEvaluator
     private readonly Vector3[] _nodeScales;
     private readonly Quaternion[] _nodeLocalRotations;
     private readonly Vector3[] _nodeTranslations;
+    private readonly Matrix4x4[] _ragdollJointWorldMatrices =
+        new Matrix4x4[HumanoidRagdollDefinition.Bones.Length];
     private readonly ProceduralHumanoidAnimator _procedural;
 
     public HumanoidPoseEvaluator(HumanoidRigAsset rig)
@@ -58,6 +62,7 @@ internal sealed class HumanoidPoseEvaluator
         float lean,
         float modelScale,
         float yaw,
+        Quaternion bodyRotation,
         Vector3 modelRootWorld,
         float pelvisDropMeters,
         in SporeFootPose leftFoot,
@@ -70,6 +75,7 @@ internal sealed class HumanoidPoseEvaluator
         HumanoidHands hands,
         Vector3 interactionTargetWorld,
         bool hasInteractionTarget,
+        bool solveFootIk,
         Span<Matrix4x4> skinningMatrices,
         out Matrix4x4 leftHandSocketWorld,
         out Matrix4x4 rightHandSocketWorld)
@@ -92,7 +98,10 @@ internal sealed class HumanoidPoseEvaluator
         }
 
         Quaternion yawRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
-        Quaternion inverseYaw = Quaternion.Inverse(yawRotation);
+        bodyRotation = bodyRotation.LengthSquared() > 1e-6f
+            ? Quaternion.Normalize(bodyRotation)
+            : yawRotation;
+        Quaternion inverseYaw = Quaternion.Inverse(bodyRotation);
         float lookYaw = 0f;
         float lookPitch = 0f;
         bool reaching = hasInteractionTarget &&
@@ -136,7 +145,7 @@ internal sealed class HumanoidPoseEvaluator
         // FABRIK and the skinning palette never receive absolute world positions.
         Matrix4x4 modelToWorld =
             Matrix4x4.CreateScale(modelScale) *
-            Matrix4x4.CreateFromQuaternion(yawRotation) *
+            Matrix4x4.CreateFromQuaternion(bodyRotation) *
             Matrix4x4.CreateTranslation(modelRootWorld);
         if (!Matrix4x4.Invert(modelToWorld, out Matrix4x4 worldToModel))
             worldToModel = Matrix4x4.Identity;
@@ -152,22 +161,25 @@ internal sealed class HumanoidPoseEvaluator
         Vector3 rightNormal = NormalizeOrUp(
             Vector3.TransformNormal(rightFoot.WorldNormal, worldToModel));
 
-        SolveLeg(
-            HumanoidBone.LeftUpLeg,
-            HumanoidBone.LeftLeg,
-            HumanoidBone.LeftFoot,
-            HumanoidBone.LeftToeBase,
-            leftTarget,
-            leftNormal,
-            Vector3.UnitZ);
-        SolveLeg(
-            HumanoidBone.RightUpLeg,
-            HumanoidBone.RightLeg,
-            HumanoidBone.RightFoot,
-            HumanoidBone.RightToeBase,
-            rightTarget,
-            rightNormal,
-            Vector3.UnitZ);
+        if (solveFootIk)
+        {
+            SolveLeg(
+                HumanoidBone.LeftUpLeg,
+                HumanoidBone.LeftLeg,
+                HumanoidBone.LeftFoot,
+                HumanoidBone.LeftToeBase,
+                leftTarget,
+                leftNormal,
+                Vector3.UnitZ);
+            SolveLeg(
+                HumanoidBone.RightUpLeg,
+                HumanoidBone.RightLeg,
+                HumanoidBone.RightFoot,
+                HumanoidBone.RightToeBase,
+                rightTarget,
+                rightNormal,
+                Vector3.UnitZ);
+        }
 
         if (reaching)
         {
@@ -199,6 +211,155 @@ internal sealed class HumanoidPoseEvaluator
         WriteSkinMatrices(skinningMatrices);
         leftHandSocketWorld = GetHandSocketWorld(HumanoidBone.LeftHand, modelToWorld);
         rightHandSocketWorld = GetHandSocketWorld(HumanoidBone.RightHand, modelToWorld);
+    }
+
+    public Vector3 GetBoneWorldPosition(
+        HumanoidBone bone,
+        Vector3 modelRootWorld,
+        float modelScale,
+        Quaternion bodyRotation)
+    {
+        if (!_rig.TryGetBoneNodeIndex(bone, out int nodeIndex))
+            return modelRootWorld;
+
+        Matrix4x4 modelToWorld =
+            Matrix4x4.CreateScale(modelScale) *
+            Matrix4x4.CreateFromQuaternion(bodyRotation) *
+            Matrix4x4.CreateTranslation(modelRootWorld);
+        Matrix4x4 world = _nodeWorldMatrices[nodeIndex] * modelToWorld;
+        return new Vector3(world.M41, world.M42, world.M43);
+    }
+
+    public Matrix4x4 GetBoneWorldMatrix(
+        HumanoidBone bone,
+        Vector3 modelRootWorld,
+        float modelScale,
+        Quaternion bodyRotation)
+    {
+        if (!_rig.TryGetBoneNodeIndex(bone, out int nodeIndex))
+            return Matrix4x4.Identity;
+
+        Matrix4x4 modelToWorld =
+            Matrix4x4.CreateScale(modelScale) *
+            Matrix4x4.CreateFromQuaternion(bodyRotation) *
+            Matrix4x4.CreateTranslation(modelRootWorld);
+        return _nodeWorldMatrices[nodeIndex] * modelToWorld;
+    }
+
+    public void WriteRagdollPose(
+        SkeletonPose pose,
+        float modelScale,
+        Quaternion bodyRotation,
+        Vector3 rootOffset)
+    {
+        ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
+        ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
+        bodyRotation = bodyRotation.LengthSquared() > 1e-6f
+            ? Quaternion.Normalize(bodyRotation)
+            : Quaternion.Identity;
+        for (int i = 0; i < bones.Length; i++)
+        {
+            if (!_rig.TryGetBoneNodeIndex(bones[i], out int nodeIndex))
+                throw new InvalidDataException($"Rig is missing ragdoll bone {bones[i]}.");
+
+            Matrix4x4 local = _nodeWorldMatrices[nodeIndex];
+            int parentIndex = parents[i];
+            if (parentIndex >= 0)
+            {
+                if (!_rig.TryGetBoneNodeIndex(bones[parentIndex], out int parentNode) ||
+                    !Matrix4x4.Invert(_nodeWorldMatrices[parentNode], out Matrix4x4 inverseParent))
+                    throw new InvalidDataException($"Invalid ragdoll parent for {bones[i]}.");
+                local *= inverseParent;
+            }
+
+            if (!Matrix4x4.Decompose(
+                    local, out _, out Quaternion rotation, out Vector3 translation))
+                throw new InvalidDataException($"Invalid local ragdoll transform for {bones[i]}.");
+
+            if (i == 0)
+                rotation = Quaternion.Normalize(bodyRotation * rotation);
+
+            SkeletalAnimation.JointState state = new()
+            {
+                Rotation = new floatQuat(rotation.X, rotation.Y, rotation.Z, rotation.W),
+                Translation = new float3(
+                    translation.X * modelScale,
+                    translation.Y * modelScale,
+                    translation.Z * modelScale)
+            };
+            pose.SetJoint(i, in state);
+        }
+
+        pose.SetRootOffset(new float3(rootOffset.X, rootOffset.Y, rootOffset.Z));
+        pose.CalculateJointMatrices();
+    }
+
+    public void ApplyRagdollPose(
+        SkeletonPose pose,
+        float modelScale,
+        Quaternion bodyRotation,
+        Span<Matrix4x4> skinningMatrices)
+    {
+        ReadOnlySpan<SkeletalAnimation.JointState> states = pose.GetJoints();
+        ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
+        ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
+        if (states.Length != bones.Length)
+            throw new InvalidOperationException(
+                $"Jolt ragdoll pose has {states.Length} joints; expected {bones.Length}.");
+
+        bodyRotation = bodyRotation.LengthSquared() > 1e-6f
+            ? Quaternion.Normalize(bodyRotation)
+            : Quaternion.Identity;
+        Matrix4x4 inverseYawMatrix =
+            Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(bodyRotation));
+        for (int i = 0; i < bones.Length; i++)
+        {
+            if (!_rig.TryGetBoneNodeIndex(bones[i], out int nodeIndex))
+                continue;
+
+            SkeletalAnimation.JointState state = states[i];
+            Quaternion rotation = Quaternion.Normalize(new Quaternion(
+                state.Rotation.X, state.Rotation.Y, state.Rotation.Z, state.Rotation.W));
+            Vector3 translation = new(
+                state.Translation.X / MathF.Max(modelScale, 1e-4f),
+                state.Translation.Y / MathF.Max(modelScale, 1e-4f),
+                state.Translation.Z / MathF.Max(modelScale, 1e-4f));
+            Matrix4x4 ragdollLocal =
+                Matrix4x4.CreateFromQuaternion(rotation) *
+                Matrix4x4.CreateTranslation(translation);
+
+            // The instance carries yaw in world space. Remove it from the
+            // ragdoll's accumulated transforms before converting back to rig locals.
+            int parentJoint = parents[i];
+            Matrix4x4 ragdollWorld = parentJoint >= 0
+                ? ragdollLocal * _ragdollJointWorldMatrices[parentJoint]
+                : ragdollLocal;
+            _ragdollJointWorldMatrices[i] = ragdollWorld;
+            Matrix4x4 desiredRigWorld = ragdollWorld * inverseYawMatrix;
+
+            int rigParent = _rig.GetNodeParentIndex(nodeIndex);
+            Matrix4x4 rigLocal = desiredRigWorld;
+            if (rigParent >= 0)
+            {
+                if (!Matrix4x4.Invert(_nodeWorldMatrices[rigParent], out Matrix4x4 inverseRigParent))
+                    continue;
+                rigLocal *= inverseRigParent;
+            }
+
+            if (Matrix4x4.Decompose(
+                    rigLocal,
+                    out Vector3 scale,
+                    out Quaternion localRotation,
+                    out Vector3 localTranslation))
+            {
+                _nodeScales[nodeIndex] = scale;
+                _nodeLocalRotations[nodeIndex] = Quaternion.Normalize(localRotation);
+                _nodeTranslations[nodeIndex] = localTranslation;
+                RebuildWorldMatrices();
+            }
+        }
+
+        WriteSkinMatrices(skinningMatrices);
     }
 
     private void SolveLeg(

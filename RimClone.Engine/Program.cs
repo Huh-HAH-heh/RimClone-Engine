@@ -544,7 +544,7 @@ internal static class Program
         bool humanoidRigLoadConsumed = false;
 
         var entityRenderInstances = new EntityRenderData[65536];
-        var humanoidRenderInstances = new HumanoidRenderInstance[HumanoidUnitSystem.MaximumUnits];
+        var humanoidRenderInstances = new HumanoidRenderInstance[HumanoidUnitSystem.MaximumRenderInstances];
         var humanoidBoneMatrices = new Matrix4x4[
             HumanoidUnitSystem.MaximumUnits * HumanoidRigAsset.MaximumJointCount];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
@@ -691,6 +691,26 @@ internal static class Program
             if (key == GlfwKey.E)
             {
                 humanoids.AdjustLean(0.25f);
+                return;
+            }
+            if (key == GlfwKey.O)
+            {
+                humanoids.SetZeroG(!humanoids.ZeroG);
+                return;
+            }
+            if (key == GlfwKey.P)
+            {
+                humanoids.SetMagBoots(!humanoids.MagBoots);
+                return;
+            }
+            if (key == GlfwKey.Y)
+            {
+                humanoids.ToggleRagdoll();
+                return;
+            }
+            if (key == GlfwKey.F)
+            {
+                humanoids.ToggleGrabNearest();
                 return;
             }
             if (key == GlfwKey.V)
@@ -1386,11 +1406,13 @@ internal static class Program
                 else if (sandboxExplosionRequested)
                 {
                     simulationSandboxPanel.ApplyExplosion(simulation);
+                    humanoids.ApplyImpact(simulationSandboxPanel.SandboxTargetPos, explosive: true);
                     drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: true);
                 }
                 else if (sandboxShotRequested)
                 {
                     simulationSandboxPanel.ApplyShot(simulation, cubeGrids);
+                    humanoids.ApplyImpact(simulationSandboxPanel.SandboxTargetPos, explosive: false);
                     drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: false);
                 }
                 else if (sandboxSquadRequested)
@@ -1706,8 +1728,7 @@ internal static class Program
             ReadOnlySpan<EntityRenderData> visibleEntities =
                 entityRenderInstances.AsSpan(0, visibleEntityCount);
             int humanoidCount = humanoids.CollectRenderData(
-                humanoidRenderInstances, humanoidBoneMatrices);
-            int humanoidBoneCount = checked(humanoidCount * humanoids.JointCount);
+                humanoidRenderInstances, humanoidBoneMatrices, out int humanoidBoneCount);
             ReadOnlySpan<HumanoidRenderInstance> visibleHumanoids =
                 humanoidRenderInstances.AsSpan(0, humanoidCount);
             ReadOnlySpan<Matrix4x4> visibleHumanoidBones =

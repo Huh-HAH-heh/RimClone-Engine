@@ -841,3 +841,106 @@ points, bone rotations and skinning matrices stay in model space; only
 HumanoidRenderInstance.Position/Rotation/Scale place the character in the
 world. The visor emissive contribution is multiplied by a per-triangle visor
 mask at every stage, so unmasked body/clothing fragments cannot glow cyan.
+
+## Jolt humanoid ragdolls, severing, Zero-G and drag
+
+The SS3D-inspired unit system now has a separate physical-body lifecycle. A
+standing/crouched unit remains an Arch entity driven by Jolt CharacterVirtual.
+When a strong point hit, critical torso/head trauma, limb loss, sandbox ragdoll
+toggle or explosion requests a fall, HumanoidUnitSystem builds a Jolt
+SkeletonPose from the current procedural skin pose, creates a Ragdoll from the
+shared settings and disables/disposes that unit's CharacterVirtual. Rendering
+then consumes the pose returned by Ragdoll.GetPose; Jolt owns the motion of
+the physical body until recovery.
+
+### Eleven-body Jolt skeleton
+
+HumanoidRagdollDefinition defines an ordered 11-body skeleton:
+Hips, Spine2, Head, left/right upper arm and forearm, and left/right thigh
+and shin. Each body is a capsule, with parent-first joints and
+SwingTwistConstraintSettings limits in LocalToBodyCOM space. The shared
+Skeleton and RagdollSettings are created once per TerrainPhysicsWorld; every
+unit owns its own Ragdoll and SkeletonPose. Ragdoll bodies use the existing
+DynamicObject layer and collide with terrain and dynamic objects. The
+CharacterVirtual is disposed only after the ragdoll has been created, posed
+and added to the same Jolt PhysicsSystem.
+
+GetParts() is a borrowed NativeHandleSpan: part handles are edited in place
+and must never be disposed. Settings own those body-creation settings.
+World shutdown releases ragdolls/constraints and fragment bodies before
+destroying PhysicsSystem and the Jolt factory.
+
+### BodyParts damage and physical severing
+
+Each of the eight BodyPart records retains Hp/MaxHp, DamageType and
+Attached/Severed/Prosthetic state. A severe point impact resolves the nearest
+anatomical bone, applies damage and, when HP is exhausted, clears that part's
+bit from VisibleBodyPartsMask immediately. If a corresponding joint exists
+in the physical ragdoll, its parent constraint is disabled so the capsule
+continues as a detached rigid body. The 11-capsule layout maps the hand slots
+to the distal forearm joints (there are no additional wrist capsules); the
+eight render/damage parts still retain independent health and visibility
+state. If a part has no corresponding physical joint, a separate dynamic
+capsule fragment is spawned at the hit part and receives an outward impulse.
+Loss of either leg forces the unit into a prone stance and ragdoll; head/torso
+loss also forces ragdoll.
+
+The detached-part render path emits one additional skinned instance per
+severed part. It uses the same immutable vertex/index buffers and the owning
+unit's existing bone palette, but a one-bit VisibleBodyPartsMask. No geometry
+rebuild, GPU re-upload or duplicate bone palette is needed when severing.
+
+Point shots are routed from the sandbox T action to HumanoidUnitSystem.ApplyImpact;
+Shift+T routes the explosion through the same damage path and forces ragdoll.
+Critical head/torso trauma marks the unit Unconscious; unconscious state is
+visible in the sandbox status line and is cleared by the recovery transition.
+The panel also has a direct Sever nearest limb action. Diagnostics include
+BODY_PART_SEVERED and RAGDOLL_STATE transitions.
+
+### Zero-G, magnetic boots and EVA
+
+Zero-G disables CharacterVirtual gravity by sending a zero gravity vector to
+ExtendedUpdate. The EVA impulse controls modify a damped six-axis velocity
+state (translation and angular pitch/yaw/roll); in ragdoll mode the same
+world applies a zero gravity factor to every Jolt body. Magnetic boots scan
+the six cardinal support directions for resident CubeGrid physics bodies.
+When a grid surface is found, CharacterVirtual up is aligned to its support
+normal, movement and foot-step targets are projected into that surface
+plane, and the skinned rig root is rotated to match it. Walking on walls and
+ceilings therefore uses the same Jolt character controller and terrain/grid
+collision world. When no grid is attached, the unit is in free EVA flight and
+thruster impulses remain available even when the MagBoots toggle is on.
+
+The sandbox exposes O (Zero-G), P (MagBoots), and compact six-axis thrust
+buttons. A short cool-blue tint pulse is sent through the skinned unit while
+thrust is active. Dedicated per-nozzle particle meshes and persistent EVA
+fuel/oxygen simulation are separate visual/gameplay extensions.
+
+### Grab / Drag
+
+F or the panel's Grab / Drag nearest action casts from the selected hand socket
+toward the sandbox cursor and accepts the first dynamic Jolt body within the
+2.2 m reach. It creates a small kinematic hand anchor and a WorldSpace
+DistanceConstraint from that anchor to the hit point on the body. Moving the
+anchor follows the active hand socket each update; a second F press removes
+the constraint and anchor body. This works for dynamic grid blocks, loose
+objects and ragdoll/limb bodies. Constraint and body locks are acquired in
+stable BodyID order and all temporary references are released on failure or
+world disposal.
+
+### Controls and state transitions
+
+| Control | Action |
+| --- | --- |
+| O | Toggle Zero-G / EVA |
+| P | Toggle magnetic boots |
+| Y | Enter ragdoll; while ragdolled, start recovery to upright stance |
+| F | Grab/drag nearest dynamic body; press again to release |
+| T | Sandbox point hit; applies unit damage/severing at the target |
+| Shift+T | Explosion; applies unit damage and impulse at the target |
+| Entity Sandbox buttons | Direct ragdoll toggle, sever nearest body part, grab/release, and six-axis EVA thrust |
+
+Recovery drives the ragdoll toward an upright target SkeletonPose using
+Jolt's DriveToPoseUsingKinematics. At the end of the blend the ragdoll is
+removed, the CharacterVirtual is recreated above the nearest raycast support
+plane, and the unit returns to procedural BindPose/IK control.

@@ -48,15 +48,17 @@ internal sealed class SporeGaitSolver
         float yaw,
         Vector3 right,
         Vector3 forward,
-        TerrainPhysicsWorld physics)
+        TerrainPhysicsWorld physics,
+        Vector3 supportUp = default)
     {
+        supportUp = NormalizeOrUp(supportUp);
         _left = default;
         _right = default;
         _leftNext = true;
         _gaitPhase = 0f;
 
-        InitializeFoot(ref _left, -1f, hipWorld, yaw, right, forward, physics);
-        InitializeFoot(ref _right, 1f, hipWorld, yaw, right, forward, physics);
+        InitializeFoot(ref _left, -1f, hipWorld, yaw, right, forward, supportUp, physics);
+        InitializeFoot(ref _right, 1f, hipWorld, yaw, right, forward, supportUp, physics);
     }
 
     public void Update(
@@ -67,13 +69,15 @@ internal sealed class SporeGaitSolver
         float deltaTime,
         Vector3 right,
         Vector3 forward,
-        TerrainPhysicsWorld physics)
+        TerrainPhysicsWorld physics,
+        Vector3 supportUp = default)
     {
+        supportUp = NormalizeOrUp(supportUp);
         if (deltaTime <= 0f || !float.IsFinite(deltaTime))
             return;
 
-        Advance(ref _left, deltaTime, yaw, physics);
-        Advance(ref _right, deltaTime, yaw, physics);
+        Advance(ref _left, deltaTime, yaw, supportUp, physics);
+        Advance(ref _right, deltaTime, yaw, supportUp, physics);
 
         bool leftGrounded = _left.Initialized && _left.SwingProgress >= 1f;
         bool rightGrounded = _right.Initialized && _right.SwingProgress >= 1f;
@@ -81,30 +85,30 @@ internal sealed class SporeGaitSolver
         if (leftGrounded && rightGrounded)
         {
             float triggerDistance = StepTriggerDistance * Math.Clamp(stanceHeight, 0.15f, 1f);
-            bool leftNeedsStep = NeedsStep(_left, hipWorld, yaw, triggerDistance);
-            bool rightNeedsStep = NeedsStep(_right, hipWorld, yaw, triggerDistance);
+            bool leftNeedsStep = NeedsStep(_left, hipWorld, yaw, triggerDistance, right, forward);
+            bool rightNeedsStep = NeedsStep(_right, hipWorld, yaw, triggerDistance, right, forward);
 
             if (leftNeedsStep && rightNeedsStep)
             {
                 if (_leftNext)
-                    TryBeginStep(ref _left, -1f, hipWorld, velocity, yaw, right, forward, physics);
+                    TryBeginStep(ref _left, -1f, hipWorld, velocity, yaw, right, forward, supportUp, physics);
                 else
-                    TryBeginStep(ref _right, 1f, hipWorld, velocity, yaw, right, forward, physics);
+                    TryBeginStep(ref _right, 1f, hipWorld, velocity, yaw, right, forward, supportUp, physics);
                 _leftNext = !_leftNext;
             }
             else if (leftNeedsStep)
             {
-                TryBeginStep(ref _left, -1f, hipWorld, velocity, yaw, right, forward, physics);
+                TryBeginStep(ref _left, -1f, hipWorld, velocity, yaw, right, forward, supportUp, physics);
                 _leftNext = false;
             }
             else if (rightNeedsStep)
             {
-                TryBeginStep(ref _right, 1f, hipWorld, velocity, yaw, right, forward, physics);
+                TryBeginStep(ref _right, 1f, hipWorld, velocity, yaw, right, forward, supportUp, physics);
                 _leftNext = true;
             }
         }
 
-        float speed = new Vector2(velocity.X, velocity.Z).Length();
+        float speed = velocity.Length();
         _gaitPhase = (_gaitPhase + speed * deltaTime * (MathF.Tau / 1.35f)) % MathF.Tau;
     }
 
@@ -115,13 +119,14 @@ internal sealed class SporeGaitSolver
         float yaw,
         Vector3 right,
         Vector3 forward,
+        Vector3 supportUp,
         TerrainPhysicsWorld physics)
     {
         Vector3 candidate = hipWorld + right * (side * HipWidth) - forward * 0.05f;
-        if (!physics.TryProjectHumanoidFoot(candidate, out Vector3 planted, out Vector3 normal))
+        if (!physics.TryProjectHumanoidFoot(candidate, supportUp, out Vector3 planted, out Vector3 normal))
         {
-            planted = candidate - Vector3.UnitY * 0.85f;
-            normal = Vector3.UnitY;
+            planted = candidate - supportUp * 0.85f;
+            normal = supportUp;
         }
 
         foot.PlantedPos = planted;
@@ -138,10 +143,12 @@ internal sealed class SporeGaitSolver
         in FootState foot,
         Vector3 hipWorld,
         float yaw,
-        float triggerDistance)
+        float triggerDistance,
+        Vector3 right,
+        Vector3 forward)
     {
-        Vector2 hip = new(hipWorld.X, hipWorld.Z);
-        Vector2 planted = new(foot.PlantedPos.X, foot.PlantedPos.Z);
+        Vector2 hip = new(Vector3.Dot(hipWorld, right), Vector3.Dot(hipWorld, forward));
+        Vector2 planted = new(Vector3.Dot(foot.PlantedPos, right), Vector3.Dot(foot.PlantedPos, forward));
         float distanceSquared = Vector2.DistanceSquared(hip, planted);
         float turn = MathF.Abs(WrapAngle(yaw - foot.PlantedYaw));
         return distanceSquared >= triggerDistance * triggerDistance ||
@@ -156,6 +163,7 @@ internal sealed class SporeGaitSolver
         float yaw,
         Vector3 right,
         Vector3 forward,
+        Vector3 supportUp,
         TerrainPhysicsWorld physics)
     {
         if (!foot.Initialized || foot.SwingProgress < 1f)
@@ -169,6 +177,7 @@ internal sealed class SporeGaitSolver
 
         if (!physics.TryProjectHumanoidFoot(
                 targetCandidate,
+                supportUp,
                 out Vector3 target,
                 out Vector3 targetNormal))
             return;
@@ -183,6 +192,7 @@ internal sealed class SporeGaitSolver
         ref FootState foot,
         float deltaTime,
         float yaw,
+        Vector3 supportUp,
         TerrainPhysicsWorld physics)
     {
         if (!foot.Initialized || foot.SwingProgress >= 1f)
@@ -194,6 +204,7 @@ internal sealed class SporeGaitSolver
 
         if (physics.TryProjectHumanoidFoot(
                 foot.StepTargetPos,
+                supportUp,
                 out Vector3 planted,
                 out Vector3 normal))
         {
@@ -222,8 +233,8 @@ internal sealed class SporeGaitSolver
 
         float t = Math.Clamp(foot.SwingProgress, 0f, 1f);
         Vector3 position = Vector3.Lerp(foot.StepStartPos, foot.StepTargetPos, t);
-        position.Y += MathF.Sin(MathF.PI * t) * StepHeight;
-        Vector3 normal = Vector3.Lerp(foot.PlantedNormal, foot.StepTargetNormal, t);
+        Vector3 normal = NormalizeOrUp(Vector3.Lerp(foot.PlantedNormal, foot.StepTargetNormal, t));
+        position += normal * (MathF.Sin(MathF.PI * t) * StepHeight);
         return new SporeFootPose(position, NormalizeOrUp(normal), t);
     }
 

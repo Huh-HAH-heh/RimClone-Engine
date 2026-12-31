@@ -2668,6 +2668,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
     private void CleanupNativeState()
     {
+        DisposeHumanoidRagdollResources();
         DisposeHumanoidCapsules();
         if (_physicsSystemCreated)
         {

@@ -172,6 +172,61 @@ internal sealed class SimulationSandboxPanel
             if (ImGui.Button("Cycle item: None/Welder/Rifle"u8))
                 humanoids.CycleHeldItem();
             ImGui.Text($"Active={humanoids.ActiveHand} | item={humanoids.ActiveItem} | reach=2.2m");
+
+            bool zeroG = humanoids.ZeroG;
+            if (ImGui.Checkbox("Zero-G / EVA (O)"u8, ref zeroG))
+                humanoids.SetZeroG(zeroG);
+            bool magBoots = humanoids.MagBoots;
+            if (ImGui.Checkbox("Magnetic boots (P)"u8, ref magBoots))
+                humanoids.SetMagBoots(magBoots);
+            ImGui.Text(
+                $"Ragdoll={humanoids.IsRagdoll} | unconscious={humanoids.IsUnconscious} | grabbed={humanoids.IsGrabbed}");
+            if (ImGui.Button("Toggle Ragdoll (Y)"u8))
+                humanoids.ToggleRagdoll();
+            ImGui.SameLine();
+            if (ImGui.Button("Sever nearest limb (T)"u8))
+                humanoids.SeverNearestBodyPart();
+            if (ImGui.Button("Grab / Drag nearest (F)"u8))
+                humanoids.ToggleGrabNearest();
+
+            ImGui.Text("EVA thrusters: translation");
+            if (ImGui.Button("X-"u8))
+                humanoids.ApplyEvaThrust(new Vector3(-2f, 0f, 0f), Vector3.Zero);
+            ImGui.SameLine();
+            if (ImGui.Button("X+"u8))
+                humanoids.ApplyEvaThrust(new Vector3(2f, 0f, 0f), Vector3.Zero);
+            ImGui.SameLine();
+            if (ImGui.Button("Y-"u8))
+                humanoids.ApplyEvaThrust(new Vector3(0f, -2f, 0f), Vector3.Zero);
+            ImGui.SameLine();
+            if (ImGui.Button("Y+"u8))
+                humanoids.ApplyEvaThrust(new Vector3(0f, 2f, 0f), Vector3.Zero);
+            ImGui.SameLine();
+            if (ImGui.Button("Z-"u8))
+                humanoids.ApplyEvaThrust(new Vector3(0f, 0f, -2f), Vector3.Zero);
+            ImGui.SameLine();
+            if (ImGui.Button("Z+"u8))
+                humanoids.ApplyEvaThrust(new Vector3(0f, 0f, 2f), Vector3.Zero);
+
+            ImGui.Text("EVA thrusters: rotation");
+            if (ImGui.Button("Pitch-"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(-1.2f, 0f, 0f));
+            ImGui.SameLine();
+            if (ImGui.Button("Pitch+"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(1.2f, 0f, 0f));
+            ImGui.SameLine();
+            if (ImGui.Button("Yaw-"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, -1.2f, 0f));
+            ImGui.SameLine();
+            if (ImGui.Button("Yaw+"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 1.2f, 0f));
+            ImGui.SameLine();
+            if (ImGui.Button("Roll-"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 0f, -1.2f));
+            ImGui.SameLine();
+            if (ImGui.Button("Roll+"u8))
+                humanoids.ApplyEvaThrust(Vector3.Zero, new Vector3(0f, 0f, 1.2f));
+
             ImGui.Text("C: crouch | Z: prone | Q/E: lean | Ctrl+wheel: stance");
             ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
             ImGui.Text($"V: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
@@ -184,7 +239,7 @@ internal sealed class SimulationSandboxPanel
                 if (HasTarget)
                     physics.CheckSdfAlignment(SandboxTargetPos, "HUD");
             }
-            ImGui.Text("T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
+            ImGui.Text("T: hit / sever | Shift+T: explosion | Y: ragdoll | F: grab | O: Zero-G | P: MagBoots");
             if (ImGui.Button("Spawn Humanoid (U)"u8))
             {
                 if (!HasTarget)

@@ -1,0 +1,472 @@
+using System.Numerics;
+using System.Text;
+using Brutal.JoltApi;
+using Brutal.Numerics;
+using Brutal.Strings;
+using RimClone.Engine.Characters;
+
+namespace RimClone.Engine.Terrain;
+
+internal sealed partial class TerrainPhysicsWorld
+{
+    private Skeleton _humanoidRagdollSkeleton;
+    private RagdollSettings _humanoidRagdollSettings;
+    private bool _humanoidRagdollReady;
+    private readonly List<uint> _humanoidFragmentBodies = new(16);
+    private TwoBodyConstraint _humanoidGrabConstraint;
+    private uint _humanoidGrabAnchorBody;
+    private uint _humanoidGrabTargetBody;
+    private bool _hasHumanoidGrab;
+
+    internal SkeletonPose CreateHumanoidSkeletonPose(HumanoidRigAsset rig, float modelScale)
+    {
+        EnsureHumanoidRagdollSettings(rig, modelScale);
+        SkeletonPose pose = SkeletonPose.Create();
+        if (pose.IsNull())
+            throw new InvalidOperationException("Jolt failed to create a humanoid SkeletonPose.");
+        pose.SetSkeleton(_humanoidRagdollSkeleton);
+        return pose;
+    }
+
+    internal Ragdoll CreateHumanoidRagdoll(
+        SkeletonPose pose,
+        uint collisionGroup,
+        ulong userData)
+    {
+        if (!_humanoidRagdollReady)
+            throw new InvalidOperationException("Humanoid ragdoll settings are not initialized.");
+
+        Ragdoll ragdoll = _humanoidRagdollSettings.CreateRagdoll(
+            collisionGroup, userData, _physicsSystem);
+        if (ragdoll.IsNull())
+            throw new InvalidOperationException("Jolt failed to create a humanoid Ragdoll.");
+
+        try
+        {
+            ragdoll.SetPose(pose);
+            ragdoll.ResetWarmStart();
+            ragdoll.AddToPhysicsSystem(Activation.Activate);
+            return ragdoll;
+        }
+        catch
+        {
+            ragdoll.Dispose();
+            throw;
+        }
+    }
+
+    internal void RemoveHumanoidRagdoll(Ragdoll ragdoll)
+    {
+        if (ragdoll.IsNull())
+            return;
+        ragdoll.RemoveFromPhysicsSystem();
+        ragdoll.Dispose();
+    }
+
+    internal void SetHumanoidRagdollGravity(Ragdoll ragdoll, bool zeroGravity)
+    {
+        if (ragdoll.IsNull())
+            return;
+        ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+        float gravityFactor = zeroGravity ? 0f : 1f;
+        for (int i = 0; i < bodyIds.Length; i++)
+            _bodyInterface.SetGravityFactor(bodyIds[i], gravityFactor);
+    }
+
+    internal bool SeverHumanoidRagdollPart(Ragdoll ragdoll, HumanoidBodyPart part)
+    {
+        if (ragdoll.IsNull() || !_humanoidRagdollReady)
+            return false;
+
+        int bodyIndex = HumanoidRagdollDefinition.GetJointForPart(part);
+        if (bodyIndex < 0)
+            return false;
+
+        int constraintIndex =
+            _humanoidRagdollSettings.GetConstraintIndexForBodyIndex(bodyIndex);
+        if (constraintIndex < 0 || constraintIndex >= (int)ragdoll.GetConstraintCount())
+            return false;
+
+        TwoBodyConstraint constraint = ragdoll.GetConstraint(constraintIndex);
+        try
+        {
+            constraint.SetEnabled(false);
+            constraint.ResetWarmStart();
+        }
+        finally
+        {
+            constraint.Dispose();
+        }
+        return true;
+    }
+
+    private void EnsureHumanoidRagdollSettings(HumanoidRigAsset rig, float modelScale)
+    {
+        if (_humanoidRagdollReady)
+            return;
+
+        Skeleton skeleton = Skeleton.Create();
+        RagdollSettings settings = RagdollSettings.Create();
+        bool committed = false;
+        try
+        {
+            ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
+            ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
+            for (int i = 0; i < bones.Length; i++)
+            {
+                string name = bones[i].ToString();
+                var name8 = new String8(Encoding.UTF8.GetBytes(name));
+                skeleton.AddJoint(name8, parents[i]);
+            }
+
+            skeleton.CalculateParentJointIndices();
+            if (!skeleton.AreJointsCorrectlyOrdered())
+                throw new InvalidOperationException("Humanoid ragdoll skeleton joints are not parent-first.");
+
+            settings.SetSkeleton(skeleton);
+            settings.SetPartCount(bones.Length);
+            NativeHandleSpan<BodyCreationSettings> parts = settings.GetParts();
+
+            for (int i = 0; i < bones.Length; i++)
+            {
+                using var shapeSettings = CapsuleShapeSettings.Create(
+                    HumanoidRagdollDefinition.CapsuleHalfHeights[i],
+                    HumanoidRagdollDefinition.CapsuleRadii[i]);
+                using Shape shape = shapeSettings.CreateShape();
+                if (shape.IsNull())
+                    throw new InvalidOperationException($"Failed to create ragdoll capsule for {bones[i]}.");
+
+                // GetParts() returns borrowed views into RagdollSettings storage.
+                // Never Dispose these handles: they are owned by the native vector.
+                BodyCreationSettings body = parts[i];
+                body.SetShape(shape);
+                body.SetMotionType(MotionType.Dynamic);
+                body.SetObjectLayer(DynamicObjectLayer);
+                body.SetFriction(0.65f);
+                body.SetLinearDamping(0.08f);
+                body.SetAngularDamping(0.22f);
+
+                int parentIndex = parents[i];
+                if (parentIndex < 0)
+                    continue;
+
+                if (!rig.TryGetBoneNodeIndex(bones[i], out int childNode) ||
+                    !rig.TryGetBoneNodeIndex(bones[parentIndex], out int parentNode))
+                    throw new InvalidDataException(
+                        $"Rig is missing {bones[i]} or its ragdoll parent {bones[parentIndex]}.");
+
+                Matrix4x4 childWorld = rig.GetBindPoseNodeWorldMatrix(childNode);
+                Matrix4x4 parentWorld = rig.GetBindPoseNodeWorldMatrix(parentNode);
+                if (!Matrix4x4.Invert(parentWorld, out Matrix4x4 inverseParent) ||
+                    !Matrix4x4.Decompose(
+                        childWorld * inverseParent,
+                        out _,
+                        out _,
+                        out Vector3 childOffset))
+                    throw new InvalidDataException($"Invalid ragdoll rest transform for {bones[i]}.");
+
+                using var constraint = SwingTwistConstraintSettings.Create();
+                constraint.SetSpace(ConstraintSpace.LocalToBodyCOM);
+                constraint.SetPosition1(ToFloat3(childOffset * modelScale));
+                constraint.SetPosition2(default);
+                constraint.SetNormalHalfConeAngle(0.82f);
+                constraint.SetPlaneHalfConeAngle(0.82f);
+                constraint.SetTwistMinAngle(-0.90f);
+                constraint.SetTwistMaxAngle(0.90f);
+                constraint.SetMaxFrictionTorque(2.0f);
+                settings.SetPartToParent(i, constraint);
+            }
+
+            settings.CalculateBodyIndexToConstraintIndex();
+            settings.DisableParentChildCollisions();
+            settings.CalculateConstraintPriorities();
+            settings.Stabilize();
+
+            _humanoidRagdollSkeleton = skeleton;
+            _humanoidRagdollSettings = settings;
+            _humanoidRagdollReady = true;
+            committed = true;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                settings.Dispose();
+                skeleton.Dispose();
+            }
+        }
+    }
+
+    internal void SpawnHumanoidLimbFragment(
+        Vector3 position,
+        Vector3 impulse,
+        float radius,
+        float halfHeight)
+    {
+        if (!IsFinite(position) || !_physicsSystemCreated || _disposed)
+            return;
+
+        using var shapeSettings = CapsuleShapeSettings.Create(
+            MathF.Max(0.025f, halfHeight),
+            Math.Clamp(radius, 0.035f, 0.18f));
+        using Shape shape = shapeSettings.CreateShape();
+        if (shape.IsNull())
+            return;
+
+        using var bodySettings = BodyCreationSettings.Create(
+            shape,
+            new float3(position.X, position.Y, position.Z),
+            floatQuat.Identity,
+            MotionType.Dynamic,
+            DynamicObjectLayer);
+        bodySettings.SetFriction(0.72f);
+        bodySettings.SetLinearDamping(0.06f);
+        bodySettings.SetAngularDamping(0.14f);
+
+        uint bodyId = _bodyInterface.CreateAndAddBody(bodySettings, Activation.Activate);
+        if (bodyId == uint.MaxValue)
+            return;
+
+        _humanoidFragmentBodies.Add(bodyId);
+        _bodyInterface.AddImpulse(bodyId, ToFloat3(impulse));
+    }
+
+    internal bool TryFindHumanoidGridSupport(Vector3 position, out Vector3 up)
+    {
+        up = Vector3.UnitY;
+        if (!IsFinite(position))
+            return false;
+
+        ReadOnlySpan<Vector3> directions = GridSupportDirections;
+        float nearest = float.PositiveInfinity;
+        bool found = false;
+        for (int i = 0; i < directions.Length; i++)
+        {
+            Vector3 direction = directions[i];
+            RRayCast ray = new()
+            {
+                Origin = ToFloat3(position),
+                Direction = ToFloat3(direction * 1.35f)
+            };
+            RayCastResult hit = default;
+            if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref hit))
+                continue;
+            if (!_gridBodies.Contains(hit.BodyID) && !_staticGridBodies.Contains(hit.BodyID))
+                continue;
+
+            float distance = hit.Fraction * 1.35f;
+            if (distance >= nearest)
+                continue;
+
+            _bodyInterface.GetPositionAndRotation(
+                hit.BodyID, out _, out floatQuat rawRotation);
+            Quaternion bodyRotation = Quaternion.Normalize(new Quaternion(
+                rawRotation.X, rawRotation.Y, rawRotation.Z, rawRotation.W));
+            Span<Vector3> faceAxes = stackalloc Vector3[6]
+            {
+                Vector3.Transform(Vector3.UnitX, bodyRotation),
+                -Vector3.Transform(Vector3.UnitX, bodyRotation),
+                Vector3.Transform(Vector3.UnitY, bodyRotation),
+                -Vector3.Transform(Vector3.UnitY, bodyRotation),
+                Vector3.Transform(Vector3.UnitZ, bodyRotation),
+                -Vector3.Transform(Vector3.UnitZ, bodyRotation)
+            };
+            Vector3 facing = -direction;
+            float bestAlignment = float.NegativeInfinity;
+            Vector3 faceNormal = Vector3.UnitY;
+            for (int axis = 0; axis < faceAxes.Length; axis++)
+            {
+                float alignment = Vector3.Dot(faceAxes[axis], facing);
+                if (alignment <= bestAlignment)
+                    continue;
+                bestAlignment = alignment;
+                faceNormal = faceAxes[axis];
+            }
+
+            nearest = distance;
+            up = faceNormal;
+            found = true;
+        }
+
+        return found;
+    }
+
+    internal bool TryGrabHumanoidNearest(
+        Vector3 handPosition,
+        Vector3 targetPosition,
+        float reach,
+        out uint grabbedBody)
+    {
+        grabbedBody = uint.MaxValue;
+        ReleaseHumanoidGrab();
+        if (!IsFinite(handPosition) || !IsFinite(targetPosition))
+            return false;
+
+        Vector3 direction = targetPosition - handPosition;
+        float distance = direction.Length();
+        if (distance < 0.05f)
+            return false;
+        direction /= distance;
+        distance = MathF.Min(distance, Math.Max(0.1f, reach));
+
+        RRayCast ray = new()
+        {
+            Origin = ToFloat3(handPosition),
+            Direction = ToFloat3(direction * distance)
+        };
+        RayCastResult hit = default;
+        if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref hit))
+            return false;
+
+        uint targetId = hit.BodyID;
+        if (targetId == uint.MaxValue ||
+            _bodyInterface.GetMotionType(targetId) != MotionType.Dynamic)
+            return false;
+
+        using var anchorShapeSettings = SphereShapeSettings.Create(0.055f);
+        using Shape anchorShape = anchorShapeSettings.CreateShape();
+        if (anchorShape.IsNull())
+            return false;
+
+        using var anchorSettings = BodyCreationSettings.Create(
+            anchorShape,
+            ToFloat3(handPosition),
+            floatQuat.Identity,
+            MotionType.Kinematic,
+            DynamicObjectLayer);
+        uint anchorId = _bodyInterface.CreateAndAddBody(anchorSettings, Activation.Activate);
+        if (anchorId == uint.MaxValue)
+            return false;
+
+        TwoBodyConstraint constraint = default;
+        bool added = false;
+        try
+        {
+            BodyLockInterface lockInterface = _physicsSystem.GetBodyLockInterface();
+            BodyLockWrite anchorLock;
+            BodyLockWrite targetLock;
+            if (anchorId < targetId)
+            {
+                anchorLock = BodyLockWrite.Create(lockInterface, anchorId);
+                targetLock = BodyLockWrite.Create(lockInterface, targetId);
+            }
+            else
+            {
+                targetLock = BodyLockWrite.Create(lockInterface, targetId);
+                anchorLock = BodyLockWrite.Create(lockInterface, anchorId);
+            }
+
+            using (anchorLock)
+            using (targetLock)
+            {
+                if (!anchorLock.Succeeded() || !targetLock.Succeeded())
+                    return false;
+
+                Body anchorBody = anchorLock.GetBody();
+                Body targetBody = targetLock.GetBody();
+                using var settings = DistanceConstraintSettings.Create();
+                settings.SetSpace(ConstraintSpace.WorldSpace);
+                Vector3 hitPoint = handPosition + direction * (distance * hit.Fraction);
+                settings.SetPoint1(ToFloat3(handPosition));
+                settings.SetPoint2(ToFloat3(hitPoint));
+                settings.SetMinDistance(-1f);
+                settings.SetMaxDistance(-1f);
+                constraint = settings.Create(anchorBody, targetBody);
+                if (constraint.IsNull())
+                    return false;
+                _physicsSystem.AddConstraint(constraint);
+                added = true;
+            }
+
+            _humanoidGrabConstraint = constraint;
+            _humanoidGrabAnchorBody = anchorId;
+            _humanoidGrabTargetBody = targetId;
+            _hasHumanoidGrab = true;
+            grabbedBody = targetId;
+            return true;
+        }
+        finally
+        {
+            if (!_hasHumanoidGrab)
+            {
+                if (!constraint.IsNull())
+                {
+                    if (added)
+                        _physicsSystem.RemoveConstraint(constraint);
+                    constraint.Dispose();
+                }
+                if (_bodyInterface.IsAdded(anchorId))
+                    _bodyInterface.RemoveBody(anchorId);
+                _bodyInterface.DestroyBody(anchorId);
+            }
+        }
+    }
+
+    internal void UpdateHumanoidGrab(Vector3 handPosition, float deltaTime)
+    {
+        if (!_hasHumanoidGrab)
+            return;
+        if (!_bodyInterface.IsAdded(_humanoidGrabAnchorBody) ||
+            !_bodyInterface.IsAdded(_humanoidGrabTargetBody))
+        {
+            ReleaseHumanoidGrab();
+            return;
+        }
+
+        _bodyInterface.MoveKinematic(
+            _humanoidGrabAnchorBody,
+            ToFloat3(handPosition),
+            floatQuat.Identity,
+            Math.Clamp(deltaTime, 1f / 240f, 1f / 20f));
+    }
+
+    internal void ReleaseHumanoidGrab()
+    {
+        if (!_hasHumanoidGrab)
+            return;
+
+        _physicsSystem.RemoveConstraint(_humanoidGrabConstraint);
+        _humanoidGrabConstraint.Dispose();
+        if (_bodyInterface.IsAdded(_humanoidGrabAnchorBody))
+            _bodyInterface.RemoveBody(_humanoidGrabAnchorBody);
+        _bodyInterface.DestroyBody(_humanoidGrabAnchorBody);
+        _hasHumanoidGrab = false;
+        _humanoidGrabAnchorBody = 0;
+        _humanoidGrabTargetBody = 0;
+        _humanoidGrabConstraint = default;
+    }
+
+    internal bool HasHumanoidGrab => _hasHumanoidGrab;
+
+    private static readonly Vector3[] GridSupportDirections =
+    [
+        Vector3.UnitY, -Vector3.UnitY,
+        Vector3.UnitX, -Vector3.UnitX,
+        Vector3.UnitZ, -Vector3.UnitZ
+    ];
+
+    private static float3 ToFloat3(Vector3 value) => new(value.X, value.Y, value.Z);
+
+    internal void DisposeHumanoidRagdollResources()
+    {
+        ReleaseHumanoidGrab();
+
+        for (int i = _humanoidFragmentBodies.Count - 1; i >= 0; i--)
+        {
+            uint bodyId = _humanoidFragmentBodies[i];
+            if (_bodyInterface.IsAdded(bodyId))
+                _bodyInterface.RemoveBody(bodyId);
+            _bodyInterface.DestroyBody(bodyId);
+        }
+        _humanoidFragmentBodies.Clear();
+
+        if (_humanoidRagdollReady)
+        {
+            _humanoidRagdollSettings.Dispose();
+            _humanoidRagdollSkeleton.Dispose();
+            _humanoidRagdollSettings = default;
+            _humanoidRagdollSkeleton = default;
+            _humanoidRagdollReady = false;
+        }
+    }
+}

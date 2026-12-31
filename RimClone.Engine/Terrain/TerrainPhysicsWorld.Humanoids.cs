@@ -87,6 +87,111 @@ internal sealed partial class TerrainPhysicsWorld
         return true;
     }
 
+    internal bool TryProjectHumanoidFoot(
+        Vector3 candidate,
+        Vector3 supportUp,
+        out Vector3 hitPosition,
+        out Vector3 hitNormal)
+    {
+        supportUp = supportUp.LengthSquared() > 1e-6f
+            ? Vector3.Normalize(supportUp)
+            : Vector3.UnitY;
+        if (Vector3.Dot(supportUp, Vector3.UnitY) > 0.985f)
+            return TryProjectHumanoidFoot(candidate, out hitPosition, out hitNormal);
+
+        hitPosition = candidate;
+        hitNormal = supportUp;
+        if (!float.IsFinite(candidate.X) ||
+            !float.IsFinite(candidate.Y) ||
+            !float.IsFinite(candidate.Z))
+            return false;
+
+        const float rayDistance = 3.0f;
+        Vector3 origin = candidate + supportUp * (rayDistance * 0.5f);
+        RRayCast ray = new()
+        {
+            Origin = new float3(origin.X, origin.Y, origin.Z),
+            Direction = new float3(
+                -supportUp.X * rayDistance,
+                -supportUp.Y * rayDistance,
+                -supportUp.Z * rayDistance)
+        };
+        RayCastResult result = default;
+        if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref result))
+            return false;
+        if (!_gridBodies.Contains(result.BodyID) &&
+            !_staticGridBodies.Contains(result.BodyID))
+            return false;
+
+        hitPosition = origin - supportUp * (rayDistance * result.Fraction);
+        hitNormal = supportUp;
+        return true;
+    }
+
+    internal void UpdateZeroGravityCharacter(
+        ref CharacterVirtual character,
+        Vector3 velocity,
+        Vector3 up,
+        float deltaTime)
+    {
+        up = up.LengthSquared() > 1e-6f ? Vector3.Normalize(up) : Vector3.UnitY;
+        float dt = Math.Clamp(deltaTime, 1f / 240f, 1f / 20f);
+        character.SetUp(new float3(up.X, up.Y, up.Z));
+        character.SetLinearVelocity(new float3(velocity.X, velocity.Y, velocity.Z));
+
+        CharacterVirtual.ExtendedUpdateSettings settings = default;
+        character.ExtendedUpdate(
+            dt,
+            default,
+            in settings,
+            default,
+            default,
+            default,
+            default,
+            _tempAllocator);
+    }
+
+    internal void UpdateMagBootCharacter(
+        ref CharacterVirtual character,
+        Vector3 tangentVelocity,
+        Vector3 surfaceUp,
+        float deltaTime)
+    {
+        surfaceUp = surfaceUp.LengthSquared() > 1e-6f
+            ? Vector3.Normalize(surfaceUp)
+            : Vector3.UnitY;
+        float dt = Math.Clamp(deltaTime, 1f / 240f, 1f / 20f);
+        character.SetUp(new float3(surfaceUp.X, surfaceUp.Y, surfaceUp.Z));
+
+        // Remove normal drift while supported. ExtendedUpdate applies the only
+        // normal acceleration, so gravity is not integrated twice.
+        character.SetLinearVelocity(new float3(
+            tangentVelocity.X, tangentVelocity.Y, tangentVelocity.Z));
+
+        CharacterVirtual.ExtendedUpdateSettings settings = new()
+        {
+            StickToFloorStepDown = new float3(
+                -surfaceUp.X * 0.5f, -surfaceUp.Y * 0.5f, -surfaceUp.Z * 0.5f),
+            WalkStairsStepUp = new float3(
+                surfaceUp.X * 0.6f, surfaceUp.Y * 0.6f, surfaceUp.Z * 0.6f),
+            WalkStairsMinStepForward = 0.02f,
+            WalkStairsStepForwardTest = 0.15f,
+            WalkStairsCosAngleForwardContact = MathF.Cos(75f * MathF.PI / 180f),
+            WalkStairsStepDownExtra = new float3(
+                -surfaceUp.X * 0.1f, -surfaceUp.Y * 0.1f, -surfaceUp.Z * 0.1f)
+        };
+        Vector3 gravity = -surfaceUp * 9.81f;
+        character.ExtendedUpdate(
+            dt,
+            new float3(gravity.X, gravity.Y, gravity.Z),
+            in settings,
+            default,
+            default,
+            default,
+            default,
+            _tempAllocator);
+    }
+
     internal CharacterVirtual CreateHumanoidCharacter(Vector3 position)
     {
         EnsureHumanoidCapsules();
@@ -114,7 +219,8 @@ internal sealed partial class TerrainPhysicsWorld
         ref CharacterVirtual character,
         float previousHeight,
         float requestedHeight,
-        out float appliedHeight)
+        out float appliedHeight,
+        Vector3 supportUp = default)
     {
         EnsureHumanoidCapsules();
 
@@ -150,8 +256,14 @@ internal sealed partial class TerrainPhysicsWorld
 
         // CharacterVirtual position is the capsule center. Move it by half the
         // height delta to keep the lower cap on the same terrain contact plane.
+        supportUp = supportUp.LengthSquared() > 1e-6f
+            ? Vector3.Normalize(supportUp)
+            : Vector3.UnitY;
+        float heightDelta = (appliedHeight - previousHeight) * 0.5f;
         float3 position = character.GetPosition();
-        position.Y += (appliedHeight - previousHeight) * 0.5f;
+        position.X += supportUp.X * heightDelta;
+        position.Y += supportUp.Y * heightDelta;
+        position.Z += supportUp.Z * heightDelta;
         character.SetPosition(position);
         return true;
     }
