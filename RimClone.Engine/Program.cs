@@ -514,10 +514,7 @@ internal static class Program
         TerrainVolumeBenchSnapshot? volumeSnapshot = null;
         TerrainVolumeBenchMode volumeBenchMode = TerrainVolumeBenchMode.SparseBrick;
         bool volumeBenchRequested = true;
-        var sparseCommittedEdits = new System.Collections.Concurrent.ConcurrentQueue<TerrainCommittedEdit>();
-        Task<TerrainVolumePagePatchBatch>? sparsePagePatchTask = null;
-        var sparsePatchBounds = new List<TerrainSampleBounds>(8);
-        bool sparsePatchRetryBlocked = false;
+        var frameCommittedEdits = new List<TerrainCommittedEdit>(8);
         bool volumeBenchStorageInitialized = false;
         bool volumeBenchStorageAttempted = false;
         bool volumeBenchAutoSelectWhenReady = true;
@@ -540,7 +537,7 @@ internal static class Program
         using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
         using var drones = new DroneSystem(terrainPhysics, cubeGrids);
 
-        var entityRenderInstances = new EntityRenderData[8192];
+        var entityRenderInstances = new EntityRenderData[65536];
         var physicsDebugBodies = new TerrainPhysicsDebugBody[48];
 
         var camera = new CameraController(
@@ -632,6 +629,17 @@ internal static class Program
                 return;
             }
             if (key == GlfwKey.F6 && !mainMenu.IsOpen && !settingsVisible)
+            {
+                settings.ShowJoltTerrainMesh = !settings.ShowJoltTerrainMesh;
+                Vector3 diagnosticTarget = simulationSandboxPanel.HasTarget
+                    ? simulationSandboxPanel.SandboxTargetPos
+                    : camera.State.Target;
+                terrainPhysics.CheckSdfAlignment(diagnosticTarget, "F6");
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_JOLT_WIREFRAME enabled={settings.ShowJoltTerrainMesh} radiusMeters=80");
+                return;
+            }
+            if (key == GlfwKey.F7 && !mainMenu.IsOpen && !settingsVisible)
             {
                 settings.ShowCameraTool = !settings.ShowCameraTool;
                 return;
@@ -868,6 +876,7 @@ internal static class Program
                     {
                         volumeSnapshot = volumeBench.BuildTask.GetAwaiter().GetResult();
                         renderer.InitializeTerrainVolumeBenchStorage(volumeSnapshot);
+                        terrainPhysics.SetSparseBrickSnapshot(volumeSnapshot);
 
                         long releasedCpuPayloadBytes = volumeSnapshot.ReleaseCpuBuildPayload();
                         TerrainDiagnostics.Bench(
@@ -1164,7 +1173,7 @@ internal static class Program
                     : "Панель кистей (F4): ЗАКРЫТА (нажмите F4 для настройки кисти)");
                 ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
             ImGui.SameLine();
-            if (ImGui.Button("Камера (F6)"u8))
+            if (ImGui.Button("Камера (F7)"u8))
                 settings.ShowCameraTool = !settings.ShowCameraTool;
             if (volumeBench is not null)
                 ImGui.Text($"Volume benchmark: {volumeBench.Status}");
@@ -1179,7 +1188,7 @@ internal static class Program
                     $"CPU={volumeSnapshot.CpuPayloadBytes / (1024d * 1024d):0.0} MiB | " +
                     $"GPU={renderer.TerrainBenchGpuBytes / (1024d * 1024d):0.0} MiB");
                 ImGui.Text($"Resident bounds: {volumeSnapshot.BoundsMin} .. {volumeSnapshot.BoundsMax}");
-                ImGui.Text($"Pending SDF page edits: {sparseCommittedEdits.Count + (sparsePagePatchTask is null ? 0 : 1)}");
+                ImGui.Text($"Pending SDF page edits: {(worldScene.IsSynchronizingEdits ? 1 : 0)}");
             }
             ImGui.Text($"Active backend: {volumeBenchMode}");
             ImGui.SameLine();
@@ -1191,7 +1200,7 @@ internal static class Program
 
             ImGui.Text(
                 $"SDF source revision: {worldScene.WorldForRaycast.Version} | " +
-                $"edit queue: {sparseCommittedEdits.Count + (worldScene.IsSynchronizingEdits ? 1 : 0)} | " +
+                $"edit queue: {(worldScene.IsSynchronizingEdits ? 1 : 0)} | " +
                 $"uploaded GPU revision: {renderer.TerrainBenchSourceVersion}");
                 if (showHorizontalSlice)
                     ImGui.Text($"GPU SDF slice | Y={settings.HorizontalSliceHeightMeters:0.0} м");
@@ -1244,14 +1253,11 @@ internal static class Program
                  !volumeBenchRequested),
                 false,
                 false,
-                sparseCommittedEdits.Count +
-                    (sparsePagePatchTask is null ? 0 : 1) +
-                    (worldScene.IsSynchronizingEdits ? 1 : 0),
-                worldScene.IsSynchronizingEdits ||
-                    sparseCommittedEdits.Count > 0 ||
-                    sparsePagePatchTask is not null);
+                (worldScene.IsSynchronizingEdits ? 1 : 0),
+                worldScene.IsSynchronizingEdits);
 
-            simulationSandboxPanel.Draw(terrainPhysics, simulation, cubeGrids, drones, modelAssets);
+            simulationSandboxPanel.Draw(
+                terrainPhysics, simulation, cubeGrids, drones, modelAssets, settings);
             bool sandboxTargetCanTrack =
                 !mainMenu.IsOpen &&
                 !settingsVisible &&
@@ -1348,50 +1354,122 @@ internal static class Program
                 volumeSnapshot is not null)
             {
                 worldScene.ProcessSparseEdits();
+                frameCommittedEdits.Clear();
                 while (worldScene.TryDequeueCommittedEdit(out TerrainCommittedEdit committedEdit))
-                {
-                    sparseCommittedEdits.Enqueue(committedEdit);
-                    int dirtyJoltChunks = committedEdit.AffectsGeometry
-                        ? terrainPhysics.MarkDirty(
-                            committedEdit.ChangedBounds, committedEdit.SourceVersion)
-                        : 0;
-                    TerrainDiagnostics.Bench(
-                        $"SPARSE_EDIT_COMMIT_OBSERVED id={committedEdit.Id} version={committedEdit.SourceVersion} " +
-                        $"affectsGeometry={committedEdit.AffectsGeometry} " +
-                        $"bounds={committedEdit.ChangedBounds} joltDirtyChunks={dirtyJoltChunks}");
-                }
+                    frameCommittedEdits.Add(committedEdit);
 
-                if (sparsePagePatchTask is { IsCompleted: true } completedPatchTask)
+                if (frameCommittedEdits.Count > 0)
                 {
                     try
                     {
-                        TerrainVolumePagePatchBatch patch = completedPatchTask.GetAwaiter().GetResult();
+                        // Capture one immutable source version after all commits
+                        // accepted this frame. SparseBrick pages are applied first;
+                        // Jolt then consumes that exact same version and page table.
+                        TerrainDensitySnapshot source =
+                            worldScene.WorldForRaycast.CaptureDensitySnapshot();
+                        var changedBounds = new TerrainSampleBounds[frameCommittedEdits.Count];
+                        bool geometryChanged = false;
+                        bool hasEditWorldBounds = false;
+                        Vector3 editWorldMin = new(float.MaxValue);
+                        Vector3 editWorldMax = new(float.MinValue);
+                        Vector3 sourceOrigin = source.OriginMeters;
+                        float sourceSpacing = TerrainGrid.SampleSpacingMeters;
+
+                        for (int i = 0; i < frameCommittedEdits.Count; i++)
+                        {
+                            TerrainCommittedEdit edit = frameCommittedEdits[i];
+                            changedBounds[i] = edit.ChangedBounds;
+                            if (!edit.AffectsGeometry || edit.ChangedBounds.IsEmpty)
+                                continue;
+
+                            geometryChanged = true;
+                            hasEditWorldBounds = true;
+                            Vector3 editMin = sourceOrigin + new Vector3(
+                                edit.ChangedBounds.MinX,
+                                edit.ChangedBounds.MinY,
+                                edit.ChangedBounds.MinZ) * sourceSpacing;
+                            Vector3 editMax = sourceOrigin + new Vector3(
+                                edit.ChangedBounds.MaxX,
+                                edit.ChangedBounds.MaxY,
+                                edit.ChangedBounds.MaxZ) * sourceSpacing;
+                            editWorldMin = Vector3.Min(editWorldMin, editMin);
+                            editWorldMax = Vector3.Max(editWorldMax, editMax);
+                        }
+
+                        TerrainVolumePagePatchBatch patch =
+                            TerrainVolumeBenchSnapshot.BuildPagePatches(
+                                source, volumeSnapshot, changedBounds);
+                        TerrainDiagnostics.Bench(
+                            $"SPARSE_EDIT_PAGE_PATCH_BUILT version={patch.SourceVersion} " +
+                            $"pages={patch.PageCount} newPages={patch.NewPageCount} " +
+                            $"totalAllocated={patch.TotalAllocatedPageCount}");
                         if (patch.PageCount > 0)
                         {
                             renderer.QueueTerrainVolumePageUpdates(patch);
-                            volumeSnapshot.ApplyPageAllocations(patch);
-                        }
-                        else
                             TerrainDiagnostics.Bench(
-                                $"SPARSE_EDIT_PATCH_EMPTY version={patch.SourceVersion} reason=no-resident-pages");
-                        sparsePatchBounds.Clear();
-                        sparsePatchRetryBlocked = false;
+                                $"SPARSE_EDIT_UPLOAD_QUEUED version={patch.SourceVersion} " +
+                                $"pages={patch.PageCount} newPages={patch.NewPageCount}");
+                        }
+
+                        // Apply even an empty batch: it advances the snapshot's
+                        // source revision when the edit changed no resident pages.
+                        volumeSnapshot.ApplyPageAllocations(patch);
+                        terrainPhysics.SetSparseBrickSnapshot(volumeSnapshot);
+
+                        // A newly allocated page changes its previous Air/Solid
+                        // sentinel into actual Q8 samples over the full 32 m page,
+                        // even when the brush itself only changed material flags.
+                        if (patch.NewPageCount > 0)
+                            geometryChanged = true;
+                        for (int i = 0; i < patch.NewPages.Length; i++)
+                        {
+                            TerrainVolumeBenchTile tile = patch.NewPages[i].Tile;
+                            Vector3 pageMin = volumeSnapshot.BoundsMin + new Vector3(
+                                tile.X * TerrainVolumeBenchSnapshot.PageSizeMeters,
+                                tile.Y * TerrainVolumeBenchSnapshot.PageSizeMeters,
+                                tile.Z * TerrainVolumeBenchSnapshot.PageSizeMeters);
+                            Vector3 pageMax = pageMin +
+                                new Vector3(TerrainVolumeBenchSnapshot.PageSizeMeters);
+                            if (!hasEditWorldBounds)
+                            {
+                                editWorldMin = pageMin;
+                                editWorldMax = pageMax;
+                                hasEditWorldBounds = true;
+                            }
+                            else
+                            {
+                                editWorldMin = Vector3.Min(editWorldMin, pageMin);
+                                editWorldMax = Vector3.Max(editWorldMax, pageMax);
+                            }
+                        }
+
+                        if (geometryChanged && hasEditWorldBounds)
+                        {
+                            int rebuiltChunks = terrainPhysics.OnTerrainEdited(
+                                editWorldMin, editWorldMax, source.Version);
+                            TerrainDiagnostics.Bench(
+                                $"SPARSE_EDIT_PHYSICS_APPLIED version={source.Version} " +
+                                $"rebuiltJoltChunks={rebuiltChunks} pageCount={patch.PageCount} " +
+                                $"newPages={patch.NewPageCount} boundsMin={editWorldMin} boundsMax={editWorldMax}");
+                            if (settings.ShowJoltTerrainMesh && simulationSandboxPanel.HasTarget)
+                                terrainPhysics.CheckSdfAlignment(
+                                    simulationSandboxPanel.SandboxTargetPos, "BRUSH");
+                        }
+
                         TerrainDiagnostics.Bench(
-                            $"SPARSE_EDIT_PATCH_READY version={patch.SourceVersion} pages={patch.PageCount} " +
-                            $"newPages={patch.NewPageCount} totalAllocated={patch.TotalAllocatedPageCount} " +
-                            $"pageSizeM={TerrainVolumeBenchSnapshot.PageSizeMeters:0.###}");
+                            $"SPARSE_EDIT_COMMIT_OBSERVED edits={frameCommittedEdits.Count} " +
+                            $"sourceVersion={source.Version} geometryChanged={geometryChanged} " +
+                            $"boundsCount={changedBounds.Length} pages={patch.PageCount} " +
+                            $"newPages={patch.NewPageCount} sparseVersion={volumeSnapshot.SourceVersion}");
                     }
                     catch (Exception exception)
                     {
-                        volumeBenchError = $"Sparse page update failed: {exception.GetBaseException().Message}";
-                        sparsePatchRetryBlocked = true;
+                        volumeBenchError =
+                            $"Synchronous SparseBrick/Jolt edit failed: {exception.GetBaseException().Message}";
                         TerrainDiagnostics.Bench(
-                            $"SPARSE_EDIT_PATCH_FAILED retryBounds={sparsePatchBounds.Count} error={exception}");
-                        TerrainDiagnostics.Bench(
-                            $"SPARSE_EDIT_PATCH_RETRY_BLOCKED retainedBounds={sparsePatchBounds.Count} " +
-                            "nextAttempt=next-committed-edit");
+                            $"SPARSE_EDIT_SYNCHRONOUS_UPDATE_FAILED edits={frameCommittedEdits.Count} " +
+                            $"sourceVersion={worldScene.WorldForRaycast.Version} error={exception}");
                     }
-                    sparsePagePatchTask = null;
                 }
 
                 if (settings.ShowTerrainEditMarkers &&
@@ -1413,26 +1491,6 @@ internal static class Program
                         worldScene.WorldForRaycast.OriginMeters,
                         TerrainGrid.SampleSpacingMeters);
                     editMarkersVisible = false;
-                }
-
-                if (sparsePagePatchTask is null && sparseCommittedEdits.Count > 0)
-                {
-                    while (sparseCommittedEdits.TryDequeue(out TerrainCommittedEdit edit))
-                        sparsePatchBounds.Add(edit.ChangedBounds);
-                    sparsePatchRetryBlocked = false;
-                }
-
-                if (sparsePagePatchTask is null &&
-                    !sparsePatchRetryBlocked &&
-                    sparsePatchBounds.Count > 0)
-                {
-                    TerrainDensitySnapshot source =
-                        worldScene.WorldForRaycast.CaptureDensitySnapshot();
-                    TerrainVolumeBenchSnapshot activeSnapshot = volumeSnapshot;
-                    TerrainSampleBounds[] patchBounds = sparsePatchBounds.ToArray();
-                    sparsePagePatchTask = Task.Run(
-                        () => TerrainVolumeBenchSnapshot.BuildPagePatches(
-                            source, activeSnapshot, patchBounds));
                 }
             }
 
@@ -1508,6 +1566,17 @@ internal static class Program
                 entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
             visibleEntityCount += drones.CollectRenderInstances(
                 entityRenderInstances.AsSpan(visibleEntityCount), modelAssets);
+            if (settings.ShowJoltTerrainMesh)
+            {
+                Vector3 wireframeFocus = simulationSandboxPanel.HasTarget
+                    ? simulationSandboxPanel.SandboxTargetPos
+                    : cameraState.Target;
+                visibleEntityCount += terrainPhysics.AppendJoltWireframeInstances(
+                    entityRenderInstances,
+                    visibleEntityCount,
+                    wireframeFocus,
+                    80f);
+            }
 
             // Render a static target plate aligned with the SDF surface normal.
             if (simulationSandboxPanel.HasTarget &&
@@ -1632,13 +1701,7 @@ internal static class Program
         }
 
         // The snapshot worker reads the world cache. Finish it before Main disposes
-        // TerrainWorldScene; likewise, don't orphan the optional converter process.
-        if (sparsePagePatchTask is not null)
-        {
-            try { sparsePagePatchTask.GetAwaiter().GetResult(); }
-            catch { /* The update failure was already reported during the run. */ }
-        }
-
+        // TerrainWorldScene.
         if (volumeBench is not null)
         {
             try { volumeBench.BuildTask.GetAwaiter().GetResult(); }

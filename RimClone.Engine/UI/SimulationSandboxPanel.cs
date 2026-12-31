@@ -109,7 +109,8 @@ internal sealed class SimulationSandboxPanel
         EntitySimulation simulation,
         CubeGridSystem grids,
         DroneSystem drones,
-        ModelAssetCatalog models)
+        ModelAssetCatalog models,
+        EngineSettings settings)
     {
         PanelHoveredThisFrame = false;
         ImGui.SetNextWindowPos(new Brutal.Numerics.float2(16f, 340f), ImGuiCond.Always);
@@ -132,7 +133,16 @@ internal sealed class SimulationSandboxPanel
             ImGui.Text($"Cube Grids: {grids.GridCount} | blocks: {grids.BlockCount} | drones: {drones.Count}");
             ImGui.Text($"glTF GPU meshes: {models.LoadedModelCount} | NPC: {(models.HasNpcModel ? "npc.glb" : "procedural 14+ parts")}");
             ImGui.Text($"C: Build {(BuildMode ? "ON" : "OFF")} | R: rotate | LMB: place/weld | RMB: remove | N: VTOL drone | M: quadruped");
-            ImGui.Text("B: Drop Test Cube | T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
+            ImGui.Text("B: Drop Test Cube | F6: Show Jolt Mesh | F7: Camera Tool");
+            bool showJoltMesh = settings.ShowJoltTerrainMesh;
+            if (ImGui.Checkbox("Show Jolt Mesh"u8, ref showJoltMesh))
+            {
+                settings.ShowJoltTerrainMesh = showJoltMesh;
+                TerrainDiagnostics.Engine($"PHYSICS_JOLT_WIREFRAME enabled={showJoltMesh} radiusMeters=80");
+                if (HasTarget)
+                    physics.CheckSdfAlignment(SandboxTargetPos, "HUD");
+            }
+            ImGui.Text("T: Shot | Shift+T: Explosion | G: Squad | H: Structure");
 
             if (ImGui.Button("Drop Test Cube"u8))
                 DropTestCube(physics);

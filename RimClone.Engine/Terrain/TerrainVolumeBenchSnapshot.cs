@@ -45,7 +45,7 @@ internal sealed class TerrainVolumeBenchSnapshot
     public int AllocatedPageCount => Tiles.Length;
     public short[] SignedDistanceQ8 { get; private set; }
     public uint[] MaterialFlags { get; private set; }
-    public long SourceVersion { get; }
+    public long SourceVersion { get; private set; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
     public int StartTileXForSnapshot { get; }
@@ -405,14 +405,19 @@ internal sealed class TerrainVolumeBenchSnapshot
         position.Y >= BoundsMin.Y && position.Y <= BoundsMax.Y &&
         position.Z >= BoundsMin.Z && position.Z <= BoundsMax.Z;
 
-    // Called on the render thread only after the page-patch worker completed and
-    // the matching GPU upload was queued. Workers never mutate this metadata.
+    // Called on the frame thread after the patch was built and its GPU upload
+    // was queued. Workers never mutate this metadata.
     public void ApplyPageAllocations(in TerrainVolumePagePatchBatch batch)
     {
+        if (batch.SourceVersion < SourceVersion)
+            throw new InvalidOperationException(
+                $"Sparse page patch version regressed: active={SourceVersion}, patch={batch.SourceVersion}.");
+
         if (batch.NewPages.Length == 0)
         {
             if (batch.TotalAllocatedPageCount != Tiles.Length)
                 throw new InvalidOperationException("Sparse page allocation count changed without allocation records.");
+            SourceVersion = batch.SourceVersion;
             return;
         }
 
@@ -447,11 +452,12 @@ internal sealed class TerrainVolumeBenchSnapshot
         }
 
         Tiles = expandedTiles;
+        SourceVersion = batch.SourceVersion;
     }
 
     /// <summary>
     /// Rebuilds only 8^3 pages touched by an edit. The immutable source snapshot
-    /// is captured after the edit commit, so worker sampling never reads live blocks.
+    /// is captured after the edit commit, so sampling never reads live blocks.
     /// </summary>
     public static TerrainVolumePagePatchBatch BuildPagePatches(
         TerrainDensitySnapshot source,

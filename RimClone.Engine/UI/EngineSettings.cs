@@ -17,7 +17,7 @@ internal enum EnginePresentMode : byte
 
 internal sealed class EngineSettings
 {
-    private const int CurrentSchemaVersion = 29;
+    private const int CurrentSchemaVersion = 30;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -40,6 +40,7 @@ internal sealed class EngineSettings
     public float CameraDampingSeconds { get; set; } = 0.20f;
     public float CameraFollowDistance { get; set; } = 12f;
     public bool ShowCameraTool { get; set; }
+    public bool ShowJoltTerrainMesh { get; set; }
     public int CameraMode { get; set; }
     public int CameraFollowBodyIndex { get; set; }
     public CameraBookmarkSettings[] CameraBookmarks { get; set; } =
@@ -400,6 +401,12 @@ internal sealed class EngineSettings
             if (PresentMode == EnginePresentMode.Mailbox)
                 PresentMode = EnginePresentMode.AutoLowLatency;
             SchemaVersion = 29;
+        }
+
+        if (SchemaVersion < 30)
+        {
+            ShowJoltTerrainMesh = false;
+            SchemaVersion = 30;
         }
 
         if (SchemaVersion < CurrentSchemaVersion)

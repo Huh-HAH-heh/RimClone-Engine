@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using Brutal.JoltApi;
@@ -12,8 +13,8 @@ namespace RimClone.Engine.Terrain;
 
 /// <summary>
 /// Owns Jolt and the camera-local static terrain collision window.
-/// Density extraction and MeshShape cooking run one chunk at a time on a worker;
-/// body-interface changes and simulation remain on the frame thread.
+/// Initial residency can cook one chunk on a worker; committed SparseBrick
+/// edits rebuild affected resident colliders synchronously on the frame thread.
 /// </summary>
 internal sealed class TerrainPhysicsWorld : IDisposable
 {
@@ -36,6 +37,8 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly BodyInterface _bodyInterface;
 
     private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainCollider> _terrainBodies = new(256);
+    private SparseBrickPhysicsState? _sparseBrickState;
+    private const int MaximumWireframeSegments = 48_000;
     private HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
     private HashSet<TerrainPhysicsChunkCoord> _nextDesiredChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _queuedChunks = new();
@@ -219,6 +222,159 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         StartNextChunkBuild();
     }
 
+    internal void SetSparseBrickSnapshot(TerrainVolumeBenchSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        if (snapshot.SourceVersion != source.Version)
+            throw new InvalidOperationException(
+                $"SparseBrick/Jolt source version mismatch: sparse={snapshot.SourceVersion}, source={source.Version}.");
+
+        SparseBrickPhysicsState? previous = Volatile.Read(ref _sparseBrickState);
+        var state = new SparseBrickPhysicsState(
+            snapshot.SourceVersion,
+            (uint[])snapshot.PageTable.Clone());
+        Volatile.Write(ref _sparseBrickState, state);
+
+        if (previous is not null)
+            return;
+
+        // Existing asynchronous bootstrap builds may still contain the old
+        // 1 m Surface Nets field. Mark that result stale before replacing the
+        // resident bodies with the exact SparseBrick field below.
+        if (_hasBuildingChunk)
+            _dirtyChunks.Add(_buildingChunk);
+
+        int rebuilt = 0;
+        var resident = _terrainBodies.Keys.ToArray();
+        long started = Stopwatch.GetTimestamp();
+        foreach (TerrainPhysicsChunkCoord chunk in resident)
+        {
+            ChunkBuildResult result = BuildChunk(source, chunk);
+            if (InstallChunkBuildResult(result, TerrainSampleBounds.Empty))
+                rebuilt++;
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_SPARSE_SNAPSHOT_BOUND sourceVersion={state.SourceVersion} " +
+            $"residentRebuilt={rebuilt}/{resident.Length} " +
+            $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+    }
+
+    internal int OnTerrainEdited(
+        Vector3 editWorldMin,
+        Vector3 editWorldMax,
+        long newSourceVersion)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!IsFinite(editWorldMin) || !IsFinite(editWorldMax))
+            throw new ArgumentOutOfRangeException(nameof(editWorldMin));
+
+        SparseBrickPhysicsState? state = Volatile.Read(ref _sparseBrickState);
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        if (state is null || state.SourceVersion != newSourceVersion ||
+            source.Version != newSourceVersion)
+        {
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_ON_TERRAIN_EDIT_REJECTED requestedVersion={newSourceVersion} " +
+                $"sourceVersion={source.Version} sparseVersion={state?.SourceVersion ?? -1}");
+            return 0;
+        }
+
+        const float haloMeters = 4f;
+        Vector3 halo = new(haloMeters);
+        Vector3 minimum = Vector3.Min(editWorldMin, editWorldMax) - halo;
+        Vector3 maximum = Vector3.Max(editWorldMin, editWorldMax) + halo;
+        Vector3 origin = source.OriginMeters;
+        float spacing = TerrainGrid.SampleSpacingMeters;
+
+        int minSampleX = Math.Clamp((int)MathF.Floor((minimum.X - origin.X) / spacing), 0, source.WidthSamples - 1);
+        int minSampleY = Math.Clamp((int)MathF.Floor((minimum.Y - origin.Y) / spacing), 0, source.HeightSamples - 1);
+        int minSampleZ = Math.Clamp((int)MathF.Floor((minimum.Z - origin.Z) / spacing), 0, source.DepthSamples - 1);
+        int maxSampleX = Math.Clamp((int)MathF.Ceiling((maximum.X - origin.X) / spacing), 0, source.WidthSamples - 1);
+        int maxSampleY = Math.Clamp((int)MathF.Ceiling((maximum.Y - origin.Y) / spacing), 0, source.HeightSamples - 1);
+        int maxSampleZ = Math.Clamp((int)MathF.Ceiling((maximum.Z - origin.Z) / spacing), 0, source.DepthSamples - 1);
+        var changedBounds = new TerrainSampleBounds(
+            minSampleX, minSampleY, minSampleZ,
+            maxSampleX, maxSampleY, maxSampleZ);
+
+        int maxChunkX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+        int maxChunkZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+        int minX = Math.Clamp(minSampleX / ChunkSizeMeters, 0, maxChunkX);
+        int minY = Math.Clamp(minSampleY / ChunkSizeMeters, 0, maxChunkY);
+        int minZ = Math.Clamp(minSampleZ / ChunkSizeMeters, 0, maxChunkZ);
+        int maxX = Math.Clamp(maxSampleX / ChunkSizeMeters, 0, maxChunkX);
+        int maxY = Math.Clamp(maxSampleY / ChunkSizeMeters, 0, maxChunkY);
+        int maxZ = Math.Clamp(maxSampleZ / ChunkSizeMeters, 0, maxChunkZ);
+
+        int rebuilt = 0;
+        int failed = 0;
+        long started = Stopwatch.GetTimestamp();
+        for (int z = minZ; z <= maxZ; z++)
+        for (int y = minY; y <= maxY; y++)
+        for (int x = minX; x <= maxX; x++)
+        {
+            var chunk = new TerrainPhysicsChunkCoord(x, y, z);
+            bool required =
+                _desiredChunks.Contains(chunk) ||
+                _terrainBodies.ContainsKey(chunk) ||
+                _groundCheckResidentChunks.Contains(chunk) ||
+                _actorResidentChunks.Contains(chunk);
+            if (!required)
+                continue;
+
+            // If a worker already owns this coordinate, its older result must
+            // never replace the synchronous collider installed by this call.
+            if (_hasBuildingChunk && _buildingChunk == chunk)
+            {
+                _dirtyEditBounds[chunk] = changedBounds;
+                _dirtySourceVersions[chunk] = newSourceVersion;
+            }
+
+            try
+            {
+                ChunkBuildResult result = BuildChunk(source, chunk);
+                if (!InstallChunkBuildResult(result, changedBounds))
+                {
+                    failed++;
+                    continue;
+                }
+
+                rebuilt++;
+                _dirtyEditBounds.Remove(chunk);
+                _dirtySourceVersions.Remove(chunk);
+                _completedColliderEdits.Enqueue(changedBounds);
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_ON_TERRAIN_EDIT_CHUNK_FAILED chunk={chunk} " +
+                    $"sourceVersion={newSourceVersion} error={exception.GetBaseException().Message}");
+            }
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_ON_TERRAIN_EDIT sourceVersion={newSourceVersion} " +
+            $"boundsMin={minimum} boundsMax={maximum} haloMeters={haloMeters:0.###} " +
+            $"rebuiltChunks={rebuilt} failedChunks={failed} " +
+            $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+        return rebuilt;
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static TerrainSampleBounds UnionBounds(
+        in TerrainSampleBounds a,
+        in TerrainSampleBounds b) =>
+        new(
+            Math.Min(a.MinX, b.MinX), Math.Min(a.MinY, b.MinY), Math.Min(a.MinZ, b.MinZ),
+            Math.Max(a.MaxX, b.MaxX), Math.Max(a.MaxY, b.MaxY), Math.Max(a.MaxZ, b.MaxZ));
+
     public int MarkDirty(in TerrainSampleBounds changedBounds, long sourceVersion = 0)
     {
         if (_disposed || changedBounds.IsEmpty)
@@ -334,6 +490,91 @@ internal sealed class TerrainPhysicsWorld : IDisposable
             $"pos=<{spawn.X:0.###},{spawn.Y:0.###},{spawn.Z:0.###}> " +
             $"hitPosY={surfacePosition.Y:0.###} size=2x2x2 spawnOffsetY=12 " +
             $"colliderRadius=32m pinnedChunks={_groundCheckResidentChunks.Count} allowSleeping=true");
+        CheckSdfAlignment(surfacePosition, "B");
+    }
+
+    internal void CheckSdfAlignment(Vector3 worldPosition, string trigger)
+    {
+        if (!IsFinite(worldPosition))
+            return;
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        float visualY = float.NaN;
+        bool sparseReady = sparseState is not null &&
+                           sparseState.SourceVersion == source.Version;
+        if (sparseReady)
+        {
+            TerrainSparseBrickMesher.TryFindSurfaceY(
+                source, sparseState!.PageTable,
+                worldPosition.X, worldPosition.Z, worldPosition.Y,
+                out visualY);
+        }
+        else
+        {
+            // Before SparseBrick is bound, expose the legacy source estimate.
+            // Once bound, never substitute raw density for a missing SparseBrick
+            // crossing: that would report a surface the renderer does not draw.
+            visualY = FindSurfaceHeight(source, worldPosition.X, worldPosition.Z);
+        }
+
+        float joltY = float.NaN;
+        int triangleCount = 0;
+        uint writtenHits = 0;
+        uint totalHits = 0;
+        if (float.IsFinite(visualY))
+        {
+            float rayStartY = _world.OriginMeters.Y +
+                              (source.HeightSamples - 1) * TerrainGrid.SampleSpacingMeters + 16f;
+            float rayEndY = _world.OriginMeters.Y - 16f;
+            RRayCast ray = new()
+            {
+                Origin = new float3(worldPosition.X, rayStartY, worldPosition.Z),
+                Direction = new float3(0f, rayEndY - rayStartY, 0f)
+            };
+
+            float bestDistance = float.PositiveInfinity;
+            using (RayCastSettings raySettings = RayCastSettings.Create())
+            {
+                raySettings.SetBackFaceModeTriangles(BackFaceMode.CollideWithBackFaces);
+                Span<RayCastResult> hits = stackalloc RayCastResult[512];
+                NarrowPhaseQuery query = _physicsSystem.GetNarrowPhaseQuery();
+                writtenHits = query.CastRay(
+                    in ray, raySettings, hits, out totalHits);
+
+                for (int i = 0; i < writtenHits; i++)
+                {
+                    uint bodyId = hits[i].BodyID;
+                    if (bodyId == uint.MaxValue)
+                        continue;
+
+                    foreach (TerrainCollider collider in _terrainBodies.Values)
+                    {
+                        if (collider.BodyId != bodyId)
+                            continue;
+
+                        float hitY = rayStartY + (rayEndY - rayStartY) * hits[i].Fraction;
+                        float distance = MathF.Abs(hitY - visualY);
+                        if (distance >= bestDistance)
+                            break;
+
+                        bestDistance = distance;
+                        joltY = hitY;
+                        triangleCount = collider.TriangleCount;
+                        break;
+                    }
+                }
+            }
+        }
+
+        float deltaY = float.IsFinite(joltY) && float.IsFinite(visualY)
+            ? joltY - visualY
+            : float.NaN;
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_SDF_ALIGNMENT_CHECK worldXZ=<{worldPosition.X:0.###},{worldPosition.Z:0.###}> " +
+            $"visualSdfY={visualY:0.###} joltPhysicsY={joltY:0.###} deltaY={deltaY:0.###} " +
+            $"triangles={triangleCount} trigger={trigger} " +
+            $"sourceVersion={source.Version} castHits={writtenHits}/{totalHits}");
     }
 
     private void RecordGroundCheckBodies()
@@ -419,6 +660,157 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         }
 
         return count;
+    }
+
+    internal int AppendJoltWireframeInstances(
+        Span<EntityRenderData> destination,
+        int startIndex,
+        Vector3 focus,
+        float radiusMeters)
+    {
+        if ((uint)startIndex > (uint)destination.Length)
+            throw new ArgumentOutOfRangeException(nameof(startIndex));
+        if (!IsFinite(focus) || !float.IsFinite(radiusMeters) || radiusMeters <= 0f)
+            return 0;
+
+        float radiusSquared = radiusMeters * radiusMeters;
+        long eligibleEdges = 0;
+        foreach ((TerrainPhysicsChunkCoord chunk, TerrainCollider collider) in _terrainBodies)
+        {
+            Vector3 origin = ChunkWorldOrigin(chunk);
+            Vector3 closest = Vector3.Clamp(focus, origin, origin + new Vector3(ChunkSizeMeters));
+            if (Vector3.DistanceSquared(closest, focus) > radiusSquared)
+                continue;
+            eligibleEdges += collider.WireframeEdges.Length / 2;
+        }
+
+        int available = Math.Min(
+            destination.Length - startIndex,
+            MaximumWireframeSegments + 12);
+        int terrainAvailable = Math.Max(0, available - 12);
+        if (available <= 0)
+            return 0;
+        int stride = eligibleEdges <= terrainAvailable || terrainAvailable == 0
+            ? 1
+            : checked((int)Math.Min(int.MaxValue, (eligibleEdges + terrainAvailable - 1) / terrainAvailable));
+
+        int written = 0;
+        long edgeOrdinal = 0;
+        foreach ((TerrainPhysicsChunkCoord chunk, TerrainCollider collider) in _terrainBodies)
+        {
+            if (written >= terrainAvailable)
+                break;
+            Vector3 origin = ChunkWorldOrigin(chunk);
+            Vector3 closest = Vector3.Clamp(focus, origin, origin + new Vector3(ChunkSizeMeters));
+            if (Vector3.DistanceSquared(closest, focus) > radiusSquared)
+                continue;
+
+            Vector3[] vertices = collider.WireframeVertices;
+            uint[] edges = collider.WireframeEdges;
+            for (int edge = 0; edge + 1 < edges.Length && written < terrainAvailable; edge += 2)
+            {
+                bool take = edgeOrdinal++ % stride == 0;
+                if (!take)
+                    continue;
+
+                uint ia = edges[edge];
+                uint ib = edges[edge + 1];
+                if (ia >= vertices.Length || ib >= vertices.Length)
+                    continue;
+
+                Vector3 a = origin + vertices[ia];
+                Vector3 b = origin + vertices[ib];
+                AppendWireSegment(
+                    destination, startIndex, ref written,
+                    a, b, 0.012f,
+                    new Vector4(1f, 0.16f, 0.78f, 1f),
+                    unchecked((uint)HashCode.Combine(chunk.X, chunk.Y, chunk.Z)));
+            }
+        }
+
+        // The B-test body is outlined separately in green so its bounds can be
+        // compared directly with the static terrain triangle overlay.
+        ReadOnlySpan<int> cubeEdges =
+        [
+            0, 1, 1, 3, 3, 2, 2, 0,
+            4, 5, 5, 7, 7, 6, 6, 4,
+            0, 4, 1, 5, 2, 6, 3, 7
+        ];
+        for (int bodyIndex = 0; bodyIndex < _testBodies.Count && written < available; bodyIndex++)
+        {
+            TestBody body = _testBodies[bodyIndex];
+            if (!body.GroundCheck)
+                continue;
+
+            _bodyInterface.GetPositionAndRotation(
+                body.BodyId, out float3 rawPosition, out floatQuat rawRotation);
+            Vector3 position = new(rawPosition.X, rawPosition.Y, rawPosition.Z);
+            Quaternion rotation = new(rawRotation.X, rawRotation.Y, rawRotation.Z, rawRotation.W);
+            Span<Vector3> corners = stackalloc Vector3[8];
+            for (int corner = 0; corner < corners.Length; corner++)
+            {
+                Vector3 local = new(
+                    (corner & 1) == 0 ? -body.HalfExtent.X : body.HalfExtent.X,
+                    (corner & 2) == 0 ? -body.HalfExtent.Y : body.HalfExtent.Y,
+                    (corner & 4) == 0 ? -body.HalfExtent.Z : body.HalfExtent.Z);
+                corners[corner] = position + Vector3.Transform(local, rotation);
+            }
+
+            for (int edge = 0; edge < cubeEdges.Length && written < available; edge += 2)
+            {
+                AppendWireSegment(
+                    destination, startIndex, ref written,
+                    corners[cubeEdges[edge]],
+                    corners[cubeEdges[edge + 1]],
+                    0.028f,
+                    new Vector4(0.12f, 1f, 0.32f, 1f),
+                    body.BodyId);
+            }
+        }
+
+        return written;
+    }
+
+    private static void AppendWireSegment(
+        Span<EntityRenderData> destination,
+        int startIndex,
+        ref int written,
+        Vector3 from,
+        Vector3 to,
+        float radius,
+        Vector4 color,
+        uint ownerId)
+    {
+        if (startIndex + written >= destination.Length)
+            return;
+
+        Vector3 delta = to - from;
+        float length = delta.Length();
+        if (!float.IsFinite(length) || length < 0.002f)
+            return;
+
+        Vector3 direction = delta / length;
+        Vector3 up = Vector3.UnitY;
+        float dot = Math.Clamp(Vector3.Dot(up, direction), -1f, 1f);
+        Quaternion rotation;
+        if (dot > 0.9999f)
+            rotation = Quaternion.Identity;
+        else if (dot < -0.9999f)
+            rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI);
+        else
+            rotation = Quaternion.CreateFromAxisAngle(
+                Vector3.Normalize(Vector3.Cross(up, direction)),
+                MathF.Acos(dot));
+
+        destination[startIndex + written++] = new EntityRenderData(
+            (from + to) * 0.5f,
+            rotation,
+            new Vector3(radius, length * 0.5f, radius),
+            color,
+            (int)BlueprintPrimitive.Cylinder,
+            0,
+            ownerId,
+            0);
     }
 
     private void RefreshDesiredChunks(Vector3 cameraFocus)
@@ -639,12 +1031,28 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
         bool dirtiedDuringBuild = _dirtyChunks.Remove(result.Coordinate);
         bool hasEdit = _dirtyEditBounds.TryGetValue(result.Coordinate, out TerrainSampleBounds editBounds);
-        bool staleVersion = hasEdit &&
-            _dirtySourceVersions.TryGetValue(result.Coordinate, out long requestedVersion) &&
-            result.SourceVersion < requestedVersion;
+        long requiredVersion = Volatile.Read(ref _sparseBrickState)?.SourceVersion ?? _world.Version;
+        bool staleVersion =
+            result.SourceVersion < requiredVersion ||
+            (hasEdit &&
+             _dirtySourceVersions.TryGetValue(result.Coordinate, out long requestedVersion) &&
+             result.SourceVersion < requestedVersion);
         if (dirtiedDuringBuild || staleVersion || !_desiredChunks.Contains(result.Coordinate))
         {
             result.Dispose();
+
+            // A synchronous edit may already have installed the newest body
+            // while an older worker was still cooking. Do not queue a duplicate
+            // rebuild over a collider that already carries the required version.
+            if (_desiredChunks.Contains(result.Coordinate) &&
+                _terrainBodies.TryGetValue(result.Coordinate, out TerrainCollider resident) &&
+                resident.SourceVersion >= requiredVersion)
+            {
+                _dirtyEditBounds.Remove(result.Coordinate);
+                _dirtySourceVersions.Remove(result.Coordinate);
+                return;
+            }
+
             if (_desiredChunks.Contains(result.Coordinate))
             {
                 if (_dirtyEditBounds.ContainsKey(result.Coordinate)) QueueDirtyBuild(result.Coordinate);
@@ -714,7 +1122,13 @@ internal sealed class TerrainPhysicsWorld : IDisposable
 
                 _terrainBodies.Add(
                     result.Coordinate,
-                    new TerrainCollider(newlyCreatedBodyId, result.Shape, result.TriangleCount));
+                    new TerrainCollider(
+                        newlyCreatedBodyId,
+                        result.Shape,
+                        result.TriangleCount,
+                        result.SourceVersion,
+                        result.WireframeVertices,
+                        result.WireframeEdges));
                 newlyCreatedBodyRegistered = true;
                 result.MarkShapeTransferred();
             }
@@ -769,6 +1183,57 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         TerrainDensitySnapshot source,
         TerrainPhysicsChunkCoord chunk)
     {
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        if (sparseState is not null)
+        {
+            if (sparseState.SourceVersion != source.Version)
+                throw new InvalidOperationException(
+                    $"SparseBrick/Jolt build version mismatch: sparse={sparseState.SourceVersion}, source={source.Version}.");
+
+            TerrainSparseBrickMeshData sparseMesh = TerrainSparseBrickMesher.Build(
+                source, sparseState.PageTable, chunk.X, chunk.Y, chunk.Z);
+            if (sparseMesh.Indices.Length == 0)
+                return new ChunkBuildResult(
+                    chunk, source.Version, default, 0, false,
+                    sparseMesh.Positions, sparseMesh.WireframeEdges);
+
+            var sparseVertices = new float3[sparseMesh.Positions.Length];
+            for (int i = 0; i < sparseMesh.Positions.Length; i++)
+            {
+                Vector3 point = sparseMesh.Positions[i];
+                sparseVertices[i] = new float3(point.X, point.Y, point.Z);
+            }
+
+            var sparseTriangles = new IndexedTriangle[sparseMesh.Indices.Length / 3];
+            for (int i = 0; i < sparseTriangles.Length; i++)
+            {
+                uint_3 triangle = default;
+                triangle[0] = sparseMesh.Indices[i * 3];
+                triangle[1] = sparseMesh.Indices[i * 3 + 1];
+                triangle[2] = sparseMesh.Indices[i * 3 + 2];
+                sparseTriangles[i] = new IndexedTriangle
+                {
+                    Idx = triangle,
+                    MaterialIndex = 0,
+                    UserData = 0
+                };
+            }
+
+            using MeshShapeSettings sparseShapeSettings = MeshShapeSettings.Create(
+                sparseVertices,
+                sparseTriangles,
+                ReadOnlySpan<PhysicsMaterial>.Empty);
+            Shape sparseShape = sparseShapeSettings.CreateShape();
+            return new ChunkBuildResult(
+                chunk,
+                source.Version,
+                sparseShape,
+                sparseTriangles.Length,
+                true,
+                sparseMesh.Positions,
+                sparseMesh.WireframeEdges);
+        }
+
         Vector3 chunkOrigin = ChunkWorldOrigin(chunk);
         var vertices = new List<float3>(1024);
         var triangles = new List<IndexedTriangle>(2048);
@@ -1954,7 +2419,12 @@ internal sealed class TerrainPhysicsWorld : IDisposable
     private readonly record struct TerrainCollider(
         uint BodyId,
         Shape Shape,
-        int TriangleCount);
+        int TriangleCount,
+        long SourceVersion,
+        Vector3[] WireframeVertices,
+        uint[] WireframeEdges);
+
+    private sealed record SparseBrickPhysicsState(long SourceVersion, uint[] PageTable);
 
     private readonly record struct TestBody(
         uint BodyId,
@@ -1974,19 +2444,25 @@ internal sealed class TerrainPhysicsWorld : IDisposable
         public Shape Shape { get; }
         public int TriangleCount { get; }
         public bool HasShape { get; }
+        public Vector3[] WireframeVertices { get; }
+        public uint[] WireframeEdges { get; }
 
         public ChunkBuildResult(
             TerrainPhysicsChunkCoord coordinate,
             long sourceVersion,
             Shape shape,
             int triangleCount,
-            bool hasShape)
+            bool hasShape,
+            Vector3[]? wireframeVertices = null,
+            uint[]? wireframeEdges = null)
         {
             Coordinate = coordinate;
             SourceVersion = sourceVersion;
             Shape = shape;
             TriangleCount = triangleCount;
             HasShape = hasShape;
+            WireframeVertices = wireframeVertices ?? [];
+            WireframeEdges = wireframeEdges ?? [];
         }
 
         public void MarkShapeTransferred() => _shapeTransferred = true;

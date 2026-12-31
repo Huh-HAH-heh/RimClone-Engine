@@ -18,7 +18,7 @@ namespace RimClone.Engine.Graphics;
 
 internal sealed unsafe partial class VulkanTerrainRenderer
 {
-    private const int EntityInstanceCapacity = 8192;
+    private const int EntityInstanceCapacity = 65536;
     private const int EntityVerticesPerMesh = 36;
 
     // BlueprintPrimitive is the source of truth for built-in mesh type IDs.

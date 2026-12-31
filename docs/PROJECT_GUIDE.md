@@ -85,10 +85,10 @@ Page table и два page SSBO имеют разную ёмкость: page tabl
 - Физический backend — `Ahwoo.Brutal.Jolt` (`Brutal.JoltApi`).
 - Статические коллайдеры террейна строятся блоками **16 м** (`ChunkSizeMeters = 16`).
 - Горизонтальный радиус активной области — 2 блока от центрального блока камеры: это до **5 × 5 колонок** по X/Z. Вертикальные блоки выбираются по всей высоте мира.
-- Один физический chunk состоит из 2 × 2 × 2 существующих 8-метровых render tiles. Для них вызывается `TerrainChunkMesher.Build`, затем создаётся Jolt `MeshShape`.
-- Снятие density snapshot и cooking формы выполняются фоновым заданием по одному chunk за раз. Установка/замена Jolt body и симуляция выполняются на frame thread.
+- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 0,25 м; пересечения на рёбрах тетраэдров уточняются бисекцией по исходной трилинейной функции, координаты вершин локальны относительно начала 16-метрового чанка.
+- Начальная residency может собираться асинхронно. После commit кисти `Program` синхронно строит/применяет SparseBrick page patch, передаёт immutable page table в `TerrainPhysicsWorld.SetSparseBrickSnapshot`, затем вызывает `OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)`. Активные resident chunks в edit AABB + 4 м halo пересобираются и заменяются в том же кадре.
 - Гравитация: (0, -9.81, 0). Фиксированный шаг: 1/60 с; до четырёх подшагов за кадр.
-- После commit кисти `Program` вызывает `TerrainPhysicsWorld.MarkDirty` для изменённых sample bounds. Обновляются только затронутые активные физические chunks.
+- Сэмплинг Jolt включает обе граничные плоскости чанка `0..16` м и положительный 4-метровый sample за концом для trilinear interpolation. Соседние чанки используют одинаковые граничные значения и tetrahedral decomposition.
 
 F5 вызывает `SpawnTestPair`: рядом с камерой создаются динамическая сфера и коробка. Список тестовых тел ограничен 48 элементами. После спавна Camera Tool автоматически выбирает последний добавленный объект (коробку) как текущую цель Follow Target. Камера использует существующий `CopyDebugBodies(Span<TerrainPhysicsDebugBody>)`, который возвращает позиции/вращения и тип/размер формы; физическая симуляция для камеры не менялась.
 
@@ -187,7 +187,8 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | **Shift+T** | Взрыв в точке Sandbox Target. |
 | **G** | Создать отряд мехов. |
 | **H** | Создать bunker grid с SDF-привязкой. |
-| **F6** | Показать/скрыть окно «Инструмент камеры». Есть также кнопка `Камера (F6)` в HUD. |
+| **F6** | Показать/скрыть `Show Jolt Terrain Mesh`: wireframe-треугольники resident Jolt terrain chunks в радиусе 80 м от Sandbox Target (или цели камеры), плюс рёбра B-test cube. В HUD есть флажок `Show Jolt Mesh`; при переключении выполняется `PHYSICS_SDF_ALIGNMENT_CHECK`. |
+| **F7** | Показать/скрыть окно «Инструмент камеры». Кнопка `Камера (F7)` находится в HUD. |
 | **Esc** | Во время переназначения клавиши отменяет захват; иначе закрывает окно настроек либо переключает главное меню. |
 
 ### 3.2. Свободная камера
@@ -204,7 +205,7 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 
 ### 3.3. Окно «Инструмент камеры»
 
-Управляется F6 или кнопкой HUD. Режимы:
+Управляется F7 или кнопкой HUD. Режимы:
 - **Свободный облёт (RTS / Orbit)** — текущая орбитальная камера.
 - **От первого лица (Follow Target)** — точка камеры ставится чуть выше верхней поверхности выбранного динамического тестового тела; направление взгляда регулируется мышью.
 - **От третьего лица (Follow Target)** — камера сохраняет орбитальное положение вокруг выбранного тела; дистанция задаётся ползунком.
@@ -247,8 +248,8 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 - Штрих принимается, если кисть включена, курсор не захвачен ImGui, не открыты главное меню/настройки и SparseBrick storage готов. Захват GUI блокирует изменение мира, но не сам raycast. 3D-маркер кисти отображается независимо от видимости панели.
 - `STROKE_REJECTED reason=...` объясняет отказ; `STROKE_QUEUED` означает постановку операции в worker queue; `STROKE_APPLY brush=... hit=... affectedBlocks=...` появляется только после успешного commit и содержит фактическое число изменённых `TerrainStorageBlock`.
 - GPU SparseBrick page — это 8³ отсчётов с шагом 4 м, то есть физический объём 32×32×32 м. После commit `BuildPagePatches` расширяет changed bounds на два шага 4-метровой сетки (8 м), обновляет резидентные страницы и материализует затронутые sentinel `AirPageIndex` / `SolidPageIndex` страницы. Для каждой страницы пересчитываются все 512 Q8 signed-distance значений и 512 слов `MaterialFlags` (MaterialId в младших 16 битах, Flags в старших 16 битах). Immutable `TerrainDensitySnapshot` читает committed `TerrainStorageBlock` и базовую плотность через leased `TerrainBaseDensityPageCache`.
-- Последовательность успешного изменения: `STROKE_APPLY` → `SPARSE_EDIT_COMMIT_OBSERVED` → `SPARSE_EDIT_PAGE_PATCH_BUILT` → `SPARSE_EDIT_UPLOAD_QUEUED` → `SPARSE_EDIT_UPLOAD_RECORDED batches>0 pages>0`. Поле `markers` — отдельная передача маркеров и не заменяет обновление страниц.
-- Для геометрических операций committed bounds также передаются в `TerrainPhysicsWorld.MarkDirty`; затронутые резидентные 16-метровые Jolt chunks ставятся в очередь на перестройку. Старый collider остаётся активным до установки нового; событие `PHYSICS_CHUNK_INSTALLED` подтверждает замену. Paint не меняет форму SDF и не помечает Jolt collider dirty; оно обновляет GPU attribute pages с 8-метровым halo.
+- Последовательность успешного изменения: `STROKE_APPLY` → `SPARSE_EDIT_PAGE_PATCH_BUILT` → `SPARSE_EDIT_UPLOAD_QUEUED` (если затронуты resident pages) → `SPARSE_EDIT_PHYSICS_APPLIED` → `SPARSE_EDIT_COMMIT_OBSERVED`. GPU upload применяется renderer-ом в submit-кадре; `markers` — отдельная передача маркеров и не заменяет обновление страниц.
+- Для любой операции committed bounds входят в SparseBrick page patch. Для геометрических операций `Program` синхронно строит patch, применяет page table до вызова `OnTerrainEdited`, затем в том же кадре перестраивает затронутые resident Jolt chunks по edit AABB + 4 м halo. При выделении новых SparseBrick pages в edit bounds включается полный 32 м page. События `PHYSICS_ON_TERRAIN_EDIT` и `PHYSICS_CHUNK_INSTALLED` фиксируют число заменённых тел, sourceVersion и triangles. Paint обновляет страницы атрибутов и SourceVersion snapshot, но не меняет геометрию Jolt.
 
 ### 3.3. Песочница сущностей
 
@@ -386,9 +387,9 @@ GPU shader извлекает нижние 16 бит и допускает ID 0�
 
 **Единая система координат terrain / Jolt.** `TerrainWorldData.CreateDefault` задаёт `OriginMeters=(-2304, 0, -2304)` для мира 4608×4608 м. Индексы `TerrainPhysicsChunkCoord` — локальные индексы сетки, а не мировые метры. Начало коллайдера вычисляется строго как `OriginMeters + (chunk.X, chunk.Y, chunk.Z) * 16m`. Например, чанк `(143, y, 148)` начинается в мировых координатах `X=-16m, Z=64m`, а не около `(+2288m, +2368m)`.
 
-`TerrainChunkMesher` выдаёт вершины в мировых координатах с учётом `OriginMeters`. При сборке Jolt mesh эти позиции переводятся в локальные координаты чанка вычитанием `ChunkWorldOrigin`, а статическое тело размещается в Jolt в `ChunkWorldOrigin`. Динамические blueprint bodies, root transforms и F5 test bodies передают абсолютные world positions непосредственно в тот же Jolt world — к ним нельзя дополнительно прибавлять или вычитать `OriginMeters`. Поэтому преобразование чанкового индекса в world origin выполняется только для статических chunk bodies.
+`TerrainSparseBrickMesher` вычисляет вершины в локальном диапазоне `0..16` м по Q8-отсчётам SparseBrick; статическое тело размещается в Jolt в `ChunkWorldOrigin`. И физическая, и визуальная стороны используют один `TerrainDensitySnapshot.OriginMeters` и один page-table индекс. Динамические blueprint bodies, root transforms и F5 test bodies передают абсолютные world positions непосредственно в тот же Jolt world — к ним нельзя дополнительно прибавлять или вычитать `OriginMeters`.
 
-Слои Jolt заданы так: `StaticTerrainLayer=0`, `DynamicObjectLayer=1`; broadphase layer 0 соответствует статическому террейну, 1 — динамическим объектам. `ObjectLayerPairFilterTable` явно разрешает пары StaticTerrain ↔ DynamicObject и DynamicObject ↔ DynamicObject. Событие `PHYSICS_LAYER_FILTER_READY` фиксирует эту конфигурацию. `TerrainChunkMesher.AddOwnedQuad` ориентирует треугольники от положительной плотности (solid) в сторону воздуха; при передаче индексов в `MeshShapeSettings` их порядок сохраняется, реверсировать winding нельзя.
+Слои Jolt заданы так: `StaticTerrainLayer=0`, `DynamicObjectLayer=1`; broadphase layer 0 соответствует статическому террейну, 1 — динамическим объектам. `ObjectLayerPairFilterTable` явно разрешает пары StaticTerrain ↔ DynamicObject и DynamicObject ↔ DynamicObject. Событие `PHYSICS_LAYER_FILTER_READY` фиксирует эту конфигурацию. `TerrainSparseBrickMesher` ориентирует каждый треугольник от отрицательного SparseBrick SDF (solid) к положительному SDF (air); порядок индексов сохраняется при передаче в `MeshShapeSettings`. Диагностический RayCast запрашивает back-face hits, чтобы сравнение не зависело от направления луча.
 
 **GridSystem: воксельная стыковка Static ↔ Dynamic.** `BlueprintSpawner` вычисляет контакт до создания Jolt body: `GridSystem` проверяет нижние грани всех активных `IsAnchor`-узлов по сетке 5×5. Источник — актуальный immutable `TerrainDensitySnapshot`; плотность положительна внутри solid и отрицательна в воздухе, поэтому anchor считается приваренным, если хотя бы один underside sample имеет `density >= -0.25 m` (воздушный зазор не больше 25 см). При контакте грид создаётся как `MotionType.Static` в `StaticTerrainLayer`; `BodyCreationSettings.SetAllowDynamicOrKinematic(true)` резервирует `MotionProperties`, а mass properties вычисляются заранее. Пока опора сохранена, тело не участвует в dynamic solver. Постройка в воздухе создаётся `Dynamic` и свободно падает.
 
@@ -471,12 +472,13 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `VOLUME_RENDER_PROFILE` — раз в 120 кадров и при изменении настроек: разрешение swapchain, фактически выбранный present mode/vsync, AI Vision, XYZ/высота камеры над SDF, pitch/yaw/FOV, диагностический режим, сечение, цвета, terrainGpuMs, `airPageDda`, `maxRaySteps=320` и максимальный `farMinStepMax=4` у горизонта;
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_LAYER_FILTER_READY`, `PHYSICS_WINDOW`, `PHYSICS_SPAWN_SUPPORT`, `PHYSICS_TEST_BODIES_SPAWNED` — инициализация слоёв, окно resident-коллайдеров вокруг камеры и динамических тел, а также синхронная гарантия опоры перед спавном;
-- `CUBE_DROP_SPAWN`, `CUBE_DROP_TRACE` — базовый B-test: ID и координаты 2×2×2 м куба, SDF Y под его XZ, clearance нижней грани, Jolt sleeping и вертикальная скорость; `pinnedChunks` / `residentColumns` подтверждают collider window 32 м;
+- `CUBE_DROP_SPAWN`, `CUBE_DROP_TRACE` — базовый B-test: ID и координаты куба, SDF Y под его XZ, clearance нижней грани, Jolt sleeping и вертикальная скорость; `pinnedChunks` / `residentColumns` подтверждают collider window 32 м;
+- `PHYSICS_SDF_ALIGNMENT_CHECK` — сравнение точного SparseBrick zero crossing и вертикального Jolt CastRay по terrain-only hits. Поля: `worldXZ`, `visualSdfY`, `joltPhysicsY`, `deltaY`, `triangles`, `trigger`; рабочая цель `abs(deltaY) < 0.15 м` до и после правки кистью. Проверка запускается при `B` и при каждом переключении `F6`.
 - `INSTANCED_PASS_READY instanceStride=80 uboSize=96` — успешный запуск GPU instance pass с известным ABI; повторная инициализация после первой неудачи блокируется на время жизни renderer;
 - `[SIM] BLUEPRINT_SPAWNED`, `[SIM] SHOT_APPLIED`, `[SIM] ENTITY_RENDER_COLLECT_WINDOW` — создание модулей, применение попадания и число records, прошедших из Arch в staging SSBO;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора; при включённой кисти raycast выполняется каждый кадр.
 - `RAW_LMB_DOWN` фиксирует видимость панели, включение кисти, GUI capture и причину блокировки; затем проверяйте `STROKE_REJECTED`, `STROKE_BEGIN` / `STROKE_END`, `STROKE_QUEUED` и `STROKE_APPLY`.
-- `SPARSE_EDIT_COMMIT_OBSERVED ... joltDirtyChunks=...` подтверждает передачу dirty bounds в Jolt; `PHYSICS_CHUNK_INSTALLED` фиксирует завершение пересборки collider.
+- `SPARSE_EDIT_COMMIT_OBSERVED`, `SPARSE_EDIT_PAGE_PATCH_BUILT`, `SPARSE_EDIT_PHYSICS_APPLIED` и `PHYSICS_ON_TERRAIN_EDIT` показывают последовательность commit → SparseBrick page table → синхронная перестройка Jolt. `PHYSICS_CHUNK_INSTALLED` фиксирует замену collider.
 - `SPARSE_EDIT_PAGE_PATCH_BUILT` содержит число 32-метровых страниц и объём пересчитанных SDF/MaterialFlags; `SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages` означает, что кисть затронула область, которой нет в SparseBrick page table (для неё нужен рост page table/SSBO), а не проблему raycast или worker commit.
 
 `summary.txt` считает успешно завершённые вызовы `renderer.RenderFrame`; главный цикл передаёт монотонный `renderedFrameSequence` и измеренный `frameIntervalMs` в `TerrainDiagnostics.RecordFrame(frameId, frameIntervalMs)`. Повторный или устаревший ID отклоняется и учитывается в `Duplicate frame records suppressed`. Интервалы для среднего FPS, p95 и max берутся из того же GLFW loop clock, что и `FRAME_WINDOW`, поэтому не зависят от того, насколько рано Vulkan present возвращается на CPU.
@@ -597,13 +599,7 @@ glTF skinning и animation tracks не вычисляются. Если моде
 
 ### Jolt terrain collision and residency
 
-A density edit passes its `SourceVersion` and exact `TerrainSampleBounds` to
-`TerrainPhysicsWorld.MarkDirty`. Dirty-chunk selection expands by a 4 m halo
-so edits close to 16 m boundaries select resident chunks on both sides. Mesh
-sampling owns the half-open start-cell range `0..Cells-1` and samples the end
-vertex at `Cells`; this preserves the shared 0..16 boundary samples without
-emitting duplicate boundary quads. Triangle winding follows the solid-to-air
-transition, including negative density gradients.
+A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the exact visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 0.25 m micro-grid tessellates that field. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. Triangle winding points from positive Jolt interior toward SparseBrick air (`SDF > 0`). `F6` draws resident Jolt triangle edges and the B-test cube outline; `PHYSICS_SDF_ALIGNMENT_CHECK` compares a terrain-only Jolt multi-hit ray with the SparseBrick zero crossing and targets `abs(deltaY) < 0.15 m`.
 
 When a rebuilt static terrain mesh has triangles, the old static Jolt body is
 removed and destroyed and a new static body is created from the new
