@@ -87,23 +87,24 @@ internal static class WardrobeSystem
 
     private static Vector4 ZoneColor(HumanoidAnatomicalZone zone) => zone switch
     {
-        HumanoidAnatomicalZone.Head => new Vector4(0.075f, 0.09f, 0.105f, 1f),
-        HumanoidAnatomicalZone.Torso => new Vector4(0.19f, 0.235f, 0.15f, 1f),
-        HumanoidAnatomicalZone.Arms => new Vector4(0.15f, 0.19f, 0.12f, 1f),
-        HumanoidAnatomicalZone.Hands => new Vector4(0.055f, 0.065f, 0.07f, 1f),
-        HumanoidAnatomicalZone.Legs => new Vector4(0.105f, 0.145f, 0.10f, 1f),
-        HumanoidAnatomicalZone.Feet => new Vector4(0.045f, 0.05f, 0.055f, 1f),
-        _ => new Vector4(0.15f, 0.18f, 0.14f, 1f)
+        HumanoidAnatomicalZone.Head => new Vector4(0.16f, 0.19f, 0.22f, 1f), // gunmetal helmet
+        HumanoidAnatomicalZone.Torso => new Vector4(0.075f, 0.085f, 0.095f, 1f), // graphite carrier
+        HumanoidAnatomicalZone.Arms => new Vector4(0.10f, 0.12f, 0.09f, 1f), // dark olive fabric
+        HumanoidAnatomicalZone.Hands => new Vector4(0.035f, 0.042f, 0.040f, 1f),
+        HumanoidAnatomicalZone.Legs => new Vector4(0.075f, 0.095f, 0.060f, 1f), // olive trousers
+        HumanoidAnatomicalZone.Feet => new Vector4(0.018f, 0.021f, 0.024f, 1f), // black boots
+        _ => new Vector4(0.10f, 0.12f, 0.09f, 1f)
     };
 
+    // x: texture layer, y: metallic, z: roughness, w: emissive visor mask.
     private static Vector4 ZoneMaterial(HumanoidAnatomicalZone zone) => zone switch
     {
-        HumanoidAnatomicalZone.Head => new Vector4(0f, 0.60f, 0.32f, 0f),
-        HumanoidAnatomicalZone.Torso => new Vector4(0f, 0.20f, 0.70f, 0f),
-        HumanoidAnatomicalZone.Arms => new Vector4(0f, 0.14f, 0.78f, 0f),
-        HumanoidAnatomicalZone.Hands => new Vector4(0f, 0.12f, 0.82f, 0f),
-        HumanoidAnatomicalZone.Legs => new Vector4(0f, 0.13f, 0.80f, 0f),
-        HumanoidAnatomicalZone.Feet => new Vector4(0f, 0.24f, 0.62f, 0f),
-        _ => new Vector4(0f, 0.15f, 0.76f, 0f)
+        HumanoidAnatomicalZone.Head => new Vector4(0f, 0.85f, 0.35f, 0.78f),
+        HumanoidAnatomicalZone.Torso => new Vector4(0f, 0.34f, 0.62f, 0f),
+        HumanoidAnatomicalZone.Arms => new Vector4(0f, 0.08f, 0.88f, 0f),
+        HumanoidAnatomicalZone.Hands => new Vector4(0f, 0.18f, 0.76f, 0f),
+        HumanoidAnatomicalZone.Legs => new Vector4(0f, 0.04f, 0.89f, 0f),
+        HumanoidAnatomicalZone.Feet => new Vector4(0f, 0.22f, 0.72f, 0f),
+        _ => new Vector4(0f, 0.08f, 0.84f, 0f)
     };
 }
