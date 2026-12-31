@@ -300,7 +300,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     patrolRight * (MathF.Cos(unit.PatrolPhase) * PatrolRadius) +
                     patrolForward * (MathF.Sin(unit.PatrolPhase) * PatrolRadius);
                 desired = unit.SpawnPosition + patrolOffset - position;
-                Vector3 tangent = Vector3.ProjectOnPlane(desired, supportUp);
+                Vector3 tangent = ProjectOnPlane(desired, supportUp);
                 float distanceSquared = tangent.LengthSquared();
                 if (distanceSquared > 0.36f)
                     tangent = tangent / MathF.Sqrt(distanceSquared) * WalkSpeed;
@@ -356,7 +356,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Speed = velocity.Length();
             if ((!_zeroG || magSupport) && unit.Speed > 0.06f)
             {
-                Vector3 planar = Vector3.ProjectOnPlane(velocity, unit.CurrentUp);
+                Vector3 planar = ProjectOnPlane(velocity, unit.CurrentUp);
                 float planarLengthSquared = planar.LengthSquared();
                 if (planarLengthSquared > 1e-5f)
                 {
@@ -387,7 +387,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     unit,
                     HumanoidBone.Hips,
                     GetModelRootWorld(unit)) + unit.CurrentUp * pelvisDrop;
-                Vector3 planarVelocity = Vector3.ProjectOnPlane(velocity, unit.CurrentUp);
+                Vector3 planarVelocity = ProjectOnPlane(velocity, unit.CurrentUp);
                 unit.Gait.Update(
                     hipWorld,
                     planarVelocity,
@@ -1252,6 +1252,15 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
     private static Vector3 ToVector3(float3 value) =>
         new(value.X, value.Y, value.Z);
+
+    private static Vector3 ProjectOnPlane(Vector3 value, Vector3 normal)
+    {
+        float normalLengthSquared = normal.LengthSquared();
+        if (!float.IsFinite(normalLengthSquared) || normalLengthSquared <= 1e-8f)
+            return value;
+
+        return value - normal * (Vector3.Dot(value, normal) / normalLengthSquared);
+    }
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) &&
