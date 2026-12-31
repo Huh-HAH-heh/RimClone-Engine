@@ -1383,19 +1383,11 @@ internal static class Program
                 else if (sandboxExplosionRequested)
                 {
                     simulationSandboxPanel.ApplyExplosion(simulation);
-                    humanoids.ApplyImpact(
-                        simulationSandboxPanel.SandboxTargetPos,
-                        simulationSandboxPanel.SandboxTargetNormal,
-                        explosive: true);
                     drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: true);
                 }
                 else if (sandboxShotRequested)
                 {
                     simulationSandboxPanel.ApplyShot(simulation, cubeGrids);
-                    humanoids.ApplyImpact(
-                        simulationSandboxPanel.SandboxTargetPos,
-                        simulationSandboxPanel.SandboxTargetNormal,
-                        explosive: false);
                     drones.ApplyDamageAt(simulationSandboxPanel.SandboxTargetPos, explosive: false);
                 }
                 else if (sandboxSquadRequested)
