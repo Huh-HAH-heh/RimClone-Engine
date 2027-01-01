@@ -49,7 +49,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
         [FieldOffset(88)] public uint Flags;
         [FieldOffset(92)] public uint MetadataPadding;
         [FieldOffset(96)] public uint VisibleBodyPartsMask;
-        [FieldOffset(100)] public uint HideBodyPartsMask;
+        [FieldOffset(100)] public uint CoveredBodyPartsMask;
         [FieldOffset(104)] public uint ClothLayersMask;
         [FieldOffset(108)] public uint Padding;
     }
@@ -134,7 +134,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Flags)) == 88 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.MetadataPadding)) == 92 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.VisibleBodyPartsMask)) == 96 &&
-            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.HideBodyPartsMask)) == 100 &&
+            Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.CoveredBodyPartsMask)) == 100 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.ClothLayersMask)) == 104 &&
             Offset<SkinnedGpuInstance>(nameof(SkinnedGpuInstance.Padding)) == 108 &&
             sizeof(Matrix4x4) == 64;
@@ -637,7 +637,7 @@ internal sealed unsafe partial class VulkanTerrainRenderer
                 Flags = source.WardrobeEnabled ? 1u : 0u,
                 MetadataPadding = 0u,
                 VisibleBodyPartsMask = source.VisibleBodyPartsMask,
-                HideBodyPartsMask = source.HideBodyPartsMask,
+                CoveredBodyPartsMask = source.CoveredBodyPartsMask,
                 ClothLayersMask = source.ClothLayersMask,
                 Padding = 0u
             };

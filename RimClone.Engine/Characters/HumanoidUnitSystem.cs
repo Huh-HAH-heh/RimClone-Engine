@@ -24,7 +24,7 @@ internal struct HumanoidRenderInstance
     public uint OwnerId;
     public bool WardrobeEnabled;
     public uint VisibleBodyPartsMask;
-    public uint HideBodyPartsMask;
+    public uint CoveredBodyPartsMask;
     public uint ClothLayersMask;
 }
 
@@ -124,7 +124,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public ClothLayerMask ActiveClothLayers =>
         _count > 0 ? _units[0]!.Loadout.VisibleLayersMask : ClothLayerMask.None;
     public VisibleBodyPartsMask ActiveHideBodyPartsMask =>
-        _count > 0 ? _units[0]!.Loadout.HideBodyPartsMask : VisibleBodyPartsMask.None;
+        _count > 0 ? _units[0]!.Loadout.CoveredBodyPartsMask : VisibleBodyPartsMask.None;
     public float ArmorRating => _count > 0 ? _units[0]!.Loadout.ArmorRating : 0f;
     public bool IsAirtight => _count > 0 && _units[0]!.Loadout.IsAirtight;
     public HumanoidHandSide ActiveHand =>
@@ -394,10 +394,16 @@ internal sealed class HumanoidUnitSystem : IDisposable
             if (!_zeroG || magSupport)
             {
                 float pelvisDrop = GetPelvisDrop(unit);
+                Vector3 modelRoot = GetModelRootWorld(unit);
+                Vector3 pelvisOffset =
+                    unit.CurrentUp * (pelvisDrop + unit.PelvisLandingOffset) +
+                    right * unit.PelvisLateralOffset;
                 Vector3 hipWorld = GetBoneWorld(
-                    unit,
-                    HumanoidBone.Hips,
-                    GetModelRootWorld(unit)) + unit.CurrentUp * pelvisDrop;
+                    unit, HumanoidBone.Hips, modelRoot) + pelvisOffset;
+                Vector3 leftHipWorld = GetBoneWorld(
+                    unit, HumanoidBone.LeftUpLeg, modelRoot) + pelvisOffset;
+                Vector3 rightHipWorld = GetBoneWorld(
+                    unit, HumanoidBone.RightUpLeg, modelRoot) + pelvisOffset;
                 Vector3 planarVelocity = ProjectOnPlane(velocity, unit.CurrentUp);
                 unit.Gait.Update(
                     hipWorld,
@@ -408,13 +414,19 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     right,
                     forward,
                     _footholdQuery,
+                    leftHipWorld,
+                    rightHipWorld,
                     unit.MaxLegReach,
                     unit.CurrentUp);
 
                 UpdatePelvisWeightShift(unit, dt);
+                float minimumPelvisDrop =
+                    unit.CurrentStanceHeight >= 0.85f && IsGentleSupport(unit)
+                        ? -0.08f
+                        : -0.45f;
                 pelvisDrop = Math.Clamp(
                     pelvisDrop + unit.PelvisLandingOffset,
-                    -0.45f,
+                    minimumPelvisDrop,
                     0f);
                 EvaluatePose(unit, pelvisDrop);
             }
@@ -1107,7 +1119,52 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float dropMeters = targetHipY - bindHips.Y;
         if (!float.IsFinite(dropMeters))
             return 0f;
-        return Math.Clamp(dropMeters, -maxPelvisDropMeters, 0f);
+        float minimumDrop =
+            unit.CurrentStanceHeight >= 0.85f && IsGentleSupport(unit)
+                ? -0.08f
+                : -maxPelvisDropMeters;
+        return Math.Clamp(dropMeters, minimumDrop, 0f);
+    }
+
+    private static bool IsGentleSupport(Unit unit)
+    {
+        SporeFootPose left = unit.Gait.Left;
+        SporeFootPose right = unit.Gait.Right;
+        bool hasLeft = left.SupportContact.IsValid;
+        bool hasRight = right.SupportContact.IsValid;
+        if (!hasLeft && !hasRight)
+            return false;
+
+        const float minimumUpDot = 0.9659258f; // cos(15 degrees)
+        Vector3 up = unit.CurrentUp;
+        if (hasLeft)
+        {
+            Vector3 normal = left.SupportContact.Normal;
+            float length = normal.Length();
+            if (length < 1e-5f ||
+                Vector3.Dot(normal / length, up) < minimumUpDot)
+                return false;
+        }
+        if (hasRight)
+        {
+            Vector3 normal = right.SupportContact.Normal;
+            float length = normal.Length();
+            if (length < 1e-5f ||
+                Vector3.Dot(normal / length, up) < minimumUpDot)
+                return false;
+        }
+
+        if (hasLeft && hasRight)
+        {
+            Vector3 separation =
+                right.SupportContact.Position - left.SupportContact.Position;
+            float vertical = Vector3.Dot(separation, up);
+            Vector3 planar = separation - up * vertical;
+            if (MathF.Abs(vertical) > planar.Length() * 0.2679492f + 0.015f)
+                return false;
+        }
+
+        return true;
     }
 
     private static void UpdatePelvisWeightShift(Unit unit, float deltaTime)
@@ -1189,15 +1246,14 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private static float CalculateMaxLegReach(HumanoidPoseEvaluator pose)
     {
         Vector3 pelvis = pose.GetBindPoseBonePosition(HumanoidBone.Hips);
-        float left = Vector3.Distance(
-            pelvis, pose.GetBindPoseBonePosition(HumanoidBone.LeftUpLeg)) +
+        float left =
             pose.GetLegLength(HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) +
             pose.GetFootSoleOffset(HumanoidBone.LeftFoot);
-        float right = Vector3.Distance(
-            pelvis, pose.GetBindPoseBonePosition(HumanoidBone.RightUpLeg)) +
+        float right =
             pose.GetLegLength(HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) +
             pose.GetFootSoleOffset(HumanoidBone.RightFoot);
-        return MathF.Max(left, right) + 0.04f;
+        // Reach starts at each thigh joint, not the pelvis.
+        return MathF.Max(left, right) + 0.06f;
     }
 
     private static Vector3 GetCapsuleBaseWorld(Unit unit) =>
@@ -1324,7 +1380,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             Vector3 modelRoot = GetModelRootWorld(unit);
             Vector3 scale = new(unit.ModelScale);
             bool wardrobe = unit.Loadout.VisibleLayersMask != ClothLayerMask.None;
-            uint hideMask = (uint)unit.Loadout.HideBodyPartsMask;
+            uint coveredMask = (uint)unit.Loadout.CoveredBodyPartsMask;
             uint clothMask = (uint)unit.Loadout.VisibleLayersMask;
             instances[instanceIndex++] = new HumanoidRenderInstance
             {
@@ -1336,7 +1392,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 OwnerId = checked((uint)unit.Id),
                 WardrobeEnabled = wardrobe,
                 VisibleBodyPartsMask = (uint)HumanoidBodyParts.BuildVisibleMask(unit.BodyParts),
-                HideBodyPartsMask = hideMask,
+                CoveredBodyPartsMask = coveredMask,
                 ClothLayersMask = clothMask
             };
 
@@ -1363,7 +1419,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     OwnerId = checked((uint)unit.Id),
                     WardrobeEnabled = wardrobe,
                     VisibleBodyPartsMask = 1u << partIndex,
-                    HideBodyPartsMask = hideMask,
+                    CoveredBodyPartsMask = coveredMask,
                     ClothLayersMask = clothMask
                 };
             }

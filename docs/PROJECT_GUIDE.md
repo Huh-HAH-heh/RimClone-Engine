@@ -986,3 +986,16 @@ At rig load, `[UNIT] RIG_BONES_MAPPED mapped=17/17 missing=[]` confirms that eve
 The existing procedural animator lowers both upper arms approximately 68 degrees from the imported T-pose, bends the forearms approximately 15 degrees, and drives opposite arm swing from gait phase. `HumanoidPoseEvaluator.Evaluate` resets the node pose from bind pose, applies procedural pelvis/spine/head transforms, runs `SporeFabrikSolver` on the mapped thigh/lower-leg/foot chains, rebuilds node world matrices and writes the full palette in original `Skin.Joints` order. Pelvis drop, lateral weight shift and landing cushion are therefore part of the Hips node transform; look-at reaches Neck/Head and Spine2.
 
 The upload path remains unchanged: `HumanoidUnitSystem.EvaluatePose` fills each unit's `SkinMatrices`; `VulkanTerrainRenderer.PrepareSkinnedEntityPass` copies the complete matrix span into the frame's mapped bone SSBO, flushes it and records the host-write-to-vertex-shader barrier. This preserves the 49-entry glTF joint ordering used by `JOINTS_0` and the vertex shader.
+
+
+## SS3D support reach, knee pole and mesh filtering
+
+The gait max-reach guard measures each planted support from its own world-space thigh joint (`LeftUpLeg` / `RightUpLeg`) to that foot's `SupportContact.Position`. It no longer compares the higher pelvis/capsule reference to the soles. The reach limit is the thigh-to-lower-leg-to-ankle segment length plus sole offset and contact tolerance. `FOOTHOLD_MISS reason=max-leg-reach` now prints both thigh positions, support positions, measured distances and the limit.
+
+On upright support whose contact normals and left/right contact-height gradient are both below 15 degrees, pelvis displacement including the landing cushion is clamped to at most 0.08 m downward. Steeper terrain and deliberate crouch retain the larger adaptation range.
+
+The FABRIK knee pole is built in model space from forward (`+forward × 0.6`) with a small outward component (`-right × 0.08` left, `+right × 0.08` right). The ankle orientation is restored from its imported BindPose world rotation and receives only the minimal `UnitY → plantedNormal` tilt. The toe joint inherits the ankle transform rather than receiving an independent twist.
+
+The bundled `human_base.glb` contains 19 skinned mesh nodes, but the runtime imports exactly one `Body - Human Complete` and one `Body - Human Eyes` node sharing the 49-joint skin. The other 17 skinned accessory/duplicate meshes (`Body Part - ...`, `Gore - ...`, ears and related objects) are rejected before geometry packing. Startup reports `RIG_MESH_FILTER selected=2 ignored=17`.
+
+Wardrobe coverage is represented by `CoveredBodyPartsMask`. The fragment stage draws body skin only outside covered parts and draws the prebuilt shell only when the instance's `WardrobeEnabled` flag is set. With `Wardrobe=None`, source skin and eyes remain visible and every shell fragment is discarded. The vertex/instance SSBO layout and immutable GPU mesh upload are unchanged.

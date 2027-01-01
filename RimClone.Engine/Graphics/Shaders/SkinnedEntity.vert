@@ -117,7 +117,7 @@ void main()
     outMetadata = uvec4(
         bodyPartId,
         geometryLayer,
-        instance.metadata.y,
+        instance.metadata.z,
         instance.bodyMasks.x);
     outBodyMasks = uvec2(instance.bodyMasks.y, instance.bodyMasks.z);
     // Per-vertex PBR channels survive the immutable geometry upload.

@@ -28,7 +28,7 @@ internal readonly record struct WardrobeLoadout(
     WardrobePreset Preset,
     ClothLayerMask VisibleLayersMask,
     ClothLayerMask HiddenLowerLayersMask,
-    VisibleBodyPartsMask HideBodyPartsMask,
+    VisibleBodyPartsMask CoveredBodyPartsMask,
     float ArmorRating,
     bool IsAirtight,
     Vector4 Tint);
@@ -98,7 +98,7 @@ internal static class WardrobeSystem
 
         float armor = 0f;
         ClothLayerMask hiddenLower = ClothLayerMask.None;
-        VisibleBodyPartsMask coveredParts = VisibleBodyPartsMask.None;
+        VisibleBodyPartsMask coveredBodyParts = VisibleBodyPartsMask.None;
         for (int i = 0; i < LayerDefinitions.Length; i++)
         {
             ClothLayerDefinition layer = LayerDefinitions[i];
@@ -106,7 +106,7 @@ internal static class WardrobeSystem
                 continue;
             armor += layer.ArmorRating;
             hiddenLower |= layer.HidesLowerLayers;
-            coveredParts |= layer.CoveredParts;
+            coveredBodyParts |= layer.CoveredParts;
         }
 
         bool airtight = preset == WardrobePreset.EvaSuit &&
@@ -124,7 +124,7 @@ internal static class WardrobeSystem
             preset,
             layers,
             hiddenLower,
-            coveredParts,
+            coveredBodyParts,
             armor,
             airtight,
             tint);

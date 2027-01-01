@@ -90,6 +90,8 @@ internal sealed class SporeGaitSolver
         Vector3 right,
         Vector3 forward,
         FootholdQuery footholds,
+        Vector3 leftHipWorld,
+        Vector3 rightHipWorld,
         float maxLegReach,
         Vector3 supportUp = default)
     {
@@ -155,13 +157,15 @@ internal sealed class SporeGaitSolver
         }
 
         bool hasPlantedSupport = IsPlanted(_left) || IsPlanted(_right);
-        float reachLimit = MathF.Max(0.1f, maxLegReach) * 0.95f;
+        float reachLimit = MathF.Max(0.1f, maxLegReach);
         float reachLimitSquared = reachLimit * reachLimit;
-        bool legAtLimit =
-            (IsPlanted(_left) &&
-             Vector3.DistanceSquared(hipWorld, _left.PlantedPos) >= reachLimitSquared) ||
-            (IsPlanted(_right) &&
-             Vector3.DistanceSquared(hipWorld, _right.PlantedPos) >= reachLimitSquared);
+        float leftReachSquared = Vector3.DistanceSquared(
+            leftHipWorld, _left.Contact.Position);
+        float rightReachSquared = Vector3.DistanceSquared(
+            rightHipWorld, _right.Contact.Position);
+        bool leftAtLimit = IsPlanted(_left) && leftReachSquared >= reachLimitSquared;
+        bool rightAtLimit = IsPlanted(_right) && rightReachSquared >= reachLimitSquared;
+        bool legAtLimit = leftAtLimit || rightAtLimit;
 
         bool blocked = blockedByMiss || !hasPlantedSupport || legAtLimit;
         if (blocked && !_missReported)
@@ -171,7 +175,9 @@ internal sealed class SporeGaitSolver
                 : !hasPlantedSupport ? "no-planted-support" : "max-leg-reach";
             TerrainDiagnostics.Sim(
                 $"[NAV] FOOTHOLD_MISS reason={reason} hip={hipWorld} " +
-                $"left={_left.PlantedPos} right={_right.PlantedPos} reach={maxLegReach:0.###}");
+                $"leftHip={leftHipWorld} leftFoot={_left.Contact.Position} leftDist={MathF.Sqrt(leftReachSquared):0.###} " +
+                $"rightHip={rightHipWorld} rightFoot={_right.Contact.Position} rightDist={MathF.Sqrt(rightReachSquared):0.###} " +
+                $"limit={reachLimit:0.###}");
         }
         _missReported = blocked;
 

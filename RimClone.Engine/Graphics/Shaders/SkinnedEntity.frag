@@ -113,10 +113,14 @@ void main()
     uint geometryLayer = inMetadata.y & 1u;
     uint bodyPartBit = 1u << min(inMetadata.x, 7u);
     bool partVisible = (inMetadata.w & bodyPartBit) != 0u;
-    bool coveredByClothing = (inBodyMasks.x & bodyPartBit) != 0u;
-    // The uncovered source body and the garment shell share one skeleton
-    // but draw independently per anatomical part and per unit loadout.
-    if (!partVisible || ((geometryLayer == 1u) != coveredByClothing))
+    bool wardrobeEnabled = (inMetadata.z & 1u) != 0u;
+    bool coveredByClothing =
+        wardrobeEnabled && (inBodyMasks.x & bodyPartBit) != 0u;
+    // Wardrobe-off instances never shade the prebuilt garment-shell range.
+    // Covered source skin is discarded while the matching shell is visible.
+    if (!partVisible ||
+        (geometryLayer == 1u && !wardrobeEnabled) ||
+        ((geometryLayer == 1u) != coveredByClothing))
         discard;
 
     float materialLayer = max(inMaterial.x, 0.0);

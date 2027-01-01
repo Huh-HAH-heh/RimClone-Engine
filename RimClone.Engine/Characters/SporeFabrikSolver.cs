@@ -18,7 +18,7 @@ internal static class SporeFabrikSolver
         Vector3 ankleTargetModel,
         float upperLength,
         float lowerLength,
-        Vector3 poleForwardModel,
+        Vector3 poleTargetModel,
         out Vector3 solvedKneeModel,
         out Vector3 solvedAnkleModel)
     {
@@ -36,7 +36,7 @@ internal static class SporeFabrikSolver
         float reach = Math.Clamp(distance, minReach, maxReach);
         Vector3 reachableAnkle = hipModel + axis * reach;
 
-        Vector3 pole = ProjectPole(poleForwardModel, axis);
+        Vector3 pole = ProjectPole(poleTargetModel, axis);
         Vector3 p0 = hipModel;
         Vector3 p1 = kneeModel;
         Vector3 p2 = reachableAnkle;

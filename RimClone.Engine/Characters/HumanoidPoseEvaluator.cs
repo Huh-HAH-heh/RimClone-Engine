@@ -14,6 +14,7 @@ internal sealed class HumanoidPoseEvaluator
     private readonly HumanoidRigAsset _rig;
     private readonly Matrix4x4[] _nodeWorldMatrices;
     private readonly Quaternion[] _nodeWorldRotations;
+    private readonly Quaternion[] _bindPoseWorldRotations;
     private readonly Vector3[] _nodeScales;
     private readonly Quaternion[] _nodeLocalRotations;
     private readonly Vector3[] _nodeTranslations;
@@ -27,7 +28,19 @@ internal sealed class HumanoidPoseEvaluator
         int nodeCount = rig.RigNodes.Length;
         _nodeWorldMatrices = new Matrix4x4[nodeCount];
         _nodeWorldRotations = new Quaternion[nodeCount];
+        _bindPoseWorldRotations = new Quaternion[nodeCount];
         _nodeScales = new Vector3[nodeCount];
+        for (int i = 0; i < nodeCount; i++)
+        {
+            if (Matrix4x4.Decompose(
+                    rig.GetBindPoseNodeWorldMatrix(i),
+                    out _,
+                    out Quaternion bindWorldRotation,
+                    out _))
+                _bindPoseWorldRotations[i] = Quaternion.Normalize(bindWorldRotation);
+            else
+                _bindPoseWorldRotations[i] = rig.RigNodes[i].BaseRotation;
+        }
         _nodeLocalRotations = new Quaternion[nodeCount];
         _nodeTranslations = new Vector3[nodeCount];
         _procedural = new ProceduralHumanoidAnimator(rig);
@@ -165,22 +178,31 @@ internal sealed class HumanoidPoseEvaluator
 
         if (solveFootIk)
         {
+            Vector3 forwardModel = Vector3.TransformNormal(
+                Vector3.Transform(Vector3.UnitZ, bodyRotation), worldToModel);
+            Vector3 rightModel = Vector3.TransformNormal(
+                Vector3.Transform(Vector3.UnitX, bodyRotation), worldToModel);
+            forwardModel = forwardModel.LengthSquared() > 1e-8f
+                ? Vector3.Normalize(forwardModel)
+                : Vector3.UnitZ;
+            rightModel = rightModel.LengthSquared() > 1e-8f
+                ? Vector3.Normalize(rightModel)
+                : Vector3.UnitX;
+
             SolveLeg(
                 HumanoidBone.LeftUpLeg,
                 HumanoidBone.LeftLeg,
                 HumanoidBone.LeftFoot,
-                HumanoidBone.LeftToeBase,
                 leftTarget,
                 leftNormal,
-                Vector3.UnitZ);
+                forwardModel * 0.6f - rightModel * 0.08f);
             SolveLeg(
                 HumanoidBone.RightUpLeg,
                 HumanoidBone.RightLeg,
                 HumanoidBone.RightFoot,
-                HumanoidBone.RightToeBase,
                 rightTarget,
                 rightNormal,
-                Vector3.UnitZ);
+                forwardModel * 0.6f + rightModel * 0.08f);
         }
 
         if (reaching)
@@ -368,7 +390,6 @@ internal sealed class HumanoidPoseEvaluator
         HumanoidBone upperBone,
         HumanoidBone lowerBone,
         HumanoidBone footBone,
-        HumanoidBone toeBone,
         Vector3 targetFoot,
         Vector3 targetNormal,
         Vector3 poleForward)
@@ -402,15 +423,8 @@ internal sealed class HumanoidPoseEvaluator
         SetBoneDirection(lowerNode, footNode, solvedAnkle);
         RebuildWorldMatrices();
 
-        SetNodeUp(footNode, targetNormal);
+        SetFootBindPoseTilt(footNode, targetNormal);
         RebuildWorldMatrices();
-
-        if (toeBone != HumanoidBone.Count &&
-            _rig.TryGetBoneNodeIndex(toeBone, out int toeNode))
-        {
-            SetNodeUp(toeNode, targetNormal);
-            RebuildWorldMatrices();
-        }
     }
 
     private void SolveArm(
@@ -479,11 +493,13 @@ internal sealed class HumanoidPoseEvaluator
             Quaternion.Inverse(parentWorld) * desiredWorld);
     }
 
-    private void SetNodeUp(int nodeIndex, Vector3 desiredUp)
+    private void SetFootBindPoseTilt(int nodeIndex, Vector3 desiredNormal)
     {
-        Vector3 currentUp = Vector3.Transform(Vector3.UnitY, _nodeWorldRotations[nodeIndex]);
-        Quaternion delta = FromTo(currentUp, desiredUp);
-        Quaternion desiredWorld = Quaternion.Normalize(delta * _nodeWorldRotations[nodeIndex]);
+        // Preserve the imported ankle yaw/twist; apply only the minimal normal tilt.
+        Quaternion tilt = FromTo(Vector3.UnitY, NormalizeOrUp(desiredNormal));
+        Quaternion desiredWorld = Quaternion.Normalize(
+            tilt * _bindPoseWorldRotations[nodeIndex]);
+
         int parentNode = _rig.GetNodeParentIndex(nodeIndex);
         Quaternion parentWorld = parentNode >= 0
             ? _nodeWorldRotations[parentNode]
