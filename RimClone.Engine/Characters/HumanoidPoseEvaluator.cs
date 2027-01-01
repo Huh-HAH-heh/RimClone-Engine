@@ -196,12 +196,14 @@ internal sealed class HumanoidPoseEvaluator
             if (leftFoot.SupportContact.IsValid || leftFoot.StepTargetContact.IsValid)
                 SolveLeg(
                     HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot,
-                    leftTarget, leftNormal, forwardModel, upModel, maxLegLength);
+                    leftTarget, leftNormal, forwardModel, upModel, maxLegLength,
+                    leftFoot.IsSwinging);
 
             if (rightFoot.SupportContact.IsValid || rightFoot.StepTargetContact.IsValid)
                 SolveLeg(
                     HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot,
-                    rightTarget, rightNormal, forwardModel, upModel, maxLegLength);
+                    rightTarget, rightNormal, forwardModel, upModel, maxLegLength,
+                    rightFoot.IsSwinging);
         }
 
         if (reaching)
@@ -323,12 +325,28 @@ internal sealed class HumanoidPoseEvaluator
         Quaternion bodyRotation,
         Span<Matrix4x4> skinningMatrices)
     {
+        // Ragdoll.GetPose writes joint matrices and RootOffset; it does not
+        // refresh JointState. Rebuild the local states before reading the pose.
+        pose.CalculateJointStates();
         ReadOnlySpan<SkeletalAnimation.JointState> states = pose.GetJoints();
         ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
         ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
         if (states.Length != bones.Length)
             throw new InvalidOperationException(
                 $"Jolt ragdoll pose has {states.Length} joints; expected {bones.Length}.");
+
+        ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            _nodeScales[i] = nodes[i].BaseScale;
+            _nodeLocalRotations[i] = nodes[i].BaseRotation;
+            _nodeTranslations[i] = nodes[i].BaseTranslation;
+        }
+        RebuildWorldMatrices();
+
+        if (!_rig.TryGetBoneNodeIndex(HumanoidBone.Hips, out int rootNodeIndex))
+            throw new InvalidDataException("Rig is missing the ragdoll root Hips bone.");
+        Matrix4x4 bindRootWorld = _rig.GetBindPoseNodeWorldMatrix(rootNodeIndex);
 
         bodyRotation = bodyRotation.LengthSquared() > 1e-6f
             ? Quaternion.Normalize(bodyRotation)
@@ -358,7 +376,10 @@ internal sealed class HumanoidPoseEvaluator
                 ? ragdollLocal * _ragdollJointWorldMatrices[parentJoint]
                 : ragdollLocal;
             _ragdollJointWorldMatrices[i] = ragdollWorld;
-            Matrix4x4 desiredRigWorld = ragdollWorld * inverseYawMatrix;
+            // The root body's translation lives in RootOffset. Re-attach the
+            // imported Hips bind transform after removing the instance rotation.
+            Matrix4x4 desiredRigWorld =
+                ragdollWorld * inverseYawMatrix * bindRootWorld;
 
             int rigParent = _rig.GetNodeParentIndex(nodeIndex);
             Matrix4x4 rigLocal = desiredRigWorld;
@@ -393,7 +414,8 @@ internal sealed class HumanoidPoseEvaluator
         Vector3 targetNormal,
         Vector3 forwardModel,
         Vector3 upModel,
-        float maxLegLength)
+        float maxLegLength,
+        bool isSwinging)
     {
         if (!_rig.TryGetBoneNodeIndex(upperBone, out int upperNode) ||
             !_rig.TryGetBoneNodeIndex(lowerBone, out int lowerNode) ||
@@ -415,7 +437,8 @@ internal sealed class HumanoidPoseEvaluator
         Vector3 hipToTarget = targetFoot - hip;
         hipToTarget -= planeNormal * Vector3.Dot(hipToTarget, planeNormal);
 
-        float thighReach = MathF.Max(0.05f, maxLegLength * 0.96f);
+        float thighReach = MathF.Max(
+            0.05f, maxLegLength * (isSwinging ? 0.88f : 0.96f));
         float targetLengthSquared = hipToTarget.LengthSquared();
         if (targetLengthSquared > thighReach * thighReach)
             hipToTarget *= thighReach / MathF.Sqrt(targetLengthSquared);

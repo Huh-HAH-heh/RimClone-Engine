@@ -34,8 +34,15 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public const int MaximumRenderInstances =
         MaximumUnits * ((int)HumanoidBodyPart.Count + 1);
     private const float CapsuleCenterOffset = 0.90f;
-    private const float WalkSpeed = 1.7f;
-    private const float StrideLength = 0.64f;
+    private const float WalkSpeed = 2.25f;
+    private const float StrideLength = 0.78f;
+    private const int NavigationGridSize = 48;
+    private const int NavigationNodeCapacity = NavigationGridSize * NavigationGridSize;
+    private const int MaximumMoveWaypoints = 256;
+    private const int NavigationPadding = 7;
+    private const float NavigationBaseCellSize = 1.0f;
+    private const float NavigationMaximumSlopeUp = 0.65f;
+    private const float NavigationMaximumStep = 0.42f;
     private const float IdleStopSpeed = 0.08f;
     private const float PatrolRadius = 4f;
 
@@ -97,6 +104,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float EvaThrusterFlash;
         public Vector3 RagdollModelRootWorld;
         public bool HasRagdollModelRootWorld;
+        public Vector3 MoveTarget;
+        public Vector3 MoveRouteEnd;
+        public bool HasMoveTarget;
+        public readonly Vector3[] MovePath = new Vector3[MaximumMoveWaypoints];
+        public int MovePathCount;
+        public int MovePathIndex;
+        public float RouteValidationTimer;
     }
 
     private readonly TerrainPhysicsWorld _physics;
@@ -114,6 +128,26 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private int _count;
     private int _nextId;
     private bool _disposed;
+    private readonly byte[] _navWalkability = new byte[NavigationNodeCapacity];
+    private readonly byte[] _navSearchState = new byte[NavigationNodeCapacity];
+    private readonly int[] _navParents = new int[NavigationNodeCapacity];
+    private readonly int[] _navHeap = new int[NavigationNodeCapacity];
+    private readonly int[] _navHeapPositions = new int[NavigationNodeCapacity];
+    private readonly int[] _navReversePath = new int[NavigationNodeCapacity];
+    private readonly float[] _navCosts = new float[NavigationNodeCapacity];
+    private readonly float[] _navEstimatedCosts = new float[NavigationNodeCapacity];
+    private readonly float[] _navWorldY = new float[NavigationNodeCapacity];
+    private int _navHeapCount;
+    private int _navColumns;
+    private int _navRows;
+    private float _navCellSize;
+    private float _navOriginX;
+    private float _navOriginZ;
+    private Vector3 _navStart;
+    private Vector3 _navTarget;
+    private float _navDeltaX;
+    private float _navDeltaZ;
+    private float _navDistanceSquared;
 
     public int Count => _count;
     public bool IsReady => _rig is not null;
@@ -362,20 +396,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
             }
             else
             {
-                Vector3 target = unit.SpawnPosition + new Vector3(
-                    MathF.Cos(unit.PatrolPhase) * PatrolRadius,
-                    0f,
-                    MathF.Sin(unit.PatrolPhase) * PatrolRadius);
-                desired = target - position;
                 unit.CurrentUp = Vector3.UnitY;
                 unit.BodyRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw);
-                desired.Y = 0f;
-                float distanceSquared = desired.LengthSquared();
-                if (distanceSquared > 0.36f)
-                    desired = desired / MathF.Sqrt(distanceSquared) * WalkSpeed;
-                else
-                    desired = Vector3.Zero;
-                desired *= unit.Gait.MovementScale;
+                UpdateMoveRoute(unit, position, dt);
+                desired = GetMoveVelocity(unit, position);
                 _physics.UpdateWorkerCharacter(ref unit.Character, desired, dt);
             }
 
@@ -511,6 +535,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         {
             float motorDelta = Math.Clamp(deltaTime, 1f / 240f, 1f / 20f);
             unit.Ragdoll.GetPose(unit.RagdollPose);
+            unit.RagdollPose.CalculateJointStates();
             unit.Ragdoll.DriveToPoseUsingMotors(
                 unit.RagdollPose,
                 unit.RecoveryPose,
@@ -520,8 +545,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
         }
 
         unit.Ragdoll.GetPose(unit.RagdollPose);
+        unit.RagdollPose.CalculateJointStates();
+        float3 rawRootPosition = unit.RagdollPose.GetRootOffset();
         unit.Ragdoll.GetRootTransform(
-            out float3 rawRootPosition,
+            out _,
             out floatQuat rawRootRotation);
         Quaternion rootRotation = new(
             rawRootRotation.X,
@@ -713,6 +740,49 @@ internal sealed class HumanoidUnitSystem : IDisposable
             $"[UNIT] EVA_THRUST unit={unit.Id} linear={linearImpulse} angular={angularImpulse}");
     }
 
+    public bool SetMoveTarget(Vector3 target)
+    {
+        if (_disposed || !IsFinite(target))
+            return false;
+
+        Unit? nearest = null;
+        float nearestDistance = float.PositiveInfinity;
+        for (int i = 0; i < _count; i++)
+        {
+            Unit unit = _units[i]!;
+            if (!unit.CharacterActive || unit.IsRagdoll)
+                continue;
+
+            Vector3 delta = unit.Position - target;
+            delta.Y = 0f;
+            float distance = delta.LengthSquared();
+            if (distance < nearestDistance)
+            {
+                nearest = unit;
+                nearestDistance = distance;
+            }
+        }
+
+        if (nearest is null)
+        {
+            TerrainDiagnostics.Sim("[NAV] UNIT_MOVE_REJECTED reason=no-active-unit");
+            return false;
+        }
+
+        nearest.MoveTarget = target;
+        nearest.MoveRouteEnd = target;
+        nearest.HasMoveTarget = true;
+        nearest.MovePathCount = 0;
+        nearest.MovePathIndex = 0;
+        nearest.RouteValidationTimer = 0f;
+        bool routeFound = TryBuildMoveRoute(nearest, nearest.Position, target);
+        nearest.RouteValidationTimer = routeFound ? 0.35f : 0.50f;
+        TerrainDiagnostics.Sim(
+            $"[NAV] UNIT_MOVE_ORDER unit={nearest.Id} target={target} " +
+            $"routeFound={routeFound} waypoints={nearest.MovePathCount}");
+        return true;
+    }
+
     public void ToggleRagdoll()
     {
         if (_count == 0 || _rig is null) return;
@@ -811,6 +881,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float initialSpeedSquared = initialVelocity.LengthSquared();
         if (initialSpeedSquared > 12f * 12f)
             initialVelocity *= 12f / MathF.Sqrt(initialSpeedSquared);
+        _physics.ReleaseHumanoidGrab();
         EvaluatePose(unit);
         SkeletonPose pose = _physics.CreateHumanoidSkeletonPose(_rig, unit.ModelScale);
         Ragdoll ragdoll = default;
@@ -824,9 +895,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 ragdoll.AddImpulse(ToFloat3(impulse));
             _physics.SetHumanoidRagdollGravity(ragdoll, _zeroG);
 
-            unit.Character.Dispose();
+            CharacterVirtual character = unit.Character;
             unit.Character = default;
             unit.CharacterActive = false;
+            character.Dispose();
             unit.RagdollPose = pose;
             unit.Ragdoll = ragdoll;
             unit.IsRagdoll = true;
@@ -865,6 +937,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         try
         {
             unit.Pose.WriteRagdollPose(targetPose, unit.ModelScale, unit.BodyRotation, GetModelRootWorld(unit));
+            _physics.SetHumanoidRagdollMotors(unit.Ragdoll, enabled: true);
             unit.RecoveryPose = targetPose;
             unit.HasRecoveryPose = true;
             unit.RagdollRecoveryRemaining = 0.55f;
@@ -1325,6 +1398,414 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float targetRoll = Math.Clamp(-lateralAcceleration * 0.022f, -0.20f, 0.20f);
         Spring(ref unit.BodyPitch, ref unit.BodyPitchVelocity, targetPitch, deltaTime, 14f);
         Spring(ref unit.BodyRoll, ref unit.BodyRollVelocity, targetRoll, deltaTime, 13f);
+    }
+
+    private void UpdateMoveRoute(Unit unit, Vector3 position, float deltaTime)
+    {
+        if (!unit.HasMoveTarget)
+            return;
+
+        if (unit.MovePathCount == 0)
+        {
+            Vector3 remaining = unit.MoveTarget - position;
+            remaining.Y = 0f;
+            if (remaining.LengthSquared() <= 0.48f * 0.48f)
+            {
+                unit.HasMoveTarget = false;
+                unit.RouteValidationTimer = 0f;
+                return;
+            }
+        }
+
+        unit.RouteValidationTimer -= deltaTime;
+        if (unit.RouteValidationTimer > 0f)
+            return;
+
+        bool routeValid = unit.MovePathCount > 0;
+        int first = unit.MovePathIndex;
+        int last = Math.Min(unit.MovePathCount, first + 3);
+        for (int i = first; routeValid && i < last; i++)
+        {
+            Vector3 waypoint = unit.MovePath[i];
+            if (!_footholdQuery.FindBestFoothold(
+                    waypoint + Vector3.UnitY * 0.08f,
+                    Vector3.UnitY,
+                    out FootholdContact support) ||
+                support.Normal.Y < NavigationMaximumSlopeUp ||
+                MathF.Abs(support.Position.Y - waypoint.Y) > 0.38f)
+                routeValid = false;
+        }
+
+        if (!routeValid)
+        {
+            bool rebuilt = TryBuildMoveRoute(unit, position, unit.MoveTarget);
+            unit.RouteValidationTimer = rebuilt ? 0.35f : 0.55f;
+            if (!rebuilt)
+                unit.MovePathCount = 0;
+            TerrainDiagnostics.Sim(
+                $"[NAV] UNIT_ROUTE_REBUILD unit={unit.Id} success={rebuilt} " +
+                $"waypoints={unit.MovePathCount}");
+            return;
+        }
+
+        unit.RouteValidationTimer = 0.35f;
+    }
+
+    private Vector3 GetMoveVelocity(Unit unit, Vector3 position)
+    {
+        if (!unit.HasMoveTarget || unit.MovePathCount == 0)
+            return Vector3.Zero;
+
+        while (unit.MovePathIndex < unit.MovePathCount)
+        {
+            Vector3 waypoint = unit.MovePath[unit.MovePathIndex];
+            Vector3 delta = waypoint - position;
+            delta.Y = 0f;
+            if (delta.LengthSquared() > 0.48f * 0.48f)
+                break;
+            unit.MovePathIndex++;
+        }
+
+        Vector3 target = unit.MovePathIndex < unit.MovePathCount
+            ? unit.MovePath[unit.MovePathIndex]
+            : unit.MoveRouteEnd;
+        Vector3 direction = target - position;
+        direction.Y = 0f;
+        float distanceSquared = direction.LengthSquared();
+
+        if (distanceSquared <= 0.34f * 0.34f &&
+            unit.MovePathIndex >= unit.MovePathCount)
+        {
+            unit.HasMoveTarget = false;
+            unit.MovePathCount = 0;
+            unit.MovePathIndex = 0;
+            unit.RouteValidationTimer = 0f;
+            TerrainDiagnostics.Sim($"[NAV] UNIT_MOVE_ARRIVED unit={unit.Id}");
+            return Vector3.Zero;
+        }
+
+        if (distanceSquared < 1e-5f || unit.Gait.MovementScale <= 0.001f)
+            return Vector3.Zero;
+
+        return direction * (WalkSpeed * unit.Gait.MovementScale /
+                            MathF.Sqrt(distanceSquared));
+    }
+
+    private bool TryBuildMoveRoute(Unit unit, Vector3 currentPosition, Vector3 target)
+    {
+        Vector3 start = new(
+            currentPosition.X,
+            currentPosition.Y - unit.CapsuleHeight * 0.5f,
+            currentPosition.Z);
+        _navStart = start;
+        _navTarget = target;
+        _navDeltaX = target.X - start.X;
+        _navDeltaZ = target.Z - start.Z;
+        _navDistanceSquared = _navDeltaX * _navDeltaX + _navDeltaZ * _navDeltaZ;
+
+        float span = MathF.Max(MathF.Abs(_navDeltaX), MathF.Abs(_navDeltaZ));
+        _navCellSize = MathF.Max(
+            NavigationBaseCellSize,
+            span / (NavigationGridSize - NavigationPadding * 2 - 2));
+        _navOriginX = MathF.Min(start.X, target.X) - NavigationPadding * _navCellSize;
+        _navOriginZ = MathF.Min(start.Z, target.Z) - NavigationPadding * _navCellSize;
+        _navColumns = Math.Clamp(
+            (int)MathF.Ceiling(MathF.Abs(_navDeltaX) / _navCellSize) +
+            NavigationPadding * 2 + 1,
+            NavigationPadding * 2 + 1,
+            NavigationGridSize);
+        _navRows = Math.Clamp(
+            (int)MathF.Ceiling(MathF.Abs(_navDeltaZ) / _navCellSize) +
+            NavigationPadding * 2 + 1,
+            NavigationPadding * 2 + 1,
+            NavigationGridSize);
+
+        int startX = Math.Clamp(
+            (int)MathF.Round((start.X - _navOriginX) / _navCellSize), 0, _navColumns - 1);
+        int startZ = Math.Clamp(
+            (int)MathF.Round((start.Z - _navOriginZ) / _navCellSize), 0, _navRows - 1);
+        int startNode = startZ * _navColumns + startX;
+        int goalX = Math.Clamp(
+            (int)MathF.Round((target.X - _navOriginX) / _navCellSize), 0, _navColumns - 1);
+        int goalZ = Math.Clamp(
+            (int)MathF.Round((target.Z - _navOriginZ) / _navCellSize), 0, _navRows - 1);
+        int goalNode = goalZ * _navColumns + goalX;
+
+        Array.Clear(_navWalkability);
+        Array.Clear(_navSearchState);
+        Array.Fill(_navParents, -1);
+        Array.Fill(_navHeapPositions, -1);
+        Array.Fill(_navCosts, float.PositiveInfinity);
+        _navHeapCount = 0;
+
+        if (!ProbeNavigationNode(startNode))
+            return false;
+
+        int resolvedGoal = goalNode;
+        if (!ProbeNavigationNode(resolvedGoal))
+        {
+            float bestDistance = float.PositiveInfinity;
+            int bestNode = -1;
+            for (int radius = 1; radius <= 4 && bestNode < 0; radius++)
+            {
+                for (int z = Math.Max(0, goalZ - radius);
+                     z <= Math.Min(_navRows - 1, goalZ + radius); z++)
+                {
+                    for (int x = Math.Max(0, goalX - radius);
+                         x <= Math.Min(_navColumns - 1, goalX + radius); x++)
+                    {
+                        if (Math.Max(Math.Abs(x - goalX), Math.Abs(z - goalZ)) != radius)
+                            continue;
+                        int node = z * _navColumns + x;
+                        if (!ProbeNavigationNode(node))
+                            continue;
+                        float distance = Square(x - goalX) + Square(z - goalZ);
+                        if (distance < bestDistance)
+                        {
+                            bestDistance = distance;
+                            bestNode = node;
+                        }
+                    }
+                }
+            }
+
+            if (bestNode < 0)
+                return false;
+            resolvedGoal = bestNode;
+        }
+
+        if (startNode == resolvedGoal)
+        {
+            bool exactGoal = resolvedGoal == goalNode;
+            int resolvedX = resolvedGoal % _navColumns;
+            int resolvedZ = resolvedGoal / _navColumns;
+            unit.MovePath[0] = new Vector3(
+                exactGoal ? target.X : _navOriginX + resolvedX * _navCellSize,
+                _navWorldY[startNode],
+                exactGoal ? target.Z : _navOriginZ + resolvedZ * _navCellSize);
+            unit.MovePathCount = 1;
+            unit.MovePathIndex = 0;
+            unit.MoveRouteEnd = unit.MovePath[0];
+            return true;
+        }
+
+        _navCosts[startNode] = 0f;
+        _navEstimatedCosts[startNode] = NavigationHeuristic(startNode, resolvedGoal);
+        _navSearchState[startNode] = 1;
+        PushNavigationHeap(startNode);
+
+        bool found = false;
+        while (_navHeapCount > 0)
+        {
+            int current = PopNavigationHeap();
+            if (_navSearchState[current] == 2)
+                continue;
+            _navSearchState[current] = 2;
+            if (current == resolvedGoal)
+            {
+                found = true;
+                break;
+            }
+
+            int currentX = current % _navColumns;
+            int currentZ = current / _navColumns;
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dz == 0)
+                        continue;
+
+                    int x = currentX + dx;
+                    int z = currentZ + dz;
+                    if ((uint)x >= (uint)_navColumns || (uint)z >= (uint)_navRows)
+                        continue;
+
+                    int next = z * _navColumns + x;
+                    if (!ProbeNavigationNode(next) ||
+                        MathF.Abs(_navWorldY[next] - _navWorldY[current]) >
+                        NavigationMaximumStep)
+                        continue;
+
+                    bool diagonal = dx != 0 && dz != 0;
+                    if (diagonal)
+                    {
+                        int sideX = currentZ * _navColumns + x;
+                        int sideZ = z * _navColumns + currentX;
+                        if (!ProbeNavigationNode(sideX) ||
+                            !ProbeNavigationNode(sideZ) ||
+                            MathF.Abs(_navWorldY[sideX] - _navWorldY[current]) > NavigationMaximumStep ||
+                            MathF.Abs(_navWorldY[sideZ] - _navWorldY[current]) > NavigationMaximumStep)
+                            continue;
+                    }
+
+                    if (_navSearchState[next] == 2)
+                        continue;
+                    float moveCost = _navCellSize * (diagonal ? 1.41421356f : 1f) +
+                                     MathF.Abs(_navWorldY[next] - _navWorldY[current]) * 1.5f;
+                    float candidateCost = _navCosts[current] + moveCost;
+                    if (candidateCost >= _navCosts[next])
+                        continue;
+
+                    _navParents[next] = current;
+                    _navCosts[next] = candidateCost;
+                    _navEstimatedCosts[next] = candidateCost +
+                        NavigationHeuristic(next, resolvedGoal);
+                    _navSearchState[next] = 1;
+                    PushNavigationHeap(next);
+                }
+            }
+        }
+
+        if (!found)
+            return false;
+
+        int reverseCount = 0;
+        int pathNode = resolvedGoal;
+        while (pathNode >= 0 && reverseCount < NavigationNodeCapacity)
+        {
+            _navReversePath[reverseCount++] = pathNode;
+            if (pathNode == startNode)
+                break;
+            pathNode = _navParents[pathNode];
+        }
+        if (reverseCount < 2 || _navReversePath[reverseCount - 1] != startNode)
+            return false;
+
+        int waypointCount = reverseCount - 1;
+        if (waypointCount <= 0 || waypointCount > MaximumMoveWaypoints)
+            return false;
+
+        int output = 0;
+        for (int i = reverseCount - 2; i >= 0; i--)
+        {
+            int node = _navReversePath[i];
+            int x = node % _navColumns;
+            int z = node / _navColumns;
+            unit.MovePath[output++] = new Vector3(
+                _navOriginX + x * _navCellSize,
+                _navWorldY[node],
+                _navOriginZ + z * _navCellSize);
+        }
+
+        Vector3 final = unit.MovePath[waypointCount - 1];
+        if (resolvedGoal == goalNode)
+        {
+            unit.MovePath[waypointCount - 1] = new Vector3(
+                target.X, final.Y, target.Z);
+        }
+
+        unit.MoveRouteEnd = unit.MovePath[waypointCount - 1];
+        unit.MovePathCount = waypointCount;
+        unit.MovePathIndex = 0;
+        return true;
+    }
+
+    private bool ProbeNavigationNode(int node)
+    {
+        if (_navWalkability[node] != 0)
+            return _navWalkability[node] == 2;
+
+        int x = node % _navColumns;
+        int z = node / _navColumns;
+        float worldX = _navOriginX + x * _navCellSize;
+        float worldZ = _navOriginZ + z * _navCellSize;
+        float along = _navDistanceSquared > 1e-5f
+            ? Math.Clamp(
+                ((worldX - _navStart.X) * _navDeltaX +
+                 (worldZ - _navStart.Z) * _navDeltaZ) / _navDistanceSquared,
+                0f,
+                1f)
+            : 0f;
+        float expectedY = Lerp(_navStart.Y, _navTarget.Y, along);
+        Vector3 candidate = new(worldX, expectedY + 0.08f, worldZ);
+
+        if (_footholdQuery.FindBestFoothold(
+                candidate, Vector3.UnitY, out FootholdContact support) &&
+            support.Normal.Y >= NavigationMaximumSlopeUp &&
+            MathF.Abs(support.Position.Y - expectedY) <= 0.65f)
+        {
+            _navWorldY[node] = support.Position.Y;
+            _navWalkability[node] = 2;
+            return true;
+        }
+
+        _navWalkability[node] = 1;
+        return false;
+    }
+
+    private float NavigationHeuristic(int node, int goal)
+    {
+        int x = Math.Abs(node % _navColumns - goal % _navColumns);
+        int z = Math.Abs(node / _navColumns - goal / _navColumns);
+        int diagonal = Math.Min(x, z);
+        return _navCellSize * (Math.Max(x, z) - diagonal + diagonal * 1.41421356f);
+    }
+
+    private bool IsNavigationHeapLess(int left, int right)
+    {
+        float leftCost = _navEstimatedCosts[left];
+        float rightCost = _navEstimatedCosts[right];
+        return leftCost < rightCost ||
+               (leftCost == rightCost && _navCosts[left] < _navCosts[right]);
+    }
+
+    private void PushNavigationHeap(int node)
+    {
+        int index = _navHeapPositions[node];
+        if (index < 0)
+        {
+            index = _navHeapCount++;
+            _navHeap[index] = node;
+            _navHeapPositions[node] = index;
+        }
+
+        while (index > 0)
+        {
+            int parent = (index - 1) >> 1;
+            if (!IsNavigationHeapLess(_navHeap[index], _navHeap[parent]))
+                break;
+            SwapNavigationHeap(index, parent);
+            index = parent;
+        }
+    }
+
+    private int PopNavigationHeap()
+    {
+        int result = _navHeap[0];
+        _navHeapPositions[result] = -1;
+        _navHeapCount--;
+        if (_navHeapCount == 0)
+            return result;
+
+        _navHeap[0] = _navHeap[_navHeapCount];
+        _navHeapPositions[_navHeap[0]] = 0;
+        int index = 0;
+        while (true)
+        {
+            int left = index * 2 + 1;
+            if (left >= _navHeapCount)
+                break;
+            int right = left + 1;
+            int smallest = right < _navHeapCount &&
+                           IsNavigationHeapLess(_navHeap[right], _navHeap[left])
+                ? right
+                : left;
+            if (!IsNavigationHeapLess(_navHeap[smallest], _navHeap[index]))
+                break;
+            SwapNavigationHeap(index, smallest);
+            index = smallest;
+        }
+        return result;
+    }
+
+    private void SwapNavigationHeap(int left, int right)
+    {
+        int value = _navHeap[left];
+        _navHeap[left] = _navHeap[right];
+        _navHeap[right] = value;
+        _navHeapPositions[_navHeap[left]] = left;
+        _navHeapPositions[_navHeap[right]] = right;
     }
 
     private static void AdvanceGaitPhase(

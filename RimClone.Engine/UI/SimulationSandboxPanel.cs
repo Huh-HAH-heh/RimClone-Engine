@@ -131,6 +131,7 @@ internal sealed class SimulationSandboxPanel
                 ? $"Sandbox Target: {SandboxTargetPos}"
                 : "Move the cursor over the terrain to set Sandbox Target.");
             ImGui.Text($"Humanoids: {humanoids.Status}");
+            ImGui.Text("ПКМ click: move nearest humanoid | ПКМ drag: orbit | F7: foothold rings + swing arcs");
 
             if (ImGui.CollapsingHeader("Humanoid (SS3D)"u8))
             {

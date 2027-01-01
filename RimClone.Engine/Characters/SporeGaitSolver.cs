@@ -28,8 +28,8 @@ internal readonly record struct SporeFootPose(
 /// </summary>
 internal sealed class SporeGaitSolver
 {
-    private const float StrideAmplitude = 0.32f;
-    private const float SwingHeight = 0.14f;
+    private const float StrideAmplitude = 0.39f;
+    private const float SwingHeight = 0.18f;
     private const float HipWidth = 0.14f;
     private const float MaximumLegFraction = 0.96f;
     private const float SteepSlopeUpDot = 0.5735764f;

@@ -73,7 +73,7 @@ internal sealed class ProceduralHumanoidAnimator
         float crouch = 1f - SmoothStep(0.35f, 1f, stance);
         float scale = MathF.Max(modelScale, 1e-4f);
         float movementWeight = SmoothStep(0.08f, 1.70f, MathF.Max(actualSpeed, 0f));
-        float armSwing = MathF.Sin(gaitPhase) * 0.34f * movementWeight;
+        float armSwing = MathF.Sin(gaitPhase) * 0.48f * movementWeight;
         float idleBreath = MathF.Sin(idleBreathPhase) * (1f - movementWeight);
         float leanRoll = lean * (12f * MathF.PI / 180f);
         Quaternion armLean = Quaternion.CreateFromAxisAngle(

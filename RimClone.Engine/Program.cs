@@ -674,6 +674,9 @@ internal static class Program
         bool sandboxSquadRequested = false;
         bool sandboxStructureRequested = false;
         var cameraInputAdapter = new GlfwCameraInputAdapter();
+        bool rightClickMovePending = false;
+        bool rightClickMoveDragged = false;
+        Vector2 rightClickMoveStart = default;
         long uploadedEditMarkerRevision = -1;
         bool editMarkersVisible = false;
 
@@ -1002,9 +1005,24 @@ internal static class Program
             }
         };
 
+        bool CanIssueRightClickMove() =>
+            !simulationSandboxPanel.BuildMode &&
+            (!settings.ShowTerrainEditor || !settings.TerrainEditingEnabled) &&
+            !mainMenu.IsOpen &&
+            !settingsVisible &&
+            !ImGui.GetIO().WantCaptureMouse &&
+            !terrainEditor.IsPainting &&
+            !terrainEditor.HasPendingClick;
+
         window.OnMouseButton += (_, button, action, _) =>
         {
             bool down = action == GlfwButtonAction.Press;
+            if (button == GlfwMouseButton.Right && down)
+            {
+                rightClickMovePending = false;
+                rightClickMoveDragged = false;
+            }
+
             if (down && simulationSandboxPanel.BuildMode &&
                 !mainMenu.IsOpen && !settingsVisible &&
                 !ImGui.GetIO().WantCaptureMouse &&
@@ -1035,6 +1053,32 @@ internal static class Program
                 return;
             }
 
+            if (button == GlfwMouseButton.Right && down && CanIssueRightClickMove())
+            {
+                rightClickMovePending = true;
+                rightClickMoveStart = terrainEditorInput.CursorPosition;
+            }
+            else if (button == GlfwMouseButton.Right && !down && rightClickMovePending)
+            {
+                bool issueMove = !rightClickMoveDragged && CanIssueRightClickMove();
+                rightClickMovePending = false;
+                if (issueMove)
+                {
+                    bool hit = simulationSandboxPanel.UpdateTargetFromCursor(
+                        worldScene,
+                        terrainEditorInput,
+                        camera.State,
+                        new Vector2(Math.Max(1, window.Size.X), Math.Max(1, window.Size.Y)),
+                        settings.CameraFovDegrees,
+                        showHorizontalSlice,
+                        settings.HorizontalSliceHeightMeters);
+                    if (hit)
+                        humanoids.SetMoveTarget(simulationSandboxPanel.SandboxTargetPos);
+                    else
+                        TerrainDiagnostics.Sim("[NAV] UNIT_MOVE_REJECTED reason=no-sdf-hit");
+                }
+            }
+
             cameraInputAdapter.OnMouseButton(button, down);
             terrainEditorInput.OnMouseButton(button, down);
 
@@ -1060,6 +1104,14 @@ internal static class Program
 
         window.OnCursorPos += (_, position) =>
         {
+            if (rightClickMovePending)
+            {
+                float dx = (float)position.X - rightClickMoveStart.X;
+                float dy = (float)position.Y - rightClickMoveStart.Y;
+                if (dx * dx + dy * dy > 36f)
+                    rightClickMoveDragged = true;
+            }
+
             cameraInputAdapter.OnCursor(
                 position.X,
                 position.Y,

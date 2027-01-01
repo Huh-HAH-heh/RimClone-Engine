@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Brutal.JoltApi;
 using Brutal.Numerics;
@@ -57,6 +58,7 @@ internal sealed partial class TerrainPhysicsWorld
         try
         {
             ragdoll.SetPose(pose);
+            SetHumanoidRagdollMotors(ragdoll, enabled: false);
             ragdoll.ResetWarmStart();
             ragdoll.AddToPhysicsSystem(Activation.Activate);
             return ragdoll;
@@ -65,6 +67,35 @@ internal sealed partial class TerrainPhysicsWorld
         {
             ragdoll.Dispose();
             throw;
+        }
+    }
+
+    internal void SetHumanoidRagdollMotors(Ragdoll ragdoll, bool enabled)
+    {
+        if (ragdoll.IsNull())
+            return;
+
+        MotorState state = enabled ? MotorState.Position : MotorState.Off;
+        float swingTorqueLimit = enabled ? 70f : 0f;
+        float twistTorqueLimit = enabled ? 55f : 0f;
+        int constraintCount = (int)ragdoll.GetConstraintCount();
+
+        for (int i = 0; i < constraintCount; i++)
+        {
+            using TwoBodyConstraint baseConstraint = ragdoll.GetConstraint(i);
+            if (baseConstraint.GetSubType() != ConstraintSubType.SwingTwist)
+                continue;
+
+            SwingTwistConstraint constraint =
+                Unsafe.BitCast<TwoBodyConstraint, SwingTwistConstraint>(baseConstraint);
+            MotorSettings swingMotor = constraint.GetSwingMotorSettings();
+            MotorSettings twistMotor = constraint.GetTwistMotorSettings();
+
+            swingMotor.SetMaxTorqueLimit(swingTorqueLimit);
+            twistMotor.SetMaxTorqueLimit(twistTorqueLimit);
+            constraint.SetSwingMotorState(state);
+            constraint.SetTwistMotorState(state);
+            constraint.ResetWarmStart();
         }
     }
 

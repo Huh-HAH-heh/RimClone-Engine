@@ -942,7 +942,7 @@ world disposal.
 When every ragdoll body stays below 0.18 m/s linear and 0.30 rad/s angular
 speed while a terrain support is present, a 2.5 s rest timer starts. It then
 drives the ragdoll toward an upright SkeletonPose with
-Jolt's DriveToPoseUsingKinematics (0.55 s blend). The ragdoll is removed,
+Jolt's DriveToPoseUsingMotors (0.55 s Recover blend). The ragdoll is removed,
 CharacterVirtual is recreated above the nearest support plane, and
 the distance-driven procedural gait resumes. Y still permits manual
 recovery.
@@ -970,8 +970,10 @@ resident, the query falls back to the immutable `TerrainDensitySnapshot`.
 `SporeGaitSolver` consumes the unit's single distance-driven gait phase.
 Each foot follows a forward/up sinusoid with fixed lateral separation. Its
 ground height and normal come from FootholdQuery; the candidate is clamped
-to a 0.96 × `MaxLegLength` sphere centered at its own thigh. F7 shows the
-actual queried contacts and surface normals.
+to a 0.96 × `MaxLegLength` sphere centered at its own thigh. The
+world-space step is 0.78 m long with a 0.18 m lift; the swing target receives
+additional knee flex. F7 shows support rings, surface normals, and the
+trajectory arc from the planted foot to its next target.
 
 ## SS3D human_base.glb procedural pose
 
@@ -985,7 +987,7 @@ with a small forward bias. The forearms receive a 16-degree forward bend.
 Arms swing in opposition to the legs, with amplitude scaled by actual
 horizontal CharacterVirtual movement.
 
-The gait phase advances only by `planarCapsuleDisplacement / 0.64 m`.
+The gait phase advances only by `planarCapsuleDisplacement / 0.78 m`.
 Below 0.08 m/s it exponentially settles to the neutral stance, so a unit
 cannot run in place when blocked. Chest and head retain subtle idle breathing.
 
@@ -1009,8 +1011,32 @@ equipment without discarding clothing geometry or visor glow.
 Y, T, Shift+T and confirmed free fall activate the physical ragdoll. Capsule
 radii are scaled to 0.90× their base value to reduce overlap at activation.
 Current pose matrices feed `DisableParentChildCollisions` before creation
-and `Stabilize()` is checked before `CreateRagdoll`. Swing/twist constraints
-use damped spring motors with bounded torque. During recovery the current
-ragdoll pose and upright target are passed to
-`Ragdoll.DriveToPoseUsingMotors(prevPose, targetPose, dt)`, driving the body
-physically rather than teleporting it.
+and `Stabilize()` is checked before `CreateRagdoll`. Swing/twist spring
+settings remain configured, but both motors start in `Off` with zero maximum
+torque while the ragdoll is Fallen. During the short Recover phase, the runtime
+restores bounded torque and passes the current and upright poses to
+`Ragdoll.DriveToPoseUsingMotors(prevPose, targetPose, dt)`.
+
+
+### Fallen/Recover motor and skinning invariants
+
+In Fallen, all swing/twist motors are explicitly Off and their maximum torque
+limits are zero. CharacterVirtual is synchronously released before the Jolt
+ragdoll continues under gravity. Motors are restored only in the short
+0.55 s Recover phase, where `DriveToPoseUsingMotors` is the only code path
+that drives the joints. After `Ragdoll.GetPose`, the runtime calls
+`CalculateJointStates` before reading local joint transforms. The skinned
+pose is rebuilt from BindPose, mapped relative to the Hips bind-root transform,
+and copied into the existing Vulkan bone palette without rebuilding GPU
+geometry.
+
+### Right-click humanoid movement
+
+With Build Mode off and no active terrain paint, right-clicking a valid SDF
+surface sends the nearest upright humanoid to that point. A preallocated A* support grid uses FootholdQuery contacts, slope limits, and maximum step height
+to avoid unsupported cells and crater holes. The route retains its original
+requested target separately from its current reachable endpoint and keeps the
+full waypoint chain so it does not cut across untested crater corners. The route validates its next
+waypoints against live Jolt/SDF support; when a terrain edit removes a
+foothold, the path is rebuilt from the unit's current position. F7 displays
+contact rings, surface normals, and the 0.78 m step trajectory with 0.18 m lift.
