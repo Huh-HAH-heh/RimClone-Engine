@@ -58,13 +58,27 @@ internal sealed partial class TerrainPhysicsWorld
         try
         {
             ragdoll.SetPose(pose);
+            ragdoll.GetRootTransform(out float3 rawRootPosition, out _);
+            if (!PinHumanoidRagdollTerrain(
+                    ragdoll,
+                    new Vector3(rawRootPosition.X, rawRootPosition.Y, rawRootPosition.Z),
+                    radiusMeters: 4f))
+                throw new InvalidOperationException(
+                    "Could not synchronously pin terrain colliders around the humanoid ragdoll.");
+            int projectedCapsules = ProjectHumanoidRagdollCapsules(
+                ragdoll, Activation.DontActivate, clearanceMeters: 0.06f);
             SetHumanoidRagdollMotors(ragdoll, enabled: false);
             ragdoll.ResetWarmStart();
             ragdoll.AddToPhysicsSystem(Activation.Activate);
+            TerrainDiagnostics.Engine(
+                $"HUMANOID_RAGDOLL_SDF_PROJECTED bodies={ragdoll.GetBodyCount()} capsules={projectedCapsules} clearance=0.06m terrainPins=local");
             return ragdoll;
         }
         catch
         {
+            ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+            if (!bodyIds.IsEmpty)
+                _ragdollTerrainPins.Remove(bodyIds[0]);
             ragdoll.Dispose();
             throw;
         }
@@ -115,6 +129,9 @@ internal sealed partial class TerrainPhysicsWorld
     {
         if (ragdoll.IsNull())
             return;
+        ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+        if (!bodyIds.IsEmpty)
+            _ragdollTerrainPins.Remove(bodyIds[0]);
         ragdoll.RemoveFromPhysicsSystem();
         ragdoll.Dispose();
     }
@@ -133,14 +150,96 @@ internal sealed partial class TerrainPhysicsWorld
     {
         if (ragdoll.IsNull())
             return 0;
+        return ProjectHumanoidRagdollCapsules(
+            ragdoll, Activation.Activate, clearanceMeters: 0.06f);
+    }
 
+    private bool PinHumanoidRagdollTerrain(
+        Ragdoll ragdoll,
+        Vector3 focus,
+        float radiusMeters)
+    {
+        ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+        if (bodyIds.IsEmpty || !IsFinite(focus) ||
+            !float.IsFinite(radiusMeters) || radiusMeters < 0f)
+            return false;
+
+        var pins = new HashSet<TerrainPhysicsChunkCoord>(16);
+        _ragdollTerrainPins[bodyIds[0]] = pins;
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        int requiredChunks = 0;
+        int failedChunks = 0;
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        Vector3 origin = _world.OriginMeters;
+        int maxX = (_world.WidthSamples - 2) / ChunkSizeMeters;
+        int maxZ = (_world.DepthSamples - 2) / ChunkSizeMeters;
+        float radiusSquared = radiusMeters * radiusMeters;
+        int minX = Math.Clamp(
+            (int)MathF.Floor((focus.X - radiusMeters - origin.X) / ChunkSizeMeters), 0, maxX);
+        int endX = Math.Clamp(
+            (int)MathF.Floor((focus.X + radiusMeters - origin.X) / ChunkSizeMeters), 0, maxX);
+        int minZ = Math.Clamp(
+            (int)MathF.Floor((focus.Z - radiusMeters - origin.Z) / ChunkSizeMeters), 0, maxZ);
+        int endZ = Math.Clamp(
+            (int)MathF.Floor((focus.Z + radiusMeters - origin.Z) / ChunkSizeMeters), 0, maxZ);
+
+        for (int z = minZ; z <= endZ; z++)
+        for (int x = minX; x <= endX; x++)
+        {
+            float chunkMinX = origin.X + x * ChunkSizeMeters;
+            float chunkMinZ = origin.Z + z * ChunkSizeMeters;
+            float probeX = Math.Clamp(focus.X, chunkMinX, chunkMinX + ChunkSizeMeters);
+            float probeZ = Math.Clamp(focus.Z, chunkMinZ, chunkMinZ + ChunkSizeMeters);
+            float dx = probeX - focus.X;
+            float dz = probeZ - focus.Z;
+            if (dx * dx + dz * dz > radiusSquared)
+                continue;
+
+            float surfaceY = FindCollisionSurfaceHeight(
+                source, sparseState, probeX, probeZ,
+                focus.Y, TerrainWorldData.WorldHeightMeters);
+            int surfaceChunkY = WorldToChunkY(surfaceY, origin);
+            int maxY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+            for (int y = Math.Max(0, surfaceChunkY - 1);
+                 y <= Math.Min(maxY, surfaceChunkY + 1);
+                 y++)
+            {
+                var chunk = new TerrainPhysicsChunkCoord(x, y, z);
+                _desiredChunks.Add(chunk);
+                pins.Add(chunk);
+                requiredChunks++;
+                if (!TryEnsureTerrainChunkResident(chunk, source))
+                {
+                    failedChunks++;
+                    QueueBuild(chunk);
+                }
+            }
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_RAGDOLL_TERRAIN_PINNED rootBody={bodyIds[0]} chunks={requiredChunks} failed={failedChunks} radius={radiusMeters:0.##}m");
+        return failedChunks == 0;
+    }
+
+    private int ProjectHumanoidRagdollCapsules(
+        Ragdoll ragdoll,
+        Activation activation,
+        float clearanceMeters)
+    {
         ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
         int count = Math.Min(bodyIds.Length, HumanoidRagdollDefinition.Bones.Length);
         if (count == 0)
             return 0;
 
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        int recovered = 0;
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        uint[]? pageTable = sparseState is not null && sparseState.SourceVersion == source.Version
+            ? sparseState.PageTable
+            : null;
+        int projected = 0;
+
+        // Five centerline samples cover each of the 11 capsules' cylindrical axis.
+        // The largest penetration is projected outward, then checked again.
         for (int i = 0; i < count; i++)
         {
             uint bodyId = bodyIds[i];
@@ -153,43 +252,126 @@ internal sealed partial class TerrainPhysicsWorld
             if (!IsFinite(center))
                 continue;
 
-            // Terrain SDF avoids ray queries for capsules in open air. When
-            // grids exist, keep the filtered ray path active for grid-only support.
-            if (_gridBodies.Count == 0 && SampleDensity(source, center) <= 0f)
-                continue;
-
-            if (!TryFindSupportSurface(
-                    center, Vector3.UnitY,
-                    out Vector3 surface, out Vector3 normal))
-                continue;
-
-            float centerDistance = Vector3.Dot(center - surface, normal);
-            if (centerDistance >= -0.30f)
-                continue;
-
             Quaternion rotation = Quaternion.Normalize(new Quaternion(
                 rawRotation.X, rawRotation.Y, rawRotation.Z, rawRotation.W));
-            Vector3 capsuleAxis = Vector3.Transform(Vector3.UnitY, rotation);
-            float radius = HumanoidRagdollDefinition.CapsuleRadii[i];
+            Vector3 axis = Vector3.Transform(Vector3.UnitY, rotation);
+            float radius = HumanoidRagdollDefinition.CapsuleRadii[i] *
+                           HumanoidRagdollDefinition.CapsuleRadiusScale;
             float halfHeight = HumanoidRagdollDefinition.CapsuleHalfHeights[i];
-            float supportExtent = radius +
-                halfHeight * MathF.Abs(Vector3.Dot(capsuleAxis, normal));
-            Vector3 corrected = surface + normal * (supportExtent + 0.12f);
+            bool moved = false;
+
+            for (int pass = 0; pass < 3; pass++)
+            {
+                float worstPenetration = 0f;
+                Vector3 correctionNormal = Vector3.UnitY;
+                for (int sampleIndex = 0; sampleIndex < 5; sampleIndex++)
+                {
+                    float axialOffset = halfHeight * (sampleIndex * 0.5f - 1f);
+                    Vector3 samplePosition = center + axis * axialOffset;
+                    float sdf = pageTable is not null
+                        ? TerrainSparseBrickMesher.SampleSparseDistance(
+                            source, pageTable,
+                            samplePosition.X, samplePosition.Y, samplePosition.Z)
+                        : -SampleDensity(source, samplePosition);
+                    float penetration = radius + clearanceMeters - sdf;
+                    if (!float.IsFinite(penetration) || penetration <= worstPenetration)
+                        continue;
+
+                    Vector3 normal = pageTable is not null
+                        ? TerrainSparseBrickMesher.SampleSparseNormal(
+                            source, pageTable, samplePosition)
+                        : SampleTerrainDensityNormal(source, samplePosition);
+                    float normalLengthSquared = normal.LengthSquared();
+                    if (!float.IsFinite(normalLengthSquared) || normalLengthSquared < 1e-8f)
+                        continue;
+
+                    worstPenetration = penetration;
+                    correctionNormal = normal / MathF.Sqrt(normalLengthSquared);
+                }
+
+                if (worstPenetration <= 0.005f)
+                    break;
+
+                center += correctionNormal * (worstPenetration + 0.01f);
+                moved = true;
+            }
+
+            bool remainsPenetrating = false;
+            for (int sampleIndex = 0; sampleIndex < 5; sampleIndex++)
+            {
+                float axialOffset = halfHeight * (sampleIndex * 0.5f - 1f);
+                Vector3 samplePosition = center + axis * axialOffset;
+                float sdf = pageTable is not null
+                    ? TerrainSparseBrickMesher.SampleSparseDistance(
+                        source, pageTable,
+                        samplePosition.X, samplePosition.Y, samplePosition.Z)
+                    : -SampleDensity(source, samplePosition);
+                if (float.IsFinite(sdf) &&
+                    sdf < radius + clearanceMeters - 0.01f)
+                {
+                    remainsPenetrating = true;
+                    break;
+                }
+            }
+
+            if (remainsPenetrating)
+            {
+                if (activation == Activation.DontActivate)
+                    throw new InvalidOperationException(
+                        $"Ragdoll capsule {i} remains inside terrain after SDF projection.");
+                continue;
+            }
+
+            if (!moved)
+                continue;
 
             _bodyInterface.SetPositionAndRotation(
                 bodyId,
-                new float3(corrected.X, corrected.Y, corrected.Z),
+                new float3(center.X, center.Y, center.Z),
                 rawRotation,
-                Activation.Activate);
-            float3 velocity = _bodyInterface.GetLinearVelocity(bodyId);
-            velocity.Y = 0f;
-            _bodyInterface.SetLinearVelocity(bodyId, velocity);
-            recovered++;
+                activation);
+
+            if (activation == Activation.Activate)
+            {
+                float3 velocity = _bodyInterface.GetLinearVelocity(bodyId);
+                Vector3 normalAtCenter = pageTable is not null
+                    ? TerrainSparseBrickMesher.SampleSparseNormal(source, pageTable, center)
+                    : SampleTerrainDensityNormal(source, center);
+                float inwardVelocity =
+                    velocity.X * normalAtCenter.X +
+                    velocity.Y * normalAtCenter.Y +
+                    velocity.Z * normalAtCenter.Z;
+                if (inwardVelocity < 0f)
+                {
+                    velocity.X -= normalAtCenter.X * inwardVelocity;
+                    velocity.Y -= normalAtCenter.Y * inwardVelocity;
+                    velocity.Z -= normalAtCenter.Z * inwardVelocity;
+                    _bodyInterface.SetLinearVelocity(bodyId, velocity);
+                }
+            }
+            projected++;
         }
 
-        return recovered;
+        return projected;
     }
 
+    private static Vector3 SampleTerrainDensityNormal(
+        TerrainDensitySnapshot source,
+        Vector3 position)
+    {
+        const float step = 0.5f;
+        Vector3 dx = new(step, 0f, 0f);
+        Vector3 dy = new(0f, step, 0f);
+        Vector3 dz = new(0f, 0f, step);
+        Vector3 gradient = new(
+            SampleDensity(source, position + dx) - SampleDensity(source, position - dx),
+            SampleDensity(source, position + dy) - SampleDensity(source, position - dy),
+            SampleDensity(source, position + dz) - SampleDensity(source, position - dz));
+        float lengthSquared = gradient.LengthSquared();
+        return float.IsFinite(lengthSquared) && lengthSquared > 1e-10f
+            ? -gradient / MathF.Sqrt(lengthSquared)
+            : Vector3.UnitY;
+    }
 
     internal bool SeverHumanoidRagdollPart(Ragdoll ragdoll, HumanoidBodyPart part)
     {
@@ -453,7 +635,8 @@ internal sealed partial class TerrainPhysicsWorld
                 Direction = ToFloat3(direction * 1.35f)
             };
             RayCastResult hit = default;
-            if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref hit))
+            if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(
+                    in ray, ref hit, bodyFilter: HumanoidCollisionBodyFilter))
                 continue;
             if (!_gridBodies.Contains(hit.BodyID) && !_staticGridBodies.Contains(hit.BodyID))
                 continue;

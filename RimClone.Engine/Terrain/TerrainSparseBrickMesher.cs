@@ -329,6 +329,107 @@ internal static class TerrainSparseBrickMesher
         return float.IsFinite(surfaceY);
     }
 
+    public static bool TryFindSurfaceYNear(
+        TerrainDensitySnapshot source,
+        uint[] pageTable,
+        float worldX,
+        float worldZ,
+        float referenceY,
+        float maximumDistance,
+        out float surfaceY)
+    {
+        surfaceY = float.NaN;
+        if (!float.IsFinite(worldX) || !float.IsFinite(worldZ) ||
+            !float.IsFinite(referenceY) || !float.IsFinite(maximumDistance) ||
+            maximumDistance < 0f)
+            return false;
+
+        Vector3 origin = source.OriginMeters;
+        float worldMaxY = origin.Y +
+            (TerrainVolumeBenchSnapshot.SampleCountY - 1) *
+            TerrainVolumeBenchSnapshot.VoxelSizeMeters;
+        float lowerY = MathF.Max(origin.Y, referenceY - maximumDistance);
+        float upperY = MathF.Min(worldMaxY, referenceY + maximumDistance);
+        if (lowerY > upperY)
+            return false;
+
+        int firstCell = Math.Max(0, (int)MathF.Floor(
+            (lowerY - origin.Y) / TerrainVolumeBenchSnapshot.VoxelSizeMeters));
+        int lastCell = Math.Min(
+            TerrainVolumeBenchSnapshot.SampleCountY - 2,
+            (int)MathF.Floor(
+                (upperY - origin.Y) / TerrainVolumeBenchSnapshot.VoxelSizeMeters));
+
+        float bestDistance = float.PositiveInfinity;
+        for (int y = firstCell; y <= lastCell; y++)
+        {
+            float cellMinY = origin.Y + y * TerrainVolumeBenchSnapshot.VoxelSizeMeters;
+            float cellMaxY = cellMinY + TerrainVolumeBenchSnapshot.VoxelSizeMeters;
+            float sampleMinY = MathF.Max(cellMinY, lowerY);
+            float sampleMaxY = MathF.Min(cellMaxY, upperY);
+            float d0 = SampleSparseDistance(source, pageTable, worldX, sampleMinY, worldZ);
+            float d1 = SampleSparseDistance(source, pageTable, worldX, sampleMaxY, worldZ);
+
+            if (d0 == 0f)
+            {
+                float distance = MathF.Abs(sampleMinY - referenceY);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    surfaceY = sampleMinY;
+                }
+            }
+
+            if ((d0 < 0f) == (d1 < 0f) || d0 == d1)
+                continue;
+
+            // At fixed XZ the renderer's trilinear field is linear along Y
+            // inside a 4 m sample interval, so this is the exact zero crossing.
+            float t = Math.Clamp(d0 / (d0 - d1), 0f, 1f);
+            float candidate = sampleMinY + (sampleMaxY - sampleMinY) * t;
+            float candidateDistance = MathF.Abs(candidate - referenceY);
+            if (candidateDistance >= bestDistance)
+                continue;
+
+            bestDistance = candidateDistance;
+            surfaceY = candidate;
+        }
+
+        if (float.IsFinite(surfaceY))
+            return true;
+
+        float finalDistance = SampleSparseDistance(source, pageTable, worldX, upperY, worldZ);
+        if (finalDistance == 0f)
+        {
+            surfaceY = upperY;
+            return true;
+        }
+        return false;
+    }
+
+    public static Vector3 SampleSparseNormal(
+        TerrainDensitySnapshot source,
+        uint[] pageTable,
+        Vector3 worldPosition)
+    {
+        // Match TerrainVolumeSparseBrick.frag::sampleGradient exactly.
+        const float radius = TerrainVolumeBenchSnapshot.VoxelSizeMeters * 0.75f;
+        Vector3 dx = new(radius, 0f, 0f);
+        Vector3 dy = new(0f, radius, 0f);
+        Vector3 dz = new(0f, 0f, radius);
+        Vector3 gradient = new(
+            SampleSparseDistance(source, pageTable, worldPosition.X + dx.X, worldPosition.Y, worldPosition.Z) -
+                SampleSparseDistance(source, pageTable, worldPosition.X - dx.X, worldPosition.Y, worldPosition.Z),
+            SampleSparseDistance(source, pageTable, worldPosition.X, worldPosition.Y + dy.Y, worldPosition.Z) -
+                SampleSparseDistance(source, pageTable, worldPosition.X, worldPosition.Y - dy.Y, worldPosition.Z),
+            SampleSparseDistance(source, pageTable, worldPosition.X, worldPosition.Y, worldPosition.Z + dz.Z) -
+                SampleSparseDistance(source, pageTable, worldPosition.X, worldPosition.Y, worldPosition.Z - dz.Z));
+        float lengthSquared = gradient.LengthSquared();
+        return float.IsFinite(lengthSquared) && lengthSquared > 1e-10f
+            ? gradient / MathF.Sqrt(lengthSquared)
+            : Vector3.UnitY;
+    }
+
     private static float ReadSparseValue(
         TerrainDensitySnapshot source,
         uint[] pageTable,

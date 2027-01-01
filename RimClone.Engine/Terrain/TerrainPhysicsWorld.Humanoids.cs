@@ -49,7 +49,8 @@ internal sealed partial class TerrainPhysicsWorld
             in ray,
             _supportRaySettings,
             hits,
-            out _);
+            out _,
+            bodyFilter: HumanoidCollisionBodyFilter);
 
         float bestFraction = float.PositiveInfinity;
         bool found = false;
@@ -142,7 +143,11 @@ internal sealed partial class TerrainPhysicsWorld
         previousFootGap = 0f;
         correctedCenter = default;
         terrainCollapse = false;
-        if (character.IsNull() || !float.IsFinite(capsuleHeight))
+        if (character.IsNull() || !float.IsFinite(capsuleHeight) || capsuleHeight <= 0f)
+            return false;
+
+        // A CubeGrid/dynamic support is still resolved by Jolt.
+        if (character.IsSupported())
             return false;
 
         float3 rawCenter = character.GetPosition();
@@ -155,46 +160,72 @@ internal sealed partial class TerrainPhysicsWorld
             ? capsuleUp / MathF.Sqrt(upLengthSquared)
             : Vector3.UnitY;
 
-        Vector3 footProbe = center - capsuleUp * (capsuleHeight * 0.5f - 0.20f);
-        if (!TryFindSupportSurface(
-                footProbe, Vector3.UnitY,
+        Vector3 footProbe = center -
+            capsuleUp * (capsuleHeight * 0.5f - HumanoidCapsuleRadius);
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        uint[]? pageTable = sparseState is not null && sparseState.SourceVersion == source.Version
+            ? sparseState.PageTable
+            : null;
+
+        if (!TryFindTerrainDensityFoothold(
+                source, pageTable, footProbe,
+                castUp: 4f, castDown: 8f,
                 out Vector3 surface, out Vector3 normal))
             return false;
 
-        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - HumanoidCapsuleRadius);
+        float cylinderHalfHeight = Math.Max(
+            0.001f, capsuleHeight * 0.5f - HumanoidCapsuleRadius);
         float supportExtent = HumanoidCapsuleRadius +
             cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
-        float centerDistance = Vector3.Dot(center - surface, normal);
-        previousFootGap = centerDistance - supportExtent;
+        previousFootGap = Vector3.Dot(center - surface, normal) - supportExtent;
 
-        // A large positive gap means the old floor was carved away. Keep the
-        // character at its current pose and let the selected fall path proceed.
+        // Excavating the support under the capsule is a real fall, not a
+        // downward teleport to a lower surface.
         if (previousFootGap > 0.25f)
         {
             terrainCollapse = previousFootGap >= 1.15f;
-            if (terrainCollapse)
-                return false;
-
-            character.RefreshContacts(default, default, default, default, _tempAllocator);
-            float3 fallingVelocity = character.GetLinearVelocity();
-            fallingVelocity.Y = MathF.Min(fallingVelocity.Y, -1.5f);
-            character.SetLinearVelocity(fallingVelocity);
+            if (!terrainCollapse)
+            {
+                float3 velocity = character.GetLinearVelocity();
+                float normalVelocity = velocity.X * normal.X +
+                                       velocity.Y * normal.Y +
+                                       velocity.Z * normal.Z;
+                if (normalVelocity < -1.5f)
+                {
+                    float correction = -1.5f - normalVelocity;
+                    velocity.X += normal.X * correction;
+                    velocity.Y += normal.Y * correction;
+                    velocity.Z += normal.Z * correction;
+                    character.SetLinearVelocity(velocity);
+                }
+                character.RefreshContacts(
+                    default, default, HumanoidCollisionBodyFilter, default, _tempAllocator);
+            }
             return false;
         }
 
-        // Position correction is reserved for genuine penetration into newly
-        // deposited/overlapping terrain; never teleport a character down to a floor.
-        if (previousFootGap >= -0.22f)
+        const float clearance = 0.04f;
+        if (previousFootGap >= -0.02f)
             return false;
 
-        correctedCenter = surface + normal * (supportExtent + 0.05f);
+        correctedCenter = surface + normal * (supportExtent + clearance);
         character.SetPosition(new float3(
             correctedCenter.X, correctedCenter.Y, correctedCenter.Z));
 
-        float3 velocity = character.GetLinearVelocity();
-        velocity.Y = 0f;
-        character.SetLinearVelocity(velocity);
-        character.RefreshContacts(default, default, default, default, _tempAllocator);
+        float3 fallingVelocity = character.GetLinearVelocity();
+        float inwardVelocity = fallingVelocity.X * normal.X +
+                               fallingVelocity.Y * normal.Y +
+                               fallingVelocity.Z * normal.Z;
+        if (inwardVelocity < 0f)
+        {
+            fallingVelocity.X -= normal.X * inwardVelocity;
+            fallingVelocity.Y -= normal.Y * inwardVelocity;
+            fallingVelocity.Z -= normal.Z * inwardVelocity;
+            character.SetLinearVelocity(fallingVelocity);
+        }
+        character.RefreshContacts(
+            default, default, HumanoidCollisionBodyFilter, default, _tempAllocator);
         return true;
     }
 
@@ -207,7 +238,11 @@ internal sealed partial class TerrainPhysicsWorld
     {
         correctedCenter = default;
         penetration = 0f;
-        if (character.IsNull())
+        if (character.IsNull() || !float.IsFinite(capsuleHeight) || capsuleHeight <= 0f)
+            return false;
+
+        // Jolt remains authoritative for CubeGrid and dynamic object contacts.
+        if (character.IsSupported())
             return false;
 
         float3 rawPosition = character.GetPosition();
@@ -215,34 +250,63 @@ internal sealed partial class TerrainPhysicsWorld
         if (!IsFinite(center))
             return false;
 
+        float upLengthSquared = capsuleUp.LengthSquared();
+        capsuleUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-8f
+            ? capsuleUp / MathF.Sqrt(upLengthSquared)
+            : Vector3.UnitY;
+        Vector3 footProbe = center -
+            capsuleUp * (capsuleHeight * 0.5f - HumanoidCapsuleRadius);
+
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        if ((SampleDensity(source, center) <= 0f && _gridBodies.Count == 0) ||
-            !TryFindSupportSurface(center, Vector3.UnitY,
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        uint[]? pageTable = sparseState is not null && sparseState.SourceVersion == source.Version
+            ? sparseState.PageTable
+            : null;
+        if (!TryFindTerrainDensityFoothold(
+                source, pageTable, footProbe,
+                castUp: 0.85f, castDown: 1.5f,
                 out Vector3 surface, out Vector3 normal))
             return false;
 
+        float cylinderHalfHeight = Math.Max(
+            0.001f, capsuleHeight * 0.5f - HumanoidCapsuleRadius);
+        float supportExtent = HumanoidCapsuleRadius +
+            cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
         float centerDistance = Vector3.Dot(center - surface, normal);
-        if (centerDistance >= -0.30f)
+        float footGap = centerDistance - supportExtent;
+        const float clearance = 0.04f;
+
+        if (footGap > clearance + 0.10f)
             return false;
 
-        capsuleUp = capsuleUp.LengthSquared() > 1e-8f
-            ? Vector3.Normalize(capsuleUp)
-            : Vector3.UnitY;
-        const float radius = 0.20f;
-        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - radius);
-        float supportExtent = radius +
-            cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
-        correctedCenter = surface + normal * (supportExtent + 0.12f);
-        penetration = -centerDistance;
-
-        character.SetPosition(new float3(
-            correctedCenter.X, correctedCenter.Y, correctedCenter.Z));
         float3 velocity = character.GetLinearVelocity();
-        velocity.Y = 0f;
-        character.SetLinearVelocity(velocity);
-        return true;
-    }
+        float inwardVelocity = velocity.X * normal.X +
+                               velocity.Y * normal.Y +
+                               velocity.Z * normal.Z;
+        bool changed = false;
+        if (footGap < clearance)
+        {
+            correctedCenter = surface + normal * (supportExtent + clearance);
+            character.SetPosition(new float3(
+                correctedCenter.X, correctedCenter.Y, correctedCenter.Z));
+            penetration = clearance - footGap;
+            changed = true;
+        }
 
+        if (inwardVelocity < 0f)
+        {
+            velocity.X -= normal.X * inwardVelocity;
+            velocity.Y -= normal.Y * inwardVelocity;
+            velocity.Z -= normal.Z * inwardVelocity;
+            character.SetLinearVelocity(velocity);
+            changed = true;
+        }
+
+        if (changed)
+            character.RefreshContacts(
+                default, default, HumanoidCollisionBodyFilter, default, _tempAllocator);
+        return changed;
+    }
 
     internal bool IsTerrainColliderResidentAt(Vector3 surfacePosition)
     {
@@ -270,7 +334,8 @@ internal sealed partial class TerrainPhysicsWorld
 
     internal Vector3 GetFootholdSupportVelocity(uint bodyId)
     {
-        if (!_gridBodies.Contains(bodyId) || _staticGridBodies.Contains(bodyId))
+        if (!IsHumanoidPhysicsSupportBody(bodyId) ||
+            _bodyInterface.GetMotionType(bodyId) != MotionType.Dynamic)
             return Vector3.Zero;
 
         float3 velocity = _bodyInterface.GetLinearVelocity(bodyId);
@@ -282,9 +347,18 @@ internal sealed partial class TerrainPhysicsWorld
         out Vector3 position,
         out Vector3 normal) =>
         TryFindTerrainDensityFoothold(
-            desiredWorldPos, 1.5f, 3.0f, out position, out normal);
+            _world.CaptureDensitySnapshot(),
+            Volatile.Read(ref _sparseBrickState) is SparseBrickPhysicsState state &&
+            state.SourceVersion == _world.Version ? state.PageTable : null,
+            desiredWorldPos,
+            1.5f,
+            3.0f,
+            out position,
+            out normal);
 
     internal bool TryFindTerrainDensityFoothold(
+        TerrainDensitySnapshot source,
+        uint[]? pageTable,
         Vector3 desiredWorldPos,
         float castUp,
         float castDown,
@@ -293,38 +367,59 @@ internal sealed partial class TerrainPhysicsWorld
     {
         position = default;
         normal = Vector3.UnitY;
-        if (!float.IsFinite(desiredWorldPos.X) ||
-            !float.IsFinite(desiredWorldPos.Y) ||
-            !float.IsFinite(desiredWorldPos.Z))
+        if (!IsFinite(desiredWorldPos))
             return false;
 
-        const float densitySweepRadius = 0.12f;
-        float upperLimit = desiredWorldPos.Y + MathF.Max(0.02f, castUp) + densitySweepRadius;
-        float lowerLimit = desiredWorldPos.Y - MathF.Max(0.02f, castDown) - densitySweepRadius;
-        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        if (!TryFindTerrainDensitySurfaceY(
-                source, desiredWorldPos.X, desiredWorldPos.Z,
-                upperLimit, lowerLimit, out float surfaceY) ||
-            IsTerrainColliderResidentAt(new Vector3(desiredWorldPos.X, surfaceY, desiredWorldPos.Z)))
-            return false;
+        float surfaceY;
+        Vector3 surfaceNormal;
+        if (pageTable is not null)
+        {
+            float searchDistance = MathF.Max(0.05f, castUp) +
+                                   MathF.Max(0.05f, castDown);
+            if (!TerrainSparseBrickMesher.TryFindSurfaceYNear(
+                    source, pageTable,
+                    desiredWorldPos.X, desiredWorldPos.Z,
+                    desiredWorldPos.Y, searchDistance,
+                    out surfaceY))
+                return false;
 
-        const float gradientStep = 0.12f;
-        Vector3 surface = new(desiredWorldPos.X, surfaceY, desiredWorldPos.Z);
-        Vector3 gradient = new(
-            SampleDensity(source, surface + new Vector3(gradientStep, 0f, 0f)) -
-                SampleDensity(source, surface - new Vector3(gradientStep, 0f, 0f)),
-            SampleDensity(source, surface + new Vector3(0f, gradientStep, 0f)) -
-                SampleDensity(source, surface - new Vector3(0f, gradientStep, 0f)),
-            SampleDensity(source, surface + new Vector3(0f, 0f, gradientStep)) -
-                SampleDensity(source, surface - new Vector3(0f, 0f, gradientStep)));
-        float normalLengthSquared = gradient.LengthSquared();
+            Vector3 surface = new(desiredWorldPos.X, surfaceY, desiredWorldPos.Z);
+            surfaceNormal = TerrainSparseBrickMesher.SampleSparseNormal(
+                source, pageTable, surface);
+        }
+        else
+        {
+            if (!TryFindTerrainDensitySurfaceY(
+                    source,
+                    desiredWorldPos.X,
+                    desiredWorldPos.Z,
+                    desiredWorldPos.Y + MathF.Max(0.05f, castUp),
+                    desiredWorldPos.Y - MathF.Max(0.05f, castDown),
+                    out surfaceY))
+                return false;
+
+            // The startup fallback samples the same source trilinearly at 1 m.
+            const float gradientStep = 0.5f;
+            Vector3 surface = new(desiredWorldPos.X, surfaceY, desiredWorldPos.Z);
+            Vector3 dx = new(gradientStep, 0f, 0f);
+            Vector3 dy = new(0f, gradientStep, 0f);
+            Vector3 dz = new(0f, 0f, gradientStep);
+            Vector3 gradient = new(
+                SampleDensity(source, surface + dx) - SampleDensity(source, surface - dx),
+                SampleDensity(source, surface + dy) - SampleDensity(source, surface - dy),
+                SampleDensity(source, surface + dz) - SampleDensity(source, surface - dz));
+            float gradientLengthSquared = gradient.LengthSquared();
+            if (!float.IsFinite(gradientLengthSquared) || gradientLengthSquared < 1e-8f)
+                return false;
+            surfaceNormal = -gradient / MathF.Sqrt(gradientLengthSquared);
+        }
+
+        float normalLengthSquared = surfaceNormal.LengthSquared();
         if (!float.IsFinite(normalLengthSquared) || normalLengthSquared < 1e-8f)
             return false;
-        if (gradient.Y < 0f)
-            gradient = -gradient;
 
-        position = surface;
-        normal = Vector3.Normalize(gradient);
+        position = new Vector3(desiredWorldPos.X, surfaceY, desiredWorldPos.Z);
+        normal = surfaceNormal / MathF.Sqrt(normalLengthSquared);
         return true;
     }
 
@@ -423,7 +518,8 @@ internal sealed partial class TerrainPhysicsWorld
         };
         RayCastResult result = default;
         float surfaceY = sdfY;
-        bool rayHit = _physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref result);
+        bool rayHit = _physicsSystem.GetNarrowPhaseQuery().CastRay(
+            in ray, ref result, bodyFilter: HumanoidCollisionBodyFilter);
         if (rayHit)
             surfaceY = rayOrigin.Y - rayDistance * result.Fraction;
 
@@ -485,7 +581,8 @@ internal sealed partial class TerrainPhysicsWorld
                 -supportUp.Z * rayDistance)
         };
         RayCastResult result = default;
-        if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(in ray, ref result))
+        if (!_physicsSystem.GetNarrowPhaseQuery().CastRay(
+                in ray, ref result, bodyFilter: HumanoidCollisionBodyFilter))
             return false;
         if (!_gridBodies.Contains(result.BodyID) &&
             !_staticGridBodies.Contains(result.BodyID))
@@ -514,7 +611,7 @@ internal sealed partial class TerrainPhysicsWorld
             in settings,
             default,
             default,
-            default,
+            HumanoidCollisionBodyFilter,
             default,
             _tempAllocator);
     }
@@ -555,7 +652,7 @@ internal sealed partial class TerrainPhysicsWorld
             in settings,
             default,
             default,
-            default,
+            HumanoidCollisionBodyFilter,
             default,
             _tempAllocator);
     }
@@ -612,7 +709,7 @@ internal sealed partial class TerrainPhysicsWorld
                 0.12f,
                 default,
                 default,
-                default,
+                HumanoidCollisionBodyFilter,
                 default,
                 _tempAllocator))
         {

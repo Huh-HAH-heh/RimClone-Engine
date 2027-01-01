@@ -16,8 +16,8 @@ internal readonly record struct FootholdContact(
 }
 
 /// <summary>
-/// Finds a real walkable support using one cached Jolt sphere shape cast.
-/// Terrain density is used only when the corresponding terrain collider is not resident.
+/// Living units use the continuous SparseBrick SDF for terrain support.
+/// Jolt shape casts are reserved for CubeGrid and other physical bodies.
 /// </summary>
 internal sealed class FootholdQuery : IDisposable
 {
@@ -26,10 +26,13 @@ internal sealed class FootholdQuery : IDisposable
     private const float CastDown = 0.55f;
     private const float MinimumNormalY = 0.05f;
     private const int MaximumHits = 32;
+    private const float TerrainSearchMargin = 0.25f;
 
     private readonly TerrainPhysicsWorld _physics;
     private readonly Shape _sphere;
     private readonly ShapeCastSettings _settings;
+    private TerrainDensitySnapshot? _source;
+    private uint[]? _pageTable;
     private bool _disposed;
 
     public FootholdQuery(TerrainPhysicsWorld physics)
@@ -39,6 +42,12 @@ internal sealed class FootholdQuery : IDisposable
         _sphere = sphereSettings.CreateShape();
         _settings = ShapeCastSettings.Create();
         _settings.SetBackFaceMode(BackFaceMode.CollideWithBackFaces);
+    }
+
+    public void BeginFrame()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _source = _physics.CaptureHumanoidTerrainSnapshot(out _pageTable);
     }
 
     public bool FindBestFoothold(Vector3 desiredWorldPos, out FootholdContact contact) =>
@@ -56,9 +65,53 @@ internal sealed class FootholdQuery : IDisposable
 
         float upLengthSquared = supportUp.LengthSquared();
         supportUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-8f
-            ? Vector3.Normalize(supportUp)
+            ? supportUp / MathF.Sqrt(upLengthSquared)
             : Vector3.UnitY;
 
+        bool terrainFound = false;
+        FootholdContact terrainContact = FootholdContact.Invalid;
+        if (Vector3.Dot(supportUp, Vector3.UnitY) >= 0.985f)
+        {
+            EnsureSnapshot();
+            terrainFound = _physics.TryFindTerrainDensityFoothold(
+                _source!,
+                _pageTable,
+                desiredWorldPos,
+                CastUp,
+                CastDown + TerrainSearchMargin,
+                out Vector3 terrainPosition,
+                out Vector3 terrainNormal);
+            if (terrainFound && Vector3.Dot(terrainNormal, supportUp) >= MinimumNormalY)
+                terrainContact = new FootholdContact(
+                    terrainPosition, terrainNormal, true, Vector3.Zero);
+            else
+                terrainFound = false;
+        }
+
+        // The filter excludes terrain MeshShapes before narrow phase. A deck,
+        // CubeGrid, or dynamic item can still override the underlying SDF floor.
+        if (_physics.HasHumanoidPhysicsSupportBodies &&
+            TryFindPhysicsSupport(desiredWorldPos, supportUp, out FootholdContact physicsContact))
+        {
+            contact = physicsContact;
+            return true;
+        }
+
+        if (terrainFound)
+        {
+            contact = terrainContact;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryFindPhysicsSupport(
+        Vector3 desiredWorldPos,
+        Vector3 supportUp,
+        out FootholdContact contact)
+    {
+        contact = FootholdContact.Invalid;
         Vector3 startPosition = desiredWorldPos + supportUp * CastUp;
         Vector3 endPosition = desiredWorldPos - supportUp * CastDown;
         float3 start = new(startPosition.X, startPosition.Y, startPosition.Z);
@@ -87,22 +140,20 @@ internal sealed class FootholdQuery : IDisposable
             _settings,
             default,
             hits,
-            out _);
+            out _,
+            bodyFilter: _physics.HumanoidCollisionBodyFilter);
 
-        bool found = false;
         float bestFraction = float.PositiveInfinity;
         for (int i = 0; i < (int)written; i++)
         {
             ShapeCastResult hit = hits[i];
             if (hit.BodyID2 == uint.MaxValue ||
-                !_physics.IsFootholdSupportBody(hit.BodyID2) ||
                 !float.IsFinite(hit.Fraction) ||
                 hit.Fraction < 0f ||
                 hit.Fraction > 1f ||
                 hit.Fraction >= bestFraction)
                 continue;
 
-            // Jolt's penetration axis points from the cast sphere to the hit shape.
             Vector3 normal = new(
                 -hit.PenetrationAxis.X,
                 -hit.PenetrationAxis.Y,
@@ -112,9 +163,7 @@ internal sealed class FootholdQuery : IDisposable
                 continue;
             normal /= MathF.Sqrt(normalLengthSquared);
 
-            float supportDot = supportUp == Vector3.UnitY
-                ? normal.Y
-                : Vector3.Dot(normal, supportUp);
+            float supportDot = Vector3.Dot(normal, supportUp);
             if (!float.IsFinite(supportDot) || supportDot < MinimumNormalY)
                 continue;
 
@@ -122,7 +171,8 @@ internal sealed class FootholdQuery : IDisposable
                 hit.ContactPointOn2.X,
                 hit.ContactPointOn2.Y,
                 hit.ContactPointOn2.Z);
-            if (!IsFinite(position))
+            if (!IsFinite(position) ||
+                !_physics.IsHumanoidPhysicsSupportBody(hit.BodyID2))
                 continue;
 
             contact = new FootholdContact(
@@ -131,29 +181,15 @@ internal sealed class FootholdQuery : IDisposable
                 true,
                 _physics.GetFootholdSupportVelocity(hit.BodyID2));
             bestFraction = hit.Fraction;
-            found = true;
         }
 
-        if (found)
-            return true;
+        return contact.IsValid;
+    }
 
-        // Sparse/unloaded terrain still has a deterministic, versioned density source.
-        // This fallback is intentionally limited to world-up walking, never CubeGrid.
-        if (Vector3.Dot(supportUp, Vector3.UnitY) >= 0.985f &&
-            _physics.TryFindTerrainDensityFoothold(
-                desiredWorldPos,
-                CastUp,
-                CastDown,
-                out Vector3 sourcePosition,
-                out Vector3 sourceNormal) &&
-            Vector3.Dot(sourceNormal, supportUp) >= MinimumNormalY)
-        {
-            contact = new FootholdContact(
-                sourcePosition, sourceNormal, true, Vector3.Zero);
-            return true;
-        }
-
-        return false;
+    private void EnsureSnapshot()
+    {
+        if (_source is null || _source.Version != _physics.TerrainSourceVersion)
+            _source = _physics.CaptureHumanoidTerrainSnapshot(out _pageTable);
     }
 
     public void Dispose()
@@ -163,6 +199,8 @@ internal sealed class FootholdQuery : IDisposable
         _disposed = true;
         _settings.Dispose();
         _sphere.Dispose();
+        _source = null;
+        _pageTable = null;
     }
 
     private static bool IsFinite(Vector3 value) =>

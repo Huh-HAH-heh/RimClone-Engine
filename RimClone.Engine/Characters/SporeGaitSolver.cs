@@ -121,7 +121,7 @@ internal sealed class SporeGaitSolver
         {
             long now = Stopwatch.GetTimestamp();
             if (_lastMissLogTimestamp == 0 ||
-                now - _lastMissLogTimestamp >= Stopwatch.Frequency * 2)
+                now - _lastMissLogTimestamp >= Stopwatch.Frequency * 5)
             {
                 TerrainDiagnostics.Sim(
                     "[NAV] FOOTHOLD_MISS reason=no-local-stride-support hip=" + hipWorld);
@@ -164,14 +164,15 @@ internal sealed class SporeGaitSolver
 
         bool found = footholds.FindBestFoothold(candidate, _supportUp, out FootholdContact hit);
         FootholdContact contact = found
-            ? ClampToThighSphere(hit, thighWorld, maxLegLength * MaximumLegFraction)
+            ? ValidateThighReach(hit, thighWorld, maxLegLength * MaximumLegFraction)
             : FootholdContact.Invalid;
+        bool hasContact = contact.IsValid;
 
-        Vector3 normal = found ? NormalizeOr(contact.Normal, _supportUp) : _supportUp;
-        Vector3 groundPosition = found ? contact.Position : candidate - _supportUp * lift;
+        Vector3 normal = hasContact ? NormalizeOr(contact.Normal, _supportUp) : _supportUp;
+        Vector3 groundPosition = hasContact ? contact.Position : candidate - _supportUp * lift;
         Vector3 targetPosition = groundPosition + _supportUp * lift;
-        FootholdContact support = swinging ? FootholdContact.Invalid : contact;
-        FootholdContact target = swinging ? contact : FootholdContact.Invalid;
+        FootholdContact support = swinging || !hasContact ? FootholdContact.Invalid : contact;
+        FootholdContact target = swinging && hasContact ? contact : FootholdContact.Invalid;
 
         return new SporeFootPose(
             targetPosition,
@@ -184,24 +185,16 @@ internal sealed class SporeGaitSolver
             target);
     }
 
-    private static FootholdContact ClampToThighSphere(
+    private static FootholdContact ValidateThighReach(
         in FootholdContact contact,
         Vector3 thighWorld,
         float maximumDistance)
     {
-        float radius = MathF.Max(0.05f, maximumDistance);
         Vector3 offset = contact.Position - thighWorld;
-        float distanceSquared = offset.LengthSquared();
-        float radiusSquared = radius * radius;
-        if (distanceSquared <= radiusSquared || distanceSquared < 1e-10f)
-            return contact;
-
-        Vector3 clamped = thighWorld + offset * (radius / MathF.Sqrt(distanceSquared));
-        return new FootholdContact(
-            clamped,
-            contact.Normal,
-            contact.IsValid,
-            contact.SupportVelocity);
+        float maximum = MathF.Max(0.05f, maximumDistance);
+        return offset.LengthSquared() <= maximum * maximum
+            ? contact
+            : FootholdContact.Invalid;
     }
 
     private bool IsSteep(in SporeFootPose foot)

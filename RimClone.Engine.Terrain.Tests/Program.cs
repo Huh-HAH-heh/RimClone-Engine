@@ -147,6 +147,46 @@ Check(nonFiniteDensityRejected,
 
 var benchmarkWorld = TerrainWorldData.CreateDefault();
 TerrainDensitySnapshot benchmarkSource = benchmarkWorld.CaptureDensitySnapshot();
+
+int sdfProbePageX = TerrainVolumeBenchSnapshot.PageCountX / 2;
+int sdfProbePageZ = TerrainVolumeBenchSnapshot.PageCountZ / 2;
+var sdfProbePages = new TerrainVolumeBenchTile[TerrainVolumeBenchSnapshot.PageCountY];
+for (int pageY = 0; pageY < sdfProbePages.Length; pageY++)
+{
+    sdfProbePages[pageY] = new TerrainVolumeBenchTile(
+        sdfProbePageX, pageY, sdfProbePageZ);
+}
+TerrainVolumeBenchSnapshot sdfProbeSnapshot = TerrainVolumeBenchSnapshot.Build(
+    benchmarkSource, sdfProbePages);
+Vector3 sdfProbePosition = benchmarkSource.OriginMeters + new Vector3(
+    (sdfProbePageX * TerrainVolumeBenchSnapshot.BrickSize + 4) *
+        TerrainVolumeBenchSnapshot.VoxelSizeMeters,
+    50f,
+    (sdfProbePageZ * TerrainVolumeBenchSnapshot.BrickSize + 4) *
+        TerrainVolumeBenchSnapshot.VoxelSizeMeters);
+Check(TerrainSparseBrickMesher.TryFindSurfaceY(
+        benchmarkSource, sdfProbeSnapshot.PageTable,
+        sdfProbePosition.X, sdfProbePosition.Z, sdfProbePosition.Y,
+        out float sdfProbeSurfaceY),
+    "SparseBrick SDF regression finds the terrain surface in the center resident page");
+Check(TerrainSparseBrickMesher.TryFindSurfaceYNear(
+        benchmarkSource, sdfProbeSnapshot.PageTable,
+        sdfProbePosition.X, sdfProbePosition.Z, sdfProbeSurfaceY,
+        4f, out float sdfProbeSurfaceYNear) &&
+      MathF.Abs(sdfProbeSurfaceYNear - sdfProbeSurfaceY) <= 0.002f,
+    "Local foothold bisection matches the global SparseBrick zero crossing");
+Vector3 sdfProbeNormal = TerrainSparseBrickMesher.SampleSparseNormal(
+    benchmarkSource, sdfProbeSnapshot.PageTable,
+    new Vector3(sdfProbePosition.X, sdfProbeSurfaceYNear, sdfProbePosition.Z));
+float sdfAtProbeSurface = TerrainSparseBrickMesher.SampleSparseDistance(
+    benchmarkSource, sdfProbeSnapshot.PageTable,
+    sdfProbePosition.X, sdfProbeSurfaceYNear, sdfProbePosition.Z);
+Check(float.IsFinite(sdfAtProbeSurface) && MathF.Abs(sdfAtProbeSurface) <= 0.02f &&
+      float.IsFinite(sdfProbeNormal.X) && float.IsFinite(sdfProbeNormal.Y) &&
+      float.IsFinite(sdfProbeNormal.Z) &&
+      MathF.Abs(sdfProbeNormal.LengthSquared() - 1f) <= 1e-3f,
+    "Humanoid SDF foothold returns a zero-level point and normalized shader-matched normal");
+
 Check(benchmarkSource is ITerrainDensityView &&
       TerrainPhysicsWorld.ChunkSizeMeters == 16 &&
       TerrainPhysicsWorld.HorizontalChunkRadius == 2,

@@ -17,6 +17,8 @@ internal sealed class HumanoidPoseEvaluator
     private readonly Vector3[] _nodeScales;
     private readonly Quaternion[] _nodeLocalRotations;
     private readonly Vector3[] _nodeTranslations;
+    private readonly float _leftFootSoleOffset;
+    private readonly float _rightFootSoleOffset;
     private readonly Matrix4x4[] _ragdollJointWorldMatrices =
         new Matrix4x4[HumanoidRagdollDefinition.Bones.Length];
     private readonly ProceduralHumanoidAnimator _procedural;
@@ -42,6 +44,10 @@ internal sealed class HumanoidPoseEvaluator
         }
         _nodeLocalRotations = new Quaternion[nodeCount];
         _nodeTranslations = new Vector3[nodeCount];
+        _leftFootSoleOffset = MathF.Max(
+            0f, GetBindPoseBonePosition(HumanoidBone.LeftFoot).Y - rig.BindPoseMinY);
+        _rightFootSoleOffset = MathF.Max(
+            0f, GetBindPoseBonePosition(HumanoidBone.RightFoot).Y - rig.BindPoseMinY);
         _procedural = new ProceduralHumanoidAnimator(rig);
     }
 
@@ -170,8 +176,8 @@ internal sealed class HumanoidPoseEvaluator
             worldToModel = Matrix4x4.Identity;
 
         Vector3 bodyUpWorld = Vector3.Transform(Vector3.UnitY, bodyRotation);
-        float leftFootOffset = GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
-        float rightFootOffset = GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
+        float leftFootOffset = _leftFootSoleOffset * modelScale;
+        float rightFootOffset = _rightFootSoleOffset * modelScale;
         Vector3 leftFootWorld =
             leftFoot.WorldPosition + bodyUpWorld * leftFootOffset;
         Vector3 rightFootWorld =

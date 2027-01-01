@@ -70,8 +70,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public WardrobeLoadout Loadout;
         public Vector3 SpawnPosition;
         public Vector3 Position;
-        public Vector3 LastPinnedPosition;
         public Vector3 LastGroundedPosition;
+        public float RagdollTerrainCheckAccumulator;
         public bool HasGroundedPosition;
         public float UnsupportedTime;
         public float RagdollRestTime;
@@ -223,7 +223,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return false;
         }
 
-        _physics.EnsureTerrainCollidersAt(surfacePosition, 16f, pinActorResident: true);
         float surfaceY = _physics.FindSurfaceHeightNear(surfacePosition);
         if (!float.IsFinite(surfaceY))
             surfaceY = surfacePosition.Y;
@@ -247,7 +246,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 SkinMatrices = new Matrix4x4[_rig.JointCount],
                 SpawnPosition = spawn,
                 Position = spawn,
-                LastPinnedPosition = spawn,
                 PatrolPhase = id * 1.71f,
                 CurrentStanceHeight = StanceHeight,
                 CurrentLean = Lean,
@@ -292,7 +290,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return;
 
         float dt = Math.Clamp(float.IsFinite(deltaTime) ? deltaTime : 0f, 0f, 0.05f);
-        _physics.BeginActorCriticalUpdate();
+        _footholdQuery.BeginFrame();
         for (int i = 0; i < _count; i++)
         {
             Unit unit = _units[i]!;
@@ -304,7 +302,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     unit.RagdollZeroGravity = _zeroG;
                 }
                 UpdateRagdollUnit(unit, dt);
-                _physics.PinActorCriticalPosition(unit.Position);
                 if (unit.IsRagdoll)
                     _physics.UpdateHumanoidGrab(GetActiveHandPosition(unit), dt);
                 continue;
@@ -334,12 +331,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 unit.CapsuleHeight = appliedCapsuleHeight;
                 position = ToVector3(unit.Character.GetPosition());
                 unit.Position = position;
-            }
-
-            if (Vector3.DistanceSquared(position, unit.LastPinnedPosition) >= 64f)
-            {
-                _physics.EnsureTerrainCollidersAt(position, 16f, pinActorResident: true);
-                unit.LastPinnedPosition = position;
             }
 
             bool terrainEditNear = !_zeroG &&
@@ -437,7 +428,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     EnableRagdoll(unit, "terrain-collapse", Vector3.Zero);
                     if (unit.IsRagdoll)
                     {
-                        _physics.PinActorCriticalPosition(unit.Position);
                         continue;
                     }
                 }
@@ -470,7 +460,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 }
             }
             unit.Position = position;
-            _physics.PinActorCriticalPosition(position);
             float3 rawVelocity = unit.Character.GetLinearVelocity();
             Vector3 velocity = ToVector3(rawVelocity);
             unit.Speed = velocity.Length();
@@ -546,7 +535,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 EvaluatePose(unit, pelvisDrop);
 
                 bool hasFootSupport = unit.Gait.HasSupport;
-                bool characterSupported = unit.Character.IsSupported();
+                bool characterSupported = unit.Character.IsSupported() || hasFootSupport;
                 float nextUnsupportedTime = characterSupported
                     ? 0f
                     : unit.UnsupportedTime + dt;
@@ -567,7 +556,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     EnableRagdoll(unit, "unsupported-free-fall", Vector3.Zero);
                     if (unit.IsRagdoll)
                     {
-                        _physics.PinActorCriticalPosition(unit.Position);
                         continue;
                     }
                 }
@@ -596,12 +584,17 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
         if (!unit.RagdollZeroGravity)
         {
-            int recoveredBodies = _physics.RecoverHumanoidRagdollPenetrations(unit.Ragdoll);
-            if (recoveredBodies > 0 &&
-                ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+            unit.RagdollTerrainCheckAccumulator += deltaTime;
+            if (unit.RagdollTerrainCheckAccumulator >= 0.15f)
             {
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] RAGDOLL_SURFACE_RECOVERY unit={unit.Id} capsules={recoveredBodies}");
+                unit.RagdollTerrainCheckAccumulator = 0f;
+                int recoveredBodies = _physics.RecoverHumanoidRagdollPenetrations(unit.Ragdoll);
+                if (recoveredBodies > 0 &&
+                    ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+                {
+                    TerrainDiagnostics.Sim(
+                        $"[UNIT] RAGDOLL_SURFACE_RECOVERY unit={unit.Id} capsules={recoveredBodies}");
+                }
             }
         }
 
@@ -727,7 +720,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
             capsulePosition.Z = support.Position.Z;
         }
 
-        _physics.EnsureTerrainCollidersAt(capsulePosition, 8f, pinActorResident: true);
         _physics.ReleaseHumanoidGrab();
         _physics.RemoveHumanoidRagdoll(unit.Ragdoll);
         unit.Ragdoll = default;
@@ -748,7 +740,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.RagdollRecoveryRemaining = 0f;
         unit.Position = capsulePosition;
         unit.SpawnPosition = capsulePosition;
-        unit.LastPinnedPosition = capsulePosition;
         unit.EvaLinearVelocity = Vector3.Zero;
         unit.EvaAngularVelocity = Vector3.Zero;
         unit.MagBootsEngaged = false;
@@ -989,6 +980,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             if (impulse.LengthSquared() > 1e-6f)
                 ragdoll.AddImpulse(ToFloat3(impulse));
             _physics.SetHumanoidRagdollGravity(ragdoll, _zeroG);
+            _physics.RecoverHumanoidRagdollPenetrations(ragdoll);
 
             CharacterVirtual character = unit.Character;
             unit.Character = default;

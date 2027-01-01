@@ -824,14 +824,17 @@ fragments cannot glow cyan.
 
 ## Jolt humanoid ragdolls, severing, Zero-G and drag
 
-The SS3D unit system uses Jolt CharacterVirtual while upright and a physical
-Jolt Ragdoll after a manual action, hit or confirmed free fall. Automatic
-activation requires `!CharacterVirtual.IsSupported()` continuously for at
-least 0.40 s and world vertical velocity below -6.0 m/s. There is no
-height-drop or steep-slope auto-trigger. HumanoidUnitSystem copies the current
-procedural SS3D pose into SkeletonPose, creates the Ragdoll in the same
-PhysicsSystem, then disposes CharacterVirtual. The inherited capsule velocity
-is capped at 12 m/s before transfer to ragdoll bodies.
+The SS3D unit system uses Jolt CharacterVirtual while upright for collisions
+with CubeGrid and dynamic objects. Terrain is not a CharacterVirtual collision
+body: capsule support and both planted/swinging foot queries come directly from
+the continuous terrain SDF. A confirmed free fall requires neither Jolt
+physical support nor a valid local SDF foothold for at least 0.40 s, with
+world vertical velocity below -6.0 m/s. There is no height-drop or
+steep-slope auto-trigger. On a manual action, hit, explosion or confirmed fall,
+HumanoidUnitSystem copies the current procedural SS3D pose into SkeletonPose,
+creates the 11-body Jolt Ragdoll in the same PhysicsSystem, then disposes
+CharacterVirtual. The inherited capsule velocity is capped at 12 m/s before
+transfer to ragdoll bodies.
 
 
 
@@ -844,7 +847,17 @@ SwingTwistConstraintSettings limits in LocalToBodyCOM space. The shared
 Skeleton and RagdollSettings are created once per TerrainPhysicsWorld; every
 unit owns its own Ragdoll and SkeletonPose. Ragdoll bodies use the existing
 DynamicObject layer and collide with terrain and dynamic objects. Before each
-CreateRagdoll, the current SkeletonPose joint matrices are passed to
+ragdoll is activated, `PinHumanoidRagdollTerrain` synchronously cooks the local
+resident terrain chunks around the fall zone. The 11 capsule centerlines
+(head, chest, pelvis, shoulders/forearms and thighs/shins) are sampled against
+the same versioned SparseBrick SDF as the renderer. Any sample with
+`sdf < capsuleRadius + 0.06 m` moves the capsule outward along the SDF gradient;
+the pass is repeated until all centerline samples have clearance. Only then
+does the ragdoll enter the Jolt world. A throttled post-activation pass handles
+later terrain contacts, and the ragdoll's local chunk pins are released when it
+is removed.
+
+Before each CreateRagdoll, the current SkeletonPose joint matrices are passed to
 `RagdollSettings.DisableParentChildCollisions`; Brutal.Jolt creates and assigns
 a GroupFilterTable, disables parent/child pairs and filters currently
 overlapping capsule pairs. `Stabilize()` is checked immediately before native
@@ -893,9 +906,9 @@ world applies a zero gravity factor to every Jolt body. Magnetic boots scan
 the six cardinal support directions for resident CubeGrid physics bodies.
 When a grid surface is found, CharacterVirtual up is aligned to its support
 normal, movement and foot-step targets are projected into that surface
-plane, and the skinned rig root is rotated to match it. Walking on walls and
-ceilings therefore uses the same Jolt character controller and terrain/grid
-collision world. When no grid is attached, the unit is in free EVA flight and
+plane, and the skinned rig root is rotated to match it. Grid contacts use
+the Jolt character controller; ordinary ground support remains on the direct
+SparseBrick SDF. When no grid is attached, the unit is in free EVA flight and
 thruster impulses remain available even when the MagBoots toggle is on.
 
 The sandbox exposes O (Zero-G), P (MagBoots), and compact six-axis thrust
@@ -949,25 +962,35 @@ The `Entity Sandbox` UI is grouped into `Humanoid (SS3D)`, `Humanoid Physics & R
 
 ## Humanoid foothold query and F7 debug view
 
-`FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and
-`NarrowPhaseQuery.CastShape` per candidate step. The sweep runs from 0.20 m
-above the requested foot position to 0.55 m below it. Only resident terrain
-and registered CubeGrid bodies are accepted. When a terrain collider is not
-resident, the query falls back to the immutable `TerrainDensitySnapshot`.
+`FootholdQuery.BeginFrame` captures one immutable `TerrainDensitySnapshot`
+and the matching SparseBrick page table for all live units in that frame. For
+world-up support it searches only the local vertical interval around the foot,
+finds the exact zero crossing of the 4 m trilinear field, and computes the
+normal with the same 0.75-voxel central-difference gradient as
+`TerrainVolumeSparseBrick.frag`. The field values are the same Q8 samples used
+by the GPU raymarch, so a living foot does not switch between an SDF surface
+and a separate Jolt triangle approximation.
+
+Jolt `SphereShape` casts remain only for physical support from CubeGrid and
+other non-terrain bodies. The persistent `ManagedBodyFilter` excludes every
+resident terrain `MeshShape` before narrow phase; the same filter is passed to
+CharacterVirtual `ExtendedUpdate`, `RefreshContacts`, `SetShape` and magnetic
+Grid support rays. If no physical bodies are present, a foot query does no
+Jolt cast at all. Living units do not call `EnsureTerrainCollidersAt` and do
+not pin the 16 m terrain chunk window as they walk.
 
 `SporeGaitSolver` consumes the unit's single distance-driven gait phase.
-Each foot follows a forward/up sinusoid with fixed lateral separation. Its
-ground height and normal come from FootholdQuery; the candidate is clamped
-to a 0.96 × `MaxLegLength` sphere centered at its own thigh. The
+Each foot follows a forward/up sinusoid with fixed lateral separation. The
 world-space step is 0.78 m long with a 0.18 m lift; the swing target receives
-additional knee flex. After a geometry edit within 8 m of an upright unit,
-`CharacterVirtual` refreshes contacts and is reseated when its sole gap exceeds
-0.15 m or its penetration exceeds 0.20 m; the target sole clearance is 0.05 m.
-The notification is source-versioned per unit, so a given edit is consumed once.
-Repeated `[NAV] FOOTHOLD_MISS reason=no-local-stride-support` messages are
-rate-limited to one per two seconds per gait solver. F7 shows
-support rings, surface normals, and the trajectory arc from the planted foot
-to its next target.
+additional knee flex. A valid SDF contact is preserved at its exact position;
+if it lies outside the thigh's reachable radius it is rejected rather than
+clamped off the zero surface. The live capsule is corrected against the same
+continuous SDF and inward normal velocity is removed at the support plane.
+Terrain edit notifications are source-versioned per unit, so a given edit is
+consumed once. `[NAV] FOOTHOLD_MISS reason=no-local-stride-support` is
+rate-limited to one per five seconds per gait solver. F7 shows support rings,
+surface normals, and the trajectory arc from the planted foot to its next
+target.
 
 
 ## SS3D human_base.glb procedural pose
@@ -1004,25 +1027,25 @@ equipment without discarding clothing geometry or visor glow.
 ## Jolt Active Ragdoll
 
 Y, T, Shift+T and confirmed free fall activate the physical ragdoll.
-Immediately before creation, the current support is queried and the complete
-pose/root offset is raised by 0.08 m along its contact normal; when no support
-is found, the normalized CharacterVirtual up vector is used. This translates
-all eleven capsule bodies together without changing their relative pose.
-Every upright CharacterVirtual and ragdoll capsule is checked against a
-filtered terrain/CubeGrid support ray. If a center is more than 0.30 m behind
-the support plane, it is restored above the surface by its oriented capsule
-support extent plus 0.12 m, and only vertical velocity is cleared. This is a
-penetration recovery guard, not a replacement for collision contacts.
+Immediately before creation, the current direct-SDF foot support is queried
+and the complete pose/root offset is raised by 0.08 m along its contact normal;
+when no support is found, the normalized CharacterVirtual up vector is used.
+This translates all eleven capsule bodies together without changing their
+relative pose. Upright CharacterVirtual does not cast against terrain
+triangles: every frame its capsule foot gap is evaluated against the continuous
+SparseBrick SDF, and a capsule within 0.10 m of the support plane is corrected
+to a 0.04 m clearance while inward normal velocity is removed. Jolt contacts
+remain active for Grid and dynamic objects only.
 
 After a geometry brush within 8 m of an upright unit, terrain-edit reconciliation
-uses three separate outcomes. A foot gap below -0.22 m is genuine penetration:
-only then is CharacterVirtual pushed upward to the support plane plus 0.05 m.
-A positive gap above 0.25 m is an unsupported fall and is never corrected with
-`SetPosition`: for gaps below 1.15 m, `RefreshContacts` is called and vertical
-velocity is clamped to at most -1.5 m/s. At 1.15 m or more, the unit immediately
-activates Jolt ragdoll with reason `terrain-collapse`, preserving its current
-pose and velocity so it falls into the newly carved space. Zero-G
-ragdolls skip terrain recovery. Capsules use their full nominal radius;
+uses the same versioned trilinear SDF as the renderer. A foot gap below -0.02 m
+is penetration: the capsule is moved to the SDF support plane plus 0.04 m and
+only inward normal velocity is removed. A positive gap above 0.25 m is an
+unsupported fall and is never corrected with `SetPosition`: for gaps below
+1.15 m, the downward normal velocity is capped at 1.5 m/s. At 1.15 m or more,
+the unit immediately activates Jolt ragdoll with reason `terrain-collapse`,
+preserving its current pose and velocity so it falls into the newly carved
+space. Zero-G ragdolls skip terrain recovery. Capsules use their full nominal radius;
 forearms and lower legs are 0.16 m longer overall. Every body uses
 `MotionQuality.LinearCast`, friction 0.90,
 restitution 0.05, linear damping 0.45 and angular damping 0.75. Current pose

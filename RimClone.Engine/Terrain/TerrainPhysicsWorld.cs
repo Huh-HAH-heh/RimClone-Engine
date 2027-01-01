@@ -42,6 +42,9 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private int _activeDynamicBodyCount;
 
     private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainCollider> _terrainBodies = new(256);
+    private readonly HashSet<uint> _terrainBodyIds = new(256);
+    private readonly Dictionary<uint, HashSet<TerrainPhysicsChunkCoord>> _ragdollTerrainPins = new(8);
+    private HumanoidTerrainBodyFilter? _humanoidTerrainBodyFilter;
     private readonly Dictionary<TerrainPhysicsChunkCoord, EmptyTerrainChunkEvaluation> _emptyTerrainChunks = new(256);
     private readonly HashSet<TerrainPhysicsChunkCoord> _bodyCoverageChunkSet = new(96);
     private readonly List<TerrainPhysicsChunkCoord> _bodyCoverageChunks = new(64);
@@ -106,6 +109,22 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     public int DynamicBodyCount => _testBodies.Count;
     public int TotalDynamicBodyCount => _testBodies.Count + _blueprintBodies.Count - _staticBlueprintBodies.Count;
     internal long TerrainSourceVersion => _world.Version;
+    internal BodyFilter HumanoidCollisionBodyFilter => _humanoidTerrainBodyFilter?.Handle ?? default;
+    internal bool HasHumanoidPhysicsSupportBodies =>
+        _gridBodies.Count != 0 || _blueprintBodies.Count != 0 || _testBodies.Count != 0;
+
+    internal bool IsHumanoidPhysicsSupportBody(uint bodyId) =>
+        bodyId != uint.MaxValue && !_terrainBodyIds.Contains(bodyId);
+
+    internal TerrainDensitySnapshot CaptureHumanoidTerrainSnapshot(out uint[]? pageTable)
+    {
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        SparseBrickPhysicsState? state = Volatile.Read(ref _sparseBrickState);
+        pageTable = state is not null && state.SourceVersion == source.Version
+            ? state.PageTable
+            : null;
+        return source;
+    }
     internal long TerrainColliderRevision => Interlocked.Read(ref _terrainColliderRevision);
     private long _terrainColliderRevision;
 
@@ -202,6 +221,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             _physicsSystem.SetGravity(new float3(0f, -9.81f, 0f));
             BootTrace.Step("Jolt.PhysicsSystem.SetGravity DONE");
             _bodyInterface = _physicsSystem.GetBodyInterface();
+            _humanoidTerrainBodyFilter = new HumanoidTerrainBodyFilter(_terrainBodyIds);
             _supportRaySettings = RayCastSettings.Create();
             _supportRaySettings.SetBackFaceModeTriangles(BackFaceMode.CollideWithBackFaces);
             _supportRaySettingsCreated = true;
@@ -973,6 +993,9 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             _nextDesiredChunks.Add(pinned);
         foreach (TerrainPhysicsChunkCoord pinned in _actorResidentChunks)
             _nextDesiredChunks.Add(pinned);
+        foreach (HashSet<TerrainPhysicsChunkCoord> ragdollPins in _ragdollTerrainPins.Values)
+            foreach (TerrainPhysicsChunkCoord pinned in ragdollPins)
+                _nextDesiredChunks.Add(pinned);
 
         Vector3 origin = _world.OriginMeters;
         int centerX = WorldToChunkX(cameraFocus.X, origin);
@@ -1687,6 +1710,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                         result.SourceVersion,
                         result.WireframeVertices,
                         result.WireframeEdges));
+                _terrainBodyIds.Add(newlyCreatedBodyId);
                 newlyCreatedBodyRegistered = true;
                 result.MarkShapeTransferred();
             }
@@ -1707,6 +1731,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 if (newlyCreatedBodyRegistered)
                 {
                     _terrainBodies.Remove(result.Coordinate);
+                    _terrainBodyIds.Remove(newlyCreatedBodyId);
                     result.Shape.Dispose();
                 }
                 _bodyInterface.RemoveBody(newlyCreatedBodyId);
@@ -2249,8 +2274,6 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         float3 velocity = character.GetLinearVelocity();
         if (character.IsSupported() && velocity.Y < 0f)
             velocity.Y = 0f;
-        else
-            velocity.Y += Gravity.Y * deltaTime;
 
         velocity.X = horizontalVelocity.X;
         velocity.Z = horizontalVelocity.Z;
@@ -2271,7 +2294,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             in settings,
             default,
             default,
-            default,
+            HumanoidCollisionBodyFilter,
             default,
             _tempAllocator);
     }
@@ -2727,6 +2750,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             0, maxChunkZ);
 
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
         float radiusSquared = horizontalRadiusMeters * horizontalRadiusMeters;
         int columns = 0;
         int missingColumns = 0;
@@ -2750,7 +2774,9 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             columns++;
             float probeX = chunkMinX + ChunkSizeMeters * 0.5f;
             float probeZ = chunkMinZ + ChunkSizeMeters * 0.5f;
-            float columnSurfaceY = FindSurfaceHeight(source, probeX, probeZ);
+            float columnSurfaceY = FindCollisionSurfaceHeight(
+                source, sparseState, probeX, probeZ,
+                surfacePosition.Y, TerrainWorldData.WorldHeightMeters);
             int surfaceChunkY = WorldToChunkY(columnSurfaceY, origin);
             bool columnReady = false;
             bool isCenterColumn = x == centerChunkX && z == centerChunkZ;
@@ -2870,6 +2896,19 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     internal float FindSurfaceHeightNear(Vector3 referencePosition)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        SparseBrickPhysicsState? state = Volatile.Read(ref _sparseBrickState);
+        if (state is not null &&
+            state.SourceVersion == source.Version &&
+            TerrainSparseBrickMesher.TryFindSurfaceYNear(
+                source,
+                state.PageTable,
+                referencePosition.X,
+                referencePosition.Z,
+                referencePosition.Y,
+                TerrainWorldData.WorldHeightMeters,
+                out float sparseSurfaceY))
+            return sparseSurfaceY;
+
         return FindSurfaceHeight(source, referencePosition.X, referencePosition.Z);
     }
 
@@ -2897,6 +2936,32 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private float FindSurfaceHeight(float worldX, float worldZ)
     {
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        return FindSurfaceHeight(source, worldX, worldZ);
+    }
+
+    private static float FindCollisionSurfaceHeight(
+        TerrainDensitySnapshot source,
+        SparseBrickPhysicsState? sparseState,
+        float worldX,
+        float worldZ,
+        float referenceY,
+        float maximumDistance)
+    {
+        if (sparseState is not null &&
+            sparseState.SourceVersion == source.Version &&
+            TerrainSparseBrickMesher.TryFindSurfaceYNear(
+                source, sparseState.PageTable,
+                worldX, worldZ, referenceY, maximumDistance,
+                out float sparseSurfaceY))
+            return sparseSurfaceY;
+
+        if (TryFindTerrainDensitySurfaceY(
+                source, worldX, worldZ,
+                referenceY + maximumDistance,
+                referenceY - maximumDistance,
+                out float sourceSurfaceY))
+            return sourceSurfaceY;
+
         return FindSurfaceHeight(source, worldX, worldZ);
     }
 
@@ -2965,6 +3030,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         if (!_terrainBodies.Remove(chunk, out TerrainCollider collider))
             return;
 
+        _terrainBodyIds.Remove(collider.BodyId);
         _bodyInterface.RemoveBody(collider.BodyId);
         _bodyInterface.DestroyBody(collider.BodyId);
         collider.Shape.Dispose();
@@ -3006,6 +3072,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
         foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys.ToArray())
             RemoveTerrainBody(chunk);
+        _ragdollTerrainPins.Clear();
         while (_testBodies.Count > 0)
             RemoveTestBodyAt(_testBodies.Count - 1);
 
@@ -3016,6 +3083,8 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         DisposeHumanoidRagdollResources();
         DisposeHumanoidCapsules();
+        _humanoidTerrainBodyFilter?.Dispose();
+        _humanoidTerrainBodyFilter = null;
         if (_supportRaySettingsCreated)
         {
             _supportRaySettings.Dispose();
@@ -3061,6 +3130,17 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             Factory.DestroyInstance();
             _factoryCreated = false;
         }
+    }
+
+    private sealed class HumanoidTerrainBodyFilter : ManagedBodyFilter
+    {
+        private readonly HashSet<uint> _terrainBodyIds;
+
+        public HumanoidTerrainBodyFilter(HashSet<uint> terrainBodyIds) =>
+            _terrainBodyIds = terrainBodyIds;
+
+        protected override bool ShouldCollide(uint bodyID) =>
+            !_terrainBodyIds.Contains(bodyID);
     }
 
     private readonly record struct EmptyTerrainChunkEvaluation(long EvaluatedSourceVersion, int TriangleCount);
