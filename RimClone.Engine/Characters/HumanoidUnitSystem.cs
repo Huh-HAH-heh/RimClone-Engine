@@ -883,11 +883,26 @@ internal sealed class HumanoidUnitSystem : IDisposable
             initialVelocity *= 12f / MathF.Sqrt(initialSpeedSquared);
         _physics.ReleaseHumanoidGrab();
         EvaluatePose(unit);
+        Vector3 supportUp = unit.CurrentUp;
+        float upLengthSquared = supportUp.LengthSquared();
+        supportUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-6f
+            ? supportUp / MathF.Sqrt(upLengthSquared)
+            : Vector3.UnitY;
+        Vector3 supportProbe = unit.Position -
+            supportUp * MathF.Max(0f, unit.CapsuleHeight * 0.5f - 0.12f);
+        bool hasSupport = _footholdQuery.FindBestFoothold(
+            supportProbe, supportUp, out FootholdContact support);
+        if (hasSupport)
+            supportUp = support.Normal;
+        Vector3 spawnOffset = supportUp * 0.08f;
+        Vector3 ragdollModelRoot = GetModelRootWorld(unit) + spawnOffset;
+
         SkeletonPose pose = _physics.CreateHumanoidSkeletonPose(_rig, unit.ModelScale);
         Ragdoll ragdoll = default;
         try
         {
-            unit.Pose.WriteRagdollPose(pose, unit.ModelScale, unit.BodyRotation, GetModelRootWorld(unit));
+            unit.Pose.WriteRagdollPose(
+                pose, unit.ModelScale, unit.BodyRotation, ragdollModelRoot);
             ragdoll = _physics.CreateHumanoidRagdoll(
                 pose, checked((uint)(unit.Id + 1)), checked((ulong)unit.Id));
             ragdoll.SetLinearVelocity(ToFloat3(initialVelocity));
@@ -899,6 +914,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Character = default;
             unit.CharacterActive = false;
             character.Dispose();
+            unit.RagdollModelRootWorld = ragdollModelRoot;
+            unit.HasRagdollModelRootWorld = true;
+            unit.Position += spawnOffset;
             unit.RagdollPose = pose;
             unit.Ragdoll = ragdoll;
             unit.IsRagdoll = true;
@@ -908,6 +926,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.RagdollRestTime = 0f;
             unit.UnsupportedTime = 0f;
             unit.AutoRecoveryPending = false;
+            TerrainDiagnostics.Sim(
+                $"[UNIT] RAGDOLL_SPAWN_OFFSET unit={unit.Id} distance=0.08 support={hasSupport} normal={supportUp}");
             TerrainDiagnostics.Sim(
                 $"[UNIT] RAGDOLL_STATE changed=true unit={unit.Id} reason={reason} bodies={ragdoll.GetBodyCount()}");
             return true;

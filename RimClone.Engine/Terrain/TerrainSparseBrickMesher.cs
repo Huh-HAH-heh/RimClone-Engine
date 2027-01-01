@@ -10,11 +10,11 @@ internal readonly record struct TerrainSparseBrickMeshData(
 /// <summary>
 /// Tessellates the same Q8-quantized, 4 m trilinear field sampled by
 /// TerrainVolumeSparseBrick.frag. Vertices are chunk-local [0, 16] coordinates.
-/// A 2 m micro-grid bounds Jolt mesh cost; alignment is measured by CastRay.
+/// A 1 m micro-grid bounds Jolt mesh cost; alignment is measured by CastRay.
 /// </summary>
 internal static class TerrainSparseBrickMesher
 {
-    public const float MicroCellSizeMeters = 2.0f;
+    public const float MicroCellSizeMeters = 1.0f;
 
     private const int ChunkSizeMeters = TerrainPhysicsWorld.ChunkSizeMeters;
     private const int CoarseStrideMeters = (int)TerrainVolumeBenchSnapshot.VoxelSizeMeters;
@@ -398,14 +398,14 @@ internal static class TerrainSparseBrickMesher
             Vector3 a = Intersect(cubePositions, cubeDensity, inside[0], outside[0], coarse);
             Vector3 b = Intersect(cubePositions, cubeDensity, inside[0], outside[1], coarse);
             Vector3 c = Intersect(cubePositions, cubeDensity, inside[0], outside[2], coarse);
-            AddTriangle(a, b, c, outward, positions, indices, vertexLookup);
+            AddTriangle(a, b, c, outward, coarse, positions, indices, vertexLookup);
         }
         else if (insideCount == 3)
         {
             Vector3 a = Intersect(cubePositions, cubeDensity, inside[0], outside[0], coarse);
             Vector3 b = Intersect(cubePositions, cubeDensity, inside[1], outside[0], coarse);
             Vector3 c = Intersect(cubePositions, cubeDensity, inside[2], outside[0], coarse);
-            AddTriangle(a, b, c, outward, positions, indices, vertexLookup);
+            AddTriangle(a, b, c, outward, coarse, positions, indices, vertexLookup);
         }
         else
         {
@@ -413,8 +413,8 @@ internal static class TerrainSparseBrickMesher
             Vector3 p01 = Intersect(cubePositions, cubeDensity, inside[0], outside[1], coarse);
             Vector3 p10 = Intersect(cubePositions, cubeDensity, inside[1], outside[0], coarse);
             Vector3 p11 = Intersect(cubePositions, cubeDensity, inside[1], outside[1], coarse);
-            AddTriangle(p00, p01, p11, outward, positions, indices, vertexLookup);
-            AddTriangle(p00, p11, p10, outward, positions, indices, vertexLookup);
+            AddTriangle(p00, p01, p11, outward, coarse, positions, indices, vertexLookup);
+            AddTriangle(p00, p11, p10, outward, coarse, positions, indices, vertexLookup);
         }
     }
 
@@ -475,11 +475,24 @@ internal static class TerrainSparseBrickMesher
         return -Lerp(z0, z1, tz);
     }
 
+    private static Vector3 SampleCoarseGradient(float[] coarse, Vector3 position)
+    {
+        float offset = MicroCellSizeMeters * 0.5f;
+        Vector3 dx = new(offset, 0f, 0f);
+        Vector3 dy = new(0f, offset, 0f);
+        Vector3 dz = new(0f, 0f, offset);
+        return new Vector3(
+            SampleCoarseDensity(coarse, position + dx) - SampleCoarseDensity(coarse, position - dx),
+            SampleCoarseDensity(coarse, position + dy) - SampleCoarseDensity(coarse, position - dy),
+            SampleCoarseDensity(coarse, position + dz) - SampleCoarseDensity(coarse, position - dz));
+    }
+
     private static void AddTriangle(
         Vector3 a,
         Vector3 b,
         Vector3 c,
         Vector3 targetNormal,
+        float[] coarse,
         List<Vector3> positions,
         List<uint> indices,
         Dictionary<VertexKey, uint> vertexLookup)
@@ -488,7 +501,15 @@ internal static class TerrainSparseBrickMesher
         if (!float.IsFinite(cross.X) || !float.IsFinite(cross.Y) ||
             !float.IsFinite(cross.Z) || cross.LengthSquared() <= 1e-12f)
             return;
-        if (Vector3.Dot(cross, targetNormal) < 0f)
+        Vector3 centroid = (a + b + c) / 3f;
+        Vector3 gradient = SampleCoarseGradient(coarse, centroid);
+        float gradientLengthSquared = gradient.LengthSquared();
+        // The sampled density is positive inside solid, so -gradient points into air.
+        Vector3 outward = float.IsFinite(gradientLengthSquared) &&
+                          gradientLengthSquared > 1e-10f
+            ? -gradient
+            : targetNormal;
+        if (Vector3.Dot(cross, outward) < 0f)
             (b, c) = (c, b);
 
         uint ia = AddVertex(a, positions, vertexLookup);

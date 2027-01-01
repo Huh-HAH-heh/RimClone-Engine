@@ -70,7 +70,7 @@ internal static class HumanoidRagdollDefinition
             new(
                 HumanoidJointConstraintKind.Hinge,
                 0f, 0f, 0f,
-                140f * DegreesToRadians,
+                135f * DegreesToRadians,
                 Vector3.UnitZ),
 
         HumanoidBone.LeftLeg or HumanoidBone.RightLeg =>

@@ -85,7 +85,7 @@ Page table и два page SSBO имеют разную ёмкость: page tabl
 - Физический backend — `Ahwoo.Brutal.Jolt` (`Brutal.JoltApi`).
 - Статические коллайдеры террейна строятся блоками **16 м** (`ChunkSizeMeters = 16`).
 - Горизонтальный радиус активной области — 2 блока от центрального блока камеры: это до **5 × 5 колонок** по X/Z. Вертикальные блоки выбираются по всей высоте мира.
-- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 2 м (8 × 8 × 8 ячеек на полный 16-метровый чанк); пересечения на рёбрах тетраэдров уточняются по трилинейному полю, координаты вершин локальны относительно начала чанка. Шаг 2 м — компромисс количества треугольников, а не гарантия сантиметрового совпадения; фактическая ошибка измеряется через `PHYSICS_SDF_ALIGNMENT_CHECK`.
+- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 1 м (16 × 16 × 16 ячеек на полный 16-метровый чанк); пересечения на рёбрах тетраэдров уточняются по исходному трилинейному полю. Перед записью каждого треугольника его winding проверяется по центральному градиенту того же Q8-поля в центре треугольника; при вырожденном градиенте используется направление из разделения solid/air. Это необходимо, потому что физические контакты Jolt `MeshShape` односторонние. Для `RayCast`/`ShapeCast` запросов, которым нужна обратная сторона, задаётся `BackFaceMode.CollideWithBackFaces`; `FootholdQuery` уже включает этот режим. Измеряемая ошибка поверхности проверяется через `PHYSICS_SDF_ALIGNMENT_CHECK`, а не выводится из шага микросетки.
 - Начальная residency может собираться асинхронно. После commit кисти `Program` синхронно строит/применяет SparseBrick page patch, передаёт immutable page table в `TerrainPhysicsWorld.SetSparseBrickSnapshot`, затем вызывает `OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)`. Активные resident chunks в edit AABB + 4 м halo пересобираются и заменяются в том же кадре.
 - Гравитация: (0, -9.81, 0). Фиксированный шаг: 1/60 с; до четырёх подшагов за кадр.
 - Сэмплинг Jolt включает обе граничные плоскости чанка `0..16` м и положительный 4-метровый sample за концом для trilinear interpolation. Соседние чанки используют одинаковые граничные значения и tetrahedral decomposition.
@@ -695,7 +695,7 @@ QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q
 
 ### Jolt terrain collision and residency
 
-A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the same visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 2 m micro-grid (8 cells per chunk axis) tessellates that field. This reduces triangle generation/cooking cost but cannot represent every sub-cell feature or guarantee centimeter-level alignment. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. Triangle winding points from positive Jolt interior toward SparseBrick air (`SDF > 0`). `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B` and toggling `F6` run a terrain-only Jolt `CastRay`; inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK` (target `abs(deltaY) < 0.15 m`).
+A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the same visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 1 m micro-grid (16 cells per chunk axis) tessellates that field. Each triangle's winding is checked against the central-difference gradient of the same trilinear Q8 field at its centroid, with the solid/air direction as a fallback for a flat gradient. This makes the one-sided simulation mesh face outward toward air; Jolt does not make rigid-body mesh contacts double-sided through query flags. `FootholdQuery` uses `BackFaceMode.CollideWithBackFaces` for its shape cast. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B` and toggling `F6` run a terrain-only Jolt `CastRay`; inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK` (target `abs(deltaY) < 0.15 m`).
 
 When a rebuilt static terrain mesh has triangles, the old static Jolt body is
 removed and destroyed and a new static body is created from the new
@@ -1009,6 +1009,10 @@ equipment without discarding clothing geometry or visor glow.
 ## Jolt Active Ragdoll
 
 Y, T, Shift+T and confirmed free fall activate the physical ragdoll.
+Immediately before creation, the current support is queried and the complete
+pose/root offset is raised by 0.08 m along its contact normal; when no support
+is found, the normalized CharacterVirtual up vector is used. This translates
+all eleven capsule bodies together without changing their relative pose.
 Capsules use their full nominal radius; forearms and lower legs are 0.16 m
 longer overall. Every body uses `MotionQuality.LinearCast`, friction 0.90,
 restitution 0.05, linear damping 0.45 and angular damping 0.75. Current pose
@@ -1019,8 +1023,7 @@ BindPose directions define the local joint frames: twist axes follow the
 parent-to-child bone vector, and plane axes are projected from the anatomical
 forward/back direction into the perpendicular bend plane. Shoulders/hips use
 Pyramid swing limits of 55°/45° and ±25° twist; chest/head use 25°/20° and
-±20° twist. Elbows and knees use one-sided Hinge constraints: 0°..140° for
-elbows and 0°..135° for knees. Their remaining axial rotation is locked rather
+±20° twist. Elbows and knees use one-sided Hinge constraints with a 0°..135° flexion range. While the hinge blocks reverse bending, it also locks axial twist instead of permitting a separate ±10° range. Their remaining axial rotation is locked rather
 than allowed to reverse the joint. In Fallen, all hinge and swing/twist motors
 start Off with zero torque; only the 0.55 s Recover phase restores bounded
 motor torque and calls
