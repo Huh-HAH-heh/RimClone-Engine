@@ -9,8 +9,8 @@ namespace RimClone.Engine.Characters;
 /// </summary>
 internal sealed class ProceduralHumanoidAnimator
 {
-    private const float ArmDropRadians = 68f * (MathF.PI / 180f);
-    private const float ElbowBendRadians = 15f * (MathF.PI / 180f);
+    private const float ArmDropRadians = 72f * (MathF.PI / 180f);
+    private const float ElbowBendRadians = 16f * (MathF.PI / 180f);
 
     private readonly HumanoidBone[] _nodeBones;
     private readonly Quaternion _leftArmDown;
@@ -60,27 +60,21 @@ internal sealed class ProceduralHumanoidAnimator
         float lookYaw,
         float lookPitch,
         float gaitPhase,
-        bool reaching,
-        bool preserveClipLimbs)
+        float actualSpeed,
+        float idleBreathPhase,
+        bool reaching)
     {
         HumanoidBone bone = _nodeBones[nodeIndex];
         if (bone == HumanoidBone.Count)
-            return;
-
-        if (preserveClipLimbs &&
-            (bone == HumanoidBone.LeftArm ||
-             bone == HumanoidBone.RightArm ||
-             bone == HumanoidBone.LeftForeArm ||
-             bone == HumanoidBone.RightForeArm))
             return;
 
         float stance = Math.Clamp(stanceHeight, 0f, 1f);
         float prone = 1f - SmoothStep(0f, 0.35f, stance);
         float crouch = 1f - SmoothStep(0.35f, 1f, stance);
         float scale = MathF.Max(modelScale, 1e-4f);
-        float gaitWave = MathF.Sin(gaitPhase);
-        float armSwing = gaitWave * 0.26f * (1f - prone);
-        float crawlSwing = gaitWave * 0.34f * prone;
+        float movementWeight = SmoothStep(0.08f, 1.70f, MathF.Max(actualSpeed, 0f));
+        float armSwing = MathF.Sin(gaitPhase) * 0.34f * movementWeight;
+        float idleBreath = MathF.Sin(idleBreathPhase) * (1f - movementWeight);
         float leanRoll = lean * (12f * MathF.PI / 180f);
         Quaternion armLean = Quaternion.CreateFromAxisAngle(
             Vector3.UnitZ,
@@ -124,7 +118,9 @@ internal sealed class ProceduralHumanoidAnimator
             case HumanoidBone.Spine2:
                 rotation = Compose(
                     rotation,
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, bodyPitch * 0.24f + prone * 0.43f),
+                    Quaternion.CreateFromAxisAngle(
+                        Vector3.UnitX,
+                        bodyPitch * 0.24f + prone * 0.43f + idleBreath * 0.012f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitZ, leanRoll * 0.36f + bodyRoll * 0.28f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.28f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.22f));
@@ -141,15 +137,18 @@ internal sealed class ProceduralHumanoidAnimator
                 rotation = Compose(
                     rotation,
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, lookYaw * 0.72f),
-                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -lookPitch * 0.72f - prone * 0.12f + bodyPitch * 0.10f),
+                    Quaternion.CreateFromAxisAngle(
+                        Vector3.UnitX,
+                        -lookPitch * 0.72f - prone * 0.12f + bodyPitch * 0.10f -
+                        idleBreath * 0.006f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -lean * (18f * MathF.PI / 180f) + bodyRoll * 0.14f));
                 break;
 
             case HumanoidBone.LeftArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.Slerp(Quaternion.Identity, _leftArmDown, 1f - prone),
-                    Quaternion.CreateFromAxisAngle(_leftArmSwingAxis, armSwing + crawlSwing),
+                    _leftArmDown,
+                    Quaternion.CreateFromAxisAngle(_leftArmSwingAxis, -armSwing + prone * 0.18f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : prone * 0.78f),
                     armLean);
                 break;
@@ -157,8 +156,8 @@ internal sealed class ProceduralHumanoidAnimator
             case HumanoidBone.RightArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.Slerp(Quaternion.Identity, _rightArmDown, 1f - prone),
-                    Quaternion.CreateFromAxisAngle(_rightArmSwingAxis, -armSwing - crawlSwing),
+                    _rightArmDown,
+                    Quaternion.CreateFromAxisAngle(_rightArmSwingAxis, armSwing - prone * 0.18f),
                     Quaternion.CreateFromAxisAngle(Vector3.UnitX, reaching ? -0.32f : prone * 0.78f),
                     armLean);
                 break;
@@ -166,19 +165,19 @@ internal sealed class ProceduralHumanoidAnimator
             case HumanoidBone.LeftForeArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.Slerp(Quaternion.Identity, _leftForeArmBend, 1f - prone * 0.6f),
+                    _leftForeArmBend,
                     Quaternion.CreateFromAxisAngle(
                         Vector3.UnitX,
-                        reaching ? -0.75f : 0.03f + crouch * 0.12f + crawlSwing * 0.45f));
+                        reaching ? -0.75f : 0.03f + crouch * 0.12f));
                 break;
 
             case HumanoidBone.RightForeArm:
                 rotation = Compose(
                     rotation,
-                    Quaternion.Slerp(Quaternion.Identity, _rightForeArmBend, 1f - prone * 0.6f),
+                    _rightForeArmBend,
                     Quaternion.CreateFromAxisAngle(
                         Vector3.UnitX,
-                        reaching ? -0.75f : 0.03f + crouch * 0.12f - crawlSwing * 0.45f));
+                        reaching ? -0.75f : 0.03f + crouch * 0.12f));
                 break;
         }
     }
@@ -205,7 +204,8 @@ internal sealed class ProceduralHumanoidAnimator
 
         Vector3 desiredDirection = Vector3.Normalize(
             outward * MathF.Cos(ArmDropRadians) -
-            Vector3.UnitY * MathF.Sin(ArmDropRadians));
+            Vector3.UnitY * MathF.Sin(ArmDropRadians) +
+            Vector3.UnitZ * 0.10f);
 
         Quaternion inverseShoulderRotation = Quaternion.Inverse(shoulderWorldRotation);
         Vector3 restLocal = Vector3.Transform(restDirection, inverseShoulderRotation);

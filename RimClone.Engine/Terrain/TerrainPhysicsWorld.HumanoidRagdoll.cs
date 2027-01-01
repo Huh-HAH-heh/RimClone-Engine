@@ -144,7 +144,8 @@ internal sealed partial class TerrainPhysicsWorld
             {
                 using var shapeSettings = CapsuleShapeSettings.Create(
                     HumanoidRagdollDefinition.CapsuleHalfHeights[i],
-                    HumanoidRagdollDefinition.CapsuleRadii[i]);
+                    HumanoidRagdollDefinition.CapsuleRadii[i] *
+                    HumanoidRagdollDefinition.CapsuleRadiusScale);
                 using Shape shape = shapeSettings.CreateShape();
                 if (shape.IsNull())
                     throw new InvalidOperationException($"Failed to create ragdoll capsule for {bones[i]}.");
@@ -186,7 +187,20 @@ internal sealed partial class TerrainPhysicsWorld
                 constraint.SetPlaneHalfConeAngle(0.82f);
                 constraint.SetTwistMinAngle(-0.90f);
                 constraint.SetTwistMaxAngle(0.90f);
-                constraint.SetMaxFrictionTorque(2.0f);
+                constraint.SetMaxFrictionTorque(1.2f);
+
+                using var swingMotor = MotorSettings.Create(
+                    frequency: 3.0f,
+                    damping: 0.92f,
+                    forceLimit: 70f,
+                    torqueLimit: 70f);
+                using var twistMotor = MotorSettings.Create(
+                    frequency: 2.6f,
+                    damping: 0.95f,
+                    forceLimit: 55f,
+                    torqueLimit: 55f);
+                constraint.SetSwingMotorSettings(swingMotor);
+                constraint.SetTwistMotorSettings(twistMotor);
                 settings.SetPartToParent(i, constraint);
             }
 

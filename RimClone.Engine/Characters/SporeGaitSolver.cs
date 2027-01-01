@@ -28,20 +28,16 @@ internal readonly record struct SporeFootPose(
 /// </summary>
 internal sealed class SporeGaitSolver
 {
-    private const float StrideLength = 0.64f;
     private const float StrideAmplitude = 0.32f;
     private const float SwingHeight = 0.14f;
     private const float HipWidth = 0.14f;
     private const float MaximumLegFraction = 0.96f;
     private const float SteepSlopeUpDot = 0.5735764f;
 
-    private Vector3 _previousCapsulePosition;
     private Vector3 _supportUp = Vector3.UnitY;
     private SporeFootPose _left;
     private SporeFootPose _right;
-    private bool _hasPreviousCapsulePosition;
     private bool _missReported;
-    private float _distanceTravelled;
     private float _gaitPhase;
     private float _movementScale = 1f;
 
@@ -68,9 +64,6 @@ internal sealed class SporeGaitSolver
         _supportUp = NormalizeOr(supportUp, Vector3.UnitY);
         right = NormalizeOnPlane(right, _supportUp, Vector3.UnitX);
         forward = NormalizeOnPlane(forward, _supportUp, Vector3.UnitZ);
-        _previousCapsulePosition = capsulePosition;
-        _hasPreviousCapsulePosition = true;
-        _distanceTravelled = 0f;
         _gaitPhase = 0f;
         _missReported = false;
         LandedThisUpdate = false;
@@ -94,7 +87,8 @@ internal sealed class SporeGaitSolver
         Vector3 leftThighWorld,
         Vector3 rightThighWorld,
         float maxLegLength,
-        Vector3 supportUp = default)
+        Vector3 supportUp = default,
+        float gaitPhase = 0f)
     {
         LandedThisUpdate = false;
         if (deltaTime <= 0f || !float.IsFinite(deltaTime))
@@ -104,18 +98,7 @@ internal sealed class SporeGaitSolver
         right = NormalizeOnPlane(right, _supportUp, Vector3.UnitX);
         forward = NormalizeOnPlane(forward, _supportUp, Vector3.UnitZ);
 
-        if (_hasPreviousCapsulePosition)
-        {
-            Vector3 displacement = capsulePosition - _previousCapsulePosition;
-            displacement -= _supportUp * Vector3.Dot(displacement, _supportUp);
-            float distanceSquared = displacement.LengthSquared();
-            if (float.IsFinite(distanceSquared) && distanceSquared < 0.75f * 0.75f)
-                _distanceTravelled += MathF.Sqrt(distanceSquared);
-        }
-        _previousCapsulePosition = capsulePosition;
-        _hasPreviousCapsulePosition = true;
-
-        float cycle = _distanceTravelled / StrideLength;
+        float cycle = float.IsFinite(gaitPhase) ? gaitPhase / MathF.Tau : 0f;
         float leftPhase = Fraction(cycle);
         float rightPhase = Fraction(cycle + 0.5f);
         bool leftWasSwinging = _left.IsSwinging;

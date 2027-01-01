@@ -535,13 +535,10 @@ the original body range; this is the body mask that prevents the base surface
 from z-fighting or showing through the clothing. Geometry is extracted once
 during import, not per frame.
 
-The target `human_base.glb` is always loaded read-only and contributes the
-only visible skin: `Body - Human Complete` with its 49-bone SS3D palette.
-If `Assets/Models/human_clips.glb` is missing, a background download saves
-three.js `Soldier.glb` there (fallback: `Xbot.glb`). SharpGLTF.Toolkit reads
-Idle, Walk and Run rotation tracks only and retargets 17 local bones with
-`ss3dBindRot * (Inverse(donorBindRot) * donorAnimRot)`. The donor mesh is
-never rendered and no donor data is written to `human_base.glb`.
+The target `human_base.glb` is loaded locally and read-only. It supplies
+the only visible mesh (`Body - Human Complete`) and the original 49-bone
+SS3D palette. All motion is procedurally evaluated from its bind pose;
+there is no external donor file, baked clip or animation download.
 
 
 GetPelvisDrop converts support points to metres relative to the capsule lower
@@ -830,8 +827,7 @@ sockets are transformed back only after the local pose is complete.
 
 ### Coordinate-space invariant
 
-The SS3D skeleton is driven by retargeted local rotation channels from the
-separate animation donor. Foot support probes remain available for terrain
+The SS3D skeleton is driven by procedural bind-pose transforms and a distance-driven sagittal gait. Foot support probes remain available for terrain
 support, speed braking and F7 diagnostics, but their synthetic step targets
 do not write the rendered leg pose. The final instance transform alone places
 the skinned rig in world space. The visor emissive contribution is multiplied
@@ -845,7 +841,7 @@ Jolt Ragdoll after a manual action, hit or confirmed free fall. Automatic
 activation requires `!CharacterVirtual.IsSupported()` continuously for at
 least 0.40 s and world vertical velocity below -6.0 m/s. There is no
 height-drop or steep-slope auto-trigger. HumanoidUnitSystem copies the current
-retargeted SS3D pose into SkeletonPose, creates the Ragdoll in the same
+procedural SS3D pose into SkeletonPose, creates the Ragdoll in the same
 PhysicsSystem, then disposes CharacterVirtual. The inherited capsule velocity
 is capped at 12 m/s before transfer to ragdoll bodies.
 
@@ -948,7 +944,7 @@ speed while a terrain support is present, a 2.5 s rest timer starts. It then
 drives the ragdoll toward an upright SkeletonPose with
 Jolt's DriveToPoseUsingKinematics (0.55 s blend). The ragdoll is removed,
 CharacterVirtual is recreated above the nearest support plane, and
-the retargeted Idle/Walk/Run blend resumes. Y still permits manual
+the distance-driven procedural gait resumes. Y still permits manual
 recovery.
 
 
@@ -966,87 +962,55 @@ The `Entity Sandbox` UI is grouped into `Humanoid (SS3D)`, `Humanoid Physics & R
 ## Humanoid foothold query and F7 debug view
 
 `FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and
-`NarrowPhaseQuery.CastShape` per candidate step. The query sweeps from 0.20 m
-above the requested foot position to 0.55 m below ## Humanoid foothold query and F7 debug view
+`NarrowPhaseQuery.CastShape` per candidate step. The sweep runs from 0.20 m
+above the requested foot position to 0.55 m below it. Only resident terrain
+and registered CubeGrid bodies are accepted. When a terrain collider is not
+resident, the query falls back to the immutable `TerrainDensitySnapshot`.
 
-`FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and
-`NarrowPhaseQuery.CastShape` per candidate step. The query sweeps from 0.20 m
-above the requested foot position to 0.55 m below it and accepts only resident
-terrain and registered CubeGrid bodies. It preserves the contact point,
-normal and support velocity. If a terrain collider is not resident, it falls
-back to the current immutable `TerrainDensitySnapshot` and derives a normal
-from the density gradient. The query feeds support diagnostics and movement
-braking only; it does not trigger ragdoll on slopes or on contact loss.
+`SporeGaitSolver` consumes the unit's single distance-driven gait phase.
+Each foot follows a forward/up sinusoid with fixed lateral separation. Its
+ground height and normal come from FootholdQuery; the candidate is clamped
+to a 0.96 × `MaxLegLength` sphere centered at its own thigh. F7 shows the
+actual queried contacts and surface normals.
 
-`SporeGaitSolver` gathers left/right contact candidates and reduces requested
-capsule speed when support is missing. These candidates are retained for
-support diagnostics; the old procedural swing and knee IK no longer control
-the visible leg rotations. Press `F7` to toggle `Show Footholds`; the overlay
-draws actual support contacts, surface normals and their connecting line.
+## SS3D human_base.glb procedural pose
 
-## SS3D human_base.glb skeleton binding
+`Assets/Models/human_base.glb` is read-only and remains the only visual mesh
+and skeleton. Runtime imports only `Body - Human Complete`, keeping the
+original 49-joint `Skin.Joints` ordering.
 
-`Assets/Models/human_base.glb` remains the only visual mesh and skeleton.
-It has a 49-joint `Skin.Joints` palette. Runtime imports only
-`Body - Human Complete`; `Body - Human Eyes` and the other 17 duplicate or
-accessory meshes are rejected before geometry packing.
+Every pose starts from the imported BindPose. Both upper arms are rotated
+from their upper-arm-to-forearm bind vectors to a 72-degree-down orientation
+with a small forward bias. The forearms receive a 16-degree forward bend.
+Arms swing in opposition to the legs, with amplitude scaled by actual
+horizontal CharacterVirtual movement.
 
-The 17 retarget targets are Hips, Spine, Chest/Spine2, Neck, Head, left/right
-upper arms, forearms, hands, thighs, lower legs and feet. Names are resolved
-after stripping exporter prefixes and punctuation, so both SS3D names such
-as `upper_arm_l` and donor names such as `mixamorigLeftArm` resolve to the
-same semantic bone.
+The gait phase advances only by `planarCapsuleDisplacement / 0.64 m`.
+Below 0.08 m/s it exponentially settles to the neutral stance, so a unit
+cannot run in place when blocked. Chest and head retain subtle idle breathing.
 
-For each donor rotation sample the retargeter computes
-`deltaRot = Inverse(donorBindRot) * donorAnimRot` and applies
-`ss3dBindRot * deltaRot`. The animation blend is evaluated in local space
-before the SS3D node hierarchy and complete 49-entry skin palette are
-rebuilt. Procedural posture still adds pelvis/spine/head offsets, while
-donor clips own the limb rotations. The donor geometry is never rendered.
+Legs use an analytic two-bone solution constrained to each leg's sagittal
+Forward-Up plane. The knee bends only forward inside that plane; no lateral
+pole or FABRIK iteration is used. The ankle receives the surface normal tilt
+while preserving its imported bind-pose twist.
 
-The upload path remains unchanged: `HumanoidUnitSystem.EvaluatePose` fills
-each unit's `SkinMatrices`; `VulkanTerrainRenderer.PrepareSkinnedEntityPass`
-copies the full matrix span into the frame's mapped bone SSBO, flushes it and
-records the host-write-to-vertex-shader barrier. The original glTF joint
-ordering used by `JOINTS_0` remains intact.
+## Wardrobe PBR and EVA composite reflection
 
-## SS3D clip retargeting and physical speed synchronization
+All WardrobeSystem presets and shell layers remain active: Civilian, Worker,
+Security and EVA Suit keep their original body coverage, offsets and visor
+emission mask. Metallic helmet, torso composite plates, gloves and boot
+details use stronger metallic channels; cloth sleeves and trousers remain
+rough. `SkinnedEntity.frag` blends a brighter sky/ground hemisphere along
+`reflect(-V, N)`, adding readable reflection and specular highlights to dark
+equipment without discarding clothing geometry or visor glow.
 
-When `Assets/Models/human_clips.glb` is absent, the background loader first
-downloads the three.js `Soldier.glb` donor and falls back to `Xbot.glb`.
-The validated GLB is saved only as `human_clips.glb`; `human_base.glb` is
-never used as a download destination or modified. SharpGLTF.Toolkit reads
-only the donor's Idle, Walk and Run rotation tracks for the 17 mapped bones.
+## Jolt Active Ragdoll
 
-After each CharacterVirtual update, locomotion measures the actual planar
-capsule displacement: `actualSpeed = planarDisplacement / dt`. Below
-0.08 m/s the blend is exactly Idle=1, Walk=0, Run=0. Above the stop threshold
-Idle crossfades into Walk and Walk into Run. Walk and Run clip time advances
-by `(actualSpeed / clipReferenceSpeed) * dt`, so a blocked capsule stops
-advancing its movement cycle instead of running in place.
-
-## SS3D mesh filtering and mannequin material
-
-The bundled `human_base.glb` contains 19 skinned mesh nodes, but runtime
-imports only `Body - Human Complete` with its shared 49-joint skin.
-Startup reports `RIG_MESH_FILTER selected=1 ignored=18`.
-
-Wardrobe-off rendering discards the generated clothing shell and uses a
-constant neutral body albedo (0.72, 0.70, 0.68), roughness 0.65 and metallic
-0.05. Procedural textile fibers, panel seams, edge wear and world-space
-surface noise are bypassed for this mannequin path; direct sun and the
-sky/ground hemisphere remain active.
-
-## Jolt ragdoll activation safeguards
-
-Y, T and Shift+T remain explicit ragdoll activation paths. Automatic ragdoll
-requires CharacterVirtual to remain unsupported for at least 0.40 s while
-world vertical velocity is below -6.0 m/s. Losing a foothold query or running
-down a slope is not sufficient to trigger it. Before creation, the current
-Jolt pose matrices are passed to
-`RagdollSettings.DisableParentChildCollisions`; Brutal.Jolt builds and
-assigns the GroupFilterTable and disables parent/child and overlapping body
-pairs. `Stabilize()` is checked immediately before `CreateRagdoll`. Inherited
-capsule velocity is capped at 12 m/s before transfer. Automatic recovery
-still requires stable terrain support for 2.5 seconds and uses the existing
-0.55-second kinematic stand-up blend.
+Y, T, Shift+T and confirmed free fall activate the physical ragdoll. Capsule
+radii are scaled to 0.90× their base value to reduce overlap at activation.
+Current pose matrices feed `DisableParentChildCollisions` before creation
+and `Stabilize()` is checked before `CreateRagdoll`. Swing/twist constraints
+use damped spring motors with bounded torque. During recovery the current
+ragdoll pose and upright target are passed to
+`Ragdoll.DriveToPoseUsingMotors(prevPose, targetPose, dt)`, driving the body
+physically rather than teleporting it.

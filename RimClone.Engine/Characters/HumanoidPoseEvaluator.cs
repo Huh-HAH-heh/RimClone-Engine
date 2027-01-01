@@ -5,9 +5,8 @@ using Brutal.Numerics;
 namespace RimClone.Engine.Characters;
 
 /// <summary>
-/// Rebuilds every local node transform from the imported BindPose, then
-/// applies procedural posture, world-space foot targets and IK. glTF clips are
-/// metadata only and are never sampled by the runtime pose path.
+/// Rebuilds the SS3D bind pose, applies procedural posture and limb motion,
+/// then solves both legs analytically in sagittal Forward-Up planes.
 /// </summary>
 internal sealed class HumanoidPoseEvaluator
 {
@@ -89,7 +88,9 @@ internal sealed class HumanoidPoseEvaluator
         HumanoidHands hands,
         Vector3 interactionTargetWorld,
         bool hasInteractionTarget,
-        in HumanoidAnimationBlend animationBlend,
+        float actualSpeed,
+        float idleBreathPhase,
+        float maxLegLength,
         bool solveFootIk,
         Span<Matrix4x4> skinningMatrices,
         out Matrix4x4 leftHandSocketWorld,
@@ -102,7 +103,8 @@ internal sealed class HumanoidPoseEvaluator
             0f);
         ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
 
-        // Start from the SS3D bind pose, then apply the retargeted donor clip.
+        // Always start from the imported SS3D BindPose. Both arms are lowered
+        // by the procedural animator before node matrices are rebuilt.
         for (int i = 0; i < nodes.Length; i++)
         {
             HumanoidRigNode node = nodes[i];
@@ -111,7 +113,6 @@ internal sealed class HumanoidPoseEvaluator
             _nodeTranslations[i] = node.BaseTranslation;
         }
 
-        ApplyRetargetedAnimation(animationBlend);
 
         Quaternion yawRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
         bodyRotation = bodyRotation.LengthSquared() > 1e-6f
@@ -153,13 +154,14 @@ internal sealed class HumanoidPoseEvaluator
                 lookYaw,
                 lookPitch,
                 gaitPhase,
-                reaching,
-                preserveClipLimbs: true);
+                actualSpeed,
+                idleBreathPhase,
+                reaching);
         }
 
         RebuildWorldMatrices();
 
-        // Retargeted clip rotations own visible legs; foot probes remain support data.
+        // Foothold-corrected sagittal IK owns visible legs; contacts stay terrain-driven.
         Matrix4x4 modelToWorld =
             Matrix4x4.CreateScale(modelScale) *
             Matrix4x4.CreateFromQuaternion(bodyRotation) *
@@ -167,12 +169,13 @@ internal sealed class HumanoidPoseEvaluator
         if (!Matrix4x4.Invert(modelToWorld, out Matrix4x4 worldToModel))
             worldToModel = Matrix4x4.Identity;
 
+        Vector3 bodyUpWorld = Vector3.Transform(Vector3.UnitY, bodyRotation);
         float leftFootOffset = GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
         float rightFootOffset = GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
         Vector3 leftFootWorld =
-            leftFoot.WorldPosition + NormalizeOrUp(leftFoot.WorldNormal) * leftFootOffset;
+            leftFoot.WorldPosition + bodyUpWorld * leftFootOffset;
         Vector3 rightFootWorld =
-            rightFoot.WorldPosition + NormalizeOrUp(rightFoot.WorldNormal) * rightFootOffset;
+            rightFoot.WorldPosition + bodyUpWorld * rightFootOffset;
         Vector3 leftTarget = Vector3.Transform(leftFootWorld, worldToModel);
         Vector3 rightTarget = Vector3.Transform(rightFootWorld, worldToModel);
         Vector3 leftNormal = NormalizeOrUp(
@@ -182,21 +185,23 @@ internal sealed class HumanoidPoseEvaluator
 
         if (solveFootIk)
         {
-            Vector3 forwardModel = Vector3.TransformNormal(
-                Vector3.Transform(Vector3.UnitZ, bodyRotation), worldToModel);
-            forwardModel = forwardModel.LengthSquared() > 1e-8f
-                ? Vector3.Normalize(forwardModel)
-                : Vector3.UnitZ;
+            Vector3 forwardModel = NormalizeOr(
+                Vector3.TransformNormal(
+                    Vector3.Transform(Vector3.UnitZ, bodyRotation), worldToModel),
+                Vector3.UnitZ);
+            Vector3 upModel = NormalizeOr(
+                Vector3.TransformNormal(bodyUpWorld, worldToModel),
+                Vector3.UnitY);
 
             if (leftFoot.SupportContact.IsValid || leftFoot.StepTargetContact.IsValid)
                 SolveLeg(
                     HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot,
-                    leftTarget, leftNormal, forwardModel);
+                    leftTarget, leftNormal, forwardModel, upModel, maxLegLength);
 
             if (rightFoot.SupportContact.IsValid || rightFoot.StepTargetContact.IsValid)
                 SolveLeg(
                     HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot,
-                    rightTarget, rightNormal, forwardModel);
+                    rightTarget, rightNormal, forwardModel, upModel, maxLegLength);
         }
 
         if (reaching)
@@ -216,7 +221,7 @@ internal sealed class HumanoidPoseEvaluator
         {
             HumanoidHandSide supportSide = hands.SupportHand;
             Vector3 weaponHand = NodePosition(weaponHandNode);
-            // Xbot faces +Z in model space. The support hand meets the weapon
+            // SS3D faces +Z in model space. The support hand meets the weapon
             // just ahead of the selected firing/grip hand.
             Vector3 foreGrip = weaponHand + Vector3.UnitZ * 0.24f - Vector3.UnitY * 0.025f;
             SolveArm(
@@ -380,67 +385,15 @@ internal sealed class HumanoidPoseEvaluator
         WriteSkinMatrices(skinningMatrices);
     }
 
-    private void ApplyRetargetedAnimation(in HumanoidAnimationBlend blend)
-    {
-        HumanoidAnimationClip? idle = _rig.GetClip(HumanoidClipId.Idle);
-        HumanoidAnimationClip? walk = _rig.GetClip(HumanoidClipId.Walk);
-        HumanoidAnimationClip? run = _rig.GetClip(HumanoidClipId.Run);
-
-        for (int nodeIndex = 0; nodeIndex < _rig.RigNodes.Length; nodeIndex++)
-        {
-            Quaternion rotation = _rig.RigNodes[nodeIndex].BaseRotation;
-            float totalWeight = 0f;
-            BlendClip(idle, blend.IdleTime, blend.IdleWeight,
-                nodeIndex, ref rotation, ref totalWeight);
-            BlendClip(walk, blend.WalkTime, blend.WalkWeight,
-                nodeIndex, ref rotation, ref totalWeight);
-            BlendClip(run, blend.RunTime, blend.RunWeight,
-                nodeIndex, ref rotation, ref totalWeight);
-
-            if (totalWeight > 1e-5f)
-                _nodeLocalRotations[nodeIndex] = Quaternion.Normalize(rotation);
-        }
-    }
-
-    private static void BlendClip(
-        HumanoidAnimationClip? clip,
-        float time,
-        float weight,
-        int nodeIndex,
-        ref Quaternion blended,
-        ref float totalWeight)
-    {
-        if (clip is null || weight <= 1e-5f ||
-            (uint)nodeIndex >= (uint)clip.NodeTracks.Length ||
-            clip.Info.Duration <= 1e-5f)
-            return;
-
-        SharpGLTF.Animations.ICurveSampler<Quaternion>? sampler =
-            clip.NodeTracks[nodeIndex]?.Rotation;
-        if (sampler is null)
-            return;
-
-        Quaternion sample = sampler.GetPoint(
-            Math.Clamp(time, 0f, clip.Info.Duration));
-        if (sample.LengthSquared() < 1e-10f)
-            return;
-        sample = Quaternion.Normalize(sample);
-
-        float nextWeight = totalWeight + weight;
-        blended = totalWeight <= 1e-5f
-            ? sample
-            : Quaternion.Normalize(Quaternion.Slerp(
-                blended, sample, weight / nextWeight));
-        totalWeight = nextWeight;
-    }
-
     private void SolveLeg(
         HumanoidBone upperBone,
         HumanoidBone lowerBone,
         HumanoidBone footBone,
         Vector3 targetFoot,
         Vector3 targetNormal,
-        Vector3 poleForward)
+        Vector3 forwardModel,
+        Vector3 upModel,
+        float maxLegLength)
     {
         if (!_rig.TryGetBoneNodeIndex(upperBone, out int upperNode) ||
             !_rig.TryGetBoneNodeIndex(lowerBone, out int lowerNode) ||
@@ -455,28 +408,49 @@ internal sealed class HumanoidPoseEvaluator
         if (upperLength < 1e-4f || lowerLength < 1e-4f)
             return;
 
-        float maximumReach = (upperLength + lowerLength) * 0.96f;
+        // Each leg is solved in its own Forward-Up sagittal slice.
+        Vector3 planeNormal = NormalizeOr(
+            Vector3.Cross(forwardModel, upModel),
+            Vector3.UnitX);
         Vector3 hipToTarget = targetFoot - hip;
-        float targetDistanceSquared = hipToTarget.LengthSquared();
-        if (targetDistanceSquared > maximumReach * maximumReach)
-            targetFoot = hip + hipToTarget * (maximumReach / MathF.Sqrt(targetDistanceSquared));
+        hipToTarget -= planeNormal * Vector3.Dot(hipToTarget, planeNormal);
 
-        SporeFabrikSolver.Solve(
-            hip,
-            knee,
-            targetFoot,
-            upperLength,
-            lowerLength,
-            poleForward,
-            out Vector3 solvedKnee,
-            out Vector3 solvedAnkle);
+        float thighReach = MathF.Max(0.05f, maxLegLength * 0.96f);
+        float targetLengthSquared = hipToTarget.LengthSquared();
+        if (targetLengthSquared > thighReach * thighReach)
+            hipToTarget *= thighReach / MathF.Sqrt(targetLengthSquared);
+
+        float distance = hipToTarget.Length();
+        if (distance < 1e-5f)
+            return;
+
+        float minimumReach = MathF.Abs(upperLength - lowerLength) + 1e-4f;
+        float maximumReach = MathF.Min(
+            (upperLength + lowerLength) * 0.96f,
+            thighReach);
+        float reach = Math.Clamp(
+            distance, minimumReach, MathF.Max(minimumReach, maximumReach));
+        Vector3 axis = hipToTarget / distance;
+
+        Vector3 sagittalBend = NormalizeOr(
+            Vector3.Cross(planeNormal, axis),
+            forwardModel);
+        if (Vector3.Dot(sagittalBend, forwardModel) < 0f)
+            sagittalBend = -sagittalBend;
+
+        float along = (
+            upperLength * upperLength -
+            lowerLength * lowerLength +
+            reach * reach) / (2f * reach);
+        float bendHeight = MathF.Sqrt(MathF.Max(
+            0f, upperLength * upperLength - along * along));
+        Vector3 solvedKnee = hip + axis * along + sagittalBend * bendHeight;
+        Vector3 solvedAnkle = hip + axis * reach;
 
         SetBoneDirection(upperNode, lowerNode, solvedKnee);
         RebuildWorldMatrices();
-
         SetBoneDirection(lowerNode, footNode, solvedAnkle);
         RebuildWorldMatrices();
-
         SetFootBindPoseTilt(footNode, targetNormal);
         RebuildWorldMatrices();
     }
@@ -527,6 +501,17 @@ internal sealed class HumanoidPoseEvaluator
         RebuildWorldMatrices();
         SetBoneDirection(lowerNode, handNode, effectiveTarget);
         RebuildWorldMatrices();
+    }
+
+    private static Vector3 NormalizeOr(Vector3 value, Vector3 fallback)
+    {
+        float lengthSquared = value.LengthSquared();
+        if (float.IsFinite(lengthSquared) && lengthSquared > 1e-10f)
+            return value / MathF.Sqrt(lengthSquared);
+        float fallbackLengthSquared = fallback.LengthSquared();
+        if (float.IsFinite(fallbackLengthSquared) && fallbackLengthSquared > 1e-10f)
+            return fallback / MathF.Sqrt(fallbackLengthSquared);
+        return Vector3.UnitY;
     }
 
     private void SetBoneDirection(int boneNode, int childNode, Vector3 targetChild)

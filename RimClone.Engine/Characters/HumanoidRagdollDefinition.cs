@@ -24,6 +24,8 @@ internal static class HumanoidRagdollDefinition
         -1, 0, 1, 1, 3, 1, 5, 0, 7, 0, 9
     ];
 
+    public const float CapsuleRadiusScale = 0.90f;
+
     public static readonly float[] CapsuleRadii =
     [
         0.16f, 0.12f, 0.115f,

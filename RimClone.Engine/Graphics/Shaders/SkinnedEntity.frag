@@ -143,6 +143,8 @@ void main()
 
     float roughness = cleanMannequin ? 0.65 : clamp(inMaterial.z, 0.045, 1.0);
     float metallic = cleanMannequin ? 0.05 : clamp(inMaterial.y, 0.0, 1.0);
+    bool equipmentShell = geometryLayer == 1u;
+    bool reflectiveEquipment = equipmentShell && metallic > 0.10;
 
     // Procedural cloth weave, panel seams, edge wear and world noise apply to
     // equipment only. They must not stripe the neutral skinned mannequin.
@@ -212,32 +214,38 @@ void main()
         : mix(vec3(0.30, 0.28, 0.24), vec3(0.70, 0.79, 0.91), skyFactor);
     vec3 ambientDiffuse = diffuseWeight * albedo * hemisphere * 0.96;
     vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * hemisphere *
-        (0.055 + (1.0 - roughness) * 0.12);
+        (0.10 + (1.0 - roughness) * 0.22) *
+        (reflectiveEquipment ? 1.75 : 1.0);
 
     // Procedural hemisphere reflection for metal: reflect the view vector
     // into a sky/ground environment so steel never falls to charcoal black
     // when no reflection probe or environment cubemap is bound.
     vec3 metallicReflection = vec3(0.0);
-    if (metallic > 0.3)
+    if (metallic > 0.10)
     {
         vec3 reflectedDirection = normalize(reflect(-viewDirection, normal));
-        float reflectionSky = smoothstep(-0.18, 0.28, reflectedDirection.y);
-        vec3 groundReflection = vec3(0.24, 0.22, 0.19);
-        vec3 horizonReflection = vec3(0.43, 0.49, 0.57);
-        vec3 zenithReflection = vec3(0.72, 0.82, 0.96);
-        float zenith = smoothstep(0.12, 0.96, reflectedDirection.y);
+        float reflectionSky = smoothstep(-0.24, 0.22, reflectedDirection.y);
+        vec3 groundReflection = vec3(0.34, 0.32, 0.29);
+        vec3 horizonReflection = vec3(0.58, 0.64, 0.72);
+        vec3 zenithReflection = vec3(0.88, 0.95, 1.0);
+        float zenith = smoothstep(0.08, 0.94, reflectedDirection.y);
         vec3 skyReflection = mix(horizonReflection, zenithReflection, zenith);
         vec3 environmentReflection = mix(groundReflection, skyReflection, reflectionSky);
 
         float sunLobe = pow(
             max(dot(reflectedDirection, lightDirection), 0.0),
-            mix(192.0, 12.0, roughness));
-        environmentReflection += sunRadiance * sunLobe * 0.52;
-        float metalBlend = smoothstep(0.3, 0.85, metallic);
+            mix(160.0, 10.0, roughness));
+        environmentReflection += sunRadiance * sunLobe * 0.62;
+        float metalBlend = smoothstep(0.08, 0.62, metallic);
+        float coatedComposite = reflectiveEquipment ? 0.42 : 0.0;
+        vec3 metalFresnel = mix(
+            fresnelSchlick(nDotV, f0),
+            vec3(0.60, 0.67, 0.75),
+            reflectiveEquipment ? 0.68 : 0.28);
         metallicReflection = environmentReflection *
-            fresnelSchlick(nDotV, f0) *
-            metalBlend *
-            (0.20 + (1.0 - roughness) * 0.30);
+            metalFresnel *
+            max(metalBlend, coatedComposite) *
+            (0.32 + (1.0 - roughness) * 0.46);
     }
 
     float signedNdotL = dot(normal, lightDirection);

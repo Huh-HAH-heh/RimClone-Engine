@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using System.Net.Http;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using RimClone.Engine.Diagnostics;
@@ -44,14 +42,6 @@ internal enum HumanoidAnatomicalZone : byte
     Feet
 }
 
-internal enum HumanoidClipId : byte
-{
-    Idle,
-    Walk,
-    Run,
-    SneakPose
-}
-
 [StructLayout(LayoutKind.Explicit, Size = 112)]
 internal struct HumanoidSkinVertex
 {
@@ -86,12 +76,6 @@ internal struct HumanoidSkinVertex
     }
 }
 
-internal readonly record struct HumanoidAnimationClipInfo(
-    int Index,
-    string Name,
-    float Duration,
-    int ChannelCount);
-
 internal readonly record struct HumanoidJointInfo(
     string Name,
     HumanoidBone Bone,
@@ -106,78 +90,6 @@ internal sealed class HumanoidRigNode
     public required Vector3 BaseScale;
     public required Quaternion BaseRotation;
     public required Vector3 BaseTranslation;
-}
-
-internal sealed class ScaledVector3CurveSampler : SharpGLTF.Animations.ICurveSampler<Vector3>
-{
-    private readonly SharpGLTF.Animations.ICurveSampler<Vector3> _source;
-    private readonly float _scale;
-    private readonly Vector3 _offset;
-
-    public ScaledVector3CurveSampler(
-        SharpGLTF.Animations.ICurveSampler<Vector3> source,
-        float scale,
-        Vector3 offset)
-    {
-        _source = source ?? throw new ArgumentNullException(nameof(source));
-        _scale = scale;
-        _offset = offset;
-    }
-
-    public Vector3 GetPoint(float time) =>
-        _source.GetPoint(time) * _scale + _offset;
-}
-
-internal sealed class HumanoidNodeAnimationTrack
-{
-    public SharpGLTF.Animations.ICurveSampler<Vector3>? Scale;
-    public SharpGLTF.Animations.ICurveSampler<Quaternion>? Rotation;
-    public SharpGLTF.Animations.ICurveSampler<Vector3>? Translation;
-}
-
-internal sealed class RetargetedQuaternionCurveSampler : SharpGLTF.Animations.ICurveSampler<Quaternion>
-{
-    private readonly SharpGLTF.Animations.ICurveSampler<Quaternion> _source;
-    private readonly Quaternion _donorBindRotation;
-    private readonly Quaternion _targetBindRotation;
-
-    public RetargetedQuaternionCurveSampler(
-        SharpGLTF.Animations.ICurveSampler<Quaternion> source,
-        Quaternion donorBindRotation,
-        Quaternion targetBindRotation)
-    {
-        _source = source ?? throw new ArgumentNullException(nameof(source));
-        _donorBindRotation = Quaternion.Normalize(donorBindRotation);
-        _targetBindRotation = Quaternion.Normalize(targetBindRotation);
-    }
-
-    public Quaternion GetPoint(float time)
-    {
-        Quaternion donorAnimated = _source.GetPoint(time);
-        if (donorAnimated.LengthSquared() < 1e-10f)
-            return _targetBindRotation;
-
-        Quaternion delta = Quaternion.Normalize(
-            Quaternion.Inverse(_donorBindRotation) * Quaternion.Normalize(donorAnimated));
-        return Quaternion.Normalize(_targetBindRotation * delta);
-    }
-}
-
-internal readonly record struct HumanoidAnimationBlend(
-    float IdleTime,
-    float WalkTime,
-    float RunTime,
-    float IdleWeight,
-    float WalkWeight,
-    float RunWeight)
-{
-    public static HumanoidAnimationBlend Idle => new(0f, 0f, 0f, 1f, 0f, 0f);
-}
-
-internal sealed class HumanoidAnimationClip
-{
-    public required HumanoidAnimationClipInfo Info;
-    public required HumanoidNodeAnimationTrack?[] NodeTracks;
 }
 
 internal sealed class HumanoidRigAsset
@@ -210,8 +122,6 @@ internal sealed class HumanoidRigAsset
     ];
 
     private readonly Dictionary<HumanoidBone, int> _boneIndices;
-    private readonly Dictionary<string, int> _clipIndices;
-    private readonly int[] _standardClipIndices;
     private readonly int[] _jointNodeIndices;
     private readonly HumanoidBone[] _jointBones;
     private readonly HumanoidJointInfo[] _jointInfo;
@@ -220,7 +130,6 @@ internal sealed class HumanoidRigAsset
     private readonly Matrix4x4[] _bindPoseNodeWorldMatrices;
     private readonly Matrix4x4[] _inverseBindMatrices;
     private readonly Matrix4x4 _inverseBindRootWorld;
-    private readonly HumanoidAnimationClip[] _clips;
 
     public string SourcePath { get; }
     public HumanoidSkinVertex[] Vertices { get; }
@@ -238,7 +147,6 @@ internal sealed class HumanoidRigAsset
     public int WardrobeFirstIndex { get; }
     public int WardrobeIndexCount { get; }
     public int SkinnedMeshNodeCount { get; }
-    public IReadOnlyList<HumanoidAnimationClipInfo> Animations { get; }
 
     private HumanoidRigAsset(
         string sourcePath,
@@ -252,7 +160,6 @@ internal sealed class HumanoidRigAsset
         int[] jointNodeIndices,
         Matrix4x4[] inverseBindMatrices,
         Matrix4x4 inverseBindRootWorld,
-        HumanoidAnimationClip[] clips,
         float sourceHeight,
         float bindPoseMinY,
         int bodyIndexCount,
@@ -272,7 +179,6 @@ internal sealed class HumanoidRigAsset
         _jointNodeIndices = jointNodeIndices;
         _inverseBindMatrices = inverseBindMatrices;
         _inverseBindRootWorld = inverseBindRootWorld;
-        _clips = clips;
         SourceHeight = sourceHeight;
         BindPoseMinY = bindPoseMinY;
         BodyIndexCount = bodyIndexCount;
@@ -312,30 +218,9 @@ internal sealed class HumanoidRigAsset
         }
         Joints = Array.AsReadOnly(_jointInfo);
 
-        _clipIndices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        _standardClipIndices = new int[4];
-        Array.Fill(_standardClipIndices, -1);
-        var clipInfo = new HumanoidAnimationClipInfo[clips.Length];
-        for (int i = 0; i < clips.Length; i++)
-        {
-            clipInfo[i] = clips[i].Info;
-            string normalizedName = NormalizeClipName(clips[i].Info.Name);
-            _clipIndices.TryAdd(normalizedName, i);
-            int standardIndex = normalizedName switch
-            {
-                "idle" => (int)HumanoidClipId.Idle,
-                "walk" => (int)HumanoidClipId.Walk,
-                "run" => (int)HumanoidClipId.Run,
-                "sneakpose" => (int)HumanoidClipId.SneakPose,
-                _ => -1
-            };
-            if (standardIndex >= 0 && _standardClipIndices[standardIndex] < 0)
-                _standardClipIndices[standardIndex] = i;
-        }
-        Animations = Array.AsReadOnly(clipInfo);
     }
 
-    public static HumanoidRigAsset? TryLoad(string path, string? clipsPath = null)
+    public static HumanoidRigAsset? TryLoad(string path)
     {
         if (!File.Exists(path))
         {
@@ -345,7 +230,7 @@ internal sealed class HumanoidRigAsset
 
         try
         {
-            HumanoidRigAsset rig = Load(path, clipsPath);
+            HumanoidRigAsset rig = Load(path);
             rig.LogBoneMapping();
             TerrainDiagnostics.Sim(
                 $"[UNIT] RIG_STANDARDIZED height={rig.SourceHeight:0.00}m " +
@@ -355,14 +240,11 @@ internal sealed class HumanoidRigAsset
                 ",",
                 Enum.GetValues<HumanoidAnatomicalZone>().Select(zone =>
                     $"{zone}:{rig.TriangleZones.Count(value => value == zone)}"));
-            string clips = string.Join(
-                ",",
-                rig.Animations.Select(clip => $"{clip.Name}:{clip.Duration:0.###}s"));
             TerrainDiagnostics.Sim(
                 $"[UNIT] RIG_LOADED file={Path.GetFileName(path)} " +
                 $"meshNodes={rig.SkinnedMeshNodeCount} vertices={rig.VertexCount} " +
                 $"triangles={rig.TriangleCount} joints={rig.JointCount} " +
-                $"clips=[{clips}] zones=[{zones}]");
+                $"animation=procedural-sagittal zones=[{zones}]");
             return rig;
         }
         catch (Exception exception)
@@ -396,103 +278,14 @@ internal sealed class HumanoidRigAsset
             $"missing=[{string.Join(",", missing)}] bones=[{recognized}]");
     }
 
-    private const string SoldierAnimationUri =
-        "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb";
-    private const string XbotAnimationUri =
-        "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb";
-
-    private static readonly HttpClient OptionalRigHttpClient = new()
+    public static Task<HumanoidRigAsset?> LoadAsync(string path)
     {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
-
-    /// <summary>
-    /// The SS3D model is always loaded from its own path and is never replaced.
-    /// Only the separate animation donor file may be downloaded.
-    /// </summary>
-    public static async Task<HumanoidRigAsset?> LoadOptionalAsync(
-        string rigPath,
-        string clipsPath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(rigPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(clipsPath);
-        rigPath = Path.GetFullPath(rigPath);
-        clipsPath = Path.GetFullPath(clipsPath);
-
-        if (!File.Exists(rigPath))
-        {
-            TerrainDiagnostics.Sim(
-                $"[UNIT] RIG_NOT_FOUND path={rigPath}; target model is read-only and will not be downloaded over.");
-            return null;
-        }
-
-        bool clipsAvailable = await EnsureAnimationDonorAsync(clipsPath).ConfigureAwait(false);
-        return await Task.Run(() => TryLoad(rigPath, clipsAvailable ? clipsPath : null))
-            .ConfigureAwait(false);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        string fullPath = Path.GetFullPath(path);
+        return Task.Run(() => TryLoad(fullPath));
     }
 
-    private static async Task<bool> EnsureAnimationDonorAsync(string clipsPath)
-    {
-        if (File.Exists(clipsPath))
-            return true;
-
-        string? directory = Path.GetDirectoryName(clipsPath);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        string temporaryPath = clipsPath + ".download";
-        string[] sources = [SoldierAnimationUri, XbotAnimationUri];
-
-        foreach (string source in sources)
-        {
-            try
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                byte[] bytes = await OptionalRigHttpClient.GetByteArrayAsync(
-                    source, timeout.Token).ConfigureAwait(false);
-
-                if (bytes.Length < 12 ||
-                    bytes[0] != 0x67 || bytes[1] != 0x6C ||
-                    bytes[2] != 0x54 || bytes[3] != 0x46 ||
-                    BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4, 4)) != 2 ||
-                    BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(8, 4)) != (uint)bytes.Length)
-                    throw new InvalidDataException("Animation donor is not a valid GLB 2.0 file.");
-
-                await File.WriteAllBytesAsync(temporaryPath, bytes).ConfigureAwait(false);
-                try
-                {
-                    File.Move(temporaryPath, clipsPath, overwrite: false);
-                }
-                catch (IOException) when (File.Exists(clipsPath))
-                {
-                    File.Delete(temporaryPath);
-                }
-
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] ANIMATION_DONOR_READY file={Path.GetFileName(clipsPath)} " +
-                    $"bytes={bytes.Length} source={new Uri(source).Segments[^1]}");
-                return File.Exists(clipsPath);
-            }
-            catch (Exception exception)
-            {
-                try
-                {
-                    if (File.Exists(temporaryPath))
-                        File.Delete(temporaryPath);
-                }
-                catch { }
-
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] ANIMATION_DONOR_DOWNLOAD_FAILED source={new Uri(source).Segments[^1]} " +
-                    $"error={exception.GetBaseException().Message}");
-            }
-        }
-
-        TerrainDiagnostics.Sim("[UNIT] ANIMATION_DONOR_UNAVAILABLE; bind pose remains available.");
-        return false;
-    }
-
-    private static HumanoidRigAsset Load(string path, string? clipsPath)
+    private static HumanoidRigAsset Load(string path)
     {
         ModelRoot model = ModelRoot.Load(path);
         Node[] allSkinnedMeshNodes = model.LogicalNodes
@@ -628,24 +421,6 @@ internal sealed class HumanoidRigAsset
         if (vertices.Length == 0 || indices.Length == 0 || indices.Length % 3 != 0)
             throw new InvalidDataException("Skinned GLB produced no triangle geometry.");
 
-        HumanoidAnimationClip[] clips = [];
-        if (!string.IsNullOrWhiteSpace(clipsPath) && File.Exists(clipsPath))
-        {
-            try
-            {
-                ModelRoot donor = ModelRoot.Load(clipsPath);
-                clips = BuildRetargetedAnimationClips(donor, rigNodes);
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] ANIMATION_RETARGETED donor={Path.GetFileName(clipsPath)} " +
-                    $"clips=[{string.Join(",", clips.Select(clip => clip.Info.Name))}]");
-            }
-            catch (Exception exception)
-            {
-                TerrainDiagnostics.Sim(
-                    $"[UNIT] ANIMATION_RETARGET_FAILED file={Path.GetFileName(clipsPath)} " +
-                    $"error={exception.GetBaseException().Message}; using bind pose.");
-            }
-        }
         return new HumanoidRigAsset(
             path,
             vertices,
@@ -658,7 +433,6 @@ internal sealed class HumanoidRigAsset
             jointNodeIndices,
             inverseBindMatrices,
             inverseRootWorld,
-            clips,
             sourceHeight,
             bindPoseMinY,
             wardrobe.BodyIndexCount,
@@ -878,94 +652,6 @@ internal sealed class HumanoidRigAsset
             parent = parent.VisualParent;
         }
         return depth;
-    }
-
-    private static HumanoidAnimationClip[] BuildRetargetedAnimationClips(
-        ModelRoot donor,
-        HumanoidRigNode[] targetNodes)
-    {
-        var targetNodeByBone = new int[(int)HumanoidBone.Count];
-        Array.Fill(targetNodeByBone, -1);
-        for (int i = 0; i < targetNodes.Length; i++)
-        {
-            HumanoidBone bone = ResolveBone(targetNodes[i].Name);
-            if (bone != HumanoidBone.Count &&
-                targetNodeByBone[(int)bone] < 0 &&
-                Array.IndexOf(RequiredCoreBones, bone) >= 0)
-                targetNodeByBone[(int)bone] = i;
-        }
-
-        var result = new List<HumanoidAnimationClip>(3);
-        foreach (Animation animation in donor.LogicalAnimations)
-        {
-            string normalizedName = NormalizeClipName(animation.Name ?? string.Empty);
-            if (normalizedName is not ("idle" or "walk" or "run") ||
-                animation.Channels.Count == 0)
-                continue;
-
-            var tracks = new HumanoidNodeAnimationTrack?[targetNodes.Length];
-            int boundChannels = 0;
-            foreach (AnimationChannel channel in animation.Channels)
-            {
-                Node? donorNode = channel.TargetNode;
-                if (donorNode is null)
-                    continue;
-
-                HumanoidBone bone = ResolveBone(donorNode.Name ?? string.Empty);
-                if (bone == HumanoidBone.Count)
-                    continue;
-
-                int targetNodeIndex = targetNodeByBone[(int)bone];
-                if (targetNodeIndex < 0)
-                    continue;
-
-                var rotationSampler = channel.GetRotationSampler();
-                if (rotationSampler is null)
-                    continue;
-
-                if (!Matrix4x4.Decompose(
-                        donorNode.LocalMatrix,
-                        out _,
-                        out Quaternion donorBindRotation,
-                        out _))
-                    continue;
-
-                SharpGLTF.Animations.ICurveSampler<Quaternion> source =
-                    rotationSampler.CreateCurveSampler(isolateMemory: true);
-                HumanoidNodeAnimationTrack? track = tracks[targetNodeIndex];
-                if (track is null)
-                {
-                    track = new HumanoidNodeAnimationTrack();
-                    tracks[targetNodeIndex] = track;
-                }
-
-                track.Rotation = new RetargetedQuaternionCurveSampler(
-                    source,
-                    donorBindRotation,
-                    targetNodes[targetNodeIndex].BaseRotation);
-                boundChannels++;
-            }
-
-            float duration = animation.Duration;
-            if (boundChannels == 0 || !float.IsFinite(duration) || duration <= 0f)
-                continue;
-
-            string clipName = normalizedName switch
-            {
-                "idle" => "Idle",
-                "walk" => "Walk",
-                "run" => "Run",
-                _ => normalizedName
-            };
-            result.Add(new HumanoidAnimationClip
-            {
-                Info = new HumanoidAnimationClipInfo(
-                    result.Count, clipName, duration, boundChannels),
-                NodeTracks = tracks
-            });
-        }
-
-        return result.ToArray();
     }
 
     private static void BuildGeometry(
@@ -1368,9 +1054,6 @@ internal sealed class HumanoidRigAsset
         };
     }
 
-    private static string NormalizeClipName(string name) =>
-        new string(name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
-
     private static void NormalizeInfluences(
         ref Vector4 jointIndices,
         ref Vector4 jointWeights,
@@ -1421,31 +1104,6 @@ internal sealed class HumanoidRigAsset
     public bool TryGetBoneIndex(HumanoidBone bone, out int jointIndex) =>
         _boneIndices.TryGetValue(bone, out jointIndex);
 
-    public bool TryGetClipIndex(string clipName, out int clipIndex)
-    {
-        if (string.IsNullOrWhiteSpace(clipName))
-        {
-            clipIndex = -1;
-            return false;
-        }
-        return _clipIndices.TryGetValue(NormalizeClipName(clipName), out clipIndex);
-    }
-
-    public bool TryGetClipIndex(HumanoidClipId clip, out int clipIndex)
-    {
-        int index = (int)clip;
-        if ((uint)index < (uint)_standardClipIndices.Length)
-        {
-            clipIndex = _standardClipIndices[index];
-            return clipIndex >= 0;
-        }
-        clipIndex = -1;
-        return false;
-    }
-
-    internal HumanoidAnimationClip? GetClip(HumanoidClipId clip) =>
-        TryGetClipIndex(clip, out int index) ? _clips[index] : null;
-
     internal bool TryGetBoneNodeIndex(HumanoidBone bone, out int nodeIndex)
     {
         if (_boneIndices.TryGetValue(bone, out int jointIndex))
@@ -1470,5 +1128,4 @@ internal sealed class HumanoidRigAsset
     internal ReadOnlySpan<int> JointNodeIndices => _jointNodeIndices;
     internal ReadOnlySpan<Matrix4x4> InverseBindMatrices => _inverseBindMatrices;
     internal Matrix4x4 InverseBindRootWorld => _inverseBindRootWorld;
-    internal ReadOnlySpan<HumanoidAnimationClip> Clips => _clips;
 }

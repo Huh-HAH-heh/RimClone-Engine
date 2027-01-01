@@ -35,12 +35,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
         MaximumUnits * ((int)HumanoidBodyPart.Count + 1);
     private const float CapsuleCenterOffset = 0.90f;
     private const float WalkSpeed = 1.7f;
-    private const float WalkClipReferenceSpeed = 1.7f;
-    private const float RunClipReferenceSpeed = 3.4f;
+    private const float StrideLength = 0.64f;
     private const float IdleStopSpeed = 0.08f;
-    private const float IdleBlendEndSpeed = 0.35f;
-    private const float RunBlendStartSpeed = 1.10f;
-    private const float RunBlendEndSpeed = 1.70f;
     private const float PatrolRadius = 4f;
 
     private sealed class Unit
@@ -76,10 +72,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float PatrolPhase;
         public float Speed;
         public float ActualSpeed;
-        public float IdleClipTime;
-        public float WalkClipTime;
-        public float RunClipTime;
-        public HumanoidAnimationBlend AnimationBlend = HumanoidAnimationBlend.Idle;
+        public float GaitPhase;
+        public float IdleBreathTime;
         public float Yaw;
         public Quaternion BodyRotation = Quaternion.Identity;
         public float ModelScale;
@@ -396,7 +390,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 ? planarDisplacement.Length() / dt
                 : 0f;
             unit.ActualSpeed = actualSpeed;
-            UpdateLocomotionAnimation(unit, actualSpeed, dt);
+            AdvanceGaitPhase(unit, planarDisplacement.Length(), actualSpeed, dt);
+            unit.IdleBreathTime += dt;
             if ((!_zeroG || magSupport) && unit.Speed > 0.06f)
             {
                 Vector3 planar = ProjectOnPlane(velocity, unit.CurrentUp);
@@ -446,7 +441,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     leftHipWorld,
                     rightHipWorld,
                     unit.MaxLegLength,
-                    unit.CurrentUp);
+                    unit.CurrentUp,
+                    unit.GaitPhase);
 
                 UpdatePelvisWeightShift(unit, dt);
                 float minimumPelvisDrop =
@@ -513,9 +509,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
         if (unit.RagdollRecoveryRemaining > 0f && unit.HasRecoveryPose)
         {
-            unit.Ragdoll.DriveToPoseUsingKinematics(
+            float motorDelta = Math.Clamp(deltaTime, 1f / 240f, 1f / 20f);
+            unit.Ragdoll.GetPose(unit.RagdollPose);
+            unit.Ragdoll.DriveToPoseUsingMotors(
+                unit.RagdollPose,
                 unit.RecoveryPose,
-                Math.Clamp(deltaTime, 1f / 240f, 1f / 20f));
+                motorDelta);
             unit.RagdollRecoveryRemaining = Math.Max(
                 0f, unit.RagdollRecoveryRemaining - deltaTime);
         }
@@ -651,7 +650,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.RagdollRestTime = 0f;
         unit.UnsupportedTime = 0f;
         unit.ActualSpeed = 0f;
-        unit.AnimationBlend = HumanoidAnimationBlend.Idle;
+        unit.GaitPhase = 0f;
+        unit.IdleBreathTime = 0f;
         unit.LastGroundedPosition = capsulePosition;
         unit.HasGroundedPosition = true;
         GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 gaitForward);
@@ -1327,67 +1327,24 @@ internal sealed class HumanoidUnitSystem : IDisposable
         Spring(ref unit.BodyRoll, ref unit.BodyRollVelocity, targetRoll, deltaTime, 13f);
     }
 
-    private void UpdateLocomotionAnimation(Unit unit, float actualSpeed, float deltaTime)
+    private static void AdvanceGaitPhase(
+        Unit unit,
+        float planarMoved,
+        float actualSpeed,
+        float deltaTime)
     {
-        if (_rig is null)
-            return;
-
-        HumanoidAnimationClip? idle = _rig.GetClip(HumanoidClipId.Idle);
-        HumanoidAnimationClip? walk = _rig.GetClip(HumanoidClipId.Walk);
-        HumanoidAnimationClip? run = _rig.GetClip(HumanoidClipId.Run);
-
-        if (idle is not null && idle.Info.Duration > 1e-5f)
-            unit.IdleClipTime = WrapAnimationTime(
-                unit.IdleClipTime + deltaTime, idle.Info.Duration);
-        if (walk is not null && walk.Info.Duration > 1e-5f)
-            unit.WalkClipTime = WrapAnimationTime(
-                unit.WalkClipTime +
-                (actualSpeed / WalkClipReferenceSpeed) * deltaTime,
-                walk.Info.Duration);
-        if (run is not null && run.Info.Duration > 1e-5f)
-            unit.RunClipTime = WrapAnimationTime(
-                unit.RunClipTime +
-                (actualSpeed / RunClipReferenceSpeed) * deltaTime,
-                run.Info.Duration);
-
-        if (actualSpeed < IdleStopSpeed)
+        if (actualSpeed >= IdleStopSpeed && planarMoved > 0f)
         {
-            unit.AnimationBlend = new HumanoidAnimationBlend(
-                unit.IdleClipTime, unit.WalkClipTime, unit.RunClipTime,
-                1f, 0f, 0f);
+            unit.GaitPhase += planarMoved / StrideLength * MathF.Tau;
+            unit.GaitPhase = MathF.IEEERemainder(unit.GaitPhase, MathF.Tau);
             return;
         }
 
-        float idleToWalk = SmoothBlend(
-            IdleStopSpeed, IdleBlendEndSpeed, actualSpeed);
-        float walkToRun = SmoothBlend(
-            RunBlendStartSpeed, RunBlendEndSpeed, actualSpeed);
-        float walkWeight = idleToWalk * (1f - walkToRun);
-        float runWeight = idleToWalk * walkToRun;
-        float idleWeight = 1f - idleToWalk;
-
-        unit.AnimationBlend = new HumanoidAnimationBlend(
-            unit.IdleClipTime, unit.WalkClipTime, unit.RunClipTime,
-            idleWeight, walkWeight, runWeight);
+        unit.GaitPhase = MathF.IEEERemainder(unit.GaitPhase, MathF.Tau);
+        unit.GaitPhase *= MathF.Exp(-5.5f * MathF.Max(deltaTime, 0f));
     }
 
-    private static float SmoothBlend(float minimum, float maximum, float value)
-    {
-        float t = Math.Clamp(
-            (value - minimum) / MathF.Max(maximum - minimum, 1e-5f),
-            0f, 1f);
-        return t * t * (3f - 2f * t);
-    }
-
-    private static float WrapAnimationTime(float time, float duration)
-    {
-        if (!float.IsFinite(time) || !float.IsFinite(duration) || duration <= 1e-5f)
-            return 0f;
-        time %= duration;
-        return time < 0f ? time + duration : time;
-    }
-
-    private void EvaluatePose(Unit unit, float? pelvisDrop = null, bool solveFootIk = false)
+    private void EvaluatePose(Unit unit, float? pelvisDrop = null, bool solveFootIk = true)
     {
         if (_rig is null)
             return;
@@ -1411,7 +1368,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Hands,
             _interactionTarget,
             _hasInteractionTarget,
-            unit.AnimationBlend,
+            unit.ActualSpeed,
+            unit.IdleBreathTime,
+            unit.MaxLegLength,
             solveFootIk,
             unit.SkinMatrices,
             out unit.LeftHandSocketWorld,
