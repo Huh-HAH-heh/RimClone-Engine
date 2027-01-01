@@ -1783,7 +1783,7 @@ internal static class Program
                                 editWorldMin, editWorldMax, source.Version);
                             TerrainDiagnostics.Bench(
                                 $"SPARSE_EDIT_PHYSICS_APPLIED version={source.Version} " +
-                                $"rebuiltJoltChunks={rebuiltChunks} pageCount={patch.PageCount} " +
+                                $"scheduledJoltChunks={rebuiltChunks} pageCount={patch.PageCount} " +
                                 $"newPages={patch.NewPageCount} boundsMin={editWorldMin} boundsMax={editWorldMax}");
                             if (settings.ShowJoltTerrainMesh && simulationSandboxPanel.HasTarget)
                                 terrainPhysics.CheckSdfAlignment(

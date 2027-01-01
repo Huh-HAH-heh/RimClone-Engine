@@ -129,6 +129,68 @@ internal sealed partial class TerrainPhysicsWorld
             _bodyInterface.SetGravityFactor(bodyIds[i], gravityFactor);
     }
 
+    internal int RecoverHumanoidRagdollPenetrations(Ragdoll ragdoll)
+    {
+        if (ragdoll.IsNull())
+            return 0;
+
+        ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+        int count = Math.Min(bodyIds.Length, HumanoidRagdollDefinition.Bones.Length);
+        if (count == 0)
+            return 0;
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        int recovered = 0;
+        for (int i = 0; i < count; i++)
+        {
+            uint bodyId = bodyIds[i];
+            if (bodyId == uint.MaxValue)
+                continue;
+
+            _bodyInterface.GetPositionAndRotation(
+                bodyId, out float3 rawPosition, out floatQuat rawRotation);
+            Vector3 center = new(rawPosition.X, rawPosition.Y, rawPosition.Z);
+            if (!IsFinite(center))
+                continue;
+
+            // Terrain SDF avoids ray queries for capsules in open air. When
+            // grids exist, keep the filtered ray path active for grid-only support.
+            if (_gridBodies.Count == 0 && SampleDensity(source, center) <= 0f)
+                continue;
+
+            if (!TryFindSupportSurface(
+                    center, Vector3.UnitY,
+                    out Vector3 surface, out Vector3 normal))
+                continue;
+
+            float centerDistance = Vector3.Dot(center - surface, normal);
+            if (centerDistance >= -0.30f)
+                continue;
+
+            Quaternion rotation = Quaternion.Normalize(new Quaternion(
+                rawRotation.X, rawRotation.Y, rawRotation.Z, rawRotation.W));
+            Vector3 capsuleAxis = Vector3.Transform(Vector3.UnitY, rotation);
+            float radius = HumanoidRagdollDefinition.CapsuleRadii[i];
+            float halfHeight = HumanoidRagdollDefinition.CapsuleHalfHeights[i];
+            float supportExtent = radius +
+                halfHeight * MathF.Abs(Vector3.Dot(capsuleAxis, normal));
+            Vector3 corrected = surface + normal * (supportExtent + 0.12f);
+
+            _bodyInterface.SetPositionAndRotation(
+                bodyId,
+                new float3(corrected.X, corrected.Y, corrected.Z),
+                rawRotation,
+                Activation.Activate);
+            float3 velocity = _bodyInterface.GetLinearVelocity(bodyId);
+            velocity.Y = 0f;
+            _bodyInterface.SetLinearVelocity(bodyId, velocity);
+            recovered++;
+        }
+
+        return recovered;
+    }
+
+
     internal bool SeverHumanoidRagdollPart(Ragdoll ragdoll, HumanoidBodyPart part)
     {
         if (ragdoll.IsNull() || !_humanoidRagdollReady)

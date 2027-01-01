@@ -17,6 +17,142 @@ internal sealed partial class TerrainPhysicsWorld
     internal NarrowPhaseQuery GetFootholdNarrowPhaseQuery() =>
         _physicsSystem.GetNarrowPhaseQuery();
 
+    internal bool TryFindSupportSurface(
+        Vector3 referencePosition,
+        Vector3 supportUp,
+        out Vector3 surfacePosition,
+        out Vector3 surfaceNormal)
+    {
+        surfacePosition = default;
+        surfaceNormal = Vector3.UnitY;
+        if (!IsFinite(referencePosition))
+            return false;
+
+        float upLengthSquared = supportUp.LengthSquared();
+        supportUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-8f
+            ? supportUp / MathF.Sqrt(upLengthSquared)
+            : Vector3.UnitY;
+
+        const float castLift = 32f;
+        const float castDistance = 64f;
+        Vector3 rayOrigin = referencePosition + supportUp * castLift;
+        Vector3 rayDirection = -supportUp * castDistance;
+        RRayCast ray = new()
+        {
+            Origin = new float3(rayOrigin.X, rayOrigin.Y, rayOrigin.Z),
+            Direction = new float3(rayDirection.X, rayDirection.Y, rayDirection.Z)
+        };
+
+        Span<RayCastResult> hits = stackalloc RayCastResult[64];
+        uint written = _physicsSystem.GetNarrowPhaseQuery().CastRay(
+            in ray,
+            _supportRaySettings,
+            hits,
+            out _);
+
+        float bestFraction = float.PositiveInfinity;
+        bool found = false;
+        for (int i = 0; i < (int)written; i++)
+        {
+            RayCastResult hit = hits[i];
+            if (hit.BodyID == uint.MaxValue ||
+                !float.IsFinite(hit.Fraction) ||
+                hit.Fraction < 0f ||
+                hit.Fraction > 1f ||
+                hit.Fraction >= bestFraction ||
+                !IsFootholdSupportBody(hit.BodyID))
+                continue;
+
+            Vector3 point = rayOrigin + rayDirection * hit.Fraction;
+            using BodyLockRead bodyLock = BodyLockRead.Create(
+                _physicsSystem.GetBodyLockInterface(), hit.BodyID);
+            if (!bodyLock.Succeeded())
+                continue;
+
+            Body body = bodyLock.GetBody();
+            float3 rawNormal = body.GetWorldSpaceSurfaceNormal(
+                hit.SubShapeID2,
+                new float3(point.X, point.Y, point.Z));
+            Vector3 normal = new(rawNormal.X, rawNormal.Y, rawNormal.Z);
+            float normalLengthSquared = normal.LengthSquared();
+            if (!float.IsFinite(normalLengthSquared) || normalLengthSquared < 1e-8f)
+                continue;
+            normal /= MathF.Sqrt(normalLengthSquared);
+
+            // Ignore back-facing floors/ceilings. For magnetic boots the ray
+            // direction is the active support-up vector, not world +Y.
+            if (Vector3.Dot(normal, supportUp) < 0.05f)
+                continue;
+
+            bestFraction = hit.Fraction;
+            surfacePosition = point;
+            surfaceNormal = normal;
+            found = true;
+        }
+
+        if (found)
+            return true;
+
+        // An unresident terrain chunk still has an authoritative versioned SDF.
+        // This fallback is terrain-only; it never invents CubeGrid contacts.
+        if (Vector3.Dot(supportUp, Vector3.UnitY) > 0.985f &&
+            TryFindTerrainDensityFoothold(
+                referencePosition,
+                castLift,
+                castDistance - castLift,
+                out surfacePosition,
+                out surfaceNormal))
+            return true;
+
+        return false;
+    }
+
+    internal bool TryRecoverHumanoidCharacter(
+        ref CharacterVirtual character,
+        float capsuleHeight,
+        Vector3 capsuleUp,
+        out Vector3 correctedCenter,
+        out float penetration)
+    {
+        correctedCenter = default;
+        penetration = 0f;
+        if (character.IsNull())
+            return false;
+
+        float3 rawPosition = character.GetPosition();
+        Vector3 center = new(rawPosition.X, rawPosition.Y, rawPosition.Z);
+        if (!IsFinite(center))
+            return false;
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        if ((SampleDensity(source, center) <= 0f && _gridBodies.Count == 0) ||
+            !TryFindSupportSurface(center, Vector3.UnitY,
+                out Vector3 surface, out Vector3 normal))
+            return false;
+
+        float centerDistance = Vector3.Dot(center - surface, normal);
+        if (centerDistance >= -0.30f)
+            return false;
+
+        capsuleUp = capsuleUp.LengthSquared() > 1e-8f
+            ? Vector3.Normalize(capsuleUp)
+            : Vector3.UnitY;
+        const float radius = 0.20f;
+        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - radius);
+        float supportExtent = radius +
+            cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
+        correctedCenter = surface + normal * (supportExtent + 0.12f);
+        penetration = -centerDistance;
+
+        character.SetPosition(new float3(
+            correctedCenter.X, correctedCenter.Y, correctedCenter.Z));
+        float3 velocity = character.GetLinearVelocity();
+        velocity.Y = 0f;
+        character.SetLinearVelocity(velocity);
+        return true;
+    }
+
+
     internal bool IsTerrainColliderResidentAt(Vector3 surfacePosition)
     {
         Vector3 origin = _world.OriginMeters;
@@ -24,7 +160,8 @@ internal sealed partial class TerrainPhysicsWorld
             WorldToChunkX(surfacePosition.X, origin),
             WorldToChunkY(surfacePosition.Y, origin),
             WorldToChunkZ(surfacePosition.Z, origin));
-        return _terrainBodies.ContainsKey(chunk);
+        return _terrainBodies.TryGetValue(chunk, out TerrainCollider collider) &&
+               collider.SourceVersion >= _world.Version;
     }
 
     internal bool IsFootholdSupportBody(uint bodyId)
@@ -32,8 +169,10 @@ internal sealed partial class TerrainPhysicsWorld
         if (_gridBodies.Contains(bodyId))
             return true;
 
+        long currentVersion = _world.Version;
         foreach (TerrainCollider collider in _terrainBodies.Values)
-            if (collider.BodyId == bodyId)
+            if (collider.BodyId == bodyId &&
+                collider.SourceVersion >= currentVersion)
                 return true;
         return false;
     }

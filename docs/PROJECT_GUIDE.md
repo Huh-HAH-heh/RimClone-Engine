@@ -85,10 +85,10 @@ Page table и два page SSBO имеют разную ёмкость: page tabl
 - Физический backend — `Ahwoo.Brutal.Jolt` (`Brutal.JoltApi`).
 - Статические коллайдеры террейна строятся блоками **16 м** (`ChunkSizeMeters = 16`).
 - Горизонтальный радиус активной области — 2 блока от центрального блока камеры: это до **5 × 5 колонок** по X/Z. Вертикальные блоки выбираются по всей высоте мира.
-- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Поверхность тесселируется микросеткой 1 м (16 × 16 × 16 ячеек на полный 16-метровый чанк); пересечения на рёбрах тетраэдров уточняются по исходному трилинейному полю. Перед записью каждого треугольника его winding проверяется по центральному градиенту того же Q8-поля в центре треугольника; при вырожденном градиенте используется направление из разделения solid/air. Это необходимо, потому что физические контакты Jolt `MeshShape` односторонние. Для `RayCast`/`ShapeCast` запросов, которым нужна обратная сторона, задаётся `BackFaceMode.CollideWithBackFaces`; `FootholdQuery` уже включает этот режим. Измеряемая ошибка поверхности проверяется через `PHYSICS_SDF_ALIGNMENT_CHECK`, а не выводится из шага микросетки.
-- Начальная residency может собираться асинхронно. После commit кисти `Program` синхронно строит/применяет SparseBrick page patch, передаёт immutable page table в `TerrainPhysicsWorld.SetSparseBrickSnapshot`, затем вызывает `OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)`. Активные resident chunks в edit AABB + 4 м halo пересобираются и заменяются в том же кадре.
+- После инициализации SparseBrick Jolt строит `MeshShape` из того же Q8 signed-distance поля с шагом 4 м, sentinel page-table и трилинейной интерполяцией, что и Vulkan shader. Чанк 16 м использует 16 × 16 × 16 ячеек по 1 м и 17 × 17 × 17 узлов: локальные узлы имеют координаты `chunkMin + (x,y,z) × 1 м`, включая обе общие плоскости 0 и 16 м. Поэтому соседние чанки вычисляют стыковочную плоскость в одних и тех же мировых координатах, без сдвига/дублирующего полушага. Узлы читаются из текущего `TerrainDensitySnapshot`, который содержит закоммиченные `Carve`/`Raise`; затем значения приводятся к тому же Q8 SparseBrick полю, что читает GPU. Пересечения тетраэдров уточняются по исходному trilinear Q8 полю. Winding каждого треугольника проверяется по центральному градиенту того же поля в его центре; fallback solid/air применяется только при вырожденном градиенте. Физические контакты Jolt `MeshShape` односторонние; `BackFaceMode.CollideWithBackFaces` применяется только к ray/shape queries, не к solver-контактам.
+- Начальная residency и dirty-cook используют один фоновый worker: `Task.Run` готовит пакет максимум из 4 `MeshShape` (массивы вершин/индексов и cook Shape), а игровой поток принимает готовый пакет и устанавливает максимум 4 collider за кадр. `OnTerrainEdited` после commit кисти записывает объединённые dirty bounds и source version для каждого затронутого resident/desired чанка с 4 м halo; только до 2 чанков непосредственно под активным юнитом разрешено пересобрать синхронно в кадре штриха. Остальные чанки остаются с прошлым collider как временной опорой и ставятся в приоритетную очередь. Результат worker устанавливается только если его `SourceVersion` не старее запрошенной версии и чанк всё ещё нужен; старый collider никогда не считается актуальной residency только по факту существования. До шага Jolt критические чанки под динамическими телами гарантируются синхронно, остальные клетки текущего и прогнозного 3×3×3 объёма ставятся в async queue.
 - Гравитация: (0, -9.81, 0). Фиксированный шаг: 1/60 с; до четырёх подшагов за кадр.
-- Сэмплинг Jolt включает обе граничные плоскости чанка `0..16` м и положительный 4-метровый sample за концом для trilinear interpolation. Соседние чанки используют одинаковые граничные значения и tetrahedral decomposition.
+- Сэмплинг Jolt включает 17 узлов на ось (`0..16` м) и положительный 4-метровый sample за концом для trilinear interpolation. Обе стороны границы читают один и тот же глобальный Q8 sample и используют одинаковую tetrahedral decomposition; общий граничный контур не сдвигается относительно `chunkMin`.
 
 F5 вызывает `SpawnTestPair`: рядом с камерой создаются динамическая сфера и коробка. Список тестовых тел ограничен 48 элементами. После спавна Camera Tool автоматически выбирает последний добавленный объект (коробку) как текущую цель Follow Target. Камера использует существующий `CopyDebugBodies(Span<TerrainPhysicsDebugBody>)`, который возвращает позиции/вращения и тип/размер формы; физическая симуляция для камеры не менялась.
 
@@ -473,14 +473,14 @@ Shader resources включены в сборку как EmbeddedResource. По�
 - `TERRAIN_GPU_BUDGET_EXCEEDED` — предупреждение, если GPU-время terrain превышает 14 мс; событие повторяется не чаще одного раза за 5 секунд и включает разрешение, AI Vision, diagnostic mode и высоту камеры;
 - `PHYSICS_JOLT_READY`, `PHYSICS_LAYER_FILTER_READY`, `PHYSICS_WINDOW`, `PHYSICS_SPAWN_SUPPORT`, `PHYSICS_TEST_BODIES_SPAWNED` — инициализация слоёв, окно resident-коллайдеров вокруг камеры и динамических тел, а также синхронная гарантия опоры перед спавном;
 - `CUBE_DROP_SPAWN`, `CUBE_DROP_TRACE` — базовый B-test: ID и координаты куба, SDF Y под его XZ, clearance нижней грани, Jolt sleeping и вертикальная скорость; `coverage=3x3x3` / `pinnedChunks` подтверждают стартовое покрытие вокруг куба;
-- `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` — синхронная подготовка 3×3×3 чанков у каждой активной Dynamic rigid body и у прогнозной позиции `pos + velocity × 0.2 с` до шага Jolt;
+- `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` — синхронная подготовка критических центрального и нижнего чанков перед шагом Jolt; оставшаяся 3×3×3 область текущей и прогнозной позиции `pos + velocity × 0.2 с` ставится в фоновую очередь;
 - `PHYSICS_SDF_ALIGNMENT_CHECK` — сравнение SparseBrick zero crossing и вертикального Jolt CastRay по terrain-only hits. Поля: `worldXZ`, `visualSdfY`, `joltPhysicsY`, `deltaY`, `triangles`, `trigger`; `abs(deltaY) < 0.15 м` — измеряемый критерий проверки, не предположение из размера микросетки. Проверка запускается при `B` и при каждом переключении `F6`;
 - `[SIM] BODY_FELL_THROUGH_TERRAIN` — аварийное событие, когда динамическое тело находится ниже найденной SDF-поверхности более чем на 5 м; включает `residentChunksAroundBody`, координаты, скорость и версию источника.
 - `INSTANCED_PASS_READY instanceStride=80 uboSize=96` — успешный запуск GPU instance pass с известным ABI; повторная инициализация после первой неудачи блокируется на время жизни renderer;
 - `[SIM] BLUEPRINT_SPAWNED`, `[SIM] SHOT_APPLIED`, `[SIM] ENTITY_RENDER_COLLECT_WINDOW` — создание модулей, применение попадания и число records, прошедших из Arch в staging SSBO;
 - `CAMERA` и `RAYCAST` — ввод камеры и попадания редактора; при включённой кисти raycast выполняется каждый кадр.
 - `RAW_LMB_DOWN` фиксирует видимость панели, включение кисти, GUI capture и причину блокировки; затем проверяйте `STROKE_REJECTED`, `STROKE_BEGIN` / `STROKE_END`, `STROKE_QUEUED` и `STROKE_APPLY`.
-- `SPARSE_EDIT_COMMIT_OBSERVED`, `SPARSE_EDIT_PAGE_PATCH_BUILT`, `SPARSE_EDIT_PHYSICS_APPLIED` и `PHYSICS_ON_TERRAIN_EDIT` показывают последовательность commit → SparseBrick page table → синхронная перестройка Jolt. `PHYSICS_CHUNK_INSTALLED` фиксирует замену collider.
+- `SPARSE_EDIT_COMMIT_OBSERVED`, `SPARSE_EDIT_PAGE_PATCH_BUILT`, `SPARSE_EDIT_PHYSICS_APPLIED` и `PHYSICS_ON_TERRAIN_EDIT` показывают последовательность commit → SparseBrick page table → dirty queue. В `PHYSICS_ON_TERRAIN_EDIT` сравнивайте `immediateAttempts` (не более 2), `immediateRebuiltChunks`, `queuedChunks` и `elapsedMs`; `PHYSICS_CHUNK_BATCH_STARTED/COMPLETE` показывают фоновые cook/install пакеты (не более 4 за пакет/кадр). `PHYSICS_CHUNK_INSTALLED` фиксирует замену collider.
 - `SPARSE_EDIT_PAGE_PATCH_BUILT` содержит число 32-метровых страниц и объём пересчитанных SDF/MaterialFlags; `SPARSE_EDIT_PAGE_PATCH_REJECTED reason=unallocated-pages` означает, что кисть затронула область, которой нет в SparseBrick page table (для неё нужен рост page table/SSBO), а не проблему raycast или worker commit.
 
 `summary.txt` считает успешно завершённые вызовы `renderer.RenderFrame`; главный цикл передаёт монотонный `renderedFrameSequence` и измеренный `frameIntervalMs` в `TerrainDiagnostics.RecordFrame(frameId, frameIntervalMs)`. Повторный или устаревший ID отклоняется и учитывается в `Duplicate frame records suppressed`. Интервалы для среднего FPS, p95 и max берутся из того же GLFW loop clock, что и `FRAME_WINDOW`, поэтому не зависят от того, насколько рано Vulkan present возвращается на CPU.
@@ -695,23 +695,11 @@ QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q
 
 ### Jolt terrain collision and residency
 
-A geometry edit is committed to `TerrainStorageBlock`, then its SparseBrick page patch and page-table allocations are applied before physics is touched. `TerrainPhysicsWorld.OnTerrainEdited(editWorldMin, editWorldMax, sourceVersion)` synchronously rebuilds active/resident 16 m colliders with a 4 m halo. The Jolt mesh uses the same visual Q8 4 m page samples, sentinel semantics and trilinear interpolation; a 1 m micro-grid (16 cells per chunk axis) tessellates that field. Each triangle's winding is checked against the central-difference gradient of the same trilinear Q8 field at its centroid, with the solid/air direction as a fallback for a flat gradient. This makes the one-sided simulation mesh face outward toward air; Jolt does not make rigid-body mesh contacts double-sided through query flags. `FootholdQuery` uses `BackFaceMode.CollideWithBackFaces` for its shape cast. Sampling includes both `0` and `16` m boundary planes and a positive 4 m interpolation halo. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B` and toggling `F6` run a terrain-only Jolt `CastRay`; inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK` (target `abs(deltaY) < 0.15 m`).
+A geometry edit is committed to `TerrainStorageBlock`; the SparseBrick page patch/page table is committed before Jolt sees that source version. A 16 m chunk is meshed as 16 × 16 × 16 cells with 17 nodes per axis at `chunkMin + (x,y,z) × 1 m`, including both boundary node planes. Adjacent chunks use identical global samples and therefore share the seam plane. The mesher reads the committed density snapshot (so Carve and Raise deltas are included) and the same Q8 trilinear field as the visible shader. `AirPageIndex`/`SolidPageIndex` remain constant-time fast paths only when no stored source block intersects the Q8 sample; a committed density override bypasses the old sentinel and is re-encoded from `TerrainDensitySnapshot` before meshing. Triangle winding is checked against the central-difference field gradient at the centroid, with solid/air fallback only for a degenerate gradient. Jolt's physical `MeshShape` contacts are one-sided; ray-query backface flags do not change rigid-body contacts. Support recovery rays and `FootholdQuery` filter hits to resident terrain/CubeGrid bodies and request backface hits for query accuracy. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B` and toggling `F6` run a terrain-only Jolt `CastRay`; inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK` (target `abs(deltaY) < 0.15 m`).
 
-When a rebuilt static terrain mesh has triangles, the old static Jolt body is
-removed and destroyed and a new static body is created from the new
-`MeshShape`. The updated chunk AABB is expanded by 4 m and passed to
-`ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result
-removes the previous collider. Dynamic rigid bodies use
-`MotionQuality.LinearCast`. Before each Jolt step, every active Dynamic rigid
-body synchronously ensures a 3×3×3 terrain neighborhood at its current position
-and a second neighborhood at `position + linearVelocity × 0.2 s`. Dynamic body
-spawn paths for test bodies, blueprint bodies and CubeGrids prepare coverage
-before adding the body; static-to-dynamic transitions do the same. Empty chunks
-are cached by source version. Sleeping bodies do not keep distant terrain pinned.
-Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`,
-`PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED`, `BODY_FELL_THROUGH_TERRAIN`,
-`PHYSICS_DIRTY_EDIT`, `PHYSICS_CHUNK_ACTIVATION`,
-`PHYSICS_CHUNK_INSTALLED`, and `GRID_SUPPORT_LOST`.
+When a rebuilt static terrain mesh has triangles, the old static Jolt body is removed and destroyed and a new static body is created from the new `MeshShape`. The updated chunk AABB is expanded by 4 m and passed to `ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result removes the previous collider. Dynamic rigid bodies use `MotionQuality.LinearCast`. Before each Jolt step, active Dynamic bodies share a global synchronous coverage budget of two critical chunk builds per physics update (center and lower-Y support); the remaining chunks in current and predicted `position + velocity × 0.2 s` 3×3×3 coverage are queued for background cooking. This keeps neighbor preparation off the physics step's critical path. Brush edits rebuild at most two actor-critical chunks synchronously; all other dirty resident/desired chunks are cooked in batches of up to four off-thread, with up to four ready colliders installed on the main thread per frame. Worker results are rejected when their source version is stale or the chunk is no longer desired. Existing colliders may remain as temporary support while a fresh version cooks, but are not reported as current-version coverage. Dynamic body spawn paths for test bodies, blueprint bodies and CubeGrids prepare their critical support before adding the body; static-to-dynamic transitions do the same. Empty chunks are cached by source version. Sleeping bodies do not keep distant terrain pinned.
+Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED`, `BODY_FELL_THROUGH_TERRAIN`, `PHYSICS_DIRTY_EDIT`, `PHYSICS_CHUNK_BATCH_STARTED`, `PHYSICS_CHUNK_BATCH_COMPLETE`, `PHYSICS_CHUNK_ACTIVATION`, `PHYSICS_CHUNK_INSTALLED`, and `GRID_SUPPORT_LOST`.
+
 
 ### Cook-Torrance entity rendering
 
@@ -972,8 +960,11 @@ Each foot follows a forward/up sinusoid with fixed lateral separation. Its
 ground height and normal come from FootholdQuery; the candidate is clamped
 to a 0.96 × `MaxLegLength` sphere centered at its own thigh. The
 world-space step is 0.78 m long with a 0.18 m lift; the swing target receives
-additional knee flex. F7 shows support rings, surface normals, and the
-trajectory arc from the planted foot to its next target.
+additional knee flex. Repeated `[NAV] FOOTHOLD_MISS reason=no-local-stride-support`
+messages are rate-limited to one per two seconds per gait solver. F7 shows
+support rings, surface normals, and the trajectory arc from the planted foot
+to its next target.
+
 
 ## SS3D human_base.glb procedural pose
 
@@ -1013,8 +1004,14 @@ Immediately before creation, the current support is queried and the complete
 pose/root offset is raised by 0.08 m along its contact normal; when no support
 is found, the normalized CharacterVirtual up vector is used. This translates
 all eleven capsule bodies together without changing their relative pose.
-Capsules use their full nominal radius; forearms and lower legs are 0.16 m
-longer overall. Every body uses `MotionQuality.LinearCast`, friction 0.90,
+Every upright CharacterVirtual and ragdoll capsule is checked against a
+filtered terrain/CubeGrid support ray. If a center is more than 0.30 m behind
+the support plane, it is restored above the surface by its oriented capsule
+support extent plus 0.12 m, and only vertical velocity is cleared. This is a
+penetration recovery guard, not a replacement for collision contacts. Zero-G
+ragdolls skip terrain recovery. Capsules use their full nominal radius;
+forearms and lower legs are 0.16 m longer overall. Every body uses
+`MotionQuality.LinearCast`, friction 0.90,
 restitution 0.05, linear damping 0.45 and angular damping 0.75. Current pose
 matrices feed `DisableParentChildCollisions` before creation and
 `Stabilize()` is checked before `CreateRagdoll`.

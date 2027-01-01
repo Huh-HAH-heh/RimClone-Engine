@@ -13,8 +13,8 @@ namespace RimClone.Engine.Terrain;
 
 /// <summary>
 /// Owns Jolt and the camera-local static terrain collision window.
-/// Initial residency can cook one chunk on a worker; committed SparseBrick
-/// edits rebuild affected resident colliders synchronously on the frame thread.
+/// Mesh cooking runs in background batches; only bounded actor-critical support
+/// chunks can be rebuilt synchronously before a physics step or during brush edits.
 /// </summary>
 internal sealed partial class TerrainPhysicsWorld : IDisposable
 {
@@ -48,10 +48,13 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private readonly HashSet<uint> _reportedFellThroughBodies = new(64);
     private SparseBrickPhysicsState? _sparseBrickState;
     private const int MaximumWireframeSegments = 48_000;
+    private const int MaximumChunkBuildBatchSize = 4;
+    private const int MaximumSynchronousCoverageBuildsPerFrame = 2;
     private HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
     private HashSet<TerrainPhysicsChunkCoord> _nextDesiredChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _queuedChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _dirtyChunks = new();
+    private readonly HashSet<TerrainPhysicsChunkCoord> _forceRebuildAfterBuild = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _queuedDirtyChunks = new();
     private readonly PriorityQueue<TerrainPhysicsChunkCoord, int> _dirtyPriorityQueue = new();
     private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainSampleBounds> _dirtyEditBounds = new();
@@ -61,14 +64,16 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private readonly List<TestBody> _testBodies = new(16);
     private readonly HashSet<TerrainPhysicsChunkCoord> _groundCheckResidentChunks = new(32);
     private readonly HashSet<TerrainPhysicsChunkCoord> _actorResidentChunks = new(128);
+    private readonly HashSet<TerrainPhysicsChunkCoord> _actorCriticalChunks = new(16);
     private readonly HashSet<uint> _blueprintBodies = new();
     private readonly HashSet<uint> _staticBlueprintBodies = new();
     private readonly HashSet<uint> _gridBodies = new();
     private readonly HashSet<uint> _staticGridBodies = new();
 
-    private Task<ChunkBuildResult>? _buildTask;
-    private TerrainPhysicsChunkCoord _buildingChunk;
-    private bool _hasBuildingChunk;
+    private Task<ChunkBuildResult[]>? _buildTask;
+    private readonly TerrainPhysicsChunkCoord[] _buildingChunks = new TerrainPhysicsChunkCoord[MaximumChunkBuildBatchSize];
+    private int _buildingChunkCount;
+    private int _synchronousCoverageBuildsRemaining;
     private bool _hasFocus;
     private int _focusChunkX;
     private int _focusChunkZ;
@@ -83,11 +88,13 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private bool _objectLayerPairFilterCreated;
     private bool _broadPhaseFilterCreated;
     private bool _physicsSystemCreated;
+    private RayCastSettings _supportRaySettings;
+    private bool _supportRaySettingsCreated;
 
     public int ActiveTerrainChunkCount => _terrainBodies.Count;
     public int ActiveRegionChunkCount => _desiredChunks.Count;
     public int PendingTerrainChunkCount =>
-        _buildQueue.Count + (_buildTask is null ? 0 : 1);
+        _buildQueue.Count + _queuedDirtyChunks.Count + _buildingChunkCount;
     public int DynamicBodyCount => _testBodies.Count;
     public int TotalDynamicBodyCount => _testBodies.Count + _blueprintBodies.Count - _staticBlueprintBodies.Count;
     internal long TerrainSourceVersion => _world.Version;
@@ -187,6 +194,9 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             _physicsSystem.SetGravity(new float3(0f, -9.81f, 0f));
             BootTrace.Step("Jolt.PhysicsSystem.SetGravity DONE");
             _bodyInterface = _physicsSystem.GetBodyInterface();
+            _supportRaySettings = RayCastSettings.Create();
+            _supportRaySettings.SetBackFaceModeTriangles(BackFaceMode.CollideWithBackFaces);
+            _supportRaySettingsCreated = true;
 
             TerrainDiagnostics.Engine(
                 $"PHYSICS_LAYER_FILTER_READY static={StaticTerrainLayer} dynamic={DynamicObjectLayer} " +
@@ -211,6 +221,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        _synchronousCoverageBuildsRemaining = MaximumSynchronousCoverageBuildsPerFrame;
         RefreshDesiredChunks(camera.Target);
         CompleteChunkBuild();
 
@@ -263,26 +274,26 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         // Empty results from the legacy 1 m mesher must not suppress SparseBrick cooks.
         _emptyTerrainChunks.Clear();
 
-        // Existing asynchronous bootstrap builds may still contain the old
-        // 1 m Surface Nets field. Mark that result stale before replacing the
-        // resident bodies with the exact SparseBrick field below.
-        if (_hasBuildingChunk)
-            _dirtyChunks.Add(_buildingChunk);
-
-        int rebuilt = 0;
-        var resident = _terrainBodies.Keys.ToArray();
-        long started = Stopwatch.GetTimestamp();
-        foreach (TerrainPhysicsChunkCoord chunk in resident)
+        // In-flight work can only contain the legacy field. Invalidate it and
+        // queue all currently resident chunks for an asynchronous SparseBrick cook.
+        for (int i = 0; i < _buildingChunkCount; i++)
         {
-            ChunkBuildResult result = BuildChunk(source, chunk);
-            if (InstallChunkBuildResult(result, TerrainSampleBounds.Empty))
-                rebuilt++;
+            _dirtyChunks.Add(_buildingChunks[i]);
+            _forceRebuildAfterBuild.Add(_buildingChunks[i]);
+        }
+
+        int queued = 0;
+        foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys)
+        {
+            _desiredChunks.Add(chunk);
+            _dirtySourceVersions[chunk] = state.SourceVersion;
+            QueueDirtyBuild(chunk);
+            queued++;
         }
 
         TerrainDiagnostics.Engine(
             $"PHYSICS_SPARSE_SNAPSHOT_BOUND sourceVersion={state.SourceVersion} " +
-            $"residentRebuilt={rebuilt}/{resident.Length} " +
-            $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
+            $"residentQueued={queued} asynchronous=true");
     }
 
     internal int OnTerrainEdited(
@@ -332,7 +343,10 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         int maxY = Math.Clamp(maxSampleY / ChunkSizeMeters, 0, maxChunkY);
         int maxZ = Math.Clamp(maxSampleZ / ChunkSizeMeters, 0, maxChunkZ);
 
-        int rebuilt = 0;
+        int scheduled = 0;
+        int queued = 0;
+        int immediateAttempted = 0;
+        int immediateRebuilt = 0;
         int failed = 0;
         long started = Stopwatch.GetTimestamp();
         for (int z = minZ; z <= maxZ; z++)
@@ -348,13 +362,32 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             if (!required)
                 continue;
 
-            // If a worker already owns this coordinate, its older result must
-            // never replace the synchronous collider installed by this call.
-            if (_hasBuildingChunk && _buildingChunk == chunk)
+            scheduled++;
+            _desiredChunks.Add(chunk);
+            _emptyTerrainChunks.Remove(chunk);
+            _dirtyEditBounds[chunk] = _dirtyEditBounds.TryGetValue(
+                chunk, out TerrainSampleBounds previous)
+                ? UnionBounds(previous, changedBounds)
+                : changedBounds;
+            _dirtySourceVersions[chunk] = _dirtySourceVersions.TryGetValue(
+                chunk, out long oldVersion)
+                ? Math.Max(oldVersion, newSourceVersion)
+                : newSourceVersion;
+
+            // Only colliders directly under active humanoids are rebuilt in
+            // the brush frame. The shared worker handles every other resident chunk.
+            bool critical = immediateAttempted < 2 && _actorCriticalChunks.Contains(chunk);
+            if (!critical)
             {
-                _dirtyEditBounds[chunk] = changedBounds;
-                _dirtySourceVersions[chunk] = newSourceVersion;
+                QueueDirtyBuild(chunk);
+                queued++;
+                continue;
             }
+
+            immediateAttempted++;
+            bool hasBackgroundBuild = IsChunkBuildInProgress(chunk);
+            if (hasBackgroundBuild)
+                _dirtyChunks.Add(chunk);
 
             try
             {
@@ -362,12 +395,21 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 if (!InstallChunkBuildResult(result, changedBounds))
                 {
                     failed++;
+                    QueueDirtyBuild(chunk);
                     continue;
                 }
 
-                rebuilt++;
-                _dirtyEditBounds.Remove(chunk);
-                _dirtySourceVersions.Remove(chunk);
+                immediateRebuilt++;
+                if (!hasBackgroundBuild)
+                    _dirtyChunks.Remove(chunk);
+                _queuedChunks.Remove(chunk);
+                _queuedDirtyChunks.Remove(chunk);
+                if (_dirtySourceVersions.TryGetValue(chunk, out long requestedVersion) &&
+                    requestedVersion <= newSourceVersion)
+                {
+                    _dirtyEditBounds.Remove(chunk);
+                    _dirtySourceVersions.Remove(chunk);
+                }
                 _completedColliderEdits.Enqueue(changedBounds);
             }
             catch (Exception exception)
@@ -376,15 +418,17 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 TerrainDiagnostics.Engine(
                     $"PHYSICS_ON_TERRAIN_EDIT_CHUNK_FAILED chunk={chunk} " +
                     $"sourceVersion={newSourceVersion} error={exception.GetBaseException().Message}");
+                QueueDirtyBuild(chunk);
             }
         }
 
         TerrainDiagnostics.Engine(
             $"PHYSICS_ON_TERRAIN_EDIT sourceVersion={newSourceVersion} " +
             $"boundsMin={minimum} boundsMax={maximum} haloMeters={haloMeters:0.###} " +
-            $"rebuiltChunks={rebuilt} failedChunks={failed} " +
+            $"queuedChunks={queued} immediateAttempts={immediateAttempted} " +
+            $"immediateRebuiltChunks={immediateRebuilt} failedChunks={failed} maxSyncChunks=2 " +
             $"elapsedMs={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0.###}");
-        return rebuilt;
+        return scheduled;
     }
 
     private static bool IsFinite(Vector3 value) =>
@@ -428,7 +472,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 _dirtySourceVersions[chunk] = _dirtySourceVersions.TryGetValue(chunk, out long oldVersion)
                     ? Math.Max(oldVersion, sourceVersion) : sourceVersion;
 
-            if (_hasBuildingChunk && _buildingChunk == chunk)
+            if (IsChunkBuildInProgress(chunk))
                 _dirtyChunks.Add(chunk);
             else
                 QueueDirtyBuild(chunk);
@@ -965,7 +1009,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 continue;
 
             bool ready = EnsureBodyTerrainCoverage(
-                position, velocity, source, pinResident: false,
+                position, velocity, source, false, true,
                 out int residentAroundBody, out int requiredAroundBody,
                 out int built, out int failed);
             newlyBuiltChunks += built;
@@ -1030,6 +1074,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         Vector3 velocity,
         TerrainDensitySnapshot source,
         bool pinResident,
+        bool enforceFrameBudget,
         out int residentAroundBody,
         out int requiredAroundBody,
         out int builtChunks,
@@ -1037,6 +1082,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         _bodyCoverageChunkSet.Clear();
         _bodyCoverageChunks.Clear();
+        AddBodyCriticalChunks(position);
         AddBodyChunkCube(position);
 
         Vector3 predicted = position + velocity * 0.2f;
@@ -1045,8 +1091,10 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
         builtChunks = 0;
         failedChunks = 0;
-        foreach (TerrainPhysicsChunkCoord chunk in _bodyCoverageChunks)
+        int criticalCount = Math.Min(2, _bodyCoverageChunks.Count);
+        for (int i = 0; i < _bodyCoverageChunks.Count; i++)
         {
+            TerrainPhysicsChunkCoord chunk = _bodyCoverageChunks[i];
             _desiredChunks.Add(chunk);
             if (pinResident)
                 _groundCheckResidentChunks.Add(chunk);
@@ -1054,18 +1102,50 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             if (IsTerrainChunkReady(chunk, source.Version))
                 continue;
 
-            if (TryEnsureTerrainChunkResident(chunk, source))
-                builtChunks++;
+            if (i < criticalCount &&
+                (!enforceFrameBudget || _synchronousCoverageBuildsRemaining > 0))
+            {
+                if (enforceFrameBudget)
+                    _synchronousCoverageBuildsRemaining--;
+                if (TryEnsureTerrainChunkResident(chunk, source))
+                    builtChunks++;
+                else
+                    failedChunks++;
+            }
             else
             {
-                failedChunks++;
                 QueueBuild(chunk);
+                if (i < criticalCount && !IsTerrainChunkReady(chunk, source.Version))
+                    failedChunks++;
             }
         }
 
         CountResidentBodyChunks(position, source.Version,
             out residentAroundBody, out requiredAroundBody);
         return failedChunks == 0;
+    }
+
+    private void AddBodyCriticalChunks(Vector3 position)
+    {
+        Vector3 origin = _world.OriginMeters;
+        int x = WorldToChunkX(position.X, origin);
+        int y = WorldToChunkY(position.Y, origin);
+        int z = WorldToChunkZ(position.Z, origin);
+        int maxY = (_world.HeightSamples - 2) / ChunkSizeMeters;
+
+        if ((uint)y > (uint)maxY)
+            return;
+
+        var center = new TerrainPhysicsChunkCoord(x, y, z);
+        if (_bodyCoverageChunkSet.Add(center))
+            _bodyCoverageChunks.Add(center);
+
+        if (y > 0)
+        {
+            var below = new TerrainPhysicsChunkCoord(x, y - 1, z);
+            if (_bodyCoverageChunkSet.Add(below))
+                _bodyCoverageChunks.Add(below);
+        }
     }
 
     private void AddBodyChunkCube(Vector3 position)
@@ -1132,8 +1212,10 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
     private bool IsTerrainChunkReady(TerrainPhysicsChunkCoord chunk, long sourceVersion)
     {
-        if (_terrainBodies.ContainsKey(chunk))
+        if (_terrainBodies.TryGetValue(chunk, out TerrainCollider collider) &&
+            collider.SourceVersion >= sourceVersion)
             return true;
+
         if (!_emptyTerrainChunks.TryGetValue(chunk, out long emptyVersion))
             return false;
         if (emptyVersion == sourceVersion)
@@ -1154,7 +1236,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
         if (!EnsureBodyTerrainCoverage(
-                position, velocity, source, pinResident,
+                position, velocity, source, pinResident, false,
                 out int resident, out int required, out int built, out int failed))
         {
             throw new InvalidOperationException(
@@ -1164,7 +1246,8 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
         TerrainDiagnostics.Engine(
             $"PHYSICS_BODY_TERRAIN_READY bodyKind={bodyKind} residentChunks={resident}/{required} " +
-            $"builtChunks={built} predictionSeconds=0.2 synchronous=true sourceVersion={source.Version}");
+            $"builtCriticalChunks={built} pendingAsync={Math.Max(0, required - resident)} " +
+            $"predictionSeconds=0.2 sourceVersion={source.Version}");
     }
 
     private void AddDesiredWindow(
@@ -1191,9 +1274,17 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             _nextDesiredChunks.Add(new TerrainPhysicsChunkCoord(x, y, z));
     }
 
+    private bool IsChunkBuildInProgress(TerrainPhysicsChunkCoord chunk)
+    {
+        for (int i = 0; i < _buildingChunkCount; i++)
+            if (_buildingChunks[i] == chunk)
+                return true;
+        return false;
+    }
+
     private void QueueBuild(TerrainPhysicsChunkCoord chunk)
     {
-        if (!_desiredChunks.Contains(chunk))
+        if (!_desiredChunks.Contains(chunk) || IsChunkBuildInProgress(chunk))
             return;
         if (_dirtyEditBounds.ContainsKey(chunk))
         {
@@ -1201,7 +1292,6 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             return;
         }
         if (IsTerrainChunkReady(chunk, _world.Version) ||
-            (_hasBuildingChunk && _buildingChunk == chunk) ||
             _queuedDirtyChunks.Contains(chunk) ||
             !_queuedChunks.Add(chunk))
             return;
@@ -1212,7 +1302,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         if (!_desiredChunks.Contains(chunk))
             return;
-        if (_hasBuildingChunk && _buildingChunk == chunk)
+        if (IsChunkBuildInProgress(chunk))
         {
             _dirtyChunks.Add(chunk);
             return;
@@ -1224,13 +1314,10 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         _dirtyPriorityQueue.Enqueue(chunk, priority);
     }
 
-    private void StartNextChunkBuild()
+    private bool TryDequeueChunkBuild(out TerrainPhysicsChunkCoord chunk)
     {
-        if (_buildTask is not null)
-            return;
         while (true)
         {
-            TerrainPhysicsChunkCoord chunk;
             if (_dirtyPriorityQueue.TryDequeue(out TerrainPhysicsChunkCoord dirtyChunk, out _))
             {
                 if (!_queuedDirtyChunks.Remove(dirtyChunk))
@@ -1242,23 +1329,67 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                     continue;
                 }
                 chunk = dirtyChunk;
+                return true;
             }
-            else if (_buildQueue.TryDequeue(out TerrainPhysicsChunkCoord normalChunk))
-            {
-                _queuedChunks.Remove(normalChunk);
-                if (!_desiredChunks.Contains(normalChunk) ||
-                    IsTerrainChunkReady(normalChunk, _world.Version) ||
-                    _queuedDirtyChunks.Contains(normalChunk))
-                    continue;
-                chunk = normalChunk;
-            }
-            else return;
 
-            TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
-            _buildingChunk = chunk;
-            _hasBuildingChunk = true;
-            _buildTask = Task.Run(() => BuildChunk(snapshot, chunk));
+            if (!_buildQueue.TryDequeue(out TerrainPhysicsChunkCoord normalChunk))
+            {
+                chunk = default;
+                return false;
+            }
+
+            _queuedChunks.Remove(normalChunk);
+            if (!_desiredChunks.Contains(normalChunk) ||
+                IsTerrainChunkReady(normalChunk, _world.Version) ||
+                _queuedDirtyChunks.Contains(normalChunk) ||
+                IsChunkBuildInProgress(normalChunk))
+                continue;
+            chunk = normalChunk;
+            return true;
+        }
+    }
+
+    private void StartNextChunkBuild()
+    {
+        if (_buildTask is not null)
             return;
+
+        int count = 0;
+        while (count < MaximumChunkBuildBatchSize &&
+               TryDequeueChunkBuild(out TerrainPhysicsChunkCoord chunk))
+        {
+            _buildingChunks[count++] = chunk;
+        }
+
+        if (count == 0)
+            return;
+
+        _buildingChunkCount = count;
+        var batch = new TerrainPhysicsChunkCoord[count];
+        Array.Copy(_buildingChunks, batch, count);
+        TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
+        _buildTask = Task.Run(() => BuildChunkBatch(snapshot, batch));
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_CHUNK_BATCH_STARTED count={count} sourceVersion={snapshot.Version}");
+    }
+
+    private ChunkBuildResult[] BuildChunkBatch(
+        TerrainDensitySnapshot snapshot,
+        TerrainPhysicsChunkCoord[] chunks)
+    {
+        var results = new ChunkBuildResult[chunks.Length];
+        int built = 0;
+        try
+        {
+            for (; built < chunks.Length; built++)
+                results[built] = BuildChunk(snapshot, chunks[built]);
+            return results;
+        }
+        catch
+        {
+            for (int i = 0; i < built; i++)
+                results[i].Dispose();
+            throw;
         }
     }
 
@@ -1266,49 +1397,86 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         if (_buildTask is not { IsCompleted: true } completed)
             return;
-        _buildTask = null;
-        _hasBuildingChunk = false;
 
-        ChunkBuildResult result;
-        try { result = completed.GetAwaiter().GetResult(); }
+        _buildTask = null;
+        int buildingCount = _buildingChunkCount;
+        _buildingChunkCount = 0;
+
+        ChunkBuildResult[] results;
+        try
+        {
+            results = completed.GetAwaiter().GetResult();
+        }
         catch (Exception exception)
         {
-            TerrainDiagnostics.Engine($"PHYSICS_CHUNK_BUILD_FAILED chunk={_buildingChunk} error={exception}");
-            if (_dirtyEditBounds.ContainsKey(_buildingChunk)) QueueDirtyBuild(_buildingChunk);
-            else QueueBuild(_buildingChunk);
+            for (int i = 0; i < buildingCount; i++)
+            {
+                TerrainPhysicsChunkCoord chunk = _buildingChunks[i];
+                _forceRebuildAfterBuild.Remove(chunk);
+                if (_dirtyEditBounds.ContainsKey(chunk))
+                    QueueDirtyBuild(chunk);
+                else
+                    QueueBuild(chunk);
+                _buildingChunks[i] = default;
+            }
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_CHUNK_BATCH_FAILED count={buildingCount} error={exception.GetBaseException().Message}");
             return;
         }
 
+        int installed = 0;
+        for (int i = 0; i < results.Length; i++)
+        {
+            TerrainPhysicsChunkCoord coordinate = _buildingChunks[i];
+            _buildingChunks[i] = default;
+            if (results[i].Coordinate != coordinate)
+            {
+                results[i].Dispose();
+                TerrainDiagnostics.Engine(
+                    $"PHYSICS_CHUNK_BATCH_ORDER_MISMATCH expected={coordinate} actual={results[i].Coordinate}");
+                continue;
+            }
+            if (CompleteChunkBuildResult(results[i]))
+                installed++;
+        }
+
+        TerrainDiagnostics.Engine(
+            $"PHYSICS_CHUNK_BATCH_COMPLETE count={results.Length} installed={installed} " +
+            $"installBudget={MaximumChunkBuildBatchSize}");
+    }
+
+    private bool CompleteChunkBuildResult(ChunkBuildResult result)
+    {
+        bool forceRebuild = _forceRebuildAfterBuild.Remove(result.Coordinate);
         bool dirtiedDuringBuild = _dirtyChunks.Remove(result.Coordinate);
         bool hasEdit = _dirtyEditBounds.TryGetValue(result.Coordinate, out TerrainSampleBounds editBounds);
         long requiredVersion = Volatile.Read(ref _sparseBrickState)?.SourceVersion ?? _world.Version;
         bool staleVersion =
             result.SourceVersion < requiredVersion ||
-            (hasEdit &&
-             _dirtySourceVersions.TryGetValue(result.Coordinate, out long requestedVersion) &&
+            (_dirtySourceVersions.TryGetValue(result.Coordinate, out long requestedVersion) &&
              result.SourceVersion < requestedVersion);
+
         if (dirtiedDuringBuild || staleVersion || !_desiredChunks.Contains(result.Coordinate))
         {
             result.Dispose();
 
-            // A synchronous edit may already have installed the newest body
-            // while an older worker was still cooking. Do not queue a duplicate
-            // rebuild over a collider that already carries the required version.
-            if (_desiredChunks.Contains(result.Coordinate) &&
+            if (!forceRebuild &&
+                _desiredChunks.Contains(result.Coordinate) &&
                 _terrainBodies.TryGetValue(result.Coordinate, out TerrainCollider resident) &&
                 resident.SourceVersion >= requiredVersion)
             {
-                _dirtyEditBounds.Remove(result.Coordinate);
-                _dirtySourceVersions.Remove(result.Coordinate);
-                return;
+                ClearDirtyChunkMetadata(result.Coordinate, requiredVersion);
+                return false;
             }
 
             if (_desiredChunks.Contains(result.Coordinate))
             {
-                if (_dirtyEditBounds.ContainsKey(result.Coordinate)) QueueDirtyBuild(result.Coordinate);
-                else QueueBuild(result.Coordinate);
+                if (_dirtyEditBounds.ContainsKey(result.Coordinate))
+                    QueueDirtyBuild(result.Coordinate);
+                else
+                    QueueBuild(result.Coordinate);
             }
-            return;
+            return false;
         }
 
         bool installed = InstallChunkBuildResult(
@@ -1322,15 +1490,23 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
                 else
                     QueueBuild(result.Coordinate);
             }
-            return;
+            return false;
         }
 
-        if (hasEdit)
-        {
-            _dirtyEditBounds.Remove(result.Coordinate);
-            _dirtySourceVersions.Remove(result.Coordinate);
+        ClearDirtyChunkMetadata(result.Coordinate, result.SourceVersion);
+        if (hasEdit && !editBounds.IsEmpty)
             _completedColliderEdits.Enqueue(editBounds);
-        }
+        return true;
+    }
+
+    private void ClearDirtyChunkMetadata(TerrainPhysicsChunkCoord chunk, long installedVersion)
+    {
+        if (_dirtySourceVersions.TryGetValue(chunk, out long requestedVersion) &&
+            requestedVersion > installedVersion)
+            return;
+
+        _dirtyEditBounds.Remove(chunk);
+        _dirtySourceVersions.Remove(chunk);
     }
 
     private bool InstallChunkBuildResult(ChunkBuildResult result, in TerrainSampleBounds editBounds)
@@ -1818,7 +1994,38 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         return true;
     }
 
-    internal void ClearActorTerrainPins() => _actorResidentChunks.Clear();
+    internal void ClearActorTerrainPins()
+    {
+        _actorResidentChunks.Clear();
+        _actorCriticalChunks.Clear();
+    }
+
+    internal void BeginActorCriticalUpdate() => _actorCriticalChunks.Clear();
+
+    internal void PinActorCriticalPosition(Vector3 position)
+    {
+        if (!IsFinite(position))
+            return;
+
+        Vector3 origin = _world.OriginMeters;
+        int x = WorldToChunkX(position.X, origin);
+        int y = WorldToChunkY(position.Y, origin);
+        int z = WorldToChunkZ(position.Z, origin);
+        var center = new TerrainPhysicsChunkCoord(x, y, z);
+        _actorCriticalChunks.Add(center);
+        _actorResidentChunks.Add(center);
+        _desiredChunks.Add(center);
+        QueueBuild(center);
+
+        if (y > 0)
+        {
+            var below = new TerrainPhysicsChunkCoord(x, y - 1, z);
+            _actorCriticalChunks.Add(below);
+            _actorResidentChunks.Add(below);
+            _desiredChunks.Add(below);
+            QueueBuild(below);
+        }
+    }
 
     internal bool IsGridBodyStatic(uint bodyId) => _staticGridBodies.Contains(bodyId);
 
@@ -2403,11 +2610,10 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             float columnSurfaceY = FindSurfaceHeight(source, probeX, probeZ);
             int surfaceChunkY = WorldToChunkY(columnSurfaceY, origin);
             bool columnReady = false;
+            bool isCenterColumn = x == centerChunkX && z == centerChunkZ;
+            bool centerSurfaceReady = false;
             int maxChunkY = (_world.HeightSamples - 2) / ChunkSizeMeters;
 
-            // Install every non-empty layer in the surface band. The lower
-            // layer owns some quads exactly on a 16 m boundary; retaining both
-            // adjacent shapes prevents a false "resident" result at that seam.
             for (int candidate = 0; candidate < 3; candidate++)
             {
                 int y = candidate switch
@@ -2421,21 +2627,37 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
                 var chunk = new TerrainPhysicsChunkCoord(x, y, z);
                 _desiredChunks.Add(chunk);
-                if (!TryEnsureTerrainChunkResident(chunk, source))
-                    continue;
-
-                columnReady = true;
                 if (pinResident)
                     _groundCheckResidentChunks.Add(chunk);
                 if (pinActorResident)
                     _actorResidentChunks.Add(chunk);
+
+                bool critical = isCenterColumn && candidate < 2;
+                bool chunkReady;
+                if (critical)
+                {
+                    if (pinActorResident)
+                        _actorCriticalChunks.Add(chunk);
+                    chunkReady = TryEnsureTerrainChunkResident(chunk, source);
+                    if (!chunkReady)
+                        QueueBuild(chunk);
+                }
+                else
+                {
+                    QueueBuild(chunk);
+                    chunkReady = IsTerrainChunkReady(chunk, source.Version);
+                }
+
+                if (candidate == 0 && isCenterColumn)
+                    centerSurfaceReady = chunkReady;
+                columnReady |= chunkReady;
             }
 
             if (!columnReady)
                 missingColumns++;
 
-            if (x == centerChunkX && z == centerChunkZ)
-                centerColumnReady = columnReady;
+            if (isCenterColumn)
+                centerColumnReady = centerSurfaceReady;
         }
 
         TerrainDiagnostics.Engine(
@@ -2453,72 +2675,40 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         TerrainPhysicsChunkCoord chunk,
         TerrainDensitySnapshot? sharedSource = null)
     {
-        if (_terrainBodies.ContainsKey(chunk))
-            return true;
-
         long targetVersion = sharedSource?.Version ?? _world.Version;
         if (IsTerrainChunkReady(chunk, targetVersion))
             return true;
 
+        bool hasBackgroundBuild = IsChunkBuildInProgress(chunk);
+        if (hasBackgroundBuild)
+            _dirtyChunks.Add(chunk);
+
         _queuedChunks.Remove(chunk);
         _queuedDirtyChunks.Remove(chunk);
         ChunkBuildResult result;
-        if (_hasBuildingChunk && _buildingChunk == chunk && _buildTask is { } buildingTask)
+        try
         {
-            try
+            TerrainDensitySnapshot snapshot = sharedSource ?? _world.CaptureDensitySnapshot();
+            result = BuildChunk(snapshot, chunk);
+            if (result.SourceVersion < targetVersion)
             {
-                result = buildingTask.GetAwaiter().GetResult();
-            }
-            catch (Exception exception)
-            {
-                _buildTask = null;
-                _hasBuildingChunk = false;
-                TerrainDiagnostics.Engine(
-                    $"PHYSICS_SPAWN_SUPPORT_BUILD_FAILED chunk={chunk} " +
-                    $"error={exception.GetBaseException().Message}");
-                return false;
-            }
-
-            _buildTask = null;
-            _hasBuildingChunk = false;
-        }
-        else
-        {
-            try
-            {
-                TerrainDensitySnapshot snapshot = sharedSource ?? _world.CaptureDensitySnapshot();
-                result = BuildChunk(snapshot, chunk);
-            }
-            catch (Exception exception)
-            {
-                TerrainDiagnostics.Engine(
-                    $"PHYSICS_SPAWN_SUPPORT_BUILD_FAILED chunk={chunk} " +
-                    $"error={exception.GetBaseException().Message}");
-                return false;
-            }
-        }
-
-        if (_dirtyChunks.Remove(chunk) || result.SourceVersion != _world.Version)
-        {
-            result.Dispose();
-            try
-            {
+                result.Dispose();
                 result = BuildChunk(_world.CaptureDensitySnapshot(), chunk);
             }
-            catch (Exception exception)
-            {
-                TerrainDiagnostics.Engine(
-                    $"PHYSICS_SPAWN_SUPPORT_REBUILD_FAILED chunk={chunk} " +
-                    $"error={exception.GetBaseException().Message}");
-                return false;
-            }
+        }
+        catch (Exception exception)
+        {
+            TerrainDiagnostics.Engine(
+                $"PHYSICS_SPAWN_SUPPORT_BUILD_FAILED chunk={chunk} " +
+                $"error={exception.GetBaseException().Message}");
+            return false;
         }
 
         bool installed = InstallChunkBuildResult(result, TerrainSampleBounds.Empty);
-        if (installed)
+        if (installed && !hasBackgroundBuild)
         {
-            _dirtyEditBounds.Remove(chunk);
-            _dirtySourceVersions.Remove(chunk);
+            _dirtyChunks.Remove(chunk);
+            ClearDirtyChunkMetadata(chunk, result.SourceVersion);
         }
         return installed;
     }
@@ -2648,14 +2838,16 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         {
             try
             {
-                ChunkBuildResult result = _buildTask.GetAwaiter().GetResult();
-                result.Dispose();
+                ChunkBuildResult[] results = _buildTask.GetAwaiter().GetResult();
+                foreach (ChunkBuildResult result in results)
+                    result.Dispose();
             }
             catch
             {
-                // The worker's exception was already reported by the frame loop.
+                // Worker failures are reported by the frame loop; partial batches dispose their own shapes.
             }
             _buildTask = null;
+            _buildingChunkCount = 0;
         }
 
         foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys.ToArray())
@@ -2670,6 +2862,11 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     {
         DisposeHumanoidRagdollResources();
         DisposeHumanoidCapsules();
+        if (_supportRaySettingsCreated)
+        {
+            _supportRaySettings.Dispose();
+            _supportRaySettingsCreated = false;
+        }
         if (_physicsSystemCreated)
         {
             _physicsSystem.Dispose();

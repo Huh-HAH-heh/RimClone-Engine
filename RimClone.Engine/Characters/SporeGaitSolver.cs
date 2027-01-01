@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Navigation;
@@ -37,7 +38,7 @@ internal sealed class SporeGaitSolver
     private Vector3 _supportUp = Vector3.UnitY;
     private SporeFootPose _left;
     private SporeFootPose _right;
-    private bool _missReported;
+    private long _lastMissLogTimestamp;
     private float _gaitPhase;
     private float _movementScale = 1f;
 
@@ -65,7 +66,7 @@ internal sealed class SporeGaitSolver
         right = NormalizeOnPlane(right, _supportUp, Vector3.UnitX);
         forward = NormalizeOnPlane(forward, _supportUp, Vector3.UnitZ);
         _gaitPhase = 0f;
-        _missReported = false;
+        _lastMissLogTimestamp = 0;
         LandedThisUpdate = false;
 
         _left = BuildFoot(
@@ -116,10 +117,17 @@ internal sealed class SporeGaitSolver
             (rightWasSwinging && _right.IsPlanted);
 
         bool blocked = !HasSupport;
-        if (blocked && !_missReported)
-            TerrainDiagnostics.Sim(
-                "[NAV] FOOTHOLD_MISS reason=no-local-stride-support hip=" + hipWorld);
-        _missReported = blocked;
+        if (blocked)
+        {
+            long now = Stopwatch.GetTimestamp();
+            if (_lastMissLogTimestamp == 0 ||
+                now - _lastMissLogTimestamp >= Stopwatch.Frequency * 2)
+            {
+                TerrainDiagnostics.Sim(
+                    "[NAV] FOOTHOLD_MISS reason=no-local-stride-support hip=" + hipWorld);
+                _lastMissLogTimestamp = now;
+            }
+        }
 
         float targetScale = blocked ? 0f : 1f;
         float response = blocked ? 10f : 4f;

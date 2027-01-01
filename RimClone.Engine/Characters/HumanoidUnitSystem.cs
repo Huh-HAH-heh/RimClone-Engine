@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Arch.Core;
 using Brutal.JoltApi;
@@ -111,6 +112,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public int MovePathCount;
         public int MovePathIndex;
         public float RouteValidationTimer;
+        public long LastSurfaceRecoveryLogTimestamp;
     }
 
     private readonly TerrainPhysicsWorld _physics;
@@ -288,6 +290,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return;
 
         float dt = Math.Clamp(float.IsFinite(deltaTime) ? deltaTime : 0f, 0f, 0.05f);
+        _physics.BeginActorCriticalUpdate();
         for (int i = 0; i < _count; i++)
         {
             Unit unit = _units[i]!;
@@ -299,6 +302,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     unit.RagdollZeroGravity = _zeroG;
                 }
                 UpdateRagdollUnit(unit, dt);
+                _physics.PinActorCriticalPosition(unit.Position);
                 if (unit.IsRagdoll)
                     _physics.UpdateHumanoidGrab(GetActiveHandPosition(unit), dt);
                 continue;
@@ -404,7 +408,23 @@ internal sealed class HumanoidUnitSystem : IDisposable
             }
 
             position = ToVector3(unit.Character.GetPosition());
+            if (!_zeroG && _physics.TryRecoverHumanoidCharacter(
+                    ref unit.Character,
+                    unit.CapsuleHeight,
+                    unit.CurrentUp,
+                    out Vector3 correctedCenter,
+                    out float penetration))
+            {
+                position = correctedCenter;
+                if (ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+                {
+                    TerrainDiagnostics.Sim(
+                        $"[UNIT] HUMANOID_SURFACE_RECOVERY unit={unit.Id} " +
+                        $"penetration={penetration:0.###} center={correctedCenter}");
+                }
+            }
             unit.Position = position;
+            _physics.PinActorCriticalPosition(position);
             float3 rawVelocity = unit.Character.GetLinearVelocity();
             Vector3 velocity = ToVector3(rawVelocity);
             unit.Speed = velocity.Length();
@@ -500,7 +520,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
                         " velocityY=" + velocity.Y.ToString("0.###"));
                     EnableRagdoll(unit, "unsupported-free-fall", Vector3.Zero);
                     if (unit.IsRagdoll)
+                    {
+                        _physics.PinActorCriticalPosition(unit.Position);
                         continue;
+                    }
                 }
 
                 if (hasFootSupport)
@@ -524,6 +547,17 @@ internal sealed class HumanoidUnitSystem : IDisposable
     {
         if (unit.Ragdoll.IsNull() || _rig is null)
             return;
+
+        if (!unit.RagdollZeroGravity)
+        {
+            int recoveredBodies = _physics.RecoverHumanoidRagdollPenetrations(unit.Ragdoll);
+            if (recoveredBodies > 0 &&
+                ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+            {
+                TerrainDiagnostics.Sim(
+                    $"[UNIT] RAGDOLL_SURFACE_RECOVERY unit={unit.Id} capsules={recoveredBodies}");
+            }
+        }
 
         if (unit.AutoRecoveryPending && !unit.HasRecoveryPose)
         {
@@ -938,6 +972,15 @@ internal sealed class HumanoidUnitSystem : IDisposable
             pose.Dispose();
             throw;
         }
+    }
+
+    private static bool ShouldLogSurfaceRecovery(ref long lastTimestamp)
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (lastTimestamp != 0 && now - lastTimestamp < Stopwatch.Frequency * 2)
+            return false;
+        lastTimestamp = now;
+        return true;
     }
 
     private void BeginRagdollRecovery(Unit unit)

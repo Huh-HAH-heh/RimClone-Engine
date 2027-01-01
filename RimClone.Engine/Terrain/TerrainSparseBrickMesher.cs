@@ -21,6 +21,9 @@ internal static class TerrainSparseBrickMesher
     private const int CoarseCellsPerChunk = ChunkSizeMeters / CoarseStrideMeters;
     private const int MicroCellsPerCoarseCell = (int)(CoarseStrideMeters / MicroCellSizeMeters);
     private const int MicroCellsPerChunk = (int)(ChunkSizeMeters / MicroCellSizeMeters);
+    // Each 16 m chunk owns 16 cells but samples all 17 boundary nodes (0..16).
+    // The world coordinate is always chunkMin + localNode * 1 m; adjacent
+    // chunks therefore evaluate the same global field at their shared plane.
     private const int MicroSide = MicroCellsPerChunk + 1;
     private const int MicroPlane = MicroSide * MicroSide;
     private const int CoarseSide = CoarseCellsPerChunk + 2;
@@ -59,9 +62,15 @@ internal static class TerrainSparseBrickMesher
             throw new InvalidOperationException(
                 $"SparseBrick bounds origin {expectedOrigin} does not match terrain origin {worldOrigin}.");
 
-        // Include both boundary planes (0 and 16 m), plus one positive 4 m
-        // source sample so trilinear evaluation at the outer plane is complete.
+        // Include both boundary planes (0 and 16 m): a 17 x 17 x 17 node
+        // lattice describes 16 x 16 x 16 cells. The last node is intentionally
+        // shared in world space with the first node of the neighboring chunk.
+        // Keep one positive 4 m source sample beyond the last plane so trilinear
+        // evaluation at the outer boundary is complete.
         var coarse = new float[CoarseValueCount];
+        // Coarse indices are global SparseBrick indices. ReadSparseValue samples
+        // the committed TerrainDensitySnapshot (including Carve/Raise changes)
+        // and re-encodes it to the same Q8 field consumed by the GPU renderer.
         int coarseStartX = chunkX * CoarseCellsPerChunk;
         int coarseStartY = chunkY * CoarseCellsPerChunk;
         int coarseStartZ = chunkZ * CoarseCellsPerChunk;
@@ -334,6 +343,10 @@ internal static class TerrainSparseBrickMesher
             z < 0 || z >= TerrainVolumeBenchSnapshot.SampleCountZ)
             return TerrainVolumeBenchSnapshot.DistanceBandMeters;
 
+        int sampleX = x * TerrainVolumeBenchSnapshot.SampleStride;
+        int sampleY = y * TerrainVolumeBenchSnapshot.SampleStride;
+        int sampleZ = z * TerrainVolumeBenchSnapshot.SampleStride;
+
         int pageX = x / TerrainVolumeBenchSnapshot.BrickSize;
         int pageY = y / TerrainVolumeBenchSnapshot.BrickSize;
         int pageZ = z / TerrainVolumeBenchSnapshot.BrickSize;
@@ -341,14 +354,23 @@ internal static class TerrainSparseBrickMesher
             (pageZ * TerrainVolumeBenchSnapshot.PageCountY + pageY) *
             TerrainVolumeBenchSnapshot.PageCountX + pageX;
         uint allocation = pageTable[tableIndex];
-        if (allocation == TerrainVolumeBenchSnapshot.SolidPageIndex)
-            return -TerrainVolumeBenchSnapshot.DistanceBandMeters;
-        if (allocation == TerrainVolumeBenchSnapshot.AirPageIndex)
-            return TerrainVolumeBenchSnapshot.DistanceBandMeters;
 
-        int sampleX = x * TerrainVolumeBenchSnapshot.SampleStride;
-        int sampleY = y * TerrainVolumeBenchSnapshot.SampleStride;
-        int sampleZ = z * TerrainVolumeBenchSnapshot.SampleStride;
+        // A sentinel is valid only while its source region has no committed
+        // storage override. Carve/Raise edits can create density overrides in
+        // a page that was previously classified as uniform air/solid.
+        if (allocation == TerrainVolumeBenchSnapshot.SolidPageIndex ||
+            allocation == TerrainVolumeBenchSnapshot.AirPageIndex)
+        {
+            bool hasStoredOverride = source.IntersectsStoredBlocks(
+                new TerrainSourceNodeKey(sampleX, sampleY, sampleZ, 0));
+            if (!hasStoredOverride)
+            {
+                return allocation == TerrainVolumeBenchSnapshot.SolidPageIndex
+                    ? -TerrainVolumeBenchSnapshot.DistanceBandMeters
+                    : TerrainVolumeBenchSnapshot.DistanceBandMeters;
+            }
+        }
+
         short q8 = TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(
             source.GetDensity(sampleX, sampleY, sampleZ));
         return TerrainVolumeBenchSnapshot.DecodeSignedDistance(q8);
