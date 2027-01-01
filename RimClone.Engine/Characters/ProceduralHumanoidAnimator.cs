@@ -60,10 +60,18 @@ internal sealed class ProceduralHumanoidAnimator
         float lookYaw,
         float lookPitch,
         float gaitPhase,
-        bool reaching)
+        bool reaching,
+        bool preserveClipLimbs)
     {
         HumanoidBone bone = _nodeBones[nodeIndex];
         if (bone == HumanoidBone.Count)
+            return;
+
+        if (preserveClipLimbs &&
+            (bone == HumanoidBone.LeftArm ||
+             bone == HumanoidBone.RightArm ||
+             bone == HumanoidBone.LeftForeArm ||
+             bone == HumanoidBone.RightForeArm))
             return;
 
         float stance = Math.Clamp(stanceHeight, 0f, 1f);

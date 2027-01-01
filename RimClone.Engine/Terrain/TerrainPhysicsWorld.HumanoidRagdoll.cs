@@ -36,6 +36,19 @@ internal sealed partial class TerrainPhysicsWorld
         if (!_humanoidRagdollReady)
             throw new InvalidOperationException("Humanoid ragdoll settings are not initialized.");
 
+        Span<float4x4> jointMatrices = pose.GetJointMatrices();
+        if (jointMatrices.Length != HumanoidRagdollDefinition.Bones.Length)
+            throw new InvalidOperationException(
+                $"Ragdoll pose has {jointMatrices.Length} joint matrices; " +
+                $"expected {HumanoidRagdollDefinition.Bones.Length}.");
+
+        // This creates/assigns a GroupFilterTable and disables collisions
+        // for parent/child and currently overlapping capsule pairs.
+        _humanoidRagdollSettings.DisableParentChildCollisions(
+            jointMatrices, minSeparationDistance: 0.025f);
+        if (!_humanoidRagdollSettings.Stabilize())
+            throw new InvalidOperationException("Jolt could not stabilize humanoid ragdoll constraints.");
+
         Ragdoll ragdoll = _humanoidRagdollSettings.CreateRagdoll(
             collisionGroup, userData, _physicsSystem);
         if (ragdoll.IsNull())
@@ -178,9 +191,7 @@ internal sealed partial class TerrainPhysicsWorld
             }
 
             settings.CalculateBodyIndexToConstraintIndex();
-            settings.DisableParentChildCollisions();
             settings.CalculateConstraintPriorities();
-            settings.Stabilize();
 
             _humanoidRagdollSkeleton = skeleton;
             _humanoidRagdollSettings = settings;

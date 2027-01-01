@@ -35,6 +35,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
         MaximumUnits * ((int)HumanoidBodyPart.Count + 1);
     private const float CapsuleCenterOffset = 0.90f;
     private const float WalkSpeed = 1.7f;
+    private const float WalkClipReferenceSpeed = 1.7f;
+    private const float RunClipReferenceSpeed = 3.4f;
+    private const float IdleStopSpeed = 0.08f;
+    private const float IdleBlendEndSpeed = 0.35f;
+    private const float RunBlendStartSpeed = 1.10f;
+    private const float RunBlendEndSpeed = 1.70f;
     private const float PatrolRadius = 4f;
 
     private sealed class Unit
@@ -69,6 +75,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public Vector3 PreviousVelocity;
         public float PatrolPhase;
         public float Speed;
+        public float ActualSpeed;
+        public float IdleClipTime;
+        public float WalkClipTime;
+        public float RunClipTime;
+        public HumanoidAnimationBlend AnimationBlend = HumanoidAnimationBlend.Idle;
         public float Yaw;
         public Quaternion BodyRotation = Quaternion.Identity;
         public float ModelScale;
@@ -297,6 +308,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 unit.LastPinnedPosition = position;
             }
 
+            // Measure after capsule resizing so only physical movement remains.
+            Vector3 animationStartPosition = ToVector3(unit.Character.GetPosition());
+
             unit.PatrolPhase += dt * 0.22f;
             Vector3 supportUp = Vector3.UnitY;
             bool magSupport = _zeroG && _magBoots &&
@@ -376,6 +390,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
             float3 rawVelocity = unit.Character.GetLinearVelocity();
             Vector3 velocity = ToVector3(rawVelocity);
             unit.Speed = velocity.Length();
+            Vector3 planarDisplacement = ProjectOnPlane(
+                position - animationStartPosition, unit.CurrentUp);
+            float actualSpeed = (!_zeroG || magSupport) && dt > 1e-5f
+                ? planarDisplacement.Length() / dt
+                : 0f;
+            unit.ActualSpeed = actualSpeed;
+            UpdateLocomotionAnimation(unit, actualSpeed, dt);
             if ((!_zeroG || magSupport) && unit.Speed > 0.06f)
             {
                 Vector3 planar = ProjectOnPlane(velocity, unit.CurrentUp);
@@ -439,34 +460,25 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 EvaluatePose(unit, pelvisDrop);
 
                 bool hasFootSupport = unit.Gait.HasSupport;
-                float nextUnsupportedTime = unit.UnsupportedTime + dt;
-                bool unsupportedRunCompleted =
-                    hasFootSupport
-                        ? unit.UnsupportedTime >= 0.08f
-                        : nextUnsupportedTime >= 0.08f;
-                float supportDrop = unit.HasGroundedPosition
-                    ? Vector3.Dot(unit.LastGroundedPosition - position, unit.CurrentUp)
-                    : 0f;
-                bool fellFromHeight =
-                    (!_zeroG || magSupport) &&
-                    unit.HasGroundedPosition &&
-                    unsupportedRunCompleted &&
-                    supportDrop > 1.5f;
-                bool slippedOnSteepSlope =
-                    (!_zeroG || magSupport) &&
-                    unit.Gait.HasSteepSupport &&
-                    velocity.LengthSquared() > 0.65f * 0.65f &&
-                    Vector3.Dot(velocity, unit.CurrentUp) < -0.35f;
+                bool characterSupported = unit.Character.IsSupported();
+                float nextUnsupportedTime = characterSupported
+                    ? 0f
+                    : unit.UnsupportedTime + dt;
+                bool freeFall =
+                    !_zeroG &&
+                    !magSupport &&
+                    !characterSupported &&
+                    nextUnsupportedTime >= 0.40f &&
+                    velocity.Y < -6.0f;
 
-                if (fellFromHeight || slippedOnSteepSlope)
+                if (freeFall)
                 {
-                    string reason = fellFromHeight ? "fall-height-over-1.5m" : "slope-over-55-degrees";
                     TerrainDiagnostics.Sim(
                         "[UNIT] RAGDOLL_TRIGGER unit=" + unit.Id +
-                        " reason=" + reason +
-                        " drop=" + supportDrop.ToString("0.###") +
-                        " speed=" + velocity.Length().ToString("0.###"));
-                    EnableRagdoll(unit, reason, Vector3.Zero);
+                        " reason=unsupported-free-fall" +
+                        " unsupported=" + nextUnsupportedTime.ToString("0.###") +
+                        " velocityY=" + velocity.Y.ToString("0.###"));
+                    EnableRagdoll(unit, "unsupported-free-fall", Vector3.Zero);
                     if (unit.IsRagdoll)
                         continue;
                 }
@@ -475,12 +487,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 {
                     unit.LastGroundedPosition = position;
                     unit.HasGroundedPosition = true;
-                    unit.UnsupportedTime = 0f;
                 }
-                else
-                {
-                    unit.UnsupportedTime = nextUnsupportedTime;
-                }
+                unit.UnsupportedTime = nextUnsupportedTime;
             }
             else
             {
@@ -642,6 +650,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.AutoRecoveryPending = false;
         unit.RagdollRestTime = 0f;
         unit.UnsupportedTime = 0f;
+        unit.ActualSpeed = 0f;
+        unit.AnimationBlend = HumanoidAnimationBlend.Idle;
         unit.LastGroundedPosition = capsulePosition;
         unit.HasGroundedPosition = true;
         GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 gaitForward);
@@ -797,6 +807,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return unit.IsRagdoll;
 
         float3 rawVelocity = unit.Character.GetLinearVelocity();
+        Vector3 initialVelocity = ToVector3(rawVelocity);
+        float initialSpeedSquared = initialVelocity.LengthSquared();
+        if (initialSpeedSquared > 12f * 12f)
+            initialVelocity *= 12f / MathF.Sqrt(initialSpeedSquared);
         EvaluatePose(unit);
         SkeletonPose pose = _physics.CreateHumanoidSkeletonPose(_rig, unit.ModelScale);
         Ragdoll ragdoll = default;
@@ -805,7 +819,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Pose.WriteRagdollPose(pose, unit.ModelScale, unit.BodyRotation, GetModelRootWorld(unit));
             ragdoll = _physics.CreateHumanoidRagdoll(
                 pose, checked((uint)(unit.Id + 1)), checked((ulong)unit.Id));
-            ragdoll.SetLinearVelocity(rawVelocity);
+            ragdoll.SetLinearVelocity(ToFloat3(initialVelocity));
             if (impulse.LengthSquared() > 1e-6f)
                 ragdoll.AddImpulse(ToFloat3(impulse));
             _physics.SetHumanoidRagdollGravity(ragdoll, _zeroG);
@@ -1313,7 +1327,67 @@ internal sealed class HumanoidUnitSystem : IDisposable
         Spring(ref unit.BodyRoll, ref unit.BodyRollVelocity, targetRoll, deltaTime, 13f);
     }
 
-    private void EvaluatePose(Unit unit, float? pelvisDrop = null, bool solveFootIk = true)
+    private void UpdateLocomotionAnimation(Unit unit, float actualSpeed, float deltaTime)
+    {
+        if (_rig is null)
+            return;
+
+        HumanoidAnimationClip? idle = _rig.GetClip(HumanoidClipId.Idle);
+        HumanoidAnimationClip? walk = _rig.GetClip(HumanoidClipId.Walk);
+        HumanoidAnimationClip? run = _rig.GetClip(HumanoidClipId.Run);
+
+        if (idle is not null && idle.Info.Duration > 1e-5f)
+            unit.IdleClipTime = WrapAnimationTime(
+                unit.IdleClipTime + deltaTime, idle.Info.Duration);
+        if (walk is not null && walk.Info.Duration > 1e-5f)
+            unit.WalkClipTime = WrapAnimationTime(
+                unit.WalkClipTime +
+                (actualSpeed / WalkClipReferenceSpeed) * deltaTime,
+                walk.Info.Duration);
+        if (run is not null && run.Info.Duration > 1e-5f)
+            unit.RunClipTime = WrapAnimationTime(
+                unit.RunClipTime +
+                (actualSpeed / RunClipReferenceSpeed) * deltaTime,
+                run.Info.Duration);
+
+        if (actualSpeed < IdleStopSpeed)
+        {
+            unit.AnimationBlend = new HumanoidAnimationBlend(
+                unit.IdleClipTime, unit.WalkClipTime, unit.RunClipTime,
+                1f, 0f, 0f);
+            return;
+        }
+
+        float idleToWalk = SmoothBlend(
+            IdleStopSpeed, IdleBlendEndSpeed, actualSpeed);
+        float walkToRun = SmoothBlend(
+            RunBlendStartSpeed, RunBlendEndSpeed, actualSpeed);
+        float walkWeight = idleToWalk * (1f - walkToRun);
+        float runWeight = idleToWalk * walkToRun;
+        float idleWeight = 1f - idleToWalk;
+
+        unit.AnimationBlend = new HumanoidAnimationBlend(
+            unit.IdleClipTime, unit.WalkClipTime, unit.RunClipTime,
+            idleWeight, walkWeight, runWeight);
+    }
+
+    private static float SmoothBlend(float minimum, float maximum, float value)
+    {
+        float t = Math.Clamp(
+            (value - minimum) / MathF.Max(maximum - minimum, 1e-5f),
+            0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float WrapAnimationTime(float time, float duration)
+    {
+        if (!float.IsFinite(time) || !float.IsFinite(duration) || duration <= 1e-5f)
+            return 0f;
+        time %= duration;
+        return time < 0f ? time + duration : time;
+    }
+
+    private void EvaluatePose(Unit unit, float? pelvisDrop = null, bool solveFootIk = false)
     {
         if (_rig is null)
             return;
@@ -1337,6 +1411,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Hands,
             _interactionTarget,
             _hasInteractionTarget,
+            unit.AnimationBlend,
             solveFootIk,
             unit.SkinMatrices,
             out unit.LeftHandSocketWorld,

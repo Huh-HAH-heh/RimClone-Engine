@@ -89,6 +89,7 @@ internal sealed class HumanoidPoseEvaluator
         HumanoidHands hands,
         Vector3 interactionTargetWorld,
         bool hasInteractionTarget,
+        in HumanoidAnimationBlend animationBlend,
         bool solveFootIk,
         Span<Matrix4x4> skinningMatrices,
         out Matrix4x4 leftHandSocketWorld,
@@ -101,8 +102,7 @@ internal sealed class HumanoidPoseEvaluator
             0f);
         ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
 
-        // Strict reset: no transforms from the previous frame or glTF clips
-        // can leak into the current pose.
+        // Start from the SS3D bind pose, then apply the retargeted donor clip.
         for (int i = 0; i < nodes.Length; i++)
         {
             HumanoidRigNode node = nodes[i];
@@ -110,6 +110,8 @@ internal sealed class HumanoidPoseEvaluator
             _nodeLocalRotations[i] = node.BaseRotation;
             _nodeTranslations[i] = node.BaseTranslation;
         }
+
+        ApplyRetargetedAnimation(animationBlend);
 
         Quaternion yawRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
         bodyRotation = bodyRotation.LengthSquared() > 1e-6f
@@ -151,12 +153,13 @@ internal sealed class HumanoidPoseEvaluator
                 lookYaw,
                 lookPitch,
                 gaitPhase,
-                reaching);
+                reaching,
+                preserveClipLimbs: true);
         }
 
         RebuildWorldMatrices();
 
-        // Local stride targets are transformed into rig space for analytic 2-bone IK.
+        // Retargeted clip rotations own visible legs; foot probes remain support data.
         Matrix4x4 modelToWorld =
             Matrix4x4.CreateScale(modelScale) *
             Matrix4x4.CreateFromQuaternion(bodyRotation) *
@@ -375,6 +378,60 @@ internal sealed class HumanoidPoseEvaluator
         }
 
         WriteSkinMatrices(skinningMatrices);
+    }
+
+    private void ApplyRetargetedAnimation(in HumanoidAnimationBlend blend)
+    {
+        HumanoidAnimationClip? idle = _rig.GetClip(HumanoidClipId.Idle);
+        HumanoidAnimationClip? walk = _rig.GetClip(HumanoidClipId.Walk);
+        HumanoidAnimationClip? run = _rig.GetClip(HumanoidClipId.Run);
+
+        for (int nodeIndex = 0; nodeIndex < _rig.RigNodes.Length; nodeIndex++)
+        {
+            Quaternion rotation = _rig.RigNodes[nodeIndex].BaseRotation;
+            float totalWeight = 0f;
+            BlendClip(idle, blend.IdleTime, blend.IdleWeight,
+                nodeIndex, ref rotation, ref totalWeight);
+            BlendClip(walk, blend.WalkTime, blend.WalkWeight,
+                nodeIndex, ref rotation, ref totalWeight);
+            BlendClip(run, blend.RunTime, blend.RunWeight,
+                nodeIndex, ref rotation, ref totalWeight);
+
+            if (totalWeight > 1e-5f)
+                _nodeLocalRotations[nodeIndex] = Quaternion.Normalize(rotation);
+        }
+    }
+
+    private static void BlendClip(
+        HumanoidAnimationClip? clip,
+        float time,
+        float weight,
+        int nodeIndex,
+        ref Quaternion blended,
+        ref float totalWeight)
+    {
+        if (clip is null || weight <= 1e-5f ||
+            (uint)nodeIndex >= (uint)clip.NodeTracks.Length ||
+            clip.Info.Duration <= 1e-5f)
+            return;
+
+        SharpGLTF.Animations.ICurveSampler<Quaternion>? sampler =
+            clip.NodeTracks[nodeIndex]?.Rotation;
+        if (sampler is null)
+            return;
+
+        Quaternion sample = sampler.GetPoint(
+            Math.Clamp(time, 0f, clip.Info.Duration));
+        if (sample.LengthSquared() < 1e-10f)
+            return;
+        sample = Quaternion.Normalize(sample);
+
+        float nextWeight = totalWeight + weight;
+        blended = totalWeight <= 1e-5f
+            ? sample
+            : Quaternion.Normalize(Quaternion.Slerp(
+                blended, sample, weight / nextWeight));
+        totalWeight = nextWeight;
     }
 
     private void SolveLeg(

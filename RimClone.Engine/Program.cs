@@ -705,8 +705,10 @@ internal static class Program
         using var drones = new DroneSystem(terrainPhysics, cubeGrids);
         using var humanoids = new HumanoidUnitSystem(terrainPhysics, simulation.Entities);
 
+        string humanoidModelsPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Models");
         Task<HumanoidRigAsset?> humanoidRigLoad = HumanoidRigAsset.LoadOptionalAsync(
-            Path.Combine(AppContext.BaseDirectory, "Assets", "Models", "human_base.glb"));
+            Path.Combine(humanoidModelsPath, "human_base.glb"),
+            Path.Combine(humanoidModelsPath, "human_clips.glb"));
         bool humanoidRigLoadConsumed = false;
 
         var entityRenderInstances = new EntityRenderData[65536];
