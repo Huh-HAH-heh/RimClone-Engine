@@ -645,12 +645,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.LastGroundedPosition = capsulePosition;
         unit.HasGroundedPosition = true;
         GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 gaitForward);
-        Vector3 modelRoot = GetModelRootWorld(unit);
+        Vector3 recoveredModelRoot = GetModelRootWorld(unit);
         unit.Gait.Reset(
             capsulePosition,
-            GetBoneWorld(unit, HumanoidBone.Hips, modelRoot),
-            GetBoneWorld(unit, HumanoidBone.LeftUpLeg, modelRoot),
-            GetBoneWorld(unit, HumanoidBone.RightUpLeg, modelRoot),
+            GetBoneWorld(unit, HumanoidBone.Hips, recoveredModelRoot),
+            GetBoneWorld(unit, HumanoidBone.LeftUpLeg, recoveredModelRoot),
+            GetBoneWorld(unit, HumanoidBone.RightUpLeg, recoveredModelRoot),
             right,
             gaitForward,
             _footholdQuery,
