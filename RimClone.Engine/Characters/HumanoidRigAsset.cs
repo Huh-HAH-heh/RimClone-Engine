@@ -15,6 +15,8 @@ internal enum HumanoidBone : byte
     Spine2,
     Neck,
     Head,
+    LeftShoulder,
+    RightShoulder,
     LeftArm,
     RightArm,
     LeftForeArm,
@@ -143,6 +145,30 @@ internal sealed class HumanoidRigAsset
 {
     public const int MaximumJointCount = 128;
     public const float StandardizedHeightMeters = 1.80f;
+
+    // The 17 joints required by the gait, IK, posture and look solvers.
+    // SS3D shoulder and toe joints are mapped too, but are auxiliary to this
+    // core deformation contract.
+    private static readonly HumanoidBone[] RequiredCoreBones =
+    [
+        HumanoidBone.Hips,
+        HumanoidBone.Spine,
+        HumanoidBone.Spine2,
+        HumanoidBone.Neck,
+        HumanoidBone.Head,
+        HumanoidBone.LeftArm,
+        HumanoidBone.RightArm,
+        HumanoidBone.LeftForeArm,
+        HumanoidBone.RightForeArm,
+        HumanoidBone.LeftHand,
+        HumanoidBone.RightHand,
+        HumanoidBone.LeftUpLeg,
+        HumanoidBone.RightUpLeg,
+        HumanoidBone.LeftLeg,
+        HumanoidBone.RightLeg,
+        HumanoidBone.LeftFoot,
+        HumanoidBone.RightFoot
+    ];
 
     private readonly Dictionary<HumanoidBone, int> _boneIndices;
     private readonly Dictionary<string, int> _clipIndices;
@@ -281,6 +307,7 @@ internal sealed class HumanoidRigAsset
         try
         {
             HumanoidRigAsset rig = Load(path);
+            rig.LogBoneMapping();
             TerrainDiagnostics.Sim(
                 $"[UNIT] RIG_STANDARDIZED height={rig.SourceHeight:0.00}m " +
                 $"minY={rig.BindPoseMinY:0.00}m maxY={rig.BindPoseMinY + rig.SourceHeight:0.00}m " +
@@ -307,6 +334,28 @@ internal sealed class HumanoidRigAsset
         }
     }
 
+
+    private void LogBoneMapping()
+    {
+        var missing = new List<string>(RequiredCoreBones.Length);
+        int mapped = 0;
+        foreach (HumanoidBone bone in RequiredCoreBones)
+        {
+            if (_boneIndices.ContainsKey(bone))
+                mapped++;
+            else
+                missing.Add(bone.ToString());
+        }
+
+        string recognized = string.Join(
+            ",",
+            _jointInfo
+                .Where(joint => joint.Bone != HumanoidBone.Count)
+                .Select(joint => $"{joint.Name}:{joint.Bone}"));
+        TerrainDiagnostics.Sim(
+            $"[UNIT] RIG_BONES_MAPPED mapped={mapped}/{RequiredCoreBones.Length} " +
+            $"missing=[{string.Join(",", missing)}] bones=[{recognized}]");
+    }
 
     private const string OptionalRigDownloadUri =
         "https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Xbot.glb";
@@ -1104,8 +1153,10 @@ internal sealed class HumanoidRigAsset
     private static HumanoidBodyPart ResolveBodyPart(HumanoidBone bone) => bone switch
     {
         HumanoidBone.Head => HumanoidBodyPart.Head,
-        HumanoidBone.LeftArm or HumanoidBone.LeftForeArm => HumanoidBodyPart.LeftArm,
-        HumanoidBone.RightArm or HumanoidBone.RightForeArm => HumanoidBodyPart.RightArm,
+        HumanoidBone.LeftShoulder or HumanoidBone.LeftArm or HumanoidBone.LeftForeArm =>
+            HumanoidBodyPart.LeftArm,
+        HumanoidBone.RightShoulder or HumanoidBone.RightArm or HumanoidBone.RightForeArm =>
+            HumanoidBodyPart.RightArm,
         HumanoidBone.LeftHand => HumanoidBodyPart.LeftHand,
         HumanoidBone.RightHand => HumanoidBodyPart.RightHand,
         HumanoidBone.LeftUpLeg or HumanoidBone.LeftLeg or
@@ -1141,52 +1192,67 @@ internal sealed class HumanoidRigAsset
     private static HumanoidAnatomicalZone ResolveZone(HumanoidBone bone) => bone switch
     {
         HumanoidBone.Head => HumanoidAnatomicalZone.Head,
+        HumanoidBone.LeftShoulder or HumanoidBone.RightShoulder or
         HumanoidBone.LeftArm or HumanoidBone.RightArm or
         HumanoidBone.LeftForeArm or HumanoidBone.RightForeArm => HumanoidAnatomicalZone.Arms,
         HumanoidBone.LeftHand or HumanoidBone.RightHand => HumanoidAnatomicalZone.Hands,
         HumanoidBone.LeftUpLeg or HumanoidBone.RightUpLeg or
         HumanoidBone.LeftLeg or HumanoidBone.RightLeg => HumanoidAnatomicalZone.Legs,
-        HumanoidBone.LeftFoot or HumanoidBone.RightFoot => HumanoidAnatomicalZone.Feet,
+        HumanoidBone.LeftFoot or HumanoidBone.RightFoot or
+        HumanoidBone.LeftToeBase or HumanoidBone.RightToeBase => HumanoidAnatomicalZone.Feet,
         _ => HumanoidAnatomicalZone.Torso
     };
 
     private static HumanoidBone ResolveBone(string name)
     {
-        string value = name;
-        int colon = value.LastIndexOf(':');
-        if (colon >= 0 && colon + 1 < value.Length)
-            value = value[(colon + 1)..];
-        value = new string(value.Where(char.IsLetterOrDigit).ToArray());
+        string value = name.Trim();
+        int separator = Math.Max(
+            Math.Max(value.LastIndexOf(':'), value.LastIndexOf('|')),
+            Math.Max(value.LastIndexOf('/'), value.LastIndexOf('\\')));
+        if (separator >= 0 && separator + 1 < value.Length)
+            value = value[(separator + 1)..];
 
-        if (value.Equals("Hips", StringComparison.OrdinalIgnoreCase) ||
-            value.Equals("Pelvis", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Hips;
-        if (value.Equals("Spine", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Spine;
-        if (value.Equals("Spine1", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Spine1;
-        if (value.Equals("Spine2", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Spine2;
-        if (value.Equals("Neck", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Neck;
-        if (value.Equals("Head", StringComparison.OrdinalIgnoreCase))
-            return HumanoidBone.Head;
+        value = new string(
+            value.Where(char.IsLetterOrDigit)
+                .Select(char.ToLowerInvariant)
+                .ToArray());
 
-        if (value.Equals("LeftArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftArm;
-        if (value.Equals("RightArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightArm;
-        if (value.Equals("LeftForeArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftForeArm;
-        if (value.Equals("RightForeArm", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightForeArm;
-        if (value.Equals("LeftHand", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftHand;
-        if (value.Equals("RightHand", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightHand;
-        if (value.Equals("LeftUpLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftUpLeg;
-        if (value.Equals("RightUpLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightUpLeg;
-        if (value.Equals("LeftLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftLeg;
-        if (value.Equals("RightLeg", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightLeg;
-        if (value.Equals("LeftFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftFoot;
-        if (value.Equals("RightFoot", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightFoot;
-        if (value.Equals("LeftToeBase", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.LeftToeBase;
-        if (value.Equals("RightToeBase", StringComparison.OrdinalIgnoreCase)) return HumanoidBone.RightToeBase;
-        return HumanoidBone.Count;
+        // Common exporter prefixes can be attached without a namespace separator.
+        if (value.StartsWith("mixamorig", StringComparison.Ordinal))
+            value = value["mixamorig".Length..];
+        else if (value.StartsWith("armature", StringComparison.Ordinal))
+            value = value["armature".Length..];
+        else if (value.StartsWith("bip01", StringComparison.Ordinal))
+            value = value["bip01".Length..];
+
+        return value switch
+        {
+            "hips" or "pelvis" => HumanoidBone.Hips,
+            "spine" => HumanoidBone.Spine,
+            "spine1" => HumanoidBone.Spine1,
+            "spine2" or "chest" => HumanoidBone.Spine2,
+            "neck" => HumanoidBone.Neck,
+            "head" => HumanoidBone.Head,
+
+            "leftshoulder" or "shoulderl" => HumanoidBone.LeftShoulder,
+            "rightshoulder" or "shoulderr" => HumanoidBone.RightShoulder,
+            "leftarm" or "upperarml" => HumanoidBone.LeftArm,
+            "rightarm" or "upperarmr" => HumanoidBone.RightArm,
+            "leftforearm" or "forearml" => HumanoidBone.LeftForeArm,
+            "rightforearm" or "forearmr" => HumanoidBone.RightForeArm,
+            "lefthand" or "handl" => HumanoidBone.LeftHand,
+            "righthand" or "handr" => HumanoidBone.RightHand,
+
+            "leftupleg" or "thighl" => HumanoidBone.LeftUpLeg,
+            "rightupleg" or "thighr" => HumanoidBone.RightUpLeg,
+            "leftleg" or "lowerlegl" => HumanoidBone.LeftLeg,
+            "rightleg" or "lowerlegr" => HumanoidBone.RightLeg,
+            "leftfoot" or "footl" => HumanoidBone.LeftFoot,
+            "rightfoot" or "footr" => HumanoidBone.RightFoot,
+            "lefttoebase" or "toesl" => HumanoidBone.LeftToeBase,
+            "righttoebase" or "toesr" => HumanoidBone.RightToeBase,
+            _ => HumanoidBone.Count
+        };
     }
 
     private static string NormalizeClipName(string name) =>

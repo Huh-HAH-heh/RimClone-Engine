@@ -975,3 +975,14 @@ Press `F7` to toggle `Show Footholds`. The overlay draws the actual left/right s
 The foot swing uses the target foothold's measured height. Its clearance is `0.14 m + max(0, targetY - startY) * 0.65` and the foot normal blends from the source contact to the destination contact throughout the arc. `F7` shows planted contacts as solid markers; a swinging foot uses a dashed raised contour, the landing target and a dashed projected arc.
 
 During single support, the pelvis spring shifts the `Hips` joint about 0.045 m toward the planted leg. Each completed landing adds a short downward velocity impulse to the pelvis-height spring, which damps back to the support-derived height. The lateral offset is applied only to the Hips joint; it does not alter hand targeting or ragdoll simulation.
+
+
+## SS3D human_base.glb skeleton binding
+
+The bundled `Assets/Models/human_base.glb` contains one 49-joint `Skin.Joints` palette. Its lower-case Blender/SS3D names are resolved case-insensitively after removing namespace and common exporter prefixes. The core 17 deformation joints are Hips, Spine, Spine2 (the SS3D `chest` node), Neck, Head, both upper arms, forearms, hands, thighs, lower legs and feet. The additional `shoulder_l/r` joints map to LeftShoulder/RightShoulder, and `toes_l/r` map to LeftToeBase/RightToeBase. Finger and twist joints stay in the skin palette even when they do not have a procedural HumanoidBone role.
+
+At rig load, `[UNIT] RIG_BONES_MAPPED mapped=17/17 missing=[]` confirms that every core gait/IK/posture joint resolves. The same diagnostic lists every recognized joint as `sourceName:HumanoidBone`, making asset naming mismatches visible without inspecting the GLB again.
+
+The existing procedural animator lowers both upper arms approximately 68 degrees from the imported T-pose, bends the forearms approximately 15 degrees, and drives opposite arm swing from gait phase. `HumanoidPoseEvaluator.Evaluate` resets the node pose from bind pose, applies procedural pelvis/spine/head transforms, runs `SporeFabrikSolver` on the mapped thigh/lower-leg/foot chains, rebuilds node world matrices and writes the full palette in original `Skin.Joints` order. Pelvis drop, lateral weight shift and landing cushion are therefore part of the Hips node transform; look-at reaches Neck/Head and Spine2.
+
+The upload path remains unchanged: `HumanoidUnitSystem.EvaluatePose` fills each unit's `SkinMatrices`; `VulkanTerrainRenderer.PrepareSkinnedEntityPass` copies the complete matrix span into the frame's mapped bone SSBO, flushes it and records the host-write-to-vertex-shader barrier. This preserves the 49-entry glTF joint ordering used by `JOINTS_0` and the vertex shader.
