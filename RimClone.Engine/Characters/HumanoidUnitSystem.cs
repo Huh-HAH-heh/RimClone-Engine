@@ -414,6 +414,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             }
 
             position = ToVector3(unit.Character.GetPosition());
+            Vector3 correctedCenter = default;
             if (terrainEditNear)
             {
                 bool pushedOut = _physics.ReconcileHumanoidCharacterToTerrain(
@@ -421,7 +422,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     unit.CapsuleHeight,
                     unit.CurrentUp,
                     out float previousFootGap,
-                    out Vector3 correctedCenter,
+                    out correctedCenter,
                     out bool terrainCollapse);
 
                 if (terrainCollapse)
@@ -457,7 +458,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     ref unit.Character,
                     unit.CapsuleHeight,
                     unit.CurrentUp,
-                    out Vector3 correctedCenter,
+                    out correctedCenter,
                     out float penetration))
             {
                 position = correctedCenter;
