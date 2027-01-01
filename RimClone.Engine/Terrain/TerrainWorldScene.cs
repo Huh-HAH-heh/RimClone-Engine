@@ -155,7 +155,8 @@ internal sealed class TerrainWorldScene : IDisposable, IAsyncDisposable
                         _activeBrushEdit.Brush.Name,
                         result.ChangedBounds,
                         committedVersion,
-                        affectsGeometry));
+                        affectsGeometry,
+                        _activeBrushEdit.Stroke.Center));
 
                     _recentEditMarkers.Add(new TerrainEditMarker(
                         _activeBrushEdit.Stroke.Center,
@@ -236,4 +237,5 @@ internal readonly record struct TerrainCommittedEdit(
     string BrushName,
     TerrainSampleBounds ChangedBounds,
     long SourceVersion,
-    bool AffectsGeometry);
+    bool AffectsGeometry,
+    Vector3 BrushCenter);

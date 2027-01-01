@@ -113,6 +113,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public int MovePathIndex;
         public float RouteValidationTimer;
         public long LastSurfaceRecoveryLogTimestamp;
+        public long LastTerrainEditVersion;
     }
 
     private readonly TerrainPhysicsWorld _physics;
@@ -252,7 +253,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 CurrentLean = Lean,
                 Loadout = WardrobeSystem.GetLoadout(_gearPreset),
                 CapsuleHeight = 1.80f,
-                ModelScale = 1.0f
+                ModelScale = 1.0f,
+                LastTerrainEditVersion = _physics.TerrainSourceVersion
             };
 
             HumanoidBodyParts.Initialize(unit.BodyParts);
@@ -340,6 +342,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
                 unit.LastPinnedPosition = position;
             }
 
+            bool terrainEditNear = !_zeroG &&
+                _physics.TryConsumeTerrainEditNear(
+                    position, ref unit.LastTerrainEditVersion, radiusMeters: 8f);
+
             // Measure after capsule resizing so only physical movement remains.
             Vector3 animationStartPosition = ToVector3(unit.Character.GetPosition());
 
@@ -408,6 +414,23 @@ internal sealed class HumanoidUnitSystem : IDisposable
             }
 
             position = ToVector3(unit.Character.GetPosition());
+            if (terrainEditNear && _physics.ReconcileHumanoidCharacterToTerrain(
+                    ref unit.Character,
+                    unit.CapsuleHeight,
+                    unit.CurrentUp,
+                    out float previousFootGap,
+                    out Vector3 reseatedCenter))
+            {
+                position = reseatedCenter;
+                if (ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+                {
+                    TerrainDiagnostics.Sim(
+                        $"[UNIT] TERRAIN_EDIT_FOOT_RESEAT unit={unit.Id} " +
+                        $"sourceVersion={unit.LastTerrainEditVersion} " +
+                        $"previousFootGap={previousFootGap:0.###} center={reseatedCenter}");
+                }
+            }
+
             if (!_zeroG && _physics.TryRecoverHumanoidCharacter(
                     ref unit.Character,
                     unit.CapsuleHeight,

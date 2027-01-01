@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Threading;
 using Brutal.JoltApi;
 using Brutal.Numerics;
 
@@ -105,6 +106,84 @@ internal sealed partial class TerrainPhysicsWorld
             return true;
 
         return false;
+    }
+
+    internal bool TryConsumeTerrainEditNear(
+        Vector3 position,
+        ref long lastSourceVersion,
+        float radiusMeters)
+    {
+        long latestVersion = Interlocked.Read(ref _latestGeometryEditVersion);
+        if (latestVersion <= lastSourceVersion)
+            return false;
+
+        lastSourceVersion = latestVersion;
+        if (!IsFinite(position) || !IsFinite(_latestGeometryEditMin) ||
+            !IsFinite(_latestGeometryEditMax) ||
+            _latestGeometryEditMin.X > _latestGeometryEditMax.X ||
+            _latestGeometryEditMin.Y > _latestGeometryEditMax.Y ||
+            _latestGeometryEditMin.Z > _latestGeometryEditMax.Z ||
+            !float.IsFinite(radiusMeters) || radiusMeters < 0f)
+            return false;
+
+        Vector3 nearest = Vector3.Clamp(
+            position, _latestGeometryEditMin, _latestGeometryEditMax);
+        return Vector3.DistanceSquared(position, nearest) <= radiusMeters * radiusMeters;
+    }
+
+    internal bool ReconcileHumanoidCharacterToTerrain(
+        ref CharacterVirtual character,
+        float capsuleHeight,
+        Vector3 capsuleUp,
+        out float previousFootGap,
+        out Vector3 correctedCenter)
+    {
+        previousFootGap = 0f;
+        correctedCenter = default;
+        if (character.IsNull() || !float.IsFinite(capsuleHeight))
+            return false;
+
+        float3 rawCenter = character.GetPosition();
+        Vector3 center = new(rawCenter.X, rawCenter.Y, rawCenter.Z);
+        if (!IsFinite(center))
+            return false;
+
+        float upLengthSquared = capsuleUp.LengthSquared();
+        capsuleUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-8f
+            ? capsuleUp / MathF.Sqrt(upLengthSquared)
+            : Vector3.UnitY;
+
+        // Probe a little above the capsule's lower pole so a small gap still
+        // finds the new floor after a Carve edit.
+        Vector3 footProbe = center - capsuleUp * (capsuleHeight * 0.5f - 0.20f);
+        if (!TryFindSupportSurface(
+                footProbe, Vector3.UnitY,
+                out Vector3 surface, out Vector3 normal))
+            return false;
+
+        const float capsuleRadius = HumanoidCapsuleRadius;
+        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - capsuleRadius);
+        float supportExtent = capsuleRadius +
+            cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
+        float centerDistance = Vector3.Dot(center - surface, normal);
+        previousFootGap = centerDistance - supportExtent;
+
+        // Keep the ordinary controller path untouched inside the contact band.
+        if (previousFootGap <= 0.15f && previousFootGap >= -0.20f)
+            return false;
+
+        correctedCenter = surface + normal * (supportExtent + 0.05f);
+        character.SetPosition(new float3(
+            correctedCenter.X, correctedCenter.Y, correctedCenter.Z));
+
+        float3 velocity = character.GetLinearVelocity();
+        velocity.Y = 0f;
+        character.SetLinearVelocity(velocity);
+
+        // CharacterVirtual does not sleep like a rigid body. RefreshContacts is
+        // its wake/rebind equivalent after a terrain-driven position correction.
+        character.RefreshContacts(default, default, default, default, _tempAllocator);
+        return true;
     }
 
     internal bool TryRecoverHumanoidCharacter(

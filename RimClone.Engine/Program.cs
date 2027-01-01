@@ -1706,6 +1706,10 @@ internal static class Program
                         bool hasEditWorldBounds = false;
                         Vector3 editWorldMin = new(float.MaxValue);
                         Vector3 editWorldMax = new(float.MinValue);
+                        Vector3 brushCenterSum = Vector3.Zero;
+                        int brushCenterCount = 0;
+                        Vector3 actorEditWorldMin = new(float.MaxValue);
+                        Vector3 actorEditWorldMax = new(float.MinValue);
                         Vector3 sourceOrigin = source.OriginMeters;
                         float sourceSpacing = TerrainGrid.SampleSpacingMeters;
 
@@ -1718,6 +1722,8 @@ internal static class Program
 
                             geometryChanged = true;
                             hasEditWorldBounds = true;
+                            brushCenterSum += edit.BrushCenter;
+                            brushCenterCount++;
                             Vector3 editMin = sourceOrigin + new Vector3(
                                 edit.ChangedBounds.MinX,
                                 edit.ChangedBounds.MinY,
@@ -1726,6 +1732,8 @@ internal static class Program
                                 edit.ChangedBounds.MaxX,
                                 edit.ChangedBounds.MaxY,
                                 edit.ChangedBounds.MaxZ) * sourceSpacing;
+                            actorEditWorldMin = Vector3.Min(actorEditWorldMin, editMin);
+                            actorEditWorldMax = Vector3.Max(actorEditWorldMax, editMax);
                             editWorldMin = Vector3.Min(editWorldMin, editMin);
                             editWorldMax = Vector3.Max(editWorldMax, editMax);
                         }
@@ -1779,15 +1787,19 @@ internal static class Program
 
                         if (geometryChanged && hasEditWorldBounds)
                         {
-                            int rebuiltChunks = terrainPhysics.OnTerrainEdited(
-                                editWorldMin, editWorldMax, source.Version);
+                            Vector3 brushCenter = brushCenterCount > 0
+                                ? brushCenterSum / brushCenterCount
+                                : (editWorldMin + editWorldMax) * 0.5f;
+                            int scheduledChunks = terrainPhysics.OnTerrainEdited(
+                                editWorldMin, editWorldMax, source.Version, brushCenter,
+                                actorEditWorldMin, actorEditWorldMax);
                             TerrainDiagnostics.Bench(
                                 $"SPARSE_EDIT_PHYSICS_APPLIED version={source.Version} " +
-                                $"scheduledJoltChunks={rebuiltChunks} pageCount={patch.PageCount} " +
+                                $"scheduledJoltChunks={scheduledChunks} pageCount={patch.PageCount} " +
                                 $"newPages={patch.NewPageCount} boundsMin={editWorldMin} boundsMax={editWorldMax}");
-                            if (settings.ShowJoltTerrainMesh && simulationSandboxPanel.HasTarget)
-                                terrainPhysics.CheckSdfAlignment(
-                                    simulationSandboxPanel.SandboxTargetPos, "BRUSH");
+                            // Validate the exact edited column after every geometry stroke,
+                            // even when the optional Jolt wireframe overlay is hidden.
+                            terrainPhysics.CheckSdfAlignment(brushCenter, "BRUSH");
                         }
 
                         TerrainDiagnostics.Bench(
