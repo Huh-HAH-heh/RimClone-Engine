@@ -317,14 +317,24 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             throw new ArgumentOutOfRangeException(nameof(editWorldMin));
 
         SparseBrickPhysicsState? state = Volatile.Read(ref _sparseBrickState);
+        if (state is null)
+            return 0;
+
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        if (state is null || state.SourceVersion != newSourceVersion ||
-            source.Version != newSourceVersion)
+        if (newSourceVersion != source.Version)
         {
             TerrainDiagnostics.Engine(
-                $"PHYSICS_ON_TERRAIN_EDIT_REJECTED requestedVersion={newSourceVersion} " +
+                $"PHYSICS_ON_TERRAIN_EDIT_VERSION_COALESCED requestedVersion={newSourceVersion} " +
                 $"sourceVersion={source.Version} sparseVersion={state?.SourceVersion ?? -1}");
-            return 0;
+            newSourceVersion = source.Version;
+        }
+
+        bool sparseVersionReady = state.SourceVersion == source.Version;
+        if (!sparseVersionReady)
+        {
+            TerrainDiagnostics.Engine(
+                $"VERSION_SYNC_DEFERRED stage=terrain-edit-build " +
+                $"sparseVersion={state.SourceVersion} sourceVersion={source.Version} retry=next-frame");
         }
 
         const float haloMeters = 4f;
@@ -414,7 +424,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         while (_editChunkPriorityQueue.TryDequeue(
                    out TerrainPhysicsChunkCoord chunk, out _))
         {
-            if (immediateAttempted >= MaximumSynchronousEditChunkBuilds)
+            if (!sparseVersionReady || immediateAttempted >= MaximumSynchronousEditChunkBuilds)
             {
                 QueueDirtyBuild(chunk);
                 queued++;
@@ -428,7 +438,14 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
             try
             {
-                ChunkBuildResult result = BuildChunk(source, chunk);
+                ChunkBuildResult result = BuildChunk(source, state, chunk);
+                if (result.VersionSyncDeferred)
+                {
+                    result.Dispose();
+                    QueueDirtyBuild(chunk);
+                    queued++;
+                    continue;
+                }
                 if (!InstallChunkBuildResult(result, changedBounds))
                 {
                     failed++;
@@ -1448,13 +1465,34 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         var batch = new TerrainPhysicsChunkCoord[count];
         Array.Copy(_buildingChunks, batch, count);
         TerrainDensitySnapshot snapshot = _world.CaptureDensitySnapshot();
-        _buildTask = Task.Run(() => BuildChunkBatch(snapshot, batch));
+        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        if (sparseState is not null && sparseState.SourceVersion != snapshot.Version)
+        {
+            _buildingChunkCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                TerrainPhysicsChunkCoord chunk = _buildingChunks[i];
+                _buildingChunks[i] = default;
+                if (_dirtyEditBounds.ContainsKey(chunk))
+                    QueueDirtyBuild(chunk);
+                else
+                    QueueBuild(chunk);
+            }
+
+            TerrainDiagnostics.Engine(
+                $"VERSION_SYNC_DEFERRED stage=worker-start sparseVersion={sparseState.SourceVersion} " +
+                $"sourceVersion={snapshot.Version} deferredChunks={count} retry=next-frame");
+            return;
+        }
+
+        _buildTask = Task.Run(() => BuildChunkBatch(snapshot, sparseState, batch));
         TerrainDiagnostics.Engine(
             $"PHYSICS_CHUNK_BATCH_STARTED count={count} sourceVersion={snapshot.Version}");
     }
 
     private ChunkBuildResult[] BuildChunkBatch(
         TerrainDensitySnapshot snapshot,
+        SparseBrickPhysicsState? sparseState,
         TerrainPhysicsChunkCoord[] chunks)
     {
         var results = new ChunkBuildResult[chunks.Length];
@@ -1462,7 +1500,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         try
         {
             for (; built < chunks.Length; built++)
-                results[built] = BuildChunk(snapshot, chunks[built]);
+                results[built] = BuildChunk(snapshot, sparseState, chunks[built]);
             return results;
         }
         catch
@@ -1528,6 +1566,14 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private bool CompleteChunkBuildResult(ChunkBuildResult result)
     {
         bool forceRebuild = _forceRebuildAfterBuild.Remove(result.Coordinate);
+        if (result.VersionSyncDeferred)
+        {
+            _dirtyChunks.Remove(result.Coordinate);
+            result.Dispose();
+            if (_desiredChunks.Contains(result.Coordinate))
+                QueueDirtyBuild(result.Coordinate);
+            return false;
+        }
         bool dirtiedDuringBuild = _dirtyChunks.Remove(result.Coordinate);
         bool hasEdit = _dirtyEditBounds.TryGetValue(result.Coordinate, out TerrainSampleBounds editBounds);
         long requiredVersion = Volatile.Read(ref _sparseBrickState)?.SourceVersion ?? _world.Version;
@@ -1693,14 +1739,21 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
     private ChunkBuildResult BuildChunk(
         TerrainDensitySnapshot source,
+        SparseBrickPhysicsState? sparseState,
         TerrainPhysicsChunkCoord chunk)
     {
-        SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+        if (sparseState is not null && sparseState.SourceVersion != source.Version)
+        {
+            TerrainDiagnostics.Engine(
+                $"VERSION_SYNC_DEFERRED stage=chunk-build chunk={chunk} " +
+                $"sparseVersion={sparseState.SourceVersion} sourceVersion={source.Version} retry=next-frame");
+            return new ChunkBuildResult(
+                chunk, source.Version, default, 0, false,
+                versionSyncDeferred: true);
+        }
+
         if (sparseState is not null)
         {
-            if (sparseState.SourceVersion != source.Version)
-                throw new InvalidOperationException(
-                    $"SparseBrick/Jolt build version mismatch: sparse={sparseState.SourceVersion}, source={source.Version}.");
 
             TerrainSparseBrickMeshData sparseMesh = TerrainSparseBrickMesher.Build(
                 source, sparseState.PageTable, chunk.X, chunk.Y, chunk.Z);
@@ -2779,11 +2832,22 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         try
         {
             TerrainDensitySnapshot snapshot = sharedSource ?? _world.CaptureDensitySnapshot();
-            result = BuildChunk(snapshot, chunk);
-            if (result.SourceVersion < targetVersion)
+            SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+            if (sparseState is not null && sparseState.SourceVersion != snapshot.Version)
+            {
+                TerrainDiagnostics.Engine(
+                    $"VERSION_SYNC_DEFERRED stage=critical-build chunk={chunk} " +
+                    $"sparseVersion={sparseState.SourceVersion} sourceVersion={snapshot.Version} retry=next-frame");
+                QueueDirtyBuild(chunk);
+                return false;
+            }
+
+            result = BuildChunk(snapshot, sparseState, chunk);
+            if (result.VersionSyncDeferred)
             {
                 result.Dispose();
-                result = BuildChunk(_world.CaptureDensitySnapshot(), chunk);
+                QueueDirtyBuild(chunk);
+                return false;
             }
         }
         catch (Exception exception)
@@ -3030,6 +3094,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
         public Shape Shape { get; }
         public int TriangleCount { get; }
         public bool HasShape { get; }
+        public bool VersionSyncDeferred { get; }
         public Vector3[] WireframeVertices { get; }
         public uint[] WireframeEdges { get; }
 
@@ -3040,13 +3105,15 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             int triangleCount,
             bool hasShape,
             Vector3[]? wireframeVertices = null,
-            uint[]? wireframeEdges = null)
+            uint[]? wireframeEdges = null,
+            bool versionSyncDeferred = false)
         {
             Coordinate = coordinate;
             SourceVersion = sourceVersion;
             Shape = shape;
             TriangleCount = triangleCount;
             HasShape = hasShape;
+            VersionSyncDeferred = versionSyncDeferred;
             WireframeVertices = wireframeVertices ?? [];
             WireframeEdges = wireframeEdges ?? [];
         }

@@ -136,10 +136,12 @@ internal sealed partial class TerrainPhysicsWorld
         float capsuleHeight,
         Vector3 capsuleUp,
         out float previousFootGap,
-        out Vector3 correctedCenter)
+        out Vector3 correctedCenter,
+        out bool terrainCollapse)
     {
         previousFootGap = 0f;
         correctedCenter = default;
+        terrainCollapse = false;
         if (character.IsNull() || !float.IsFinite(capsuleHeight))
             return false;
 
@@ -153,23 +155,36 @@ internal sealed partial class TerrainPhysicsWorld
             ? capsuleUp / MathF.Sqrt(upLengthSquared)
             : Vector3.UnitY;
 
-        // Probe a little above the capsule's lower pole so a small gap still
-        // finds the new floor after a Carve edit.
         Vector3 footProbe = center - capsuleUp * (capsuleHeight * 0.5f - 0.20f);
         if (!TryFindSupportSurface(
                 footProbe, Vector3.UnitY,
                 out Vector3 surface, out Vector3 normal))
             return false;
 
-        const float capsuleRadius = HumanoidCapsuleRadius;
-        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - capsuleRadius);
-        float supportExtent = capsuleRadius +
+        float cylinderHalfHeight = Math.Max(0.001f, capsuleHeight * 0.5f - HumanoidCapsuleRadius);
+        float supportExtent = HumanoidCapsuleRadius +
             cylinderHalfHeight * MathF.Abs(Vector3.Dot(capsuleUp, normal));
         float centerDistance = Vector3.Dot(center - surface, normal);
         previousFootGap = centerDistance - supportExtent;
 
-        // Keep the ordinary controller path untouched inside the contact band.
-        if (previousFootGap <= 0.15f && previousFootGap >= -0.20f)
+        // A large positive gap means the old floor was carved away. Keep the
+        // character at its current pose and let the selected fall path proceed.
+        if (previousFootGap > 0.25f)
+        {
+            terrainCollapse = previousFootGap >= 1.15f;
+            if (terrainCollapse)
+                return false;
+
+            character.RefreshContacts(default, default, default, default, _tempAllocator);
+            float3 fallingVelocity = character.GetLinearVelocity();
+            fallingVelocity.Y = MathF.Min(fallingVelocity.Y, -1.5f);
+            character.SetLinearVelocity(fallingVelocity);
+            return false;
+        }
+
+        // Position correction is reserved for genuine penetration into newly
+        // deposited/overlapping terrain; never teleport a character down to a floor.
+        if (previousFootGap >= -0.22f)
             return false;
 
         correctedCenter = surface + normal * (supportExtent + 0.05f);
@@ -179,9 +194,6 @@ internal sealed partial class TerrainPhysicsWorld
         float3 velocity = character.GetLinearVelocity();
         velocity.Y = 0f;
         character.SetLinearVelocity(velocity);
-
-        // CharacterVirtual does not sleep like a rigid body. RefreshContacts is
-        // its wake/rebind equivalent after a terrain-driven position correction.
         character.RefreshContacts(default, default, default, default, _tempAllocator);
         return true;
     }

@@ -414,20 +414,42 @@ internal sealed class HumanoidUnitSystem : IDisposable
             }
 
             position = ToVector3(unit.Character.GetPosition());
-            if (terrainEditNear && _physics.ReconcileHumanoidCharacterToTerrain(
+            if (terrainEditNear)
+            {
+                bool pushedOut = _physics.ReconcileHumanoidCharacterToTerrain(
                     ref unit.Character,
                     unit.CapsuleHeight,
                     unit.CurrentUp,
                     out float previousFootGap,
-                    out Vector3 reseatedCenter))
-            {
-                position = reseatedCenter;
-                if (ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+                    out Vector3 correctedCenter,
+                    out bool terrainCollapse);
+
+                if (terrainCollapse)
                 {
+                    // Preserve the live CharacterVirtual pose as the ragdoll start;
+                    // the new hole is not a target position for a teleport.
+                    unit.Position = position;
                     TerrainDiagnostics.Sim(
-                        $"[UNIT] TERRAIN_EDIT_FOOT_RESEAT unit={unit.Id} " +
+                        $"[UNIT] TERRAIN_COLLAPSE_RAGDOLL_TRIGGER unit={unit.Id} " +
                         $"sourceVersion={unit.LastTerrainEditVersion} " +
-                        $"previousFootGap={previousFootGap:0.###} center={reseatedCenter}");
+                        $"previousFootGap={previousFootGap:0.###} reason=terrain-collapse");
+                    EnableRagdoll(unit, "terrain-collapse", Vector3.Zero);
+                    if (unit.IsRagdoll)
+                    {
+                        _physics.PinActorCriticalPosition(unit.Position);
+                        continue;
+                    }
+                }
+                else if (pushedOut)
+                {
+                    position = correctedCenter;
+                    if (ShouldLogSurfaceRecovery(ref unit.LastSurfaceRecoveryLogTimestamp))
+                    {
+                        TerrainDiagnostics.Sim(
+                            $"[UNIT] TERRAIN_EDIT_PENETRATION_EJECT unit={unit.Id} " +
+                            $"sourceVersion={unit.LastTerrainEditVersion} " +
+                            $"previousFootGap={previousFootGap:0.###} center={correctedCenter}");
+                    }
                 }
             }
 
