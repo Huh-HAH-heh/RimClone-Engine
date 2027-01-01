@@ -5,26 +5,31 @@ using RimClone.Engine.Navigation;
 namespace RimClone.Engine.Characters;
 
 /// <summary>
-/// World-space planted/swing foot targets. The skeleton evaluator only consumes
-/// these contacts; it never chooses or invents a support surface.
+/// World-space planted/swing foot targets. Support contacts remain separate from
+/// the swing destination so the stance foot is always an explicit state.
 /// </summary>
 internal readonly record struct SporeFootPose(
     Vector3 WorldPosition,
     Vector3 WorldNormal,
     float SwingProgress,
-    FootholdContact SupportContact)
+    float SwingArcHeight,
+    Vector3 StepStartPosition,
+    Vector3 StepTargetPosition,
+    FootholdContact SupportContact,
+    FootholdContact StepTargetContact)
 {
     public bool IsPlanted => SwingProgress >= 1f && SupportContact.IsValid;
+    public bool IsSwinging => SwingProgress < 1f && StepTargetContact.IsValid;
 }
 
-/// <summary>Alternating foot placement driven by actual Jolt foothold contacts.</summary>
+/// <summary>Alternating foothold-driven gait with single-support swing phases.</summary>
 internal sealed class SporeGaitSolver
 {
     private const float StepDuration = 0.28f;
-    private const float StepHeight = 0.16f;
+    private const float BaseSwingClearance = 0.14f;
     private const float HipWidth = 0.14f;
-    private const float StepTriggerDistance = 0.48f;
-    private const float TurnTriggerRadians = 35f * (MathF.PI / 180f);
+    private const float StepThreshold = 0.48f;
+    private const float TurnTriggerRadians = 30f * (MathF.PI / 180f);
 
     private struct FootState
     {
@@ -33,6 +38,7 @@ internal sealed class SporeGaitSolver
         public Vector3 StepStartPos;
         public FootholdContact Contact;
         public FootholdContact StepContact;
+        public float StepArcHeight;
         public float SwingProgress;
         public float PlantedYaw;
         public bool Initialized;
@@ -48,6 +54,7 @@ internal sealed class SporeGaitSolver
     public float GaitPhase => _gaitPhase;
     public float MovementScale => _movementScale;
     public bool IsBlocked => _movementScale < 0.98f;
+    public bool LandedThisUpdate { get; private set; }
 
     public SporeFootPose Left => GetPose(_left);
     public SporeFootPose Right => GetPose(_right);
@@ -67,6 +74,7 @@ internal sealed class SporeGaitSolver
         _leftNext = true;
         _gaitPhase = 0f;
         _missReported = false;
+        LandedThisUpdate = false;
 
         InitializeFoot(ref _left, -1f, hipWorld, yaw, right, forward, supportUp, footholds);
         InitializeFoot(ref _right, 1f, hipWorld, yaw, right, forward, supportUp, footholds);
@@ -85,53 +93,74 @@ internal sealed class SporeGaitSolver
         float maxLegReach,
         Vector3 supportUp = default)
     {
+        LandedThisUpdate = false;
         supportUp = NormalizeOrUp(supportUp);
         if (deltaTime <= 0f || !float.IsFinite(deltaTime))
             return;
 
-        Advance(ref _left, deltaTime, yaw);
-        Advance(ref _right, deltaTime, yaw);
+        bool leftLanded = Advance(ref _left, deltaTime, yaw);
+        bool rightLanded = Advance(ref _right, deltaTime, yaw);
+        LandedThisUpdate = leftLanded || rightLanded;
+
         ReacquireFoot(ref _left, -1f, hipWorld, yaw, right, forward, supportUp, footholds);
         ReacquireFoot(ref _right, 1f, hipWorld, yaw, right, forward, supportUp, footholds);
 
-        bool leftGrounded = IsGrounded(_left);
-        bool rightGrounded = IsGrounded(_right);
+        bool leftPlanted = IsPlanted(_left);
+        bool rightPlanted = IsPlanted(_right);
         bool blockedByMiss = false;
-        if (leftGrounded && rightGrounded)
+
+        // A step may start only from a real planted contact while the opposite
+        // foot is also planted. This makes two simultaneous swing phases impossible.
+        float speed = velocity.Length();
+        if (leftPlanted && rightPlanted)
         {
-            float triggerDistance = StepTriggerDistance * Math.Clamp(stanceHeight, 0.15f, 1f);
-            bool leftNeedsStep = NeedsStep(_left, hipWorld, yaw, triggerDistance, right, forward);
-            bool rightNeedsStep = NeedsStep(_right, hipWorld, yaw, triggerDistance, right, forward);
+            float stepThreshold = Math.Clamp(
+                StepThreshold - speed * 0.08f,
+                0.30f,
+                StepThreshold);
+            bool leftNeedsStep = NeedsStep(
+                _left, hipWorld, yaw, stepThreshold, right, forward);
+            bool rightNeedsStep = NeedsStep(
+                _right, hipWorld, yaw, stepThreshold, right, forward);
 
             if (leftNeedsStep && rightNeedsStep)
             {
                 bool started = _leftNext
-                    ? TryBeginStep(ref _left, -1f, hipWorld, velocity, right, forward, supportUp, footholds)
-                    : TryBeginStep(ref _right, 1f, hipWorld, velocity, right, forward, supportUp, footholds);
+                    ? TryBeginStep(ref _left, -1f, hipWorld, velocity, right, forward,
+                        supportUp, rightPlanted, footholds)
+                    : TryBeginStep(ref _right, 1f, hipWorld, velocity, right, forward,
+                        supportUp, leftPlanted, footholds);
                 blockedByMiss = !started;
-                _leftNext = !_leftNext;
+                if (started)
+                    _leftNext = !_leftNext;
             }
             else if (leftNeedsStep)
             {
-                blockedByMiss = !TryBeginStep(
-                    ref _left, -1f, hipWorld, velocity, right, forward, supportUp, footholds);
-                _leftNext = false;
+                bool started = TryBeginStep(
+                    ref _left, -1f, hipWorld, velocity, right, forward,
+                    supportUp, rightPlanted, footholds);
+                blockedByMiss = !started;
+                if (started)
+                    _leftNext = false;
             }
             else if (rightNeedsStep)
             {
-                blockedByMiss = !TryBeginStep(
-                    ref _right, 1f, hipWorld, velocity, right, forward, supportUp, footholds);
-                _leftNext = true;
+                bool started = TryBeginStep(
+                    ref _right, 1f, hipWorld, velocity, right, forward,
+                    supportUp, leftPlanted, footholds);
+                blockedByMiss = !started;
+                if (started)
+                    _leftNext = true;
             }
         }
 
-        bool hasPlantedSupport = IsGrounded(_left) || IsGrounded(_right);
+        bool hasPlantedSupport = IsPlanted(_left) || IsPlanted(_right);
         float reachLimit = MathF.Max(0.1f, maxLegReach) * 0.95f;
         float reachLimitSquared = reachLimit * reachLimit;
         bool legAtLimit =
-            (IsGrounded(_left) &&
+            (IsPlanted(_left) &&
              Vector3.DistanceSquared(hipWorld, _left.PlantedPos) >= reachLimitSquared) ||
-            (IsGrounded(_right) &&
+            (IsPlanted(_right) &&
              Vector3.DistanceSquared(hipWorld, _right.PlantedPos) >= reachLimitSquared);
 
         bool blocked = blockedByMiss || !hasPlantedSupport || legAtLimit;
@@ -152,7 +181,6 @@ internal sealed class SporeGaitSolver
         _movementScale += (targetMovementScale - _movementScale) * blend;
         _movementScale = Math.Clamp(_movementScale, 0f, 1f);
 
-        float speed = velocity.Length();
         _gaitPhase = (_gaitPhase + speed * deltaTime * (MathF.Tau / 1.35f)) % MathF.Tau;
     }
 
@@ -173,12 +201,13 @@ internal sealed class SporeGaitSolver
         foot.PlantedPos = found ? contact.Position : candidate - supportUp * 0.85f;
         foot.PlantedNormal = found ? contact.Normal : supportUp;
         foot.StepStartPos = foot.PlantedPos;
+        foot.StepArcHeight = 0f;
         foot.SwingProgress = 1f;
         foot.PlantedYaw = yaw;
         foot.Initialized = true;
     }
 
-    private static bool IsGrounded(in FootState foot) =>
+    private static bool IsPlanted(in FootState foot) =>
         foot.Initialized && foot.SwingProgress >= 1f && foot.Contact.IsValid;
 
     private static void ReacquireFoot(
@@ -191,7 +220,7 @@ internal sealed class SporeGaitSolver
         Vector3 supportUp,
         FootholdQuery footholds)
     {
-        if (foot.Contact.IsValid)
+        if (foot.Contact.IsValid || foot.SwingProgress < 1f)
             return;
 
         Vector3 candidate = hipWorld + right * (side * HipWidth) - forward * 0.05f;
@@ -212,7 +241,7 @@ internal sealed class SporeGaitSolver
         in FootState foot,
         Vector3 hipWorld,
         float yaw,
-        float triggerDistance,
+        float stepThreshold,
         Vector3 right,
         Vector3 forward)
     {
@@ -223,7 +252,7 @@ internal sealed class SporeGaitSolver
         Vector2 planted = new(Vector3.Dot(foot.PlantedPos, right), Vector3.Dot(foot.PlantedPos, forward));
         float distanceSquared = Vector2.DistanceSquared(hip, planted);
         float turn = MathF.Abs(WrapAngle(yaw - foot.PlantedYaw));
-        return distanceSquared >= triggerDistance * triggerDistance ||
+        return distanceSquared >= stepThreshold * stepThreshold ||
                turn >= TurnTriggerRadians;
     }
 
@@ -235,10 +264,11 @@ internal sealed class SporeGaitSolver
         Vector3 right,
         Vector3 forward,
         Vector3 supportUp,
+        bool oppositeFootPlanted,
         FootholdQuery footholds)
     {
-        if (!foot.Initialized || foot.SwingProgress < 1f)
-            return true;
+        if (!IsPlanted(foot) || !oppositeFootPlanted)
+            return false;
 
         Vector3 targetCandidate =
             hipWorld +
@@ -251,39 +281,54 @@ internal sealed class SporeGaitSolver
 
         foot.StepStartPos = foot.PlantedPos;
         foot.StepContact = target;
+        foot.StepArcHeight = BaseSwingClearance +
+            MathF.Max(0f, target.Position.Y - foot.PlantedPos.Y) * 0.65f;
         foot.SwingProgress = 0f;
         return true;
     }
 
-    private static void Advance(ref FootState foot, float deltaTime, float yaw)
+    private static bool Advance(ref FootState foot, float deltaTime, float yaw)
     {
         if (!foot.Initialized || foot.SwingProgress >= 1f)
-            return;
+            return false;
 
         foot.SwingProgress = Math.Min(1f, foot.SwingProgress + deltaTime / StepDuration);
         if (foot.SwingProgress < 1f)
-            return;
+            return false;
 
         foot.Contact = foot.StepContact;
         foot.PlantedPos = foot.Contact.Position;
         foot.PlantedNormal = foot.Contact.Normal;
         foot.StepStartPos = foot.PlantedPos;
+        foot.StepArcHeight = 0f;
         foot.PlantedYaw = yaw;
+        return true;
     }
 
     private static SporeFootPose GetPose(in FootState foot)
     {
         if (!foot.Initialized)
-            return new SporeFootPose(Vector3.Zero, Vector3.UnitY, 1f, FootholdContact.Invalid);
+            return new SporeFootPose(
+                Vector3.Zero, Vector3.UnitY, 1f, 0f,
+                Vector3.Zero, Vector3.Zero,
+                FootholdContact.Invalid, FootholdContact.Invalid);
 
         if (foot.SwingProgress >= 1f)
-            return new SporeFootPose(foot.PlantedPos, foot.PlantedNormal, 1f, foot.Contact);
+            return new SporeFootPose(
+                foot.PlantedPos, foot.PlantedNormal, 1f, 0f,
+                foot.PlantedPos, foot.PlantedPos,
+                foot.Contact, foot.Contact);
 
         float t = Math.Clamp(foot.SwingProgress, 0f, 1f);
-        Vector3 position = Vector3.Lerp(foot.StepStartPos, foot.StepContact.Position, t);
-        Vector3 normal = NormalizeOrUp(Vector3.Lerp(foot.PlantedNormal, foot.StepContact.Normal, t));
-        position += normal * (MathF.Sin(MathF.PI * t) * StepHeight);
-        return new SporeFootPose(position, normal, t, foot.Contact);
+        float eased = t * t * (3f - 2f * t);
+        Vector3 position = Vector3.Lerp(foot.StepStartPos, foot.StepContact.Position, eased);
+        position.Y += MathF.Sin(MathF.PI * t) * foot.StepArcHeight;
+        Vector3 normal = NormalizeOrUp(Vector3.Lerp(
+            foot.PlantedNormal, foot.StepContact.Normal, eased));
+        return new SporeFootPose(
+            position, normal, t, foot.StepArcHeight,
+            foot.StepStartPos, foot.StepContact.Position,
+            foot.Contact, foot.StepContact);
     }
 
     private static float WrapAngle(float angle)

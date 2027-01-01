@@ -966,3 +966,12 @@ When the terrain collider at the sampled surface is not resident, the query fall
 `SporeGaitSolver` stores the queried contact for each planted foot and queries the next support before starting a swing. A missing foothold or a planted-leg reach at 95% of the rig's pelvis-to-sole reach smoothly reduces CharacterVirtual's requested horizontal speed. Pelvis placement uses the lowest valid support contact; full standing on level ground keeps the existing zero pelvis drop, while FABRIK places both feet against their stored normals.
 
 Press `F7` to toggle `Show Footholds`. The overlay draws the actual left/right support circles, each surface normal and the line between the contacts. `[NAV] FOOTHOLD_MISS` is emitted once when support loss first brakes a unit.
+
+
+## Humanoid swing cycle, weight shift and landing cushion
+
+`SporeGaitSolver` enforces a single-support takeoff rule: a foot starts its swing only from a valid planted contact while the opposite foot is also planted. The horizontal step threshold adapts to the current speed (`0.48 m - speed * 0.08`, clamped to 0.30–0.48 m); a body/foot heading difference above 30 degrees can also trigger a step in place.
+
+The foot swing uses the target foothold's measured height. Its clearance is `0.14 m + max(0, targetY - startY) * 0.65` and the foot normal blends from the source contact to the destination contact throughout the arc. `F7` shows planted contacts as solid markers; a swinging foot uses a dashed raised contour, the landing target and a dashed projected arc.
+
+During single support, the pelvis spring shifts the `Hips` joint about 0.045 m toward the planted leg. Each completed landing adds a short downward velocity impulse to the pelvis-height spring, which damps back to the support-derived height. The lateral offset is applied only to the Hips joint; it does not alter hand targeting or ragdoll simulation.

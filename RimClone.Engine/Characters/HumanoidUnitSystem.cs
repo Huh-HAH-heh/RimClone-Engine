@@ -68,6 +68,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public Quaternion BodyRotation = Quaternion.Identity;
         public float ModelScale;
         public float MaxLegReach;
+        public float PelvisLateralOffset;
+        public float PelvisLateralVelocity;
+        public float PelvisLandingOffset;
+        public float PelvisLandingVelocity;
         public float CurrentStanceHeight = 1f;
         public float CurrentLean;
         public float CapsuleHeight = 1.8f;
@@ -406,6 +410,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     _footholdQuery,
                     unit.MaxLegReach,
                     unit.CurrentUp);
+
+                UpdatePelvisWeightShift(unit, dt);
+                pelvisDrop = Math.Clamp(
+                    pelvisDrop + unit.PelvisLandingOffset,
+                    -0.45f,
+                    0f);
                 EvaluatePose(unit, pelvisDrop);
             }
             else
@@ -928,6 +938,24 @@ internal sealed class HumanoidUnitSystem : IDisposable
             $"[UNIT] GEAR_EQUIPPED unit={unit.Id} item={next} hand={unit.Hands.ActiveHand}");
     }
 
+    public bool TryGetFootPoses(
+        int unitIndex,
+        out SporeFootPose left,
+        out SporeFootPose right)
+    {
+        if ((uint)unitIndex < (uint)_count)
+        {
+            Unit unit = _units[unitIndex]!;
+            left = unit.Gait.Left;
+            right = unit.Gait.Right;
+            return true;
+        }
+
+        left = default;
+        right = default;
+        return false;
+    }
+
     public bool TryGetFootholds(
         int unitIndex,
         out FootholdContact left,
@@ -1082,6 +1110,35 @@ internal sealed class HumanoidUnitSystem : IDisposable
         return Math.Clamp(dropMeters, -maxPelvisDropMeters, 0f);
     }
 
+    private static void UpdatePelvisWeightShift(Unit unit, float deltaTime)
+    {
+        SporeFootPose left = unit.Gait.Left;
+        SporeFootPose right = unit.Gait.Right;
+        float lateralTarget =
+            left.IsSwinging && right.IsPlanted ? 0.045f :
+            right.IsSwinging && left.IsPlanted ? -0.045f :
+            0f;
+
+        Spring(
+            ref unit.PelvisLateralOffset,
+            ref unit.PelvisLateralVelocity,
+            lateralTarget,
+            deltaTime,
+            12f);
+
+        Spring(
+            ref unit.PelvisLandingOffset,
+            ref unit.PelvisLandingVelocity,
+            0f,
+            deltaTime,
+            15f);
+        if (unit.Gait.LandedThisUpdate)
+            unit.PelvisLandingVelocity -= 0.55f;
+
+        unit.PelvisLateralOffset = Math.Clamp(unit.PelvisLateralOffset, -0.045f, 0.045f);
+        unit.PelvisLandingOffset = Math.Clamp(unit.PelvisLandingOffset, -0.06f, 0f);
+    }
+
     private void UpdateBodySprings(Unit unit, Vector3 velocity, float deltaTime)
     {
         if (deltaTime <= 1e-5f)
@@ -1112,6 +1169,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.BodyRotation,
             GetModelRootWorld(unit),
             pelvisDrop ?? GetPelvisDrop(unit),
+            unit.PelvisLateralOffset,
             unit.Gait.Left,
             unit.Gait.Right,
             unit.BodyPitch,

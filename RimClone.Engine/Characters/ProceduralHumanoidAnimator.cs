@@ -54,6 +54,7 @@ internal sealed class ProceduralHumanoidAnimator
         float lean,
         float modelScale,
         float pelvisDropMeters,
+        float pelvisLateralOffsetMeters,
         float bodyPitch,
         float bodyRoll,
         float lookYaw,
@@ -85,7 +86,13 @@ internal sealed class ProceduralHumanoidAnimator
                     float.IsFinite(pelvisDropMeters) ? pelvisDropMeters : 0f,
                     -0.45f,
                     0f) / scale;
-                translation.X += lean * 0.12f / scale;
+                translation.X += (lean * 0.12f +
+                    Math.Clamp(
+                        float.IsFinite(pelvisLateralOffsetMeters)
+                            ? pelvisLateralOffsetMeters
+                            : 0f,
+                        -0.045f,
+                        0.045f)) / scale;
                 rotation = Compose(
                     rotation,
                     Quaternion.CreateFromAxisAngle(Vector3.UnitY, -lookYaw * 0.06f),

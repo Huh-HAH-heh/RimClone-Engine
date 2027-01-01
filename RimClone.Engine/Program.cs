@@ -309,7 +309,7 @@ internal static class Program
         Vector2 viewport = new(viewportSize.X, viewportSize.Y);
         for (int unitIndex = 0; unitIndex < humanoids.Count; unitIndex++)
         {
-            if (!humanoids.TryGetFootholds(unitIndex, out FootholdContact left, out FootholdContact right))
+            if (!humanoids.TryGetFootPoses(unitIndex, out SporeFootPose left, out SporeFootPose right))
                 continue;
 
             DrawFootholdContact(drawList, left, new ImColor8(76, 245, 132, 245),
@@ -317,9 +317,9 @@ internal static class Program
             DrawFootholdContact(drawList, right, new ImColor8(72, 176, 255, 245),
                 camera, viewport, cameraFovDegrees);
 
-            if (left.IsValid && right.IsValid &&
-                TryProjectPhysicsPoint(left.Position, camera, viewport, cameraFovDegrees, out Vector2 leftPixel) &&
-                TryProjectPhysicsPoint(right.Position, camera, viewport, cameraFovDegrees, out Vector2 rightPixel))
+            if (left.IsPlanted && right.IsPlanted &&
+                TryProjectPhysicsPoint(left.SupportContact.Position, camera, viewport, cameraFovDegrees, out Vector2 leftPixel) &&
+                TryProjectPhysicsPoint(right.SupportContact.Position, camera, viewport, cameraFovDegrees, out Vector2 rightPixel))
             {
                 drawList.AddLine(
                     new float2(leftPixel.X, leftPixel.Y),
@@ -332,24 +332,27 @@ internal static class Program
 
     private static void DrawFootholdContact(
         ImDrawListPtr drawList,
-        FootholdContact contact,
+        SporeFootPose foot,
         ImColor8 color,
         in CameraState camera,
         Vector2 viewport,
         float cameraFovDegrees)
     {
-        if (!contact.IsValid)
+        if (!foot.IsPlanted && !foot.IsSwinging)
             return;
 
-        Vector3 normal = contact.Normal.LengthSquared() > 1e-8f
-            ? Vector3.Normalize(contact.Normal)
+        Vector3 markerPosition = foot.IsPlanted
+            ? foot.SupportContact.Position
+            : foot.WorldPosition;
+        Vector3 normal = foot.WorldNormal.LengthSquared() > 1e-8f
+            ? Vector3.Normalize(foot.WorldNormal)
             : Vector3.UnitY;
         Vector3 tangent = Vector3.Cross(normal, Vector3.UnitZ);
         if (tangent.LengthSquared() < 1e-6f)
             tangent = Vector3.Cross(normal, Vector3.UnitX);
         tangent = Vector3.Normalize(tangent);
         Vector3 bitangent = Vector3.Normalize(Vector3.Cross(normal, tangent));
-        Vector3 center = contact.Position + normal * 0.015f;
+        Vector3 center = markerPosition + normal * 0.015f;
 
         const int segments = 16;
         const float radius = 0.12f;
@@ -367,23 +370,93 @@ internal static class Program
 
         for (int i = 0; i < segments; i++)
         {
-            if (!visible[i] || !visible[i + 1])
+            if (!visible[i] || !visible[i + 1] || (foot.IsSwinging && (i & 1) != 0))
                 continue;
+
             Vector2 a = ring[i];
             Vector2 b = ring[i + 1];
-            drawList.AddLine(new float2(a.X, a.Y), new float2(b.X, b.Y), color, 2f);
+            drawList.AddLine(
+                new float2(a.X, a.Y),
+                new float2(b.X, b.Y),
+                color,
+                foot.IsPlanted ? 2.5f : 1.75f);
         }
 
-        if (TryProjectPhysicsPoint(center, camera, viewport, cameraFovDegrees, out Vector2 centerPixel) &&
-            TryProjectPhysicsPoint(center + normal * 0.40f, camera, viewport, cameraFovDegrees, out Vector2 normalPixel))
+        if (!TryProjectPhysicsPoint(center, camera, viewport, cameraFovDegrees, out Vector2 centerPixel))
+            return;
+
+        if (foot.IsPlanted)
+        {
+            drawList.AddCircleFilled(
+                new float2(centerPixel.X, centerPixel.Y), 3.5f, color, 0);
+        }
+        else if (foot.IsSwinging)
+        {
+            DrawFootholdTarget(
+                drawList, foot.StepTargetPosition, color,
+                camera, viewport, cameraFovDegrees);
+            DrawSwingArc(
+                drawList, foot, color, camera, viewport, cameraFovDegrees);
+        }
+
+        if (TryProjectPhysicsPoint(
+                center + normal * 0.40f, camera, viewport, cameraFovDegrees, out Vector2 normalPixel))
         {
             drawList.AddLine(
                 new float2(centerPixel.X, centerPixel.Y),
                 new float2(normalPixel.X, normalPixel.Y),
                 color,
                 2.25f);
-            drawList.AddCircle(
-                new float2(centerPixel.X, centerPixel.Y), 3.5f, color, 0, 2f);
+        }
+    }
+
+    private static void DrawFootholdTarget(
+        ImDrawListPtr drawList,
+        Vector3 target,
+        ImColor8 color,
+        in CameraState camera,
+        Vector2 viewport,
+        float cameraFovDegrees)
+    {
+        if (!TryProjectPhysicsPoint(target, camera, viewport, cameraFovDegrees, out Vector2 pixel))
+            return;
+
+        drawList.AddCircle(
+            new float2(pixel.X, pixel.Y), 5f, color, 12, 1.5f);
+    }
+
+    private static void DrawSwingArc(
+        ImDrawListPtr drawList,
+        SporeFootPose foot,
+        ImColor8 color,
+        in CameraState camera,
+        Vector2 viewport,
+        float cameraFovDegrees)
+    {
+        const int segments = 20;
+        Vector2 previous = default;
+        bool previousVisible = false;
+        for (int i = 0; i <= segments; i++)
+        {
+            float t = i / (float)segments;
+            float eased = t * t * (3f - 2f * t);
+            Vector3 point = Vector3.Lerp(
+                foot.StepStartPosition, foot.StepTargetPosition, eased);
+            point.Y += MathF.Sin(MathF.PI * t) * foot.SwingArcHeight;
+            bool visible = TryProjectPhysicsPoint(
+                point, camera, viewport, cameraFovDegrees, out Vector2 current);
+
+            if (i > 0 && (i & 1) == 0 && previousVisible && visible)
+            {
+                drawList.AddLine(
+                    new float2(previous.X, previous.Y),
+                    new float2(current.X, current.Y),
+                    color,
+                    2f);
+            }
+
+            previous = current;
+            previousVisible = visible;
         }
     }
 
