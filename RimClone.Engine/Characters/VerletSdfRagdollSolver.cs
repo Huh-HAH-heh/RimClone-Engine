@@ -23,18 +23,21 @@ internal sealed class VerletSdfRagdollSolver
     private const float SleepDuration = 0.5f;
     private const float PoleStiffness = 0.18f;
     private const float GrabStiffness = 0.82f;
+    private const float MinimumHipFlexDistance = 0.68f;
 
     private static readonly (int A, int B, float Stiffness)[] ConstraintDefinitions =
     [
         (0, 1, 1f), (1, 2, 1f),
         (1, 3, 1f), (3, 4, 1f), (4, 5, 1f),
         (1, 6, 1f), (6, 7, 1f), (7, 8, 1f),
+        // Rigid chest-to-shoulder links are the upper torso's lateral braces.
         (0, 9, 1f), (9, 10, 1f), (10, 11, 1f),
         (0, 12, 1f), (12, 13, 1f), (13, 14, 1f),
         (3, 6, 0.42f), (9, 12, 0.42f),
         (3, 12, 0.24f), (6, 9, 0.24f),
         (1, 9, 0.85f), (1, 12, 0.85f),
-        (0, 3, 0.85f), (0, 6, 0.85f)
+        (0, 3, 0.85f), (0, 6, 0.85f),
+        (0, 2, 1f) // Direct Hips-to-Head spine brace prevents torso folding.
     ];
 
     private static readonly (int A, int Joint, int C, float BendSign)[] PoleDefinitions =
@@ -406,7 +409,7 @@ internal sealed class VerletSdfRagdollSolver
                         (_nodes[12].Position - _nodes[9].Position) * 0.65f;
         right -= up * Vector3.Dot(right, up);
         right = NormalizeOr(right, Vector3.UnitX);
-        Vector3 forward = NormalizeOr(Vector3.Cross(right, up), _initialForward);
+        Vector3 forward = ResolveForward(up, ref right, _initialForward);
 
         for (int i = 0; i < _poleConstraints.Length; i++)
         {
@@ -440,19 +443,15 @@ internal sealed class VerletSdfRagdollSolver
         Vector3 pelvisRight = _nodes[12].Position - _nodes[9].Position;
         pelvisRight -= torsoUp * Vector3.Dot(pelvisRight, torsoUp);
         pelvisRight = NormalizeOr(pelvisRight, Vector3.UnitX);
-        Vector3 pelvisForward = NormalizeOr(
-            Vector3.Cross(pelvisRight, torsoUp),
-            _initialForward);
+        Vector3 pelvisForward = ResolveForward(
+            torsoUp, ref pelvisRight, _initialForward);
         Vector3 pelvisBack = -pelvisForward;
 
         Vector3 chestRight = _nodes[6].Position - _nodes[3].Position;
         chestRight -= torsoUp * Vector3.Dot(chestRight, torsoUp);
         chestRight = NormalizeOr(chestRight, pelvisRight);
-        Vector3 chestForward = NormalizeOr(
-            Vector3.Cross(chestRight, torsoUp),
-            pelvisForward);
-        if (Vector3.Dot(chestForward, pelvisForward) < 0f)
-            chestForward = -chestForward;
+        Vector3 chestForward = ResolveForward(
+            torsoUp, ref chestRight, pelvisForward);
         Vector3 chestBack = -chestForward;
 
         // A knee may flex behind the hip-foot axis, never through its forward
@@ -472,6 +471,67 @@ internal sealed class VerletSdfRagdollSolver
         ClampJointBehindSegment(
             ref _nodes[7], _nodes[6].Position, _nodes[8].Position,
             chestForward, chestBack);
+
+        // Keep both knees and feet outside the torso/head envelope. Apply the
+        // projection after limb bending so a strong impulse cannot fold the legs
+        // back through the chest like a pocket knife.
+        Vector3 chest = _nodes[1].Position;
+        Vector3 head = _nodes[2].Position;
+        Vector3 escapeDirection = NormalizeOr(
+            pelvisBack - torsoUp * 0.35f,
+            -torsoUp);
+        EnforceMinimumDistance(ref _nodes[10], chest, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[10], head, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[13], chest, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[13], head, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[11], chest, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[11], head, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[14], chest, MinimumHipFlexDistance, escapeDirection);
+        EnforceMinimumDistance(ref _nodes[14], head, MinimumHipFlexDistance, escapeDirection);
+    }
+
+    private Vector3 ResolveForward(
+        Vector3 up,
+        ref Vector3 right,
+        Vector3 expectedForward)
+    {
+        // Cross(Up, Right) has the opposite sign of Right x Up. Align it to
+        // the unit's spawn-time forward so the chosen "back" never flips.
+        Vector3 forward = NormalizeOr(Vector3.Cross(up, right), expectedForward);
+        if (Vector3.Dot(forward, expectedForward) < 0f)
+            forward = -forward;
+
+        // Rebuild Right from the aligned Up/Forward pair to keep the frame
+        // orthogonal and preserve the expected handedness.
+        right = NormalizeOr(Vector3.Cross(up, forward), right);
+        return forward;
+    }
+
+    private static void EnforceMinimumDistance(
+        ref VerletNode node,
+        Vector3 anchor,
+        float minimumDistance,
+        Vector3 fallbackDirection)
+    {
+        float inverseMass = 1f - Math.Clamp(node.PinWeight, 0f, 1f);
+        if (inverseMass <= 0.001f)
+            return;
+
+        Vector3 delta = node.Position - anchor;
+        float distanceSquared = delta.LengthSquared();
+        float minimumSquared = minimumDistance * minimumDistance;
+        if (!float.IsFinite(distanceSquared) || distanceSquared >= minimumSquared)
+            return;
+
+        float distance = distanceSquared > 1e-10f
+            ? MathF.Sqrt(distanceSquared)
+            : 0f;
+        Vector3 direction = distance > 1e-5f
+            ? delta / distance
+            : NormalizeOr(fallbackDirection, -Vector3.UnitY);
+        Vector3 correction = direction * ((minimumDistance - distance) * inverseMass);
+        node.Position += correction;
+        node.PrevPosition += correction;
     }
 
     private static void ClampJointBehindSegment(

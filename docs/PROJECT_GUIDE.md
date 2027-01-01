@@ -844,12 +844,15 @@ PrevPosition, Radius and PinWeight. The solver captures its initial positions
 from the current SS3D pose; every DistanceConstraint.RestLength is measured
 from the corresponding pair of BindPose world points, so the relaxed body
 starts from imported proportions rather than arbitrary target lengths.
-Twenty-two structural and cross-body distance constraints preserve the torso,
-arms and legs. Four torso-bracing diagonals connect Chest to both upper legs
-and Hips to both upper arms at 0.85 stiffness. Four soft pole constraints bias
-knees and elbows toward the back. A hard one-sided bend limit also projects
-each knee behind its hip-foot axis and each elbow behind its shoulder-hand
-axis, so neither joint can flip through the body's forward half-space.
+Twenty-three structural and cross-body distance constraints preserve the torso,
+arms and legs. Chest-to-shoulder links have 1.0 stiffness; a direct Hips-to-Head
+diagonal at 1.0 stiffness braces the spine against folding. Four torso-bracing
+diagonals connect Chest to both upper legs and Hips to both upper arms at
+0.85 stiffness. Four soft pole constraints bias knees and elbows toward the
+back. A hard one-sided bend limit projects knees behind their hip-foot axes and
+elbows behind their shoulder-hand axes. An additional 0.68 m minimum-distance
+envelope keeps both knees and feet away from Chest and Head, preventing the
+legs from folding back through the torso.
 
 Each frame integrates (Position - PrevPosition) * 0.985 plus gravity times
 dt squared, then runs six relaxation iterations. Each iteration satisfies the
@@ -1022,9 +1025,10 @@ CubeGrid collision is a direct oriented-block test against each grid's local
 block centers and half-extents; the particle is expelled through its nearest
 box face. Each frame has six deterministic constraint/contact passes.
 
-The solver uses 22 distance constraints (including four 0.85-stiffness torso
-braces), four soft backward pole constraints and per-iteration knee/elbow
-half-space limits. The solver sleeps after at least 0.5 s with maximum per-particle displacement
+The solver uses 23 distance constraints (including the 1.0-stiffness
+Hips-to-Head spine brace and four 0.85-stiffness torso braces), four soft
+backward pole constraints, per-iteration knee/elbow half-space limits and a
+0.68 m knee/foot clearance from Chest and Head. The solver sleeps after at least 0.5 s with maximum per-particle displacement
 below 0.0015 m. TryConsumeTerrainEditNear checks the terrain source version
 and wakes the solver if a brush edit overlaps the ragdoll neighborhood.
 The solver is fully managed and owns no Jolt body/constraint handles; disposal
@@ -1034,7 +1038,10 @@ HumanoidPoseEvaluator builds the SS3D pose from 10 parent-child directions
 in the 15-node graph. It aligns each BindPose bone direction to its current
 Verlet direction, applies a twist correction against the live torso forward/up
 reference frame, converts the result to parent-local rotation and writes the
-existing GPU skinning palette. The torso basis uses both shoulder and hip
+existing GPU skinning palette. The torso frame is built from Up x Right and
+its sign is resolved against a forward vector measured from the rig's BindPose;
+the world-space solver independently resolves Up x Right against the unit's
+spawn-time _initialForward before deriving the back-facing joint pole vectors. The torso basis uses both shoulder and hip
 spans to preserve live body roll. Hand/foot/toe rotations remain at BindPose
 and inherit parent limb rotation.
 

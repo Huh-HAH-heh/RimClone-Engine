@@ -18,6 +18,7 @@ internal sealed class HumanoidPoseEvaluator
     private readonly float _leftFootSoleOffset;
     private readonly float _rightFootSoleOffset;
     private readonly VerletBoneBinding[] _verletBindings;
+    private readonly Vector3 _bindPoseForward;
     private readonly ProceduralHumanoidAnimator _procedural;
 
     public HumanoidPoseEvaluator(HumanoidRigAsset rig)
@@ -39,6 +40,22 @@ internal sealed class HumanoidPoseEvaluator
             else
                 _bindPoseWorldRotations[i] = rig.RigNodes[i].BaseRotation;
         }
+        Vector3 bindUp = NormalizeOr(
+            GetBindPoseBonePosition(HumanoidBone.Spine2) -
+            GetBindPoseBonePosition(HumanoidBone.Hips),
+            Vector3.UnitY);
+        Vector3 bindRight =
+            GetBindPoseBonePosition(HumanoidBone.RightArm) -
+            GetBindPoseBonePosition(HumanoidBone.LeftArm);
+        bindRight -= bindUp * Vector3.Dot(bindRight, bindUp);
+        bindRight = NormalizeOr(bindRight, Vector3.UnitX);
+        Vector3 bindForward = NormalizeOr(
+            Vector3.Cross(bindUp, bindRight),
+            Vector3.UnitZ);
+        if (Vector3.Dot(bindForward, Vector3.UnitZ) < 0f)
+            bindForward = -bindForward;
+        _bindPoseForward = bindForward;
+
         _nodeLocalRotations = new Quaternion[nodeCount];
         _nodeTranslations = new Vector3[nodeCount];
         ReadOnlySpan<VerletBoneSegment> segments =
@@ -355,14 +372,17 @@ internal sealed class HumanoidPoseEvaluator
             (localPositions[12] - localPositions[9]) * 0.65f;
         torsoRight -= torsoUp * Vector3.Dot(torsoRight, torsoUp);
         torsoRight = NormalizeOr(torsoRight, Vector3.UnitX);
+        // Use Up x Right, then resolve its sign against the rig's measured
+        // BindPose forward. This avoids a 180-degree frame flip when the
+        // shoulders or hips momentarily cross during a ragdoll collapse.
         Vector3 torsoForward = NormalizeOr(
-            Vector3.Cross(torsoRight, torsoUp),
-            Vector3.UnitZ);
-        if (Vector3.Dot(torsoForward, Vector3.UnitZ) < 0f)
-        {
-            torsoRight = -torsoRight;
+            Vector3.Cross(torsoUp, torsoRight),
+            _bindPoseForward);
+        if (Vector3.Dot(torsoForward, _bindPoseForward) < 0f)
             torsoForward = -torsoForward;
-        }
+        torsoRight = NormalizeOr(
+            Vector3.Cross(torsoUp, torsoForward),
+            torsoRight);
 
         RebuildWorldMatrices();
         for (int i = 0; i < _verletBindings.Length; i++)
