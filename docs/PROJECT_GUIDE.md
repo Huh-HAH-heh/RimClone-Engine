@@ -1,6 +1,6 @@
 # RimClone Engine — справочник разработчика
 
-> Сверено с кодом ветки `sandbox/main-clone` на 31 декабря 2026 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
+> Сверено с кодом ветки `sandbox/main-clone` на 1 января 2027 года. Документ описывает фактическую реализацию, а не целевую архитектуру. Главный рабочий рендер-путь сейчас — Vulkan SparseBrick SDF raymarch.
 
 ## 1. Быстрая схема проекта
 
@@ -833,25 +833,27 @@ sockets are transformed back only after the local pose is complete.
 
 ### Coordinate-space invariant
 
-Feet remain world-locked in SporeGaitSolver; HumanoidPoseEvaluator converts
-them through the inverse instance transform before FABRIK. Pelvis height is
-measured relative to the CharacterVirtual capsule base and clamped to
--0.45..0 m. On level support at full standing height it is zero. Hips, FABRIK
-points, bone rotations and skinning matrices stay in model space; only
-HumanoidRenderInstance.Position/Rotation/Scale place the character in the
-world. The visor emissive contribution is multiplied by a per-triangle visor
+Feet are not pinned to fixed world-space contacts. SporeGaitSolver derives
+the two local foot trajectories from capsule travel distance (0.64 m per
+cycle): the horizontal swing ranges over ±0.32 m and the transfer arc reaches
+0.14 m. Each frame performs a short downward foothold query and clamps each
+target to a 0.96 × anatomical leg-length sphere around its own thigh root.
+HumanoidPoseEvaluator converts these targets to model space and solves the
+thigh/lower-leg/ankle chain with an analytic two-bone IK. Only the final
+instance transform places the skinned rig in the world. The visor emissive contribution is multiplied by a per-triangle visor
 mask at every stage, so unmasked body/clothing fragments cannot glow cyan.
 
 ## Jolt humanoid ragdolls, severing, Zero-G and drag
 
 The SS3D-inspired unit system now has a separate physical-body lifecycle. A
 standing/crouched unit remains an Arch entity driven by Jolt CharacterVirtual.
-When a strong point hit, critical torso/head trauma, limb loss, sandbox ragdoll
-toggle or explosion requests a fall, HumanoidUnitSystem builds a Jolt
-SkeletonPose from the current procedural skin pose, creates a Ragdoll from the
-shared settings and disables/disposes that unit's CharacterVirtual. Rendering
-then consumes the pose returned by Ragdoll.GetPose; Jolt owns the motion of
-the physical body until recovery.
+Pressing Y, landing a sandbox hit with T, an explosion with Shift+T, a fall
+of more than 1.5 m, or slipping on a support steeper than 55 degrees requests
+a fall. HumanoidUnitSystem copies the current procedural bone transforms into
+a Jolt SkeletonPose, creates the Ragdoll in the same PhysicsSystem, then
+disposes that unit's CharacterVirtual. Rendering consumes Ragdoll.GetPose
+while Jolt owns the physical body motion.
+
 
 ### Eleven-body Jolt skeleton
 
@@ -940,10 +942,13 @@ world disposal.
 | Shift+T | Explosion; applies unit damage and impulse at the target |
 | Entity Sandbox buttons | Direct ragdoll toggle, sever nearest body part, grab/release, and six-axis EVA thrust |
 
-Recovery drives the ragdoll toward an upright target SkeletonPose using
-Jolt's DriveToPoseUsingKinematics. At the end of the blend the ragdoll is
-removed, the CharacterVirtual is recreated above the nearest raycast support
-plane, and the unit returns to procedural BindPose/IK control.
+When every ragdoll body stays below 0.18 m/s linear and 0.30 rad/s angular
+speed while a terrain support is present, a 2.5 s rest timer starts. It then
+drives the ragdoll toward an upright SkeletonPose with
+Jolt's DriveToPoseUsingKinematics (0.55 s blend). The ragdoll is removed,
+CharacterVirtual is recreated above the nearest support plane, and
+procedural BindPose/analytic IK control resumes. Y still permits manual
+recovery.
 
 
 ## Humanoid metric rig and Entity Sandbox
@@ -959,7 +964,7 @@ The `Entity Sandbox` UI is grouped into `Humanoid (SS3D)`, `Humanoid Physics & R
 
 ## Humanoid foothold query and F7 debug view
 
-`FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and `NarrowPhaseQuery.CastShape` per candidate step. The world-up query sweeps from 1.5 m above the requested foot position to 3.0 m below it. Only resident terrain chunk bodies and registered CubeGrid bodies are accepted; unrelated rigid bodies are ignored. A contact is walkable when its surface normal has Y >= 0.65. The result preserves the surface contact point, normal and support linear velocity.
+`FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and `NarrowPhaseQuery.CastShape` per candidate step. The query sweeps from 0.20 m above the requested foot position to 0.55 m below it. Only resident terrain chunk bodies and registered CubeGrid bodies are accepted; unrelated rigid bodies are ignored. A contact is accepted when its normal has a support-up dot product >= 0.05; slopes steeper than 55 degrees feed the automatic ragdoll slip trigger. The result preserves the surface contact point, normal and support linear velocity.
 
 When the terrain collider at the sampled surface is not resident, the query falls back to the current immutable `TerrainDensitySnapshot`, searches only inside the sphere-cast's vertical interval, and derives the normal from the density gradient. This fallback includes stored terrain edits; it does not synthesize CubeGrid contacts.
 
@@ -983,19 +988,45 @@ The bundled `Assets/Models/human_base.glb` contains one 49-joint `Skin.Joints` p
 
 At rig load, `[UNIT] RIG_BONES_MAPPED mapped=17/17 missing=[]` confirms that every core gait/IK/posture joint resolves. The same diagnostic lists every recognized joint as `sourceName:HumanoidBone`, making asset naming mismatches visible without inspecting the GLB again.
 
-The existing procedural animator lowers both upper arms approximately 68 degrees from the imported T-pose, bends the forearms approximately 15 degrees, and drives opposite arm swing from gait phase. `HumanoidPoseEvaluator.Evaluate` resets the node pose from bind pose, applies procedural pelvis/spine/head transforms, runs `SporeFabrikSolver` on the mapped thigh/lower-leg/foot chains, rebuilds node world matrices and writes the full palette in original `Skin.Joints` order. Pelvis drop, lateral weight shift and landing cushion are therefore part of the Hips node transform; look-at reaches Neck/Head and Spine2.
+The existing procedural animator lowers both upper arms approximately 68 degrees from the imported T-pose, bends the forearms approximately 15 degrees, and drives opposite arm swing from gait phase. `HumanoidPoseEvaluator.Evaluate` resets the node pose from bind pose, applies procedural pelvis/spine/head transforms, runs an analytic two-bone solve on the mapped thigh/lower-leg/foot chains, rebuilds node world matrices and writes the full palette in original `Skin.Joints` order. Pelvis drop, lateral weight shift and landing cushion are therefore part of the Hips node transform; look-at reaches Neck/Head and Spine2.
 
 The upload path remains unchanged: `HumanoidUnitSystem.EvaluatePose` fills each unit's `SkinMatrices`; `VulkanTerrainRenderer.PrepareSkinnedEntityPass` copies the complete matrix span into the frame's mapped bone SSBO, flushes it and records the host-write-to-vertex-shader barrier. This preserves the 49-entry glTF joint ordering used by `JOINTS_0` and the vertex shader.
 
 
 ## SS3D support reach, knee pole and mesh filtering
 
-The gait max-reach guard measures each planted support from its own world-space thigh joint (`LeftUpLeg` / `RightUpLeg`) to that foot's `SupportContact.Position`. It no longer compares the higher pelvis/capsule reference to the soles. The reach limit is the thigh-to-lower-leg-to-ankle segment length plus sole offset and contact tolerance. `FOOTHOLD_MISS reason=max-leg-reach` now prints both thigh positions, support positions, measured distances and the limit.
+Each foot is regenerated from the capsule-local stride phase. Its newly queried target is clamped to a 0.96 × anatomical leg-length sphere centered on that foot's own thigh joint (`LeftUpLeg` / `RightUpLeg`); HumanoidPoseEvaluator applies the same 0.96 segment-sum guard before the analytic IK solve. There is no persistent planted-world position or max-leg-reach failure path.
 
 On upright support whose contact normals and left/right contact-height gradient are both below 15 degrees, pelvis displacement including the landing cushion is clamped to at most 0.08 m downward. Steeper terrain and deliberate crouch retain the larger adaptation range.
 
-The FABRIK knee pole is built in model space from forward (`+forward × 0.6`) with a small outward component (`-right × 0.08` left, `+right × 0.08` right). The ankle orientation is restored from its imported BindPose world rotation and receives only the minimal `UnitY → plantedNormal` tilt. The toe joint inherits the ankle transform rather than receiving an independent twist.
+The analytic 2-bone knee plane uses the projected model-forward vector (+unit.Forward) as its pole; no lateral/inward offset or FABRIK iteration is used. The ankle orientation is restored from its imported BindPose world rotation and receives only the minimal `UnitY → plantedNormal` tilt. The toe joint inherits the ankle transform rather than receiving an independent twist.
 
-The bundled `human_base.glb` contains 19 skinned mesh nodes, but the runtime imports exactly one `Body - Human Complete` and one `Body - Human Eyes` node sharing the 49-joint skin. The other 17 skinned accessory/duplicate meshes (`Body Part - ...`, `Gore - ...`, ears and related objects) are rejected before geometry packing. Startup reports `RIG_MESH_FILTER selected=2 ignored=17`.
+The bundled `human_base.glb` contains 19 skinned mesh nodes, but the runtime imports only `Body - Human Complete` with its shared 49-joint skin. The `Body - Human Eyes` node and the other 17 accessory/duplicate meshes (`Body Part - ...`, `Gore - ...`, ears and related objects) are rejected before geometry packing. Startup reports `RIG_MESH_FILTER selected=1 ignored=18`.
 
-Wardrobe coverage is represented by `CoveredBodyPartsMask`. The fragment stage draws body skin only outside covered parts and draws the prebuilt shell only when the instance's `WardrobeEnabled` flag is set. With `Wardrobe=None`, source skin and eyes remain visible and every shell fragment is discarded. The vertex/instance SSBO layout and immutable GPU mesh upload are unchanged.
+Wardrobe coverage is represented by `CoveredBodyPartsMask`. The fragment stage draws body skin only outside covered parts and draws the prebuilt shell only when the instance's `WardrobeEnabled` flag is set. With `Wardrobe=None`, only `Body - Human Complete` is drawn and every generated shell fragment is discarded. The vertex/instance SSBO layout and immutable GPU mesh upload are unchanged.
+
+
+## Humanoid local gait, analytic IK and mannequin material
+
+The gait cycle is driven by accumulated capsule displacement rather than a
+world-space foot anchor. Both feet are regenerated from local phase every
+update; the terrain query is limited to a short downward sweep. The resulting
+contact is clamped to 96% of the anatomical thigh-to-ankle reach before it is
+passed to the pose evaluator. The evaluator applies a closed-form triangle
+solution for the two leg segments and projects the model-forward vector
+(+unit.Forward) into the knee bend plane. The ankle retains its imported
+bind-pose twist and receives only the ground-normal tilt.
+
+human_base.glb contributes one source skinned mesh: Body - Human Complete.
+Wardrobe-off rendering discards the generated clothing shell and uses a
+constant neutral body albedo (0.72, 0.70, 0.68), roughness 0.65 and metallic
+0.05. Procedural textile fibers, panel seams, edge wear and world-space
+surface noise are bypassed for this mannequin path; direct sun and the
+sky/ground hemisphere remain active.
+
+A valid sandbox point hit (T) and explosion (Shift+T) both activate Jolt
+ragdoll. The same transition is triggered after a supported fall exceeds
+1.5 m or a downhill slip is detected on a slope steeper than 55 degrees.
+Automatic recovery begins only after all ragdoll bodies are nearly stationary
+and terrain support is detected continuously for 2.5 seconds; the existing
+0.55-second kinematic stand-up blend then recreates CharacterVirtual.

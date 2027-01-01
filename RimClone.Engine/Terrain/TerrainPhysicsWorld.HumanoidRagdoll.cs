@@ -447,6 +447,40 @@ internal sealed partial class TerrainPhysicsWorld
 
     private static float3 ToFloat3(Vector3 value) => new(value.X, value.Y, value.Z);
 
+    internal bool IsHumanoidRagdollAtRest(
+        Ragdoll ragdoll,
+        float maximumLinearSpeed,
+        float maximumAngularSpeed)
+    {
+        if (ragdoll.IsNull())
+            return false;
+
+        ReadOnlySpan<uint> bodyIds = ragdoll.GetBodyIDs();
+        if (bodyIds.IsEmpty)
+            return false;
+
+        float linearLimitSquared = maximumLinearSpeed * maximumLinearSpeed;
+        float angularLimitSquared = maximumAngularSpeed * maximumAngularSpeed;
+        for (int i = 0; i < bodyIds.Length; i++)
+        {
+            uint bodyId = bodyIds[i];
+            if (!_bodyInterface.IsAdded(bodyId))
+                return false;
+
+            float3 linear = _bodyInterface.GetLinearVelocity(bodyId);
+            float3 angular = _bodyInterface.GetAngularVelocity(bodyId);
+            float linearSquared =
+                linear.X * linear.X + linear.Y * linear.Y + linear.Z * linear.Z;
+            float angularSquared =
+                angular.X * angular.X + angular.Y * angular.Y + angular.Z * angular.Z;
+            if (linearSquared > linearLimitSquared ||
+                angularSquared > angularLimitSquared)
+                return false;
+        }
+
+        return true;
+    }
+
     internal void DisposeHumanoidRagdollResources()
     {
         ReleaseHumanoidGrab();

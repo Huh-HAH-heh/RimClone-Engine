@@ -50,6 +50,15 @@ internal sealed partial class TerrainPhysicsWorld
     internal bool TryFindTerrainDensityFoothold(
         Vector3 desiredWorldPos,
         out Vector3 position,
+        out Vector3 normal) =>
+        TryFindTerrainDensityFoothold(
+            desiredWorldPos, 1.5f, 3.0f, out position, out normal);
+
+    internal bool TryFindTerrainDensityFoothold(
+        Vector3 desiredWorldPos,
+        float castUp,
+        float castDown,
+        out Vector3 position,
         out Vector3 normal)
     {
         position = default;
@@ -59,9 +68,10 @@ internal sealed partial class TerrainPhysicsWorld
             !float.IsFinite(desiredWorldPos.Z))
             return false;
 
+        const float densitySweepRadius = 0.12f;
+        float upperLimit = desiredWorldPos.Y + MathF.Max(0.02f, castUp) + densitySweepRadius;
+        float lowerLimit = desiredWorldPos.Y - MathF.Max(0.02f, castDown) - densitySweepRadius;
         TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
-        float upperLimit = desiredWorldPos.Y + 1.62f;
-        float lowerLimit = desiredWorldPos.Y - 3.12f;
         if (!TryFindTerrainDensitySurfaceY(
                 source, desiredWorldPos.X, desiredWorldPos.Z,
                 upperLimit, lowerLimit, out float surfaceY) ||

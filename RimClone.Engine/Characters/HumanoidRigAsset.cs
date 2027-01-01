@@ -426,29 +426,22 @@ internal sealed class HumanoidRigAsset
             .Where(node => node.Mesh is not null && node.Skin is not null)
             .ToArray();
         Node[] skinnedMeshNodes = allSkinnedMeshNodes
-            .Where(node =>
-                string.Equals(
-                    node.Mesh!.Name,
-                    "Body - Human Complete",
-                    StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(
-                    node.Mesh!.Name,
-                    "Body - Human Eyes",
-                    StringComparison.OrdinalIgnoreCase))
+            .Where(node => string.Equals(
+                node.Mesh!.Name,
+                "Body - Human Complete",
+                StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
-        int bodyMeshCount = skinnedMeshNodes.Count(node =>
-            string.Equals(node.Mesh!.Name, "Body - Human Complete", StringComparison.OrdinalIgnoreCase));
-        int eyeMeshCount = skinnedMeshNodes.Count(node =>
-            string.Equals(node.Mesh!.Name, "Body - Human Eyes", StringComparison.OrdinalIgnoreCase));
-        if (bodyMeshCount != 1 || eyeMeshCount != 1)
+        if (skinnedMeshNodes.Length != 1)
             throw new InvalidDataException(
-                $"SS3D requires one 'Body - Human Complete' and one 'Body - Human Eyes' skinned mesh; " +
-                $"found body={bodyMeshCount}, eyes={eyeMeshCount}, allSkinned={allSkinnedMeshNodes.Length}.");
+                "SS3D requires exactly one 'Body - Human Complete' skinned mesh; " +
+                "found body=" + skinnedMeshNodes.Length +
+                ", allSkinned=" + allSkinnedMeshNodes.Length + ".");
 
         TerrainDiagnostics.Sim(
-            $"[UNIT] RIG_MESH_FILTER selected={skinnedMeshNodes.Length} ignored={allSkinnedMeshNodes.Length - skinnedMeshNodes.Length} " +
-            "meshes=[Body - Human Complete,Body - Human Eyes]");
+            "[UNIT] RIG_MESH_FILTER selected=1 ignored=" +
+            (allSkinnedMeshNodes.Length - 1) +
+            " meshes=[Body - Human Complete]");
 
         Skin skin = skinnedMeshNodes[0].Skin!;
         for (int i = 1; i < skinnedMeshNodes.Length; i++)

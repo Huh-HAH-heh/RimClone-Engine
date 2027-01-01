@@ -126,10 +126,13 @@ void main()
     float materialLayer = max(inMaterial.x, 0.0);
     vec4 baseMap = texture(baseColorTextures, vec3(inTextureCoordinate, materialLayer));
     vec4 surfaceMap = texture(metallicRoughnessTextures, vec3(inTextureCoordinate, materialLayer));
-    vec3 albedo = max(inBaseColor.rgb * baseMap.rgb, vec3(0.0));
+    bool cleanMannequin = !wardrobeEnabled && geometryLayer == 0u;
+    vec3 albedo = cleanMannequin
+        ? vec3(0.72, 0.70, 0.68)
+        : max(inBaseColor.rgb * baseMap.rgb, vec3(0.0));
 
     vec3 normal = normalize(inNormal);
-    if (materialLayer > 0.5 && inMaterial.w > 0.0)
+    if (!cleanMannequin && materialLayer > 0.5 && inMaterial.w > 0.0)
     {
         vec3 tangentNormal =
             texture(normalTextures, vec3(inTextureCoordinate, materialLayer)).xyz * 2.0 - 1.0;
@@ -138,49 +141,48 @@ void main()
         normal = perturbNormalFromMap(normal, inWorldPosition, inTextureCoordinate, tangentNormal);
     }
 
-    float roughness = clamp(inMaterial.z, 0.045, 1.0);
-    float metallic = clamp(inMaterial.y, 0.0, 1.0);
+    float roughness = cleanMannequin ? 0.65 : clamp(inMaterial.z, 0.045, 1.0);
+    float metallic = cleanMannequin ? 0.05 : clamp(inMaterial.y, 0.0, 1.0);
 
-    // High-frequency warp/weft fibers are world-space, so they stay stable
-    // while the skeleton moves and never require a per-unit texture upload.
-    float clothMask = (1.0 - metallic) * smoothstep(0.48, 0.82, roughness);
-    float warpFiber = sin(inWorldPosition.y * 620.0 +
-                          sin(inWorldPosition.x * 74.0) * 0.55);
-    float weftFiber = sin(inWorldPosition.x * 610.0 +
-                          sin(inWorldPosition.z * 68.0) * 0.48);
-    float fiberNoise = valueNoise(inWorldPosition * vec3(155.0, 285.0, 155.0));
-    float weave = 0.965 + (max(warpFiber, weftFiber) * 0.5 + 0.5) * 0.025 +
-                  (fiberNoise - 0.5) * 0.08;
-    albedo *= mix(1.0, weave, clothMask * 0.78);
-    roughness = mix(roughness, 0.88, clothMask);
+    // Procedural cloth weave, panel seams, edge wear and world noise apply to
+    // equipment only. They must not stripe the neutral skinned mannequin.
+    if (!cleanMannequin)
+    {
+        float clothMask = (1.0 - metallic) * smoothstep(0.48, 0.82, roughness);
+        float warpFiber = sin(inWorldPosition.y * 620.0 +
+                              sin(inWorldPosition.x * 74.0) * 0.55);
+        float weftFiber = sin(inWorldPosition.x * 610.0 +
+                              sin(inWorldPosition.z * 68.0) * 0.48);
+        float fiberNoise = valueNoise(inWorldPosition * vec3(155.0, 285.0, 155.0));
+        float weave = 0.965 + (max(warpFiber, weftFiber) * 0.5 + 0.5) * 0.025 +
+                      (fiberNoise - 0.5) * 0.08;
+        albedo *= mix(1.0, weave, clothMask * 0.78);
+        roughness = mix(roughness, 0.88, clothMask);
 
-    // Curvature darkens cloth in compressed folds (knees, elbows, armpits),
-    // without baking AO into the animated mesh or changing the vertex cache.
-    float normalCurvature = clamp(
-        (length(dFdx(normal)) + length(dFdy(normal))) * 3.2, 0.0, 1.0);
-    float jointFolds = smoothstep(0.10, 0.42, normalCurvature) * clothMask;
-    albedo *= 1.0 - jointFolds * 0.24;
+        float normalCurvature = clamp(
+            (length(dFdx(normal)) + length(dFdy(normal))) * 3.2, 0.0, 1.0);
+        float jointFolds = smoothstep(0.10, 0.42, normalCurvature) * clothMask;
+        albedo *= 1.0 - jointFolds * 0.24;
 
-    // Triplanar grain, panel seams and edge wear are deliberately restrained on
-    // imported UV materials; they add a common industrial finish to all modules.
-    vec3 micro = triplanarMicro(inWorldPosition, normal);
-    albedo *= mix(vec3(1.0), micro, materialLayer < 0.5 ? 0.46 : 0.14);
+        vec3 micro = triplanarMicro(inWorldPosition, normal);
+        albedo *= mix(vec3(1.0), micro, materialLayer < 0.5 ? 0.46 : 0.14);
 
-    vec3 panelCoordinate = inWorldPosition * 0.5;
-    vec3 panelFraction = abs(fract(panelCoordinate) - vec3(0.5));
-    float panelDistance = min(panelFraction.x, min(panelFraction.y, panelFraction.z));
-    float panelWidth = max(fwidth(panelDistance), 0.002);
-    float panelSeam = 1.0 - smoothstep(panelWidth * 0.7, panelWidth * 2.2, panelDistance);
-    albedo *= 1.0 - panelSeam * 0.22;
-    roughness = clamp(roughness + panelSeam * 0.16, 0.045, 1.0);
+        vec3 panelCoordinate = inWorldPosition * 0.5;
+        vec3 panelFraction = abs(fract(panelCoordinate) - vec3(0.5));
+        float panelDistance = min(panelFraction.x, min(panelFraction.y, panelFraction.z));
+        float panelWidth = max(fwidth(panelDistance), 0.002);
+        float panelSeam = 1.0 - smoothstep(panelWidth * 0.7, panelWidth * 2.2, panelDistance);
+        albedo *= 1.0 - panelSeam * 0.22;
+        roughness = clamp(roughness + panelSeam * 0.16, 0.045, 1.0);
 
-    float normalEdge = clamp(length(fwidth(normal)) * 4.0, 0.0, 1.0);
-    float surfaceNoise = valueNoise(inWorldPosition * 45.0);
-    float edgeWear = smoothstep(0.10, 0.72, normalEdge + (surfaceNoise - 0.52) * 0.20);
-    vec3 exposedMetal = mix(albedo, vec3(0.44, 0.47, 0.49), 0.72);
-    albedo = mix(albedo, exposedMetal, edgeWear * 0.78);
-    metallic = mix(metallic, 0.92, edgeWear * 0.55);
-    roughness = mix(roughness, 0.30, edgeWear * 0.42);
+        float normalEdge = clamp(length(fwidth(normal)) * 4.0, 0.0, 1.0);
+        float surfaceNoise = valueNoise(inWorldPosition * 45.0);
+        float edgeWear = smoothstep(0.10, 0.72, normalEdge + (surfaceNoise - 0.52) * 0.20);
+        vec3 exposedMetal = mix(albedo, vec3(0.44, 0.47, 0.49), 0.72);
+        albedo = mix(albedo, exposedMetal, edgeWear * 0.78);
+        metallic = mix(metallic, 0.92, edgeWear * 0.55);
+        roughness = mix(roughness, 0.30, edgeWear * 0.42);
+    }
 
     vec3 viewDirection = normalize(inViewDirection);
     vec3 lightDirection = dot(pc.sun.xyz, pc.sun.xyz) > 1e-6
@@ -205,7 +207,9 @@ void main()
     vec3 sunRadiance = vec3(4.6, 4.35, 4.05) * directIntensity;
     vec3 direct = (diffuseWeight * albedo / PI + specular) * sunRadiance * nDotL;
     float skyFactor = clamp(normal.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 hemisphere = mix(vec3(0.30, 0.28, 0.24), vec3(0.70, 0.79, 0.91), skyFactor);
+    vec3 hemisphere = cleanMannequin
+        ? mix(vec3(0.42, 0.40, 0.37), vec3(0.76, 0.82, 0.90), skyFactor)
+        : mix(vec3(0.30, 0.28, 0.24), vec3(0.70, 0.79, 0.91), skyFactor);
     vec3 ambientDiffuse = diffuseWeight * albedo * hemisphere * 0.96;
     vec3 ambientSpecular = fresnelSchlick(nDotV, f0) * hemisphere *
         (0.055 + (1.0 - roughness) * 0.12);

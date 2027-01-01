@@ -22,9 +22,9 @@ internal readonly record struct FootholdContact(
 internal sealed class FootholdQuery : IDisposable
 {
     private const float SphereRadius = 0.12f;
-    private const float CastUp = 1.5f;
-    private const float CastDown = 3.0f;
-    private const float MinimumNormalY = 0.65f;
+    private const float CastUp = 0.20f;
+    private const float CastDown = 0.55f;
+    private const float MinimumNormalY = 0.05f;
     private const int MaximumHits = 32;
 
     private readonly TerrainPhysicsWorld _physics;
@@ -141,8 +141,12 @@ internal sealed class FootholdQuery : IDisposable
         // This fallback is intentionally limited to world-up walking, never CubeGrid.
         if (Vector3.Dot(supportUp, Vector3.UnitY) >= 0.985f &&
             _physics.TryFindTerrainDensityFoothold(
-                desiredWorldPos, out Vector3 sourcePosition, out Vector3 sourceNormal) &&
-            sourceNormal.Y >= MinimumNormalY)
+                desiredWorldPos,
+                CastUp,
+                CastDown,
+                out Vector3 sourcePosition,
+                out Vector3 sourceNormal) &&
+            Vector3.Dot(sourceNormal, supportUp) >= MinimumNormalY)
         {
             contact = new FootholdContact(
                 sourcePosition, sourceNormal, true, Vector3.Zero);

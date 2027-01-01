@@ -61,13 +61,18 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public Vector3 SpawnPosition;
         public Vector3 Position;
         public Vector3 LastPinnedPosition;
+        public Vector3 LastGroundedPosition;
+        public bool HasGroundedPosition;
+        public float UnsupportedTime;
+        public float RagdollRestTime;
+        public bool AutoRecoveryPending;
         public Vector3 PreviousVelocity;
         public float PatrolPhase;
         public float Speed;
         public float Yaw;
         public Quaternion BodyRotation = Quaternion.Identity;
         public float ModelScale;
-        public float MaxLegReach;
+        public float MaxLegLength;
         public float PelvisLateralOffset;
         public float PelvisLateralVelocity;
         public float PelvisLandingOffset;
@@ -210,12 +215,18 @@ internal sealed class HumanoidUnitSystem : IDisposable
             };
 
             HumanoidBodyParts.Initialize(unit.BodyParts);
+            unit.BodyRotation = Quaternion.Identity;
             Vector3 root = GetModelRootWorld(unit);
             Vector3 hip = GetBoneWorld(unit, HumanoidBone.Hips, root);
-            unit.BodyRotation = Quaternion.Identity;
+            Vector3 leftThigh = GetBoneWorld(unit, HumanoidBone.LeftUpLeg, root);
+            Vector3 rightThigh = GetBoneWorld(unit, HumanoidBone.RightUpLeg, root);
             GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 forward);
-            unit.MaxLegReach = CalculateMaxLegReach(unit.Pose);
-            unit.Gait.Reset(hip, unit.Yaw, right, forward, _footholdQuery, unit.MaxLegReach);
+            unit.MaxLegLength = CalculateMaxLegLength(unit.Pose);
+            unit.LastGroundedPosition = spawn;
+            unit.HasGroundedPosition = true;
+            unit.Gait.Reset(
+                unit.Position, hip, leftThigh, rightThigh,
+                right, forward, _footholdQuery, unit.MaxLegLength);
             EvaluatePose(unit);
             _units[_count++] = unit;
             TerrainDiagnostics.Sim(
@@ -404,19 +415,16 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     unit, HumanoidBone.LeftUpLeg, modelRoot) + pelvisOffset;
                 Vector3 rightHipWorld = GetBoneWorld(
                     unit, HumanoidBone.RightUpLeg, modelRoot) + pelvisOffset;
-                Vector3 planarVelocity = ProjectOnPlane(velocity, unit.CurrentUp);
                 unit.Gait.Update(
+                    position,
                     hipWorld,
-                    planarVelocity,
-                    unit.Yaw,
-                    unit.CurrentStanceHeight,
                     dt,
                     right,
                     forward,
                     _footholdQuery,
                     leftHipWorld,
                     rightHipWorld,
-                    unit.MaxLegReach,
+                    unit.MaxLegLength,
                     unit.CurrentUp);
 
                 UpdatePelvisWeightShift(unit, dt);
@@ -429,11 +437,54 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     minimumPelvisDrop,
                     0f);
                 EvaluatePose(unit, pelvisDrop);
+
+                bool hasFootSupport = unit.Gait.HasSupport;
+                float nextUnsupportedTime = unit.UnsupportedTime + dt;
+                bool unsupportedRunCompleted =
+                    hasFootSupport
+                        ? unit.UnsupportedTime >= 0.08f
+                        : nextUnsupportedTime >= 0.08f;
+                float supportDrop = unit.HasGroundedPosition
+                    ? Vector3.Dot(unit.LastGroundedPosition - position, unit.CurrentUp)
+                    : 0f;
+                bool fellFromHeight =
+                    (!_zeroG || magSupport) &&
+                    unit.HasGroundedPosition &&
+                    unsupportedRunCompleted &&
+                    supportDrop > 1.5f;
+                bool slippedOnSteepSlope =
+                    (!_zeroG || magSupport) &&
+                    unit.Gait.HasSteepSupport &&
+                    velocity.LengthSquared() > 0.65f * 0.65f &&
+                    Vector3.Dot(velocity, unit.CurrentUp) < -0.35f;
+
+                if (fellFromHeight || slippedOnSteepSlope)
+                {
+                    string reason = fellFromHeight ? "fall-height-over-1.5m" : "slope-over-55-degrees";
+                    TerrainDiagnostics.Sim(
+                        "[UNIT] RAGDOLL_TRIGGER unit=" + unit.Id +
+                        " reason=" + reason +
+                        " drop=" + supportDrop.ToString("0.###") +
+                        " speed=" + velocity.Length().ToString("0.###"));
+                    EnableRagdoll(unit, reason, Vector3.Zero);
+                    if (unit.IsRagdoll)
+                        continue;
+                }
+
+                if (hasFootSupport)
+                {
+                    unit.LastGroundedPosition = position;
+                    unit.HasGroundedPosition = true;
+                    unit.UnsupportedTime = 0f;
+                }
+                else
+                {
+                    unit.UnsupportedTime = nextUnsupportedTime;
+                }
             }
             else
             {
-                // In free flight the feet relax; planted world-space contacts are
-                // intentionally not advanced while the character has no support.
+                // In free flight, skip terrain-constrained foot solving.
                 EvaluatePose(unit, 0f, solveFootIk: false);
             }
 
@@ -445,6 +496,12 @@ internal sealed class HumanoidUnitSystem : IDisposable
     {
         if (unit.Ragdoll.IsNull() || _rig is null)
             return;
+
+        if (unit.AutoRecoveryPending && !unit.HasRecoveryPose)
+        {
+            unit.AutoRecoveryPending = false;
+            BeginRagdollRecovery(unit);
+        }
 
         if (unit.RagdollRecoveryRemaining > 0f && unit.HasRecoveryPose)
         {
@@ -491,6 +548,33 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.RightHandSocketWorld = unit.Pose.GetBoneWorldMatrix(
             HumanoidBone.RightHand, GetModelRootWorld(unit), unit.ModelScale, unit.BodyRotation);
 
+        if (!unit.HasRecoveryPose && !unit.RagdollZeroGravity)
+        {
+            bool stopped = _physics.IsHumanoidRagdollAtRest(
+                unit.Ragdoll, maximumLinearSpeed: 0.18f, maximumAngularSpeed: 0.30f);
+            bool supported = _footholdQuery.FindBestFoothold(
+                unit.Position - Vector3.UnitY * 0.25f,
+                Vector3.UnitY,
+                out _);
+
+            if (stopped && supported)
+            {
+                unit.RagdollRestTime += deltaTime;
+                if (unit.RagdollRestTime >= 2.5f && !unit.AutoRecoveryPending)
+                {
+                    unit.AutoRecoveryPending = true;
+                    TerrainDiagnostics.Sim(
+                        "[UNIT] RAGDOLL_AUTO_RECOVERY unit=" + unit.Id +
+                        " rest=" + unit.RagdollRestTime.ToString("0.00") +
+                        " delay=2.5s");
+                }
+            }
+            else
+            {
+                unit.RagdollRestTime = 0f;
+            }
+        }
+
         if (unit.RagdollRecoveryRemaining <= 0f && unit.HasRecoveryPose)
             FinishRagdollRecovery(unit);
     }
@@ -519,14 +603,14 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
         Vector3 capsulePosition = modelRoot + Vector3.UnitY *
             (_rig!.BindPoseMinY * unit.ModelScale + unit.CapsuleHeight * 0.5f);
-        if (_physics.TryRaycastDown(
-                capsulePosition + Vector3.UnitY * 1.25f,
-                4f,
-                out Vector3 support))
+        if (_footholdQuery.FindBestFoothold(
+                capsulePosition - Vector3.UnitY * 0.25f,
+                Vector3.UnitY,
+                out FootholdContact support))
         {
-            capsulePosition.X = support.X;
-            capsulePosition.Y = support.Y + unit.CapsuleHeight * 0.5f;
-            capsulePosition.Z = support.Z;
+            capsulePosition.X = support.Position.X;
+            capsulePosition.Y = support.Position.Y + unit.CapsuleHeight * 0.5f;
+            capsulePosition.Z = support.Position.Z;
         }
 
         _physics.EnsureTerrainCollidersAt(capsulePosition, 8f, pinActorResident: true);
@@ -555,14 +639,22 @@ internal sealed class HumanoidUnitSystem : IDisposable
         unit.EvaAngularVelocity = Vector3.Zero;
         unit.MagBootsEngaged = false;
         unit.RagdollZeroGravity = false;
+        unit.AutoRecoveryPending = false;
+        unit.RagdollRestTime = 0f;
+        unit.UnsupportedTime = 0f;
+        unit.LastGroundedPosition = capsulePosition;
+        unit.HasGroundedPosition = true;
         GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 gaitForward);
+        Vector3 modelRoot = GetModelRootWorld(unit);
         unit.Gait.Reset(
-            GetBoneWorld(unit, HumanoidBone.Hips, GetModelRootWorld(unit)),
-            unit.Yaw,
+            capsulePosition,
+            GetBoneWorld(unit, HumanoidBone.Hips, modelRoot),
+            GetBoneWorld(unit, HumanoidBone.LeftUpLeg, modelRoot),
+            GetBoneWorld(unit, HumanoidBone.RightUpLeg, modelRoot),
             right,
             gaitForward,
             _footholdQuery,
-            unit.MaxLegReach);
+            unit.MaxLegLength);
         EvaluatePose(unit);
         TerrainDiagnostics.Sim($"[UNIT] RAGDOLL_STATE changed=false unit={unit.Id} reason=recovered");
     }
@@ -634,8 +726,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
             if (distance < nearestDistance) { nearestDistance = distance; nearest = candidate; }
         }
         if (nearest is null || nearestDistance > (explosive ? 25f : 9f)) return false;
-        if (explosive && !nearest.IsRagdoll)
-            EnableRagdoll(nearest, "explosion", ImpactImpulse(nearest, worldPosition, explosive: true));
+        if (!nearest.IsRagdoll)
+            EnableRagdoll(
+                nearest,
+                explosive ? "sandbox-explosion" : "sandbox-weapon-hit",
+                ImpactImpulse(nearest, worldPosition, explosive));
 
         HumanoidBodyPart part = FindClosestBodyPart(nearest, worldPosition, out Vector3 partPosition);
         HumanoidBodyPartState state = nearest.BodyParts[(int)part];
@@ -724,6 +819,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.RagdollZeroGravity = _zeroG;
             unit.HasRecoveryPose = false;
             unit.RagdollRecoveryRemaining = 0f;
+            unit.RagdollRestTime = 0f;
+            unit.UnsupportedTime = 0f;
+            unit.AutoRecoveryPending = false;
             TerrainDiagnostics.Sim(
                 $"[UNIT] RAGDOLL_STATE changed=true unit={unit.Id} reason={reason} bodies={ragdoll.GetBodyCount()}");
             return true;
@@ -740,6 +838,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
     {
         if (!unit.IsRagdoll || _rig is null || unit.HasRecoveryPose) return;
 
+        unit.RagdollRestTime = 0f;
+        unit.AutoRecoveryPending = false;
         unit.CurrentStanceHeight = 1f;
         unit.CurrentLean = 0f;
         unit.BodyPitch = 0f;
@@ -1243,17 +1343,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
             out unit.RightHandSocketWorld);
     }
 
-    private static float CalculateMaxLegReach(HumanoidPoseEvaluator pose)
+    private static float CalculateMaxLegLength(HumanoidPoseEvaluator pose)
     {
-        Vector3 pelvis = pose.GetBindPoseBonePosition(HumanoidBone.Hips);
-        float left =
-            pose.GetLegLength(HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) +
-            pose.GetFootSoleOffset(HumanoidBone.LeftFoot);
-        float right =
-            pose.GetLegLength(HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) +
-            pose.GetFootSoleOffset(HumanoidBone.RightFoot);
-        // Reach starts at each thigh joint, not the pelvis.
-        return MathF.Max(left, right) + 0.06f;
+        float left = pose.GetLegLength(
+            HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot);
+        float right = pose.GetLegLength(
+            HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot);
+        return MathF.Max(left, right);
     }
 
     private static Vector3 GetCapsuleBaseWorld(Unit unit) =>

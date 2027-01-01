@@ -156,8 +156,7 @@ internal sealed class HumanoidPoseEvaluator
 
         RebuildWorldMatrices();
 
-        // World-locked feet are converted once into rig-local coordinates here.
-        // FABRIK and the skinning palette never receive absolute world positions.
+        // Local stride targets are transformed into rig space for analytic 2-bone IK.
         Matrix4x4 modelToWorld =
             Matrix4x4.CreateScale(modelScale) *
             Matrix4x4.CreateFromQuaternion(bodyRotation) *
@@ -167,8 +166,10 @@ internal sealed class HumanoidPoseEvaluator
 
         float leftFootOffset = GetFootSoleOffset(HumanoidBone.LeftFoot) * modelScale;
         float rightFootOffset = GetFootSoleOffset(HumanoidBone.RightFoot) * modelScale;
-        Vector3 leftFootWorld = leftFoot.WorldPosition + leftFoot.WorldNormal * leftFootOffset;
-        Vector3 rightFootWorld = rightFoot.WorldPosition + rightFoot.WorldNormal * rightFootOffset;
+        Vector3 leftFootWorld =
+            leftFoot.WorldPosition + NormalizeOrUp(leftFoot.WorldNormal) * leftFootOffset;
+        Vector3 rightFootWorld =
+            rightFoot.WorldPosition + NormalizeOrUp(rightFoot.WorldNormal) * rightFootOffset;
         Vector3 leftTarget = Vector3.Transform(leftFootWorld, worldToModel);
         Vector3 rightTarget = Vector3.Transform(rightFootWorld, worldToModel);
         Vector3 leftNormal = NormalizeOrUp(
@@ -180,29 +181,19 @@ internal sealed class HumanoidPoseEvaluator
         {
             Vector3 forwardModel = Vector3.TransformNormal(
                 Vector3.Transform(Vector3.UnitZ, bodyRotation), worldToModel);
-            Vector3 rightModel = Vector3.TransformNormal(
-                Vector3.Transform(Vector3.UnitX, bodyRotation), worldToModel);
             forwardModel = forwardModel.LengthSquared() > 1e-8f
                 ? Vector3.Normalize(forwardModel)
                 : Vector3.UnitZ;
-            rightModel = rightModel.LengthSquared() > 1e-8f
-                ? Vector3.Normalize(rightModel)
-                : Vector3.UnitX;
 
-            SolveLeg(
-                HumanoidBone.LeftUpLeg,
-                HumanoidBone.LeftLeg,
-                HumanoidBone.LeftFoot,
-                leftTarget,
-                leftNormal,
-                forwardModel * 0.6f - rightModel * 0.08f);
-            SolveLeg(
-                HumanoidBone.RightUpLeg,
-                HumanoidBone.RightLeg,
-                HumanoidBone.RightFoot,
-                rightTarget,
-                rightNormal,
-                forwardModel * 0.6f + rightModel * 0.08f);
+            if (leftFoot.SupportContact.IsValid || leftFoot.StepTargetContact.IsValid)
+                SolveLeg(
+                    HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot,
+                    leftTarget, leftNormal, forwardModel);
+
+            if (rightFoot.SupportContact.IsValid || rightFoot.StepTargetContact.IsValid)
+                SolveLeg(
+                    HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot,
+                    rightTarget, rightNormal, forwardModel);
         }
 
         if (reaching)
@@ -406,6 +397,12 @@ internal sealed class HumanoidPoseEvaluator
         float lowerLength = Vector3.Distance(knee, ankle);
         if (upperLength < 1e-4f || lowerLength < 1e-4f)
             return;
+
+        float maximumReach = (upperLength + lowerLength) * 0.96f;
+        Vector3 hipToTarget = targetFoot - hip;
+        float targetDistanceSquared = hipToTarget.LengthSquared();
+        if (targetDistanceSquared > maximumReach * maximumReach)
+            targetFoot = hip + hipToTarget * (maximumReach / MathF.Sqrt(targetDistanceSquared));
 
         SporeFabrikSolver.Solve(
             hip,
