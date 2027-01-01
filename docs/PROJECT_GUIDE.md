@@ -188,7 +188,7 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | **G** | Создать отряд мехов. |
 | **H** | Создать bunker grid с SDF-привязкой. |
 | **F6** | Показать/скрыть `Show Jolt Terrain Mesh`: wireframe-треугольники resident Jolt terrain chunks в радиусе 80 м от Sandbox Target (или цели камеры), плюс рёбра B-test cube. В HUD есть флажок `Show Jolt Mesh`; при переключении выполняется `PHYSICS_SDF_ALIGNMENT_CHECK`. |
-| **F7** | Показать/скрыть окно «Инструмент камеры». Кнопка `Камера (F7)` находится в HUD. |
+| **F7** | Показать/скрыть отладочные опорные площадки стоп (`Show Footholds`): контакты, нормали и линия между стопами. |
 | **Esc** | Во время переназначения клавиши отменяет захват; иначе закрывает окно настроек либо переключает главное меню. |
 
 ### 3.2. Свободная камера
@@ -205,7 +205,7 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 
 ### 3.3. Окно «Инструмент камеры»
 
-Управляется F7 или кнопкой HUD. Режимы:
+Окно открывается кнопкой HUD «Камера». Режимы:
 - **Свободный облёт (RTS / Orbit)** — текущая орбитальная камера.
 - **От первого лица (Follow Target)** — точка камеры ставится чуть выше верхней поверхности выбранного динамического тестового тела; направление взгляда регулируется мышью.
 - **От третьего лица (Follow Target)** — камера сохраняет орбитальное положение вокруг выбранного тела; дистанция задаётся ползунком.
@@ -955,3 +955,14 @@ At startup, the event log emits `[UNIT] RIG_STANDARDIZED` with the resulting hei
 Metallic skinned surfaces use a procedural reflection direction (`reflect(-V, N)`) against a ground/sky hemisphere, with a roughness-controlled sun lobe. This gives metal a readable environment response without a reflection cubemap.
 
 The `Entity Sandbox` UI is grouped into `Humanoid (SS3D)`, `Humanoid Physics & Ragdoll`, and `Terrain & CubeGrid`. The U spawn hotkey is rising-edge gated: a held key or GLFW repeat events cannot enqueue additional humanoid spawns; releasing and pressing U again allows one new spawn.
+
+
+## Humanoid foothold query and F7 debug view
+
+`FootholdQuery` uses one cached Jolt `SphereShape` (radius 0.12 m) and `NarrowPhaseQuery.CastShape` per candidate step. The world-up query sweeps from 1.5 m above the requested foot position to 3.0 m below it. Only resident terrain chunk bodies and registered CubeGrid bodies are accepted; unrelated rigid bodies are ignored. A contact is walkable when its surface normal has Y >= 0.65. The result preserves the surface contact point, normal and support linear velocity.
+
+When the terrain collider at the sampled surface is not resident, the query falls back to the current immutable `TerrainDensitySnapshot`, searches only inside the sphere-cast's vertical interval, and derives the normal from the density gradient. This fallback includes stored terrain edits; it does not synthesize CubeGrid contacts.
+
+`SporeGaitSolver` stores the queried contact for each planted foot and queries the next support before starting a swing. A missing foothold or a planted-leg reach at 95% of the rig's pelvis-to-sole reach smoothly reduces CharacterVirtual's requested horizontal speed. Pelvis placement uses the lowest valid support contact; full standing on level ground keeps the existing zero pelvis drop, while FABRIK places both feet against their stored normals.
+
+Press `F7` to toggle `Show Footholds`. The overlay draws the actual left/right support circles, each surface normal and the line between the contacts. `[NAV] FOOTHOLD_MISS` is emitted once when support loss first brakes a unit.

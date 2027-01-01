@@ -3,6 +3,7 @@ using Arch.Core;
 using Brutal.JoltApi;
 using Brutal.Numerics;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Navigation;
 using RimClone.Engine.Terrain;
 
 namespace RimClone.Engine.Characters;
@@ -66,6 +67,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float Yaw;
         public Quaternion BodyRotation = Quaternion.Identity;
         public float ModelScale;
+        public float MaxLegReach;
         public float CurrentStanceHeight = 1f;
         public float CurrentLean;
         public float CapsuleHeight = 1.8f;
@@ -85,6 +87,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
     private readonly TerrainPhysicsWorld _physics;
     private readonly World _entities;
+    private readonly FootholdQuery _footholdQuery;
     private readonly Unit?[] _units = new Unit[MaximumUnits];
     private HumanoidRigAsset? _rig;
     private Vector3 _lookTarget;
@@ -130,6 +133,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
     {
         _physics = physics ?? throw new ArgumentNullException(nameof(physics));
         _entities = entities ?? throw new ArgumentNullException(nameof(entities));
+        _footholdQuery = new FootholdQuery(_physics);
     }
 
     public void SetRig(HumanoidRigAsset rig)
@@ -206,7 +210,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
             Vector3 hip = GetBoneWorld(unit, HumanoidBone.Hips, root);
             unit.BodyRotation = Quaternion.Identity;
             GetAxes(unit.BodyRotation, out Vector3 right, out Vector3 forward);
-            unit.Gait.Reset(hip, unit.Yaw, right, forward, _physics);
+            unit.MaxLegReach = CalculateMaxLegReach(unit.Pose);
+            unit.Gait.Reset(hip, unit.Yaw, right, forward, _footholdQuery, unit.MaxLegReach);
             EvaluatePose(unit);
             _units[_count++] = unit;
             TerrainDiagnostics.Sim(
@@ -306,6 +311,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     tangent = tangent / MathF.Sqrt(distanceSquared) * WalkSpeed;
                 else
                     tangent = Vector3.Zero;
+                tangent *= unit.Gait.MovementScale;
                 _physics.UpdateMagBootCharacter(ref unit.Character, tangent, supportUp, dt);
             }
             else if (_zeroG)
@@ -346,6 +352,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     desired = desired / MathF.Sqrt(distanceSquared) * WalkSpeed;
                 else
                     desired = Vector3.Zero;
+                desired *= unit.Gait.MovementScale;
                 _physics.UpdateWorkerCharacter(ref unit.Character, desired, dt);
             }
 
@@ -396,7 +403,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
                     dt,
                     right,
                     forward,
-                    _physics,
+                    _footholdQuery,
+                    unit.MaxLegReach,
                     unit.CurrentUp);
                 EvaluatePose(unit, pelvisDrop);
             }
@@ -531,7 +539,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.Yaw,
             right,
             gaitForward,
-            _physics);
+            _footholdQuery,
+            unit.MaxLegReach);
         EvaluatePose(unit);
         TerrainDiagnostics.Sim($"[UNIT] RAGDOLL_STATE changed=false unit={unit.Id} reason=recovered");
     }
@@ -919,6 +928,24 @@ internal sealed class HumanoidUnitSystem : IDisposable
             $"[UNIT] GEAR_EQUIPPED unit={unit.Id} item={next} hand={unit.Hands.ActiveHand}");
     }
 
+    public bool TryGetFootholds(
+        int unitIndex,
+        out FootholdContact left,
+        out FootholdContact right)
+    {
+        if ((uint)unitIndex < (uint)_count)
+        {
+            Unit unit = _units[unitIndex]!;
+            left = unit.Gait.Left.SupportContact;
+            right = unit.Gait.Right.SupportContact;
+            return true;
+        }
+
+        left = FootholdContact.Invalid;
+        right = FootholdContact.Invalid;
+        return false;
+    }
+
     public bool TryGetHandSockets(
         int unitIndex,
         out Matrix4x4 leftSocketWorld,
@@ -960,8 +987,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         Vector3 capsuleBaseWorld = GetCapsuleBaseWorld(unit);
         float bindPoseMinY = _rig.BindPoseMinY;
 
-        // Work in metres relative to the capsule lower plane. Absolute terrain
-        // elevation is removed before calculating any pelvis or leg height.
         Vector3 ToCapsuleLocal(Vector3 worldPosition) =>
             Vector3.Transform(worldPosition - capsuleBaseWorld, inverseYaw);
 
@@ -970,51 +995,77 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
         SporeFootPose left = unit.Gait.Left;
         SporeFootPose right = unit.Gait.Right;
+        bool hasLeft = left.SupportContact.IsValid;
+        bool hasRight = right.SupportContact.IsValid;
+        if (!hasLeft && !hasRight)
+            return 0f;
+
         float leftFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.LeftFoot) * scale;
         float rightFootOffset = unit.Pose.GetFootSoleOffset(HumanoidBone.RightFoot) * scale;
-
-        Vector3 leftContact = ToCapsuleLocal(left.WorldPosition);
-        Vector3 rightContact = ToCapsuleLocal(right.WorldPosition);
-        Vector3 leftAnkle = ToCapsuleLocal(left.WorldPosition + left.WorldNormal * leftFootOffset);
-        Vector3 rightAnkle = ToCapsuleLocal(right.WorldPosition + right.WorldNormal * rightFootOffset);
+        Vector3 leftContact = hasLeft
+            ? ToCapsuleLocal(left.SupportContact.Position)
+            : Vector3.Zero;
+        Vector3 rightContact = hasRight
+            ? ToCapsuleLocal(right.SupportContact.Position)
+            : Vector3.Zero;
+        Vector3 leftAnkle = hasLeft
+            ? ToCapsuleLocal(left.SupportContact.Position + left.SupportContact.Normal * leftFootOffset)
+            : Vector3.Zero;
+        Vector3 rightAnkle = hasRight
+            ? ToCapsuleLocal(right.SupportContact.Position + right.SupportContact.Normal * rightFootOffset)
+            : Vector3.Zero;
         Vector3 leftHip = BindBoneLocal(HumanoidBone.LeftUpLeg);
         Vector3 rightHip = BindBoneLocal(HumanoidBone.RightUpLeg);
         Vector3 bindHips = BindBoneLocal(HumanoidBone.Hips);
 
-        float leftLength = unit.Pose.GetLegLength(
-            HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) * scale;
-        float rightLength = unit.Pose.GetLegLength(
-            HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) * scale;
+        float leftStandingY = float.PositiveInfinity;
+        float rightStandingY = float.PositiveInfinity;
+        if (hasLeft)
+        {
+            float leftLength = unit.Pose.GetLegLength(
+                HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) * scale;
+            float horizontalSquared =
+                Square(leftAnkle.X - leftHip.X) +
+                Square(leftAnkle.Z - leftHip.Z);
+            leftStandingY = leftAnkle.Y +
+                MathF.Sqrt(MathF.Max(0f, leftLength * leftLength - horizontalSquared));
+        }
+        if (hasRight)
+        {
+            float rightLength = unit.Pose.GetLegLength(
+                HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) * scale;
+            float horizontalSquared =
+                Square(rightAnkle.X - rightHip.X) +
+                Square(rightAnkle.Z - rightHip.Z);
+            rightStandingY = rightAnkle.Y +
+                MathF.Sqrt(MathF.Max(0f, rightLength * rightLength - horizontalSquared));
+        }
 
-        float leftHorizontalSquared =
-            Square(leftAnkle.X - leftHip.X) +
-            Square(leftAnkle.Z - leftHip.Z);
-        float rightHorizontalSquared =
-            Square(rightAnkle.X - rightHip.X) +
-            Square(rightAnkle.Z - rightHip.Z);
-        float leftStandingY = leftAnkle.Y +
-            MathF.Sqrt(MathF.Max(0f, leftLength * leftLength - leftHorizontalSquared));
-        float rightStandingY = rightAnkle.Y +
-            MathF.Sqrt(MathF.Max(0f, rightLength * rightLength - rightHorizontalSquared));
-
-        // Preserve the imported BindPose exactly for level, upright support.
-        Vector3 leftNormalLocal = Vector3.Transform(left.WorldNormal, inverseYaw);
-        Vector3 rightNormalLocal = Vector3.Transform(right.WorldNormal, inverseYaw);
+        Vector3 leftNormalLocal = hasLeft
+            ? Vector3.Transform(left.SupportContact.Normal, inverseYaw)
+            : Vector3.UnitY;
+        Vector3 rightNormalLocal = hasRight
+            ? Vector3.Transform(right.SupportContact.Normal, inverseYaw)
+            : Vector3.UnitY;
         bool levelStandingSupport =
             unit.CurrentStanceHeight >= 0.999f &&
-            MathF.Abs(leftContact.Y - rightContact.Y) <= 0.025f &&
-            leftNormalLocal.Y >= 0.98f &&
-            rightNormalLocal.Y >= 0.98f;
+            (!hasLeft || leftNormalLocal.Y >= 0.98f) &&
+            (!hasRight || rightNormalLocal.Y >= 0.98f) &&
+            (!hasLeft || !hasRight || MathF.Abs(leftContact.Y - rightContact.Y) <= 0.025f);
         if (levelStandingSupport)
             return 0f;
 
-        float lowestFootY = MathF.Min(leftContact.Y, rightContact.Y);
+        float lowestFootY = hasLeft && hasRight
+            ? MathF.Min(leftContact.Y, rightContact.Y)
+            : hasLeft ? leftContact.Y : rightContact.Y;
         float fullyExtendedHipY = MathF.Min(leftStandingY, rightStandingY);
+        if (!float.IsFinite(fullyExtendedHipY))
+            return 0f;
+
         float crouchHeight = Math.Clamp(
             (fullyExtendedHipY - lowestFootY) * 0.66f,
             0.38f,
             0.68f);
-
         float targetHipY = unit.CurrentStanceHeight <= 0.35f
             ? Lerp(
                 lowestFootY + 0.22f,
@@ -1028,10 +1079,9 @@ internal sealed class HumanoidUnitSystem : IDisposable
         float dropMeters = targetHipY - bindHips.Y;
         if (!float.IsFinite(dropMeters))
             return 0f;
-
-        // Pelvis is allowed to descend only; it cannot rise above BindPose.
         return Math.Clamp(dropMeters, -maxPelvisDropMeters, 0f);
     }
+
     private void UpdateBodySprings(Unit unit, Vector3 velocity, float deltaTime)
     {
         if (deltaTime <= 1e-5f)
@@ -1076,6 +1126,20 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.SkinMatrices,
             out unit.LeftHandSocketWorld,
             out unit.RightHandSocketWorld);
+    }
+
+    private static float CalculateMaxLegReach(HumanoidPoseEvaluator pose)
+    {
+        Vector3 pelvis = pose.GetBindPoseBonePosition(HumanoidBone.Hips);
+        float left = Vector3.Distance(
+            pelvis, pose.GetBindPoseBonePosition(HumanoidBone.LeftUpLeg)) +
+            pose.GetLegLength(HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, HumanoidBone.LeftFoot) +
+            pose.GetFootSoleOffset(HumanoidBone.LeftFoot);
+        float right = Vector3.Distance(
+            pelvis, pose.GetBindPoseBonePosition(HumanoidBone.RightUpLeg)) +
+            pose.GetLegLength(HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, HumanoidBone.RightFoot) +
+            pose.GetFootSoleOffset(HumanoidBone.RightFoot);
+        return MathF.Max(left, right) + 0.04f;
     }
 
     private static Vector3 GetCapsuleBaseWorld(Unit unit) =>
@@ -1300,6 +1364,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             _units[i] = null;
         }
 
+        _footholdQuery.Dispose();
         _count = 0;
     }
 }

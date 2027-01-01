@@ -16,6 +16,7 @@ using RimClone.Engine.Blueprints;
 using RimClone.Engine.Simulation;
 using RimClone.Engine.Graphics;
 using RimClone.Engine.Input;
+using RimClone.Engine.Navigation;
 using RimClone.Engine.Terrain;
 using RimClone.Engine.UI;
 
@@ -293,6 +294,97 @@ internal static class Program
             drawList.AddLine(new float2(c2.X, c2.Y), new float2(d2.X, d2.Y), markerColor, 2.5f);
 
         drawList.AddCircle(new float2(screenCenter.X, screenCenter.Y), 4.5f, markerColor, 0, 2f);
+    }
+
+    private static void DrawFootholdDiagnostics(
+        HumanoidUnitSystem humanoids,
+        in CameraState camera,
+        int2 viewportSize,
+        float cameraFovDegrees)
+    {
+        if (viewportSize.X <= 0 || viewportSize.Y <= 0)
+            return;
+
+        ImDrawListPtr drawList = ImGui.GetForegroundDrawList();
+        Vector2 viewport = new(viewportSize.X, viewportSize.Y);
+        for (int unitIndex = 0; unitIndex < humanoids.Count; unitIndex++)
+        {
+            if (!humanoids.TryGetFootholds(unitIndex, out FootholdContact left, out FootholdContact right))
+                continue;
+
+            DrawFootholdContact(drawList, left, new ImColor8(76, 245, 132, 245),
+                camera, viewport, cameraFovDegrees);
+            DrawFootholdContact(drawList, right, new ImColor8(72, 176, 255, 245),
+                camera, viewport, cameraFovDegrees);
+
+            if (left.IsValid && right.IsValid &&
+                TryProjectPhysicsPoint(left.Position, camera, viewport, cameraFovDegrees, out Vector2 leftPixel) &&
+                TryProjectPhysicsPoint(right.Position, camera, viewport, cameraFovDegrees, out Vector2 rightPixel))
+            {
+                drawList.AddLine(
+                    new float2(leftPixel.X, leftPixel.Y),
+                    new float2(rightPixel.X, rightPixel.Y),
+                    new ImColor8(255, 214, 82, 240),
+                    2.25f);
+            }
+        }
+    }
+
+    private static void DrawFootholdContact(
+        ImDrawListPtr drawList,
+        FootholdContact contact,
+        ImColor8 color,
+        in CameraState camera,
+        Vector2 viewport,
+        float cameraFovDegrees)
+    {
+        if (!contact.IsValid)
+            return;
+
+        Vector3 normal = contact.Normal.LengthSquared() > 1e-8f
+            ? Vector3.Normalize(contact.Normal)
+            : Vector3.UnitY;
+        Vector3 tangent = Vector3.Cross(normal, Vector3.UnitZ);
+        if (tangent.LengthSquared() < 1e-6f)
+            tangent = Vector3.Cross(normal, Vector3.UnitX);
+        tangent = Vector3.Normalize(tangent);
+        Vector3 bitangent = Vector3.Normalize(Vector3.Cross(normal, tangent));
+        Vector3 center = contact.Position + normal * 0.015f;
+
+        const int segments = 16;
+        const float radius = 0.12f;
+        Span<Vector2> ring = stackalloc Vector2[segments + 1];
+        Span<bool> visible = stackalloc bool[segments + 1];
+        for (int i = 0; i <= segments; i++)
+        {
+            float angle = MathF.Tau * i / segments;
+            Vector3 point = center +
+                tangent * (MathF.Cos(angle) * radius) +
+                bitangent * (MathF.Sin(angle) * radius);
+            visible[i] = TryProjectPhysicsPoint(
+                point, camera, viewport, cameraFovDegrees, out ring[i]);
+        }
+
+        for (int i = 0; i < segments; i++)
+        {
+            if (!visible[i] || !visible[i + 1])
+                continue;
+            Vector2 a = ring[i];
+            Vector2 b = ring[i + 1];
+            drawList.AddLine(new float2(a.X, a.Y), new float2(b.X, b.Y), color, 2f);
+        }
+
+        if (TryProjectPhysicsPoint(center, camera, viewport, cameraFovDegrees, out Vector2 centerPixel) &&
+            TryProjectPhysicsPoint(center + normal * 0.40f, camera, viewport, cameraFovDegrees, out Vector2 normalPixel))
+        {
+            drawList.AddLine(
+                new float2(centerPixel.X, centerPixel.Y),
+                new float2(normalPixel.X, normalPixel.Y),
+                color,
+                2.25f);
+            drawList.AddCircle(
+                new float2(centerPixel.X, centerPixel.Y), 3.5f, color, 0, 2f);
+        }
     }
 
     private static bool TryProjectPhysicsPoint(
@@ -574,6 +666,7 @@ internal static class Program
         bool autoRotate = settings.AutoRotate;
         bool showHorizontalSlice = settings.ShowHorizontalSlice;
         bool settingsVisible = false;
+        bool showFootholds = false;
         bool sectionPanelVisible = settings.ShowHorizontalSlice;
 
         void SetWorldSurfaceView(bool hideSectionPanel = true)
@@ -659,7 +752,8 @@ internal static class Program
             }
             if (key == GlfwKey.F7 && !mainMenu.IsOpen && !settingsVisible)
             {
-                settings.ShowCameraTool = !settings.ShowCameraTool;
+                showFootholds = !showFootholds;
+                TerrainDiagnostics.Sim($"[NAV] FOOTHOLD_DEBUG enabled={showFootholds}");
                 return;
             }
 
@@ -1274,13 +1368,13 @@ internal static class Program
 
             ImGui.Text($"Скорость камеры: {camera.MoveSpeed:0} м/с | управление — настройки");
             ImGui.Text("Главный ориентир: центральная горная вершина (~99 м).");
-                ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор");
+                ImGui.Text("F1 — поверхность    F2 — сечение    F3 — панель сечения    F4 — редактор    F7 — опоры");
                 ImGui.Text(settings.ShowTerrainEditor
                     ? "Панель кистей (F4): ОТКРЫТА"
                     : "Панель кистей (F4): ЗАКРЫТА (нажмите F4 для настройки кисти)");
                 ImGui.Text("Рендерер: Sparse Brick / Vulkan raymarch — камера, сечения и кисти работают по общему SDF.");
             ImGui.SameLine();
-            if (ImGui.Button("Камера (F7)"u8))
+            if (ImGui.Button("Камера"u8))
                 settings.ShowCameraTool = !settings.ShowCameraTool;
             if (volumeBench is not null)
                 ImGui.Text($"Volume benchmark: {volumeBench.Status}");
@@ -1646,6 +1740,9 @@ internal static class Program
                 terrainPhysics, cameraState, window.Size, settings.CameraFovDegrees);
             DrawSandboxTargetMarker(
                 simulationSandboxPanel, cameraState, window.Size, settings.CameraFovDegrees);
+            if (showFootholds)
+                DrawFootholdDiagnostics(
+                    humanoids, cameraState, window.Size, settings.CameraFovDegrees);
 
             UiTheme.Pop();
             ImGui.Render();

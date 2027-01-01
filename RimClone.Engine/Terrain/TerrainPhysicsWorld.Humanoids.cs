@@ -14,6 +14,134 @@ internal sealed partial class TerrainPhysicsWorld
     private Shape[] _humanoidCapsuleShapes = [];
     private float[] _humanoidCapsuleHeights = [];
 
+    internal NarrowPhaseQuery GetFootholdNarrowPhaseQuery() =>
+        _physicsSystem.GetNarrowPhaseQuery();
+
+    internal bool IsTerrainColliderResidentAt(Vector3 surfacePosition)
+    {
+        Vector3 origin = _world.OriginMeters;
+        TerrainPhysicsChunkCoord chunk = new(
+            WorldToChunkX(surfacePosition.X, origin),
+            WorldToChunkY(surfacePosition.Y, origin),
+            WorldToChunkZ(surfacePosition.Z, origin));
+        return _terrainBodies.ContainsKey(chunk);
+    }
+
+    internal bool IsFootholdSupportBody(uint bodyId)
+    {
+        if (_gridBodies.Contains(bodyId))
+            return true;
+
+        foreach (TerrainCollider collider in _terrainBodies.Values)
+            if (collider.BodyId == bodyId)
+                return true;
+        return false;
+    }
+
+    internal Vector3 GetFootholdSupportVelocity(uint bodyId)
+    {
+        if (!_gridBodies.Contains(bodyId) || _staticGridBodies.Contains(bodyId))
+            return Vector3.Zero;
+
+        float3 velocity = _bodyInterface.GetLinearVelocity(bodyId);
+        return new Vector3(velocity.X, velocity.Y, velocity.Z);
+    }
+
+    internal bool TryFindTerrainDensityFoothold(
+        Vector3 desiredWorldPos,
+        out Vector3 position,
+        out Vector3 normal)
+    {
+        position = default;
+        normal = Vector3.UnitY;
+        if (!float.IsFinite(desiredWorldPos.X) ||
+            !float.IsFinite(desiredWorldPos.Y) ||
+            !float.IsFinite(desiredWorldPos.Z))
+            return false;
+
+        TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+        float upperLimit = desiredWorldPos.Y + 1.62f;
+        float lowerLimit = desiredWorldPos.Y - 3.12f;
+        if (!TryFindTerrainDensitySurfaceY(
+                source, desiredWorldPos.X, desiredWorldPos.Z,
+                upperLimit, lowerLimit, out float surfaceY) ||
+            IsTerrainColliderResidentAt(new Vector3(desiredWorldPos.X, surfaceY, desiredWorldPos.Z)))
+            return false;
+
+        const float gradientStep = 0.12f;
+        Vector3 surface = new(desiredWorldPos.X, surfaceY, desiredWorldPos.Z);
+        Vector3 gradient = new(
+            SampleDensity(source, surface + new Vector3(gradientStep, 0f, 0f)) -
+                SampleDensity(source, surface - new Vector3(gradientStep, 0f, 0f)),
+            SampleDensity(source, surface + new Vector3(0f, gradientStep, 0f)) -
+                SampleDensity(source, surface - new Vector3(0f, gradientStep, 0f)),
+            SampleDensity(source, surface + new Vector3(0f, 0f, gradientStep)) -
+                SampleDensity(source, surface - new Vector3(0f, 0f, gradientStep)));
+        float normalLengthSquared = gradient.LengthSquared();
+        if (!float.IsFinite(normalLengthSquared) || normalLengthSquared < 1e-8f)
+            return false;
+        if (gradient.Y < 0f)
+            gradient = -gradient;
+
+        position = surface;
+        normal = Vector3.Normalize(gradient);
+        return true;
+    }
+
+    private static bool TryFindTerrainDensitySurfaceY(
+        TerrainDensitySnapshot source,
+        float worldX,
+        float worldZ,
+        float upperLimit,
+        float lowerLimit,
+        out float surfaceY)
+    {
+        Vector3 origin = source.OriginMeters;
+        float spacing = TerrainGrid.SampleSpacingMeters;
+        float sourceMaxY = origin.Y + (source.HeightSamples - 1) * spacing;
+        if (lowerLimit > upperLimit || upperLimit < origin.Y || lowerLimit > sourceMaxY)
+        {
+            surfaceY = default;
+            return false;
+        }
+
+        float scanUpperY = MathF.Min(upperLimit, sourceMaxY);
+        float scanLowerY = MathF.Max(lowerLimit, origin.Y);
+        float upperY = scanUpperY;
+        float upperDensity = SampleDensity(source, new Vector3(worldX, upperY, worldZ));
+        int y = (int)MathF.Ceiling((upperY - origin.Y) / spacing) - 1;
+
+        for (; y >= 0 && upperY > scanLowerY; y--)
+        {
+            float lowerY = MathF.Max(scanLowerY, origin.Y + y * spacing);
+            if (lowerY >= upperY)
+                continue;
+
+            float lowerDensity = SampleDensity(source, new Vector3(worldX, lowerY, worldZ));
+            if (lowerDensity > 0f && upperDensity <= 0f)
+            {
+                float solidY = lowerY;
+                float airY = upperY;
+                for (int iteration = 0; iteration < 18; iteration++)
+                {
+                    float middleY = (solidY + airY) * 0.5f;
+                    if (SampleDensity(source, new Vector3(worldX, middleY, worldZ)) > 0f)
+                        solidY = middleY;
+                    else
+                        airY = middleY;
+                }
+                surfaceY = (solidY + airY) * 0.5f;
+                return true;
+            }
+
+            upperY = lowerY;
+            upperDensity = lowerDensity;
+        }
+
+        surfaceY = default;
+        return false;
+    }
+
     internal static float GetHumanoidCapsuleHeight(float stanceHeight)
     {
         float stance = Math.Clamp(float.IsFinite(stanceHeight) ? stanceHeight : 1f, 0f, 1f);
