@@ -1027,7 +1027,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         TerrainDiagnostics.Sim(
             $"[UNIT] RAGDOLL_STATE changed=true unit={unit.Id} reason={reason} " +
             $"solver=VerletSDF particles={VerletSdfRagdollSolver.NodeCount} " +
-            $"distanceConstraints=18 iterations={VerletSdfRagdollSolver.SolverIterations}");
+            $"distanceConstraints=22 iterations={VerletSdfRagdollSolver.SolverIterations}");
         return true;
     }
 

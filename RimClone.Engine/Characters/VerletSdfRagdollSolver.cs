@@ -32,13 +32,15 @@ internal sealed class VerletSdfRagdollSolver
         (0, 9, 1f), (9, 10, 1f), (10, 11, 1f),
         (0, 12, 1f), (12, 13, 1f), (13, 14, 1f),
         (3, 6, 0.42f), (9, 12, 0.42f),
-        (3, 12, 0.24f), (6, 9, 0.24f)
+        (3, 12, 0.24f), (6, 9, 0.24f),
+        (1, 9, 0.85f), (1, 12, 0.85f),
+        (0, 3, 0.85f), (0, 6, 0.85f)
     ];
 
     private static readonly (int A, int Joint, int C, float BendSign)[] PoleDefinitions =
     [
         (9, 10, 11, -1f), (12, 13, 14, -1f),
-        (3, 4, 5, 1f), (6, 7, 8, 1f)
+        (3, 4, 5, -1f), (6, 7, 8, -1f)
     ];
 
     private static readonly int[] GrabbableNodes = [1, 5, 8];
@@ -335,6 +337,10 @@ internal sealed class VerletSdfRagdollSolver
                     ApplySurfaceFriction(ref node, NormalizeOr(blockNormal, Vector3.UnitY));
                 }
             }
+
+            // Run after SDF and CubeGrid contact so the final frame cannot leave
+            // a knee or elbow on the forbidden forward side of its limb axis.
+            SatisfyAnatomicalLimits();
         }
 
         float maximumMotion = 0f;
@@ -423,6 +429,77 @@ internal sealed class VerletSdfRagdollSolver
             Vector3 target = projected + preferred * pole.BendLength;
             joint.Position += (target - joint.Position) * (PoleStiffness * inverseMass);
         }
+    }
+
+    private void SatisfyAnatomicalLimits()
+    {
+        Vector3 torsoUp = NormalizeOr(
+            _nodes[1].Position - _nodes[0].Position,
+            Vector3.UnitY);
+
+        Vector3 pelvisRight = _nodes[12].Position - _nodes[9].Position;
+        pelvisRight -= torsoUp * Vector3.Dot(pelvisRight, torsoUp);
+        pelvisRight = NormalizeOr(pelvisRight, Vector3.UnitX);
+        Vector3 pelvisForward = NormalizeOr(
+            Vector3.Cross(pelvisRight, torsoUp),
+            _initialForward);
+        Vector3 pelvisBack = -pelvisForward;
+
+        Vector3 chestRight = _nodes[6].Position - _nodes[3].Position;
+        chestRight -= torsoUp * Vector3.Dot(chestRight, torsoUp);
+        chestRight = NormalizeOr(chestRight, pelvisRight);
+        Vector3 chestForward = NormalizeOr(
+            Vector3.Cross(chestRight, torsoUp),
+            pelvisForward);
+        if (Vector3.Dot(chestForward, pelvisForward) < 0f)
+            chestForward = -chestForward;
+        Vector3 chestBack = -chestForward;
+
+        // A knee may flex behind the hip-foot axis, never through its forward
+        // half-space. The closest point on the complete limb axis avoids a
+        // midpoint-only clamp when the leg is stretched or folded.
+        ClampJointBehindSegment(
+            ref _nodes[10], _nodes[9].Position, _nodes[11].Position,
+            pelvisForward, pelvisBack);
+        ClampJointBehindSegment(
+            ref _nodes[13], _nodes[12].Position, _nodes[14].Position,
+            pelvisForward, pelvisBack);
+
+        // Elbows use the chest frame and the shoulder-to-hand axis.
+        ClampJointBehindSegment(
+            ref _nodes[4], _nodes[3].Position, _nodes[5].Position,
+            chestForward, chestBack);
+        ClampJointBehindSegment(
+            ref _nodes[7], _nodes[6].Position, _nodes[8].Position,
+            chestForward, chestBack);
+    }
+
+    private static void ClampJointBehindSegment(
+        ref VerletNode joint,
+        Vector3 segmentStart,
+        Vector3 segmentEnd,
+        Vector3 forward,
+        Vector3 back)
+    {
+        float inverseMass = 1f - Math.Clamp(joint.PinWeight, 0f, 1f);
+        if (inverseMass <= 0.001f)
+            return;
+
+        Vector3 axis = segmentEnd - segmentStart;
+        float axisLengthSquared = axis.LengthSquared();
+        if (!float.IsFinite(axisLengthSquared) || axisLengthSquared <= 1e-8f)
+            return;
+
+        float along = Math.Clamp(
+            Vector3.Dot(joint.Position - segmentStart, axis) / axisLengthSquared,
+            0f,
+            1f);
+        Vector3 axisPoint = segmentStart + axis * along;
+        float forwardOffset = Vector3.Dot(joint.Position - axisPoint, forward);
+        if (!float.IsFinite(forwardOffset) || forwardOffset <= 0.02f)
+            return;
+
+        joint.Position += back * ((forwardOffset - 0.02f) * inverseMass);
     }
 
     private void ApplyGrabTarget()

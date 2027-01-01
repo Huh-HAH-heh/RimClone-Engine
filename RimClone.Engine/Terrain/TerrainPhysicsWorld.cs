@@ -19,7 +19,8 @@ namespace RimClone.Engine.Terrain;
 internal sealed partial class TerrainPhysicsWorld : IDisposable
 {
     public const int ChunkSizeMeters = 16;
-    public const int HorizontalChunkRadius = 2;
+    // Camera fallback only; active dynamic Jolt bodies add their own support windows.
+    public const int HorizontalChunkRadius = 1;
     private const int TilesPerChunkAxis = ChunkSizeMeters / TerrainGrid.RenderTileCells;
     private const ushort StaticTerrainLayer = 0;
     private const ushort DynamicObjectLayer = 1;

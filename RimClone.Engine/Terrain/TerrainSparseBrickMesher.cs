@@ -10,19 +10,20 @@ internal readonly record struct TerrainSparseBrickMeshData(
 /// <summary>
 /// Tessellates the same Q8-quantized, 4 m trilinear field sampled by
 /// TerrainVolumeSparseBrick.frag. Vertices are chunk-local [0, 16] coordinates.
-/// A 1 m micro-grid bounds Jolt mesh cost; alignment is measured by CastRay.
+/// A 2 m micro-grid bounds Jolt mesh cost; alignment is measured by CastRay.
 /// </summary>
 internal static class TerrainSparseBrickMesher
 {
-    public const float MicroCellSizeMeters = 1.0f;
+    public const float MicroCellSizeMeters = 2.0f;
+    private const float GradientSampleOffsetMeters = 0.5f;
 
     private const int ChunkSizeMeters = TerrainPhysicsWorld.ChunkSizeMeters;
     private const int CoarseStrideMeters = (int)TerrainVolumeBenchSnapshot.VoxelSizeMeters;
     private const int CoarseCellsPerChunk = ChunkSizeMeters / CoarseStrideMeters;
     private const int MicroCellsPerCoarseCell = (int)(CoarseStrideMeters / MicroCellSizeMeters);
     private const int MicroCellsPerChunk = (int)(ChunkSizeMeters / MicroCellSizeMeters);
-    // Each 16 m chunk owns 16 cells but samples all 17 boundary nodes (0..16).
-    // The world coordinate is always chunkMin + localNode * 1 m; adjacent
+    // Each 16 m chunk owns 8 cells but samples all 9 boundary nodes (0..8).
+    // The world coordinate is always chunkMin + localNode * 2 m; adjacent
     // chunks therefore evaluate the same global field at their shared plane.
     private const int MicroSide = MicroCellsPerChunk + 1;
     private const int MicroPlane = MicroSide * MicroSide;
@@ -62,8 +63,8 @@ internal static class TerrainSparseBrickMesher
             throw new InvalidOperationException(
                 $"SparseBrick bounds origin {expectedOrigin} does not match terrain origin {worldOrigin}.");
 
-        // Include both boundary planes (0 and 16 m): a 17 x 17 x 17 node
-        // lattice describes 16 x 16 x 16 cells. The last node is intentionally
+        // Include both boundary planes (0 and 16 m): a 9 x 9 x 9 node
+        // lattice describes 8 x 8 x 8 cells. The last node is intentionally
         // shared in world space with the first node of the neighboring chunk.
         // Keep one positive 4 m source sample beyond the last plane so trilinear
         // evaluation at the outer boundary is complete.
@@ -600,7 +601,7 @@ internal static class TerrainSparseBrickMesher
 
     private static Vector3 SampleCoarseGradient(float[] coarse, Vector3 position)
     {
-        float offset = MicroCellSizeMeters * 0.5f;
+        float offset = GradientSampleOffsetMeters;
         Vector3 dx = new(offset, 0f, 0f);
         Vector3 dy = new(0f, offset, 0f);
         Vector3 dz = new(0f, 0f, offset);

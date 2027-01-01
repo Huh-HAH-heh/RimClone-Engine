@@ -347,6 +347,23 @@ internal sealed class HumanoidPoseEvaluator
         for (int i = 0; i < localPositions.Length; i++)
             localPositions[i] = Vector3.Transform(particles[i].Position, worldToModel);
 
+        Vector3 torsoUp = NormalizeOr(
+            localPositions[1] - localPositions[0],
+            Vector3.UnitY);
+        Vector3 torsoRight =
+            (localPositions[6] - localPositions[3]) +
+            (localPositions[12] - localPositions[9]) * 0.65f;
+        torsoRight -= torsoUp * Vector3.Dot(torsoRight, torsoUp);
+        torsoRight = NormalizeOr(torsoRight, Vector3.UnitX);
+        Vector3 torsoForward = NormalizeOr(
+            Vector3.Cross(torsoRight, torsoUp),
+            Vector3.UnitZ);
+        if (Vector3.Dot(torsoForward, Vector3.UnitZ) < 0f)
+        {
+            torsoRight = -torsoRight;
+            torsoForward = -torsoForward;
+        }
+
         RebuildWorldMatrices();
         for (int i = 0; i < _verletBindings.Length; i++)
         {
@@ -359,9 +376,13 @@ internal sealed class HumanoidPoseEvaluator
             if (currentDirection.LengthSquared() < 1e-8f)
                 continue;
 
-            Quaternion delta = FromTo(binding.BindDirection, currentDirection);
-            Quaternion desiredWorldRotation = Quaternion.Normalize(
-                delta * binding.BindWorldRotation);
+            Quaternion desiredWorldRotation = AlignBoneWithTorsoFrame(
+                binding.BindDirection,
+                currentDirection,
+                binding.BindWorldRotation,
+                torsoForward,
+                torsoUp,
+                torsoRight);
             Quaternion parentWorldRotation = binding.ParentNode >= 0
                 ? _nodeWorldRotations[binding.ParentNode]
                 : Quaternion.Identity;
@@ -509,6 +530,71 @@ internal sealed class HumanoidPoseEvaluator
         RebuildWorldMatrices();
         SetBoneDirection(lowerNode, handNode, effectiveTarget);
         RebuildWorldMatrices();
+    }
+
+    private static Quaternion AlignBoneWithTorsoFrame(
+        Vector3 bindDirection,
+        Vector3 currentDirection,
+        Quaternion bindWorldRotation,
+        Vector3 torsoForward,
+        Vector3 torsoUp,
+        Vector3 torsoRight)
+    {
+        Vector3 from = NormalizeOr(bindDirection, Vector3.UnitY);
+        Vector3 to = NormalizeOr(currentDirection, from);
+        Quaternion swing = FromTo(from, to);
+
+        Vector3 sourceReference;
+        Vector3 targetReference;
+        if (!TryProjectRollReference(
+                Vector3.Transform(Vector3.UnitZ, bindWorldRotation),
+                torsoForward, from, to,
+                out sourceReference, out targetReference) &&
+            !TryProjectRollReference(
+                Vector3.Transform(Vector3.UnitY, bindWorldRotation),
+                torsoUp, from, to,
+                out sourceReference, out targetReference) &&
+            !TryProjectRollReference(
+                Vector3.Transform(Vector3.UnitX, bindWorldRotation),
+                torsoRight, from, to,
+                out sourceReference, out targetReference))
+        {
+            return Quaternion.Normalize(swing * bindWorldRotation);
+        }
+
+        Vector3 alignedReference = NormalizeOr(
+            Vector3.Transform(sourceReference, swing),
+            targetReference);
+        float sin = Vector3.Dot(to, Vector3.Cross(alignedReference, targetReference));
+        float cos = Math.Clamp(Vector3.Dot(alignedReference, targetReference), -1f, 1f);
+        Quaternion roll = Quaternion.CreateFromAxisAngle(to, MathF.Atan2(sin, cos));
+        return Quaternion.Normalize(roll * swing * bindWorldRotation);
+    }
+
+    private static bool TryProjectRollReference(
+        Vector3 sourceReference,
+        Vector3 targetReference,
+        Vector3 sourceDirection,
+        Vector3 targetDirection,
+        out Vector3 sourceProjected,
+        out Vector3 targetProjected)
+    {
+        sourceProjected = sourceReference -
+            sourceDirection * Vector3.Dot(sourceReference, sourceDirection);
+        targetProjected = targetReference -
+            targetDirection * Vector3.Dot(targetReference, targetDirection);
+
+        float sourceLengthSquared = sourceProjected.LengthSquared();
+        float targetLengthSquared = targetProjected.LengthSquared();
+        if (!float.IsFinite(sourceLengthSquared) ||
+            !float.IsFinite(targetLengthSquared) ||
+            sourceLengthSquared <= 1e-6f ||
+            targetLengthSquared <= 1e-6f)
+            return false;
+
+        sourceProjected /= MathF.Sqrt(sourceLengthSquared);
+        targetProjected /= MathF.Sqrt(targetLengthSquared);
+        return true;
     }
 
     private readonly record struct VerletBoneSegment(

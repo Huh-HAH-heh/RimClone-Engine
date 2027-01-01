@@ -697,7 +697,7 @@ QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q
 
 ### Jolt terrain collision and residency
 
-A geometry edit is committed to `TerrainStorageBlock`; the SparseBrick page patch/page table is committed before Jolt sees that source version. The Jolt cook bounds may expand to newly allocated 32 m pages, but the per-unit 8 m reseat notification uses only the exact changed density-sample bounds, not the page-allocation envelope. A 16 m chunk is meshed as 16 × 16 × 16 cells with 17 nodes per axis at `chunkMin + (x,y,z) × 1 m`, including both boundary node planes. Adjacent chunks use identical global samples and therefore share the seam plane. The mesher reads the committed density snapshot (so Carve and Raise deltas are included) and the same Q8 trilinear field as the visible shader. `AirPageIndex`/`SolidPageIndex` remain constant-time fast paths only when no stored source block intersects the Q8 sample; a committed density override bypasses the old sentinel and is re-encoded from `TerrainDensitySnapshot` before meshing. Triangle winding is checked against the central-difference field gradient at the centroid, with solid/air fallback only for a degenerate gradient. Jolt's physical `MeshShape` contacts are one-sided; ray-query backface flags do not change rigid-body contacts. Support recovery rays and `FootholdQuery` filter hits to resident terrain/CubeGrid bodies and request backface hits for query accuracy. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B`, toggling `F6`, and every geometry brush stroke run a terrain-only Jolt `CastRay` (brush checks use the actual brush center, even with the wireframe overlay hidden); inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK`; only colliders with the exact active `sourceVersion` are considered, and `aligned05cm=true` means `abs(deltaY) < 0.05 m`.
+A geometry edit is committed to `TerrainStorageBlock`; the SparseBrick page patch/page table is committed before Jolt sees that source version. The Jolt cook bounds may expand to newly allocated 32 m pages, but the per-unit 8 m reseat notification uses only the exact changed density-sample bounds, not the page-allocation envelope. A 16 m chunk is meshed for Jolt as 8 × 8 × 8 cells with 9 nodes per axis at `chunkMin + (x,y,z) × 2 m`, including both boundary node planes. Adjacent chunks use identical global samples and therefore share the seam plane. This 2 m physical-collision micro-grid affects only the Jolt triangle mesh; the visible terrain and humanoid contacts continue to use the full rendered SparseBrick SDF. The fallback camera window uses `cameraRadius=1`: a 3 × 3 horizontal chunk window across all vertical terrain layers. Active Jolt dynamic bodies retain their own current and predicted local support windows (3 × 3 × 3 chunks). Living SS3D units and Verlet ragdolls do not request Jolt triangle terrain chunks; they collide directly against the rendered SDF. The 2 m micro-grid reduces the Jolt mesher's cell count by 8× versus its former 1 m lattice without changing the rendered terrain or SDF queries. The mesher reads the committed density snapshot (so Carve and Raise deltas are included) and the same Q8 trilinear field as the visible shader. `AirPageIndex`/`SolidPageIndex` remain constant-time fast paths only when no stored source block intersects the Q8 sample; a committed density override bypasses the old sentinel and is re-encoded from `TerrainDensitySnapshot` before meshing. Triangle winding is checked against the central-difference field gradient at the centroid, with solid/air fallback only for a degenerate gradient. Jolt's physical `MeshShape` contacts are one-sided; ray-query backface flags do not change rigid-body contacts. Support recovery rays and `FootholdQuery` filter hits to resident terrain/CubeGrid bodies and request backface hits for query accuracy. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B`, toggling `F6`, and every geometry brush stroke run a terrain-only Jolt `CastRay` (brush checks use the actual brush center, even with the wireframe overlay hidden); inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK`; only colliders with the exact active `sourceVersion` are considered, and `aligned05cm=true` means `abs(deltaY) < 0.05 m`.
 
 When a rebuilt static terrain mesh has triangles, the old static Jolt body is removed and destroyed and a new static body is created from the new `MeshShape`. The updated chunk AABB is expanded by 4 m and passed to `ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result removes the previous collider. Dynamic rigid bodies use `MotionQuality.LinearCast`. Before each Jolt step, active Dynamic bodies share a global synchronous coverage budget of two critical chunk builds per physics update (center and lower-Y support); the remaining chunks in current and predicted `position + velocity × 0.2 s` 3×3×3 coverage are queued for background cooking. A chunk is current-version resident when it has either a live Jolt `MeshShape` or an explicit empty evaluation (`TriangleCount == 0`, `EvaluatedSourceVersion == source.Version`); empty air/solid chunks therefore count toward coverage without inventing a BodyID. `evaluatedEmptyChunks` is reported with residency failures. Brush edits process all affected required chunks in ascending priority by distance to the nearest active humanoid, then distance to the actual brush center. Up to two nearest affected chunks (prioritized by active actor/ragdoll distance and brush center) are rebuilt synchronously in the edit frame; all remaining chunks are queued for background cooking. The worker cooks batches of up to two off-thread, and no more than two completed colliders are installed on the main thread per frame. Every cook receives an immutable `TerrainDensitySnapshot` and the exact immutable `SparseBrickPhysicsState` captured together on the main thread; a worker never re-reads the latest page table after its source snapshot has been captured. `TerrainDensitySnapshot.GetDensity` reads committed Carve/Raise overrides before falling back to the cached procedural `TerrainDensitySource`. If the pair is already out of sync, the cook is deferred, `VERSION_SYNC_DEFERRED` is emitted, and affected chunks are requeued for the next frame; a version race never throws from the mesh worker. Worker results are rejected when their source version is stale or the chunk is no longer desired. Existing colliders may remain as temporary support while a fresh version cooks, but are not reported as current-version coverage. Dynamic body spawn paths for test bodies, blueprint bodies and CubeGrids prepare their critical support before adding the body; static-to-dynamic transitions do the same. Sleeping bodies do not keep distant terrain pinned.
 Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` (including `evaluatedEmptyChunks`), `BODY_FELL_THROUGH_TERRAIN`, `PHYSICS_DIRTY_EDIT`, `PHYSICS_ON_TERRAIN_EDIT` (`scheduledChunks`, `immediateAttempts`, `maxSyncChunks=2`, and brush center), `PHYSICS_CHUNK_BATCH_STARTED`, `PHYSICS_CHUNK_BATCH_COMPLETE`, `PHYSICS_CHUNK_ACTIVATION`, `PHYSICS_CHUNK_INSTALLED`, `TERRAIN_EDIT_PENETRATION_EJECT`, `TERRAIN_COLLAPSE_RAGDOLL_TRIGGER`, and `GRID_SUPPORT_LOST`.
@@ -844,9 +844,12 @@ PrevPosition, Radius and PinWeight. The solver captures its initial positions
 from the current SS3D pose; every DistanceConstraint.RestLength is measured
 from the corresponding pair of BindPose world points, so the relaxed body
 starts from imported proportions rather than arbitrary target lengths.
-Eighteen structural and cross-body distance constraints preserve the torso,
-arms and legs. Four soft pole/anti-collapse constraints bias knees backward
-and elbows forward while allowing the limbs to flex naturally.
+Twenty-two structural and cross-body distance constraints preserve the torso,
+arms and legs. Four torso-bracing diagonals connect Chest to both upper legs
+and Hips to both upper arms at 0.85 stiffness. Four soft pole constraints bias
+knees and elbows toward the back. A hard one-sided bend limit also projects
+each knee behind its hip-foot axis and each elbow behind its shoulder-hand
+axis, so neither joint can flip through the body's forward half-space.
 
 Each frame integrates (Position - PrevPosition) * 0.985 plus gravity times
 dt squared, then runs six relaxation iterations. Each iteration satisfies the
@@ -866,10 +869,12 @@ uses the newly committed SDF, not a stale terrain contact. Zero-G sets solver
 gravity to zero and wakes the particle graph.
 
 HumanoidPoseEvaluator.ApplyVerletRagdollPose maps each parent-child particle
-direction to the corresponding SS3D bone from its BindPose direction using
-FromTo rotation and the stored BindPose world orientation. The torso world
-basis is reconstructed from the hips-to-chest axis, shoulder span and hip
-span, preserving roll instead of treating the body as a rigid upright capsule.
+direction to the corresponding SS3D bone from its BindPose direction. It first
+aligns the segment axis, then removes twist ambiguity by matching a projected
+BindPose forward/up/right reference to the live torso forward/up/right frame.
+That reference frame is reconstructed from the hips-to-chest axis, shoulder
+span and hip span, preserving live torso roll while preventing axial bone
+flips.
 Hand, foot and toe local BindPose rotations are retained while inheriting
 their forearm/shin directions. The existing skinning palette, immutable mesh buffers
 and wardrobe geometry remain unchanged.
@@ -1017,18 +1022,21 @@ CubeGrid collision is a direct oriented-block test against each grid's local
 block centers and half-extents; the particle is expelled through its nearest
 box face. Each frame has six deterministic constraint/contact passes.
 
-The solver sleeps after at least 0.5 s with maximum per-particle displacement
+The solver uses 22 distance constraints (including four 0.85-stiffness torso
+braces), four soft backward pole constraints and per-iteration knee/elbow
+half-space limits. The solver sleeps after at least 0.5 s with maximum per-particle displacement
 below 0.0015 m. TryConsumeTerrainEditNear checks the terrain source version
 and wakes the solver if a brush edit overlaps the ragdoll neighborhood.
 The solver is fully managed and owns no Jolt body/constraint handles; disposal
 clears its particle and constraint arrays.
 
 HumanoidPoseEvaluator builds the SS3D pose from 10 parent-child directions
-in the 15-node graph. It applies the delta from BindPose bone direction to the
-current Verlet direction, converts world orientation to parent-local rotation
-and writes the existing GPU skinning palette. The torso basis uses both
-shoulder and hip spans to preserve live body roll. Hand/foot/toe rotations remain
-at BindPose and inherit parent limb rotation.
+in the 15-node graph. It aligns each BindPose bone direction to its current
+Verlet direction, applies a twist correction against the live torso forward/up
+reference frame, converts the result to parent-local rotation and writes the
+existing GPU skinning palette. The torso basis uses both shoulder and hip
+spans to preserve live body roll. Hand/foot/toe rotations remain at BindPose
+and inherit parent limb rotation.
 
 ### Right-click humanoid movement### Right-click humanoid movement
 
