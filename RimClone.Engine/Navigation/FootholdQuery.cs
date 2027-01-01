@@ -56,6 +56,100 @@ internal sealed class FootholdQuery : IDisposable
     public bool FindBestFoothold(Vector3 desiredWorldPos, out FootholdContact contact) =>
         FindBestFoothold(desiredWorldPos, Vector3.UnitY, out contact);
 
+    internal bool TrySampleRenderedSdf(
+        Vector3 worldPosition,
+        out float signedDistance)
+    {
+        signedDistance = float.PositiveInfinity;
+        if (_disposed || !IsFinite(worldPosition))
+            return false;
+
+        EnsureSnapshot();
+        TerrainDensitySnapshot? source = _source;
+        if (source is null)
+            return false;
+
+        signedDistance = _pageTable is not null
+            ? TerrainSparseBrickMesher.SampleSparseDistance(
+                source, _pageTable,
+                worldPosition.X, worldPosition.Y, worldPosition.Z)
+            : SampleSourceDistance(source, worldPosition);
+
+        return float.IsFinite(signedDistance);
+    }
+
+    internal Vector3 SampleRenderedSdfNormal(Vector3 worldPosition)
+    {
+        if (_disposed || !IsFinite(worldPosition))
+            return Vector3.UnitY;
+
+        EnsureSnapshot();
+        TerrainDensitySnapshot? source = _source;
+        if (source is null)
+            return Vector3.UnitY;
+
+        if (_pageTable is not null)
+            return TerrainSparseBrickMesher.SampleSparseNormal(
+                source, _pageTable, worldPosition);
+
+        const float gradientRadius =
+            TerrainVolumeBenchSnapshot.VoxelSizeMeters * 0.75f;
+        Vector3 dx = new(gradientRadius, 0f, 0f);
+        Vector3 dy = new(0f, gradientRadius, 0f);
+        Vector3 dz = new(0f, 0f, gradientRadius);
+        Vector3 gradient = new(
+            SampleSourceDistance(source, worldPosition + dx) -
+            SampleSourceDistance(source, worldPosition - dx),
+            SampleSourceDistance(source, worldPosition + dy) -
+            SampleSourceDistance(source, worldPosition - dy),
+            SampleSourceDistance(source, worldPosition + dz) -
+            SampleSourceDistance(source, worldPosition - dz));
+        float lengthSquared = gradient.LengthSquared();
+        return float.IsFinite(lengthSquared) && lengthSquared > 1e-10f
+            ? gradient / MathF.Sqrt(lengthSquared)
+            : Vector3.UnitY;
+    }
+
+    private static float SampleSourceDistance(
+        TerrainDensitySnapshot source,
+        Vector3 worldPosition)
+    {
+        Vector3 grid = (worldPosition - source.OriginMeters) /
+                       TerrainGrid.SampleSpacingMeters;
+        int x0 = (int)MathF.Floor(grid.X);
+        int y0 = (int)MathF.Floor(grid.Y);
+        int z0 = (int)MathF.Floor(grid.Z);
+        float tx = grid.X - x0;
+        float ty = grid.Y - y0;
+        float tz = grid.Z - z0;
+
+        float d000 = Encode(x0, y0, z0);
+        float d100 = Encode(x0 + 1, y0, z0);
+        float d010 = Encode(x0, y0 + 1, z0);
+        float d110 = Encode(x0 + 1, y0 + 1, z0);
+        float d001 = Encode(x0, y0, z0 + 1);
+        float d101 = Encode(x0 + 1, y0, z0 + 1);
+        float d011 = Encode(x0, y0 + 1, z0 + 1);
+        float d111 = Encode(x0 + 1, y0 + 1, z0 + 1);
+        float z0Value = Lerp(Lerp(d000, d100, tx), Lerp(d010, d110, tx), ty);
+        float z1Value = Lerp(Lerp(d001, d101, tx), Lerp(d011, d111, tx), ty);
+        return Lerp(z0Value, z1Value, tz);
+
+        float Encode(int x, int y, int z)
+        {
+            if ((uint)x >= (uint)source.WidthSamples ||
+                (uint)z >= (uint)source.DepthSamples ||
+                y >= source.HeightSamples)
+                return TerrainVolumeBenchSnapshot.DistanceBandMeters;
+            if (y < 0)
+                return -TerrainVolumeBenchSnapshot.DistanceBandMeters;
+
+            return TerrainVolumeBenchSnapshot.DecodeSignedDistance(
+                TerrainVolumeBenchSnapshot.EncodeSignedDistanceFromMainDensity(
+                    source.GetDensity(x, y, z)));
+        }
+    }
+
     internal bool FindBestFoothold(
         Vector3 desiredWorldPos,
         Vector3 supportUp,
@@ -273,6 +367,9 @@ internal sealed class FootholdQuery : IDisposable
         _source = null;
         _pageTable = null;
     }
+
+    private static float Lerp(float a, float b, float amount) =>
+        a + (b - a) * amount;
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) &&

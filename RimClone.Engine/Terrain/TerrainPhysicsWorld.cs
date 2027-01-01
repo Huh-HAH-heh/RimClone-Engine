@@ -43,7 +43,6 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
     private readonly Dictionary<TerrainPhysicsChunkCoord, TerrainCollider> _terrainBodies = new(256);
     private readonly HashSet<uint> _terrainBodyIds = new(256);
-    private readonly Dictionary<uint, HashSet<TerrainPhysicsChunkCoord>> _ragdollTerrainPins = new(8);
     private HumanoidTerrainBodyFilter? _humanoidTerrainBodyFilter;
     private readonly Dictionary<TerrainPhysicsChunkCoord, EmptyTerrainChunkEvaluation> _emptyTerrainChunks = new(256);
     private readonly HashSet<TerrainPhysicsChunkCoord> _bodyCoverageChunkSet = new(96);
@@ -993,9 +992,6 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
             _nextDesiredChunks.Add(pinned);
         foreach (TerrainPhysicsChunkCoord pinned in _actorResidentChunks)
             _nextDesiredChunks.Add(pinned);
-        foreach (HashSet<TerrainPhysicsChunkCoord> ragdollPins in _ragdollTerrainPins.Values)
-            foreach (TerrainPhysicsChunkCoord pinned in ragdollPins)
-                _nextDesiredChunks.Add(pinned);
 
         Vector3 origin = _world.OriginMeters;
         int centerX = WorldToChunkX(cameraFocus.X, origin);
@@ -3072,7 +3068,6 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
         foreach (TerrainPhysicsChunkCoord chunk in _terrainBodies.Keys.ToArray())
             RemoveTerrainBody(chunk);
-        _ragdollTerrainPins.Clear();
         while (_testBodies.Count > 0)
             RemoveTestBodyAt(_testBodies.Count - 1);
 
@@ -3081,7 +3076,7 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
 
     private void CleanupNativeState()
     {
-        DisposeHumanoidRagdollResources();
+        ReleaseHumanoidGrab();
         DisposeHumanoidCapsules();
         _humanoidTerrainBodyFilter?.Dispose();
         _humanoidTerrainBodyFilter = null;

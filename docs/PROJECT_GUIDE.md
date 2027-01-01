@@ -137,8 +137,11 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | `RimClone.Engine/Terrain/TerrainDensityOperations.cs` | Математика операций Raise/Lower/Carve/Fill/Smooth/Flatten над density. |
 | `RimClone.Engine/Terrain/TerrainDiagnosticBrush.cs` | Неразрушающие пробы density, gradient и GPU page table. |
 | `RimClone.Engine/Terrain/RaiseTerrainBrush.cs`, `LowerTerrainBrush.cs`, `CarveTerrainBrush.cs`, `FillTerrainBrush.cs`, `SmoothTerrainBrush.cs`, `FlattenTerrainBrush.cs`, `PaintTerrainBrush.cs` | Отдельные небольшие реализации пользовательских кистей, каждая делегирует соответствующей операции мира. |
-| `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs` | Единый Jolt world: streamed static terrain colliders, mutable compound bodies сущностей, fixed-step simulation и тестовые динамические тела F5. |
+| `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs`, `TerrainPhysicsWorld.HumanoidInteraction.cs` | Общий Jolt world для colliders/сущностей и helpers поддержки CubeGrid/захвата обычных динамических тел; humanoid Verlet ragdoll не создаёт Jolt bodies. |
 | `RimClone.Engine/Simulation/EntityComponents.cs`, `EntitySimulation.cs` | Arch.Core ECS: unmanaged transforms, Jolt body links, structural graph refs и дочерние render-module entities. |
+| `RimClone.Engine/Characters/VerletSdfRagdollSolver.cs` | 15 Verlet-частиц, BindPose DistanceConstraints, pole/anti-collapse связи, шесть циклов релаксации, SparseBrick SDF/CubeGrid collision, sleep/wake и particle drag. |
+| `RimClone.Engine/Characters/HumanoidUnitSystem.cs`, `HumanoidPoseEvaluator.cs` | Переключение direct-SDF/Verlet state, инициализация от мирового SS3D pose, reconstruction bone directions и GPU skinning palette. |
+| `RimClone.Engine/Navigation/FootholdQuery.cs`, `RimClone.Engine/Gameplay/CubeGridSystem.cs` | Q8 rendered-SDF sampling/normal и прямое разрешение пересечения частицы с ориентированными блоками CubeGrid. |
 | `RimClone.Engine/Blueprints/EntityBlueprint.cs`, `StructureBlueprintGenerator.cs`, `UnitBlueprintGenerator.cs`, `BlueprintSpawner.cs` | Декларативные blueprint nodes/links, socket-based сборка мехов/аванпоста, compound-body spawning с точным выравниванием по SDF. |
 | `RimClone.Engine/UI/SimulationSandboxPanel.cs` | Независимая `SandboxTargetPos`, фиксация при UI hover, кнопки спавна/попадания и отдельный raycast для горячих клавиш. |
 | `RimClone.Engine/Destruction/StructuralIntegritySystem.cs` | HP узлов, damage flags, удаление mutable sub-shapes, anchor BFS и detached dynamic fragments. |
@@ -570,8 +573,8 @@ The panel exposes Stance Height, Lean and the tactical wardrobe toggle.
 `C` selects crouch, `Z` selects prone, `Q`/`E` adjust lean,
 `Ctrl+wheel` adjusts stance continuously, and `V` toggles grid construction.
 
-Jolt Ragdoll is connected to humanoid hit/explosion events. Y activates it
-manually, while T and Shift+T activate it after a valid point hit or explosion.
+Verlet-SDF Ragdoll is connected to humanoid hit/explosion events. Y activates it
+manually, while T and Shift+T apply the impact to its particles after a valid hit.
 Automatic ragdoll is limited to confirmed free fall: the direct-SDF unit must
 be unsupported for at least 0.40 s and have vertical velocity below -6.0 m/s.
 Running down a slope or missing a foothold probe alone never activates it.
@@ -687,7 +690,7 @@ Skinned humanoids выше). Если обычная статическая мо
 `V` включает/выключает строительство, `R` поворачивает призрак на 90°, ЛКМ размещает блок
 или сваривает каркас, ПКМ удаляет ближайший блок, `N` создаёт WorkerDrone, `M` создаёт
 QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q`/`E` меняют Lean,
-а `Ctrl+wheel` плавно меняет Stance Height. `T` и `Shift+T` запускают sandbox shot/explosion и физический Jolt Ragdoll. HUD и Entity Sandbox
+а `Ctrl+wheel` плавно меняет Stance Height. `T` и `Shift+T` запускают sandbox hit/explosion, урон и импульс в Verlet-SDF Ragdoll. HUD и Entity Sandbox
 принудительно ограничивают позицию окна значением X >= 16 px.
 
 ## Reactive terrain collision, hard-surface PBR, drones and modular ships
@@ -821,132 +824,106 @@ the skinned rig in world space. The visor emissive contribution is multiplied
 by a per-triangle visor mask at every stage, so unmasked body/clothing
 fragments cannot glow cyan.
 
-## Jolt humanoid ragdolls, severing, Zero-G and drag
+## Verlet + SparseBrick SDF humanoid ragdoll, severing, Zero-G and drag
 
-Living SS3D units never create or update Jolt CharacterVirtual. HumanoidUnitSystem
-advances their position and velocity directly; continuous SparseBrick SDF
-zero-crossings and gradients provide terrain support, while short Jolt sphere
-sweeps are used only to clip movement against CubeGrid and non-terrain dynamic
-bodies. Confirmed free fall requires neither physical support nor a valid local
-SDF foothold for at least 0.40 s, with world vertical velocity below -6.0 m/s.
-There is no height-drop or steep-slope auto-trigger. On a manual action, hit,
-explosion or confirmed fall, the current procedural SS3D pose is copied into
-SkeletonPose and the 11-body Jolt Ragdoll is created in the same PhysicsSystem.
-The live unit has no Jolt character to dispose; its kinematic velocity is capped
-at 12 m/s and transferred to ragdoll bodies.
+Living SS3D units still use the direct-SDF kinematic controller and do not create
+Jolt CharacterVirtual bodies. On Y, T, Shift+T, a critical injury or a
+confirmed terrain collapse, HumanoidUnitSystem snapshots the current rendered
+SS3D bone positions and initializes a VerletSdfRagdollSolver. The solver
+follows the classic Verlet Particle + Distance Constraints approach associated
+with Thomas Jakobsen's Hitman: Codename 47, with the continuous SparseBrick
+signed-distance field as its terrain collision authority. No Jolt ragdoll
+bodies, capsule shapes, hinge constraints or native ragdoll resources are
+created.
 
+The particle graph has 15 world-space points, with no rotational inertia:
+0 Hips, 1 Chest, 2 Head; 3/4/5 LeftArm/LeftForeArm/LeftHand;
+6/7/8 RightArm/RightForeArm/RightHand; 9/10/11 LeftUpLeg/LeftLeg/LeftFoot;
+12/13/14 RightUpLeg/RightLeg/RightFoot. Each VerletNode stores Position,
+PrevPosition, Radius and PinWeight. The solver captures its initial positions
+from the current SS3D pose; every DistanceConstraint.RestLength is measured
+from the corresponding pair of BindPose world points, so the relaxed body
+starts from imported proportions rather than arbitrary target lengths.
+Eighteen structural and cross-body distance constraints preserve the torso,
+arms and legs. Four soft pole/anti-collapse constraints bias knees backward
+and elbows forward while allowing the limbs to flex naturally.
 
+Each frame integrates (Position - PrevPosition) * 0.985 plus gravity times
+dt squared, then runs six relaxation iterations. Each iteration satisfies the
+distance and pole constraints, applies the current particle-grab target, samples
+the rendered Q8 SparseBrick SDF at every node and pushes penetrating particles
+out along the sampled gradient by Radius - sdf. The normal component of
+contact velocity is removed and the tangential component is reduced with
+surface friction 0.85, preventing rebound and damping sliding. CubeGrid blocks
+are tested as oriented occupied cells in grid-local space; a particle inside a
+block is moved to the nearest face plus its radius and receives the same
+friction response. No humanoid ragdoll collision body is added to Jolt.
 
-### Eleven-body Jolt skeleton
+A ragdoll sleeps when its maximum particle displacement remains below
+0.0015 m for more than 0.5 s. A geometry edit near the ragdoll consumes the
+new terrain source version and wakes it immediately; the next solve therefore
+uses the newly committed SDF, not a stale terrain contact. Zero-G sets solver
+gravity to zero and wakes the particle graph.
 
-HumanoidRagdollDefinition defines an ordered 11-body skeleton:
-Hips, Spine2, Head, left/right upper arm and forearm, and left/right thigh
-and shin. Each body is a capsule, with parent-first joints and
-SwingTwistConstraintSettings limits in LocalToBodyCOM space. The shared
-Skeleton and RagdollSettings are created once per TerrainPhysicsWorld; every
-unit's activation SkeletonPose is only a creation input; runtime skinning is
-read from the live Jolt capsule matrices. Ragdoll bodies use the existing
-DynamicObject layer and collide with terrain and dynamic objects. Before each
-ragdoll is activated, `PinHumanoidRagdollTerrain` synchronously cooks the local
-resident terrain chunks around the fall zone. The 11 capsule centerlines
-(head, chest, pelvis, shoulders/forearms and thighs/shins) are sampled against
-the same versioned SparseBrick SDF as the renderer. Any sample with
-`sdf < capsuleRadius + 0.06 m` moves the capsule outward along the SDF gradient.
-This projection runs exactly once before insertion into the Jolt world; there
-is no periodic post-activation repositioning. The ragdoll's local chunk pins
-are released when it is removed.
+HumanoidPoseEvaluator.ApplyVerletRagdollPose maps each parent-child particle
+direction to the corresponding SS3D bone from its BindPose direction using
+FromTo rotation and the stored BindPose world orientation. The torso world
+basis is reconstructed from the hips-to-chest axis, shoulder span and hip
+span, preserving roll instead of treating the body as a rigid upright capsule.
+Hand, foot and toe local BindPose rotations are retained while inheriting
+their forearm/shin directions. The existing skinning palette, immutable mesh buffers
+and wardrobe geometry remain unchanged.
 
-Before each CreateRagdoll, the current SkeletonPose joint matrices are passed to
-`RagdollSettings.DisableParentChildCollisions`; Brutal.Jolt creates and assigns
-a GroupFilterTable, disables parent/child pairs and filters currently
-overlapping capsule pairs. `Stabilize()` is checked immediately before native
-ragdoll creation. All joint motors start Off with `MaxTorque = 0`; living
-units do not own a CharacterVirtual lifecycle.
+The eight BodyPart records retain Hp/MaxHp, DamageType and
+Attached/Severed/Prosthetic state. A severe impact still updates the visible
+body-part mask and unconscious/prone state; it does not create detached Jolt
+capsules or rigid-body limb fragments. T and Shift+T apply their impulse to
+the Verlet graph when the target is already ragdolled. Diagnostics retain
+BODY_PART_SEVERED and RAGDOLL_STATE and identify the VerletSDF solver.
 
-
-GetParts() is a borrowed NativeHandleSpan: part handles are edited in place
-and must never be disposed. Settings own those body-creation settings.
-World shutdown releases ragdolls/constraints and fragment bodies before
-destroying PhysicsSystem and the Jolt factory.
-
-### BodyParts damage and physical severing
-
-Each of the eight BodyPart records retains Hp/MaxHp, DamageType and
-Attached/Severed/Prosthetic state. A severe point impact resolves the nearest
-anatomical bone, applies damage and, when HP is exhausted, clears that part's
-bit from VisibleBodyPartsMask immediately. If a corresponding joint exists
-in the physical ragdoll, its parent constraint is disabled so the capsule
-continues as a detached rigid body. The 11-capsule layout maps the hand slots
-to the distal forearm joints (there are no additional wrist capsules); the
-eight render/damage parts still retain independent health and visibility
-state. If a part has no corresponding physical joint, a separate dynamic
-capsule fragment is spawned at the hit part and receives an outward impulse.
-Loss of either leg forces the unit into a prone stance and ragdoll; head/torso
-loss also forces ragdoll.
-
-The detached-part render path emits one additional skinned instance per
-severed part. It uses the same immutable vertex/index buffers and the owning
-unit's existing bone palette, but a one-bit VisibleBodyPartsMask. No geometry
-rebuild, GPU re-upload or duplicate bone palette is needed when severing.
-
-Point shots are routed from the sandbox T action to HumanoidUnitSystem.ApplyImpact;
-Shift+T routes the explosion through the same damage path and forces ragdoll.
-Critical head/torso trauma marks the unit Unconscious; unconscious state is
-visible in the sandbox status line and is cleared by the recovery transition.
-The panel also has a direct Sever nearest limb action. Diagnostics include
-BODY_PART_SEVERED and RAGDOLL_STATE transitions.
+Y toggles between the Verlet graph and the live direct-SDF controller.
+Recovery samples the current particle hips position, resolves the upright
+capsule against FootholdQuery and reinitializes procedural gait; there is no
+motorized recovery phase.
 
 ### Zero-G, magnetic boots and EVA
 
-Zero-G disables gravity in the direct-SDF kinematic update. The EVA impulse
-controls modify a damped six-axis velocity state (translation and angular
-pitch/yaw/roll); in ragdoll mode the same world applies a zero gravity factor
-to every Jolt body. Magnetic boots scan
-the six cardinal support directions for resident CubeGrid physics bodies.
-When a grid surface is found, the live unit up vector is aligned to its support
-normal, movement and foot-step targets are projected into that surface plane,
-and the skinned rig root is rotated to match it. Grid contact uses short
-non-terrain Jolt sphere casts; ordinary ground support remains on the direct
-SparseBrick SDF. When no grid is attached, the unit is in free EVA flight and
-thruster impulses remain available even when the MagBoots toggle is on.
+Zero-G disables gravity in the direct-SDF kinematic update and supplies zero
+gravity to the Verlet ragdoll integrator. The EVA impulse controls modify a
+damped six-axis velocity state (translation and angular pitch/yaw/roll).
+Magnetic boots scan the six cardinal support directions for resident CubeGrid
+physics bodies. When a grid surface is found, the live unit up vector is
+aligned to its support normal, movement and foot-step targets are projected
+into that surface plane, and the skinned rig root is rotated to match it.
+Grid contact uses short non-terrain Jolt sphere casts; ordinary ground support
+and ragdoll collision remain on the direct SparseBrick SDF. When no grid is
+attached, the unit is in free EVA flight and thruster impulses remain
+available even when the MagBoots toggle is on.
 
-The sandbox exposes O (Zero-G), P (MagBoots), and compact six-axis thrust
-buttons. A short cool-blue tint pulse is sent through the skinned unit while
-thrust is active. Dedicated per-nozzle particle meshes and persistent EVA
-fuel/oxygen simulation are separate visual/gameplay extensions.
+A short cool-blue tint pulse is sent through the skinned unit while thrust is
+active. Dedicated per-nozzle particle meshes and persistent EVA fuel/oxygen
+simulation remain separate visual/gameplay extensions.
 
 ### Grab / Drag
 
-F or the panel's Grab / Drag nearest action casts from the selected hand socket
-toward the sandbox cursor and accepts the first dynamic Jolt body within the
-2.2 m reach. It creates a small kinematic hand anchor and a WorldSpace
-DistanceConstraint from that anchor to the hit point on the body. Moving the
-anchor follows the active hand socket each update; a second F press removes
-the constraint and anchor body. This works for dynamic grid blocks, loose
-objects and ragdoll/limb bodies. Constraint and body locks are acquired in
-stable BodyID order and all temporary references are released on failure or
-world disposal.
+F keeps the existing Jolt grab/drag path for ordinary dynamic world bodies.
+When the target is a ragdolled humanoid, it instead finds the nearest
+grabbable Verlet node (Chest, LeftHand or RightHand) within 2.2 m and gives
+that particle a temporary PinWeight. Each ragdoll update moves the pinned
+particle toward the pulling unit's active hand socket; pressing F again clears
+the pin and allows the node to move freely. No Jolt anchor body or
+DistanceConstraint is created for a Verlet-particle drag. If no ragdoll
+particle is in reach, F still falls back to the ordinary dynamic-body grab.
 
 ### Controls and state transitions
 
 | Control | Action |
 | --- | --- |
-| O | Toggle Zero-G / EVA |
-| P | Toggle magnetic boots |
-| Y | Enter ragdoll; while ragdolled, start recovery to upright stance |
-| F | Grab/drag nearest dynamic body; press again to release |
-| T | Sandbox point hit; applies unit damage/severing at the target |
-| Shift+T | Explosion; applies unit damage and impulse at the target |
-| Entity Sandbox buttons | Direct ragdoll toggle, sever nearest body part, grab/release, and six-axis EVA thrust |
-
-When every ragdoll body stays below 0.18 m/s linear and 0.30 rad/s angular
-speed while a terrain support is present, a 2.5 s rest timer starts. It then
-drives the ragdoll toward an upright SkeletonPose with
-Jolt's DriveToPoseUsingMotors (0.55 s Recover blend). The ragdoll is removed,
-CharacterVirtual is recreated above the nearest support plane, and
-the distance-driven procedural gait resumes. Y still permits manual
-recovery.
-
+| Y | Enter/leave Verlet-SDF ragdoll. |
+| F | Drag a nearby ragdoll Chest/Hand particle to the pulling unit's hand; otherwise grab/release a dynamic Jolt object. |
+| T | Point hit; applies unit damage and an impulse to an active Verlet ragdoll. |
+| Shift+T | Explosion; applies damage and a larger impulse to an active Verlet ragdoll. |
+| Entity Sandbox buttons | Ragdoll toggle, sever nearest body part, grab/release and six-axis EVA thrust. |
 
 ## Humanoid metric rig and Entity Sandbox
 
@@ -1021,58 +998,39 @@ rough. `SkinnedEntity.frag` blends a brighter sky/ground hemisphere along
 `reflect(-V, N)`, adding readable reflection and specular highlights to dark
 equipment without discarding clothing geometry or visor glow.
 
-## Jolt Active Ragdoll
+## Verlet SDF Ragdoll implementation invariants
 
-Y, T, Shift+T and confirmed free fall activate the physical ragdoll.
-Immediately before creation, the current direct-SDF foot support is queried
-and the complete pose/root offset is raised by 0.08 m along its contact normal;
-when no support is found, the normalized live-unit up vector is used. This
-translates all eleven capsule bodies together without changing their relative
-pose. The live kinematic capsule foot gap is evaluated against the continuous
-SparseBrick SDF, and a capsule within 0.12 m of the support plane is corrected
-to a 0.04 m clearance while inward normal velocity is removed. Jolt casts clip
-movement against Grid and dynamic objects only.
+VerletSdfRagdollSolver is the only humanoid ragdoll simulation. Its particle
+array contains exactly the 15 named joints from the chapter above. Current
+SS3D world bone positions seed Position; PrevPosition encodes incoming unit
+velocity and impact impulse over the last frame interval. Distance constraint
+rest lengths are measured only from the imported BindPose points. There is
+no angular velocity state, Jolt Ragdoll, SkeletonPose, capsule projection,
+joint motor, or ragdoll terrain chunk pin.
 
-After a geometry brush within 8 m of an upright unit, terrain-edit reconciliation
-uses the same versioned trilinear SDF as the renderer. A foot gap below -0.02 m
-is penetration: the capsule is moved to the SDF support plane plus 0.04 m and
-only inward normal velocity is removed. A positive gap above 0.25 m is an
-unsupported fall and is never corrected with `SetPosition`: for gaps below
-1.15 m, the downward normal velocity is capped at 1.5 m/s. At 1.15 m or more,
-the unit immediately activates Jolt ragdoll with reason `terrain-collapse`,
-preserving its current pose and velocity so it falls into the newly carved
-space. Zero-G ragdolls skip terrain recovery. Capsules use their full nominal radius;
-forearms and lower legs are 0.16 m longer overall. Every body uses
-`MotionQuality.LinearCast`, friction 0.92,
-restitution 0.02, linear damping 0.55 and angular damping 0.85. Current pose
-matrices feed `DisableParentChildCollisions` before creation and
-`Stabilize()` is checked before `CreateRagdoll`.
+The rendered-SDF query shares TerrainSparseBrickMesher.SampleSparseDistance
+and SampleSparseNormal Q8 routines when a page table is resident. Before
+SparseBrick page residency, it samples the authoritative density snapshot
+after the same Q8 distance encoding. Particle contact uses the outward
+signed-distance gradient, particle radius and 0.85 tangential friction.
+CubeGrid collision is a direct oriented-block test against each grid's local
+block centers and half-extents; the particle is expelled through its nearest
+box face. Each frame has six deterministic constraint/contact passes.
 
-BindPose directions define the local joint frames: twist axes follow the
-parent-to-child bone vector, and plane axes are projected from the anatomical
-forward/back direction into the perpendicular bend plane. Shoulders/hips use
-Pyramid swing limits of 105°/95° and ±40° twist let shoulders and hips fold
-under body weight; chest/head use 25°/20° and ±20° twist. Elbows and knees use
-one-sided Hinge constraints with elbow flexion at 0°..135° and rearward knee
-flexion at 0°..130°. Every hinge and swing/twist motor remains Off with zero
-maximum torque while the ragdoll falls, lies on the ground and sleeps.
+The solver sleeps after at least 0.5 s with maximum per-particle displacement
+below 0.0015 m. TryConsumeTerrainEditNear checks the terrain source version
+and wakes the solver if a brush edit overlaps the ragdoll neighborhood.
+The solver is fully managed and owns no Jolt body/constraint handles; disposal
+clears its particle and constraint arrays.
 
+HumanoidPoseEvaluator builds the SS3D pose from 10 parent-child directions
+in the 15-node graph. It applies the delta from BindPose bone direction to the
+current Verlet direction, converts world orientation to parent-local rotation
+and writes the existing GPU skinning palette. The torso basis uses both
+shoulder and hip spans to preserve live body roll. Hand/foot/toe rotations remain
+at BindPose and inherit parent limb rotation.
 
-### Fallen ragdoll and direct SDF skinning invariants
-
-Joint motors remain Off with zero maximum torque for the entire physical
-ragdoll lifetime. There is no motorized Recover phase and no periodic
-post-activation SDF capsule projection: the only +0.06 m projection occurs
-once before the ragdoll enters Jolt. Friction 0.92, restitution 0.02, linear
-damping 0.55 and angular damping 0.85 let the bodies settle and sleep in Jolt.
-Ragdoll.GetPose(out rootOffset, Span<float4x4>) supplies the actual world
-capsule matrices each render update. The pose evaluator removes the entity
-rotation, converts each capsule world rotation into its SS3D parent-local
-rotation with the precomputed bind correction, and keeps non-physical hands,
-feet and toes at their imported local BindPose rotations. The existing Vulkan
-bone palette and immutable mesh buffers are reused.
-
-### Right-click humanoid movement
+### Right-click humanoid movement### Right-click humanoid movement
 
 With Build Mode off and no active terrain paint, right-clicking a valid SDF
 surface sends the nearest upright humanoid to that point. A preallocated A* support grid uses FootholdQuery contacts, slope limits, and maximum step height

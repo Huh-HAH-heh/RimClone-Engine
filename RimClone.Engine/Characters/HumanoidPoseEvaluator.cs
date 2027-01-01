@@ -1,6 +1,4 @@
 using System.Numerics;
-using Brutal.JoltApi;
-using Brutal.Numerics;
 
 namespace RimClone.Engine.Characters;
 
@@ -19,10 +17,7 @@ internal sealed class HumanoidPoseEvaluator
     private readonly Vector3[] _nodeTranslations;
     private readonly float _leftFootSoleOffset;
     private readonly float _rightFootSoleOffset;
-    private readonly float4x4[] _ragdollJointWorldMatrices =
-        new float4x4[HumanoidRagdollDefinition.Bones.Length];
-    private readonly Quaternion[] _ragdollBindCorrectionRotations =
-        new Quaternion[HumanoidRagdollDefinition.Bones.Length];
+    private readonly VerletBoneBinding[] _verletBindings;
     private readonly ProceduralHumanoidAnimator _procedural;
 
     public HumanoidPoseEvaluator(HumanoidRigAsset rig)
@@ -46,19 +41,41 @@ internal sealed class HumanoidPoseEvaluator
         }
         _nodeLocalRotations = new Quaternion[nodeCount];
         _nodeTranslations = new Vector3[nodeCount];
-        ReadOnlySpan<HumanoidBone> ragdollBones = HumanoidRagdollDefinition.Bones;
-        for (int i = 0; i < ragdollBones.Length; i++)
+        ReadOnlySpan<VerletBoneSegment> segments =
+        [
+            new(HumanoidBone.Hips, HumanoidBone.Spine2, 0, 1),
+            new(HumanoidBone.Spine2, HumanoidBone.Head, 1, 2),
+            new(HumanoidBone.LeftArm, HumanoidBone.LeftForeArm, 3, 4),
+            new(HumanoidBone.LeftForeArm, HumanoidBone.LeftHand, 4, 5),
+            new(HumanoidBone.RightArm, HumanoidBone.RightForeArm, 6, 7),
+            new(HumanoidBone.RightForeArm, HumanoidBone.RightHand, 7, 8),
+            new(HumanoidBone.LeftUpLeg, HumanoidBone.LeftLeg, 9, 10),
+            new(HumanoidBone.LeftLeg, HumanoidBone.LeftFoot, 10, 11),
+            new(HumanoidBone.RightUpLeg, HumanoidBone.RightLeg, 12, 13),
+            new(HumanoidBone.RightLeg, HumanoidBone.RightFoot, 13, 14)
+        ];
+        _verletBindings = new VerletBoneBinding[segments.Length];
+        for (int i = 0; i < segments.Length; i++)
         {
-            if (!rig.TryGetBoneNodeIndex(ragdollBones[i], out int nodeIndex))
+            VerletBoneSegment segment = segments[i];
+            if (!rig.TryGetBoneNodeIndex(segment.Bone, out int nodeIndex))
+            {
+                _verletBindings[i] = new VerletBoneBinding(
+                    -1, -1, segment.StartNode, segment.EndNode,
+                    Vector3.UnitY, Quaternion.Identity);
                 continue;
-            int parentNode = rig.GetNodeParentIndex(nodeIndex);
-            Quaternion parentBindWorld = parentNode >= 0
-                ? _bindPoseWorldRotations[parentNode]
-                : Quaternion.Identity;
-            _ragdollBindCorrectionRotations[i] = Quaternion.Normalize(
-                Quaternion.Inverse(_bindPoseWorldRotations[nodeIndex]) *
-                parentBindWorld *
-                rig.RigNodes[nodeIndex].BaseRotation);
+            }
+
+            Vector3 bindDirection =
+                GetBindPoseBonePosition(segment.ChildBone) -
+                GetBindPoseBonePosition(segment.Bone);
+            _verletBindings[i] = new VerletBoneBinding(
+                nodeIndex,
+                rig.GetNodeParentIndex(nodeIndex),
+                segment.StartNode,
+                segment.EndNode,
+                NormalizeOr(bindDirection, Vector3.UnitY),
+                _bindPoseWorldRotations[nodeIndex]);
         }
         _leftFootSoleOffset = MathF.Max(
             0f, GetBindPoseBonePosition(HumanoidBone.LeftFoot).Y - rig.BindPoseMinY);
@@ -293,70 +310,19 @@ internal sealed class HumanoidPoseEvaluator
         return _nodeWorldMatrices[nodeIndex] * modelToWorld;
     }
 
-    public void WriteRagdollPose(
-        SkeletonPose pose,
+    public void ApplyVerletRagdollPose(
+        VerletSdfRagdollSolver ragdoll,
+        Vector3 modelRootWorld,
         float modelScale,
         Quaternion bodyRotation,
-        Vector3 rootOffset)
+        Span<Matrix4x4> skinningMatrices,
+        out Matrix4x4 leftHandSocketWorld,
+        out Matrix4x4 rightHandSocketWorld)
     {
-        ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
-        ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
-        bodyRotation = bodyRotation.LengthSquared() > 1e-6f
-            ? Quaternion.Normalize(bodyRotation)
-            : Quaternion.Identity;
-        for (int i = 0; i < bones.Length; i++)
-        {
-            if (!_rig.TryGetBoneNodeIndex(bones[i], out int nodeIndex))
-                throw new InvalidDataException($"Rig is missing ragdoll bone {bones[i]}.");
-
-            Matrix4x4 local = _nodeWorldMatrices[nodeIndex];
-            int parentIndex = parents[i];
-            if (parentIndex >= 0)
-            {
-                if (!_rig.TryGetBoneNodeIndex(bones[parentIndex], out int parentNode) ||
-                    !Matrix4x4.Invert(_nodeWorldMatrices[parentNode], out Matrix4x4 inverseParent))
-                    throw new InvalidDataException($"Invalid ragdoll parent for {bones[i]}.");
-                local *= inverseParent;
-            }
-
-            if (!Matrix4x4.Decompose(
-                    local, out _, out Quaternion rotation, out Vector3 translation))
-                throw new InvalidDataException($"Invalid local ragdoll transform for {bones[i]}.");
-
-            if (i == 0)
-                rotation = Quaternion.Normalize(bodyRotation * rotation);
-
-            SkeletalAnimation.JointState state = new()
-            {
-                Rotation = new floatQuat(rotation.X, rotation.Y, rotation.Z, rotation.W),
-                Translation = new float3(
-                    translation.X * modelScale,
-                    translation.Y * modelScale,
-                    translation.Z * modelScale)
-            };
-            pose.SetJoint(i, in state);
-        }
-
-        pose.SetRootOffset(new float3(rootOffset.X, rootOffset.Y, rootOffset.Z));
-        pose.CalculateJointMatrices();
-    }
-
-    public void ApplyRagdollPose(
-        Ragdoll ragdoll,
-        Quaternion bodyRotation,
-        Span<Matrix4x4> skinningMatrices)
-    {
-        if (ragdoll.IsNull())
-            throw new ArgumentException("Ragdoll handle is null.", nameof(ragdoll));
+        ArgumentNullException.ThrowIfNull(ragdoll);
+        if (!ragdoll.IsInitialized)
+            throw new ArgumentException("Verlet ragdoll has not been initialized.", nameof(ragdoll));
         ValidatePalette(skinningMatrices);
-
-        // Jolt supplies actual world transforms for all eleven physical
-        // capsules; do not reconstruct them from local SkeletonPose states.
-        ragdoll.GetPose(out _, _ragdollJointWorldMatrices);
-        ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
-        if (bones.Length != _ragdollJointWorldMatrices.Length)
-            throw new InvalidOperationException(
-                $"Jolt ragdoll returned {_ragdollJointWorldMatrices.Length} matrices; expected {bones.Length}.");
 
         ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
         for (int i = 0; i < nodes.Length; i++)
@@ -365,53 +331,47 @@ internal sealed class HumanoidPoseEvaluator
             _nodeLocalRotations[i] = nodes[i].BaseRotation;
             _nodeTranslations[i] = nodes[i].BaseTranslation;
         }
-        RebuildWorldMatrices();
 
         bodyRotation = bodyRotation.LengthSquared() > 1e-6f
             ? Quaternion.Normalize(bodyRotation)
             : Quaternion.Identity;
-        Quaternion inverseBodyRotation = Quaternion.Inverse(bodyRotation);
+        Matrix4x4 modelToWorld =
+            Matrix4x4.CreateScale(modelScale) *
+            Matrix4x4.CreateFromQuaternion(bodyRotation) *
+            Matrix4x4.CreateTranslation(modelRootWorld);
+        if (!Matrix4x4.Invert(modelToWorld, out Matrix4x4 worldToModel))
+            worldToModel = Matrix4x4.Identity;
 
-        for (int i = 0; i < bones.Length; i++)
+        Span<Vector3> localPositions = stackalloc Vector3[VerletSdfRagdollSolver.NodeCount];
+        ReadOnlySpan<VerletNode> particles = ragdoll.Nodes;
+        for (int i = 0; i < localPositions.Length; i++)
+            localPositions[i] = Vector3.Transform(particles[i].Position, worldToModel);
+
+        RebuildWorldMatrices();
+        for (int i = 0; i < _verletBindings.Length; i++)
         {
-            if (!_rig.TryGetBoneNodeIndex(bones[i], out int nodeIndex))
-                continue;
-            if (!float4x4.Decompose(
-                    _ragdollJointWorldMatrices[i],
-                    out _,
-                    out floatQuat rawCapsuleRotation,
-                    out _))
+            VerletBoneBinding binding = _verletBindings[i];
+            if (binding.NodeIndex < 0)
                 continue;
 
-            Quaternion capsuleWorldRotation = new(
-                rawCapsuleRotation.X,
-                rawCapsuleRotation.Y,
-                rawCapsuleRotation.Z,
-                rawCapsuleRotation.W);
-            float rotationLengthSquared = capsuleWorldRotation.LengthSquared();
-            if (!float.IsFinite(rotationLengthSquared) || rotationLengthSquared < 1e-8f)
+            Vector3 currentDirection =
+                localPositions[binding.EndNode] - localPositions[binding.StartNode];
+            if (currentDirection.LengthSquared() < 1e-8f)
                 continue;
-            capsuleWorldRotation = Quaternion.Normalize(capsuleWorldRotation);
 
-            // Remove entity/root rotation, then convert the actual capsule
-            // orientation into the SS3D parent-local frame with bind correction.
-            Quaternion capsuleRigWorldRotation = Quaternion.Normalize(
-                inverseBodyRotation * capsuleWorldRotation);
-            int parentNode = _rig.GetNodeParentIndex(nodeIndex);
-            Quaternion parentWorldRotation = parentNode >= 0
-                ? _nodeWorldRotations[parentNode]
+            Quaternion delta = FromTo(binding.BindDirection, currentDirection);
+            Quaternion desiredWorldRotation = Quaternion.Normalize(
+                delta * binding.BindWorldRotation);
+            Quaternion parentWorldRotation = binding.ParentNode >= 0
+                ? _nodeWorldRotations[binding.ParentNode]
                 : Quaternion.Identity;
-            Quaternion localRotation = Quaternion.Normalize(
-                Quaternion.Inverse(parentWorldRotation) *
-                capsuleRigWorldRotation *
-                _ragdollBindCorrectionRotations[i]);
-
-            _nodeLocalRotations[nodeIndex] = localRotation;
+            _nodeLocalRotations[binding.NodeIndex] = Quaternion.Normalize(
+                Quaternion.Inverse(parentWorldRotation) * desiredWorldRotation);
             RebuildWorldMatrices();
         }
 
-        // These limbs have no physical capsules; keep the imported local bind
-        // rotations so they inherit forearm/shin motion without extra bends.
+        // Hands/toes keep their BindPose roll and inherit forearm/shin direction.
+        // Body roll is carried by the shoulder/hip basis computed by UnitSystem.
         RestoreBindLocalRotation(HumanoidBone.LeftHand);
         RestoreBindLocalRotation(HumanoidBone.RightHand);
         RestoreBindLocalRotation(HumanoidBone.LeftFoot);
@@ -420,6 +380,9 @@ internal sealed class HumanoidPoseEvaluator
         RestoreBindLocalRotation(HumanoidBone.RightToeBase);
         RebuildWorldMatrices();
         WriteSkinMatrices(skinningMatrices);
+
+        leftHandSocketWorld = GetHandSocketWorld(HumanoidBone.LeftHand, modelToWorld);
+        rightHandSocketWorld = GetHandSocketWorld(HumanoidBone.RightHand, modelToWorld);
     }
 
     private void RestoreBindLocalRotation(HumanoidBone bone)
@@ -547,6 +510,13 @@ internal sealed class HumanoidPoseEvaluator
         SetBoneDirection(lowerNode, handNode, effectiveTarget);
         RebuildWorldMatrices();
     }
+
+    private readonly record struct VerletBoneSegment(
+        HumanoidBone Bone, HumanoidBone ChildBone, int StartNode, int EndNode);
+
+    private readonly record struct VerletBoneBinding(
+        int NodeIndex, int ParentNode, int StartNode, int EndNode,
+        Vector3 BindDirection, Quaternion BindWorldRotation);
 
     private static Vector3 NormalizeOr(Vector3 value, Vector3 fallback)
     {

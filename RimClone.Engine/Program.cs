@@ -706,7 +706,7 @@ internal static class Program
         // Reused staging arrays avoid allocating a per-frame entity collection.
         using var cubeGrids = new CubeGridSystem(terrainPhysics, simulation.Entities);
         using var drones = new DroneSystem(terrainPhysics, cubeGrids);
-        using var humanoids = new HumanoidUnitSystem(terrainPhysics, simulation.Entities);
+        using var humanoids = new HumanoidUnitSystem(terrainPhysics, cubeGrids, simulation.Entities);
 
         Task<HumanoidRigAsset?> humanoidRigLoad = HumanoidRigAsset.LoadAsync(
             Path.Combine(AppContext.BaseDirectory, "Assets", "Models", "human_base.glb"));

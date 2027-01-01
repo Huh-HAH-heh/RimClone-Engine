@@ -1,0 +1,491 @@
+using System.Numerics;
+using RimClone.Engine.Gameplay;
+using RimClone.Engine.Navigation;
+
+namespace RimClone.Engine.Characters;
+
+internal struct VerletNode
+{
+    public Vector3 Position;
+    public Vector3 PrevPosition;
+    public float Radius;
+    public float PinWeight;
+}
+
+internal sealed class VerletSdfRagdollSolver
+{
+    public const int NodeCount = 15;
+    public const int SolverIterations = 6;
+
+    private const float Damping = 0.985f;
+    private const float SurfaceFriction = 0.85f;
+    private const float SleepMotionThreshold = 0.0015f;
+    private const float SleepDuration = 0.5f;
+    private const float PoleStiffness = 0.18f;
+    private const float GrabStiffness = 0.82f;
+
+    private static readonly (int A, int B, float Stiffness)[] ConstraintDefinitions =
+    [
+        (0, 1, 1f), (1, 2, 1f),
+        (1, 3, 1f), (3, 4, 1f), (4, 5, 1f),
+        (1, 6, 1f), (6, 7, 1f), (7, 8, 1f),
+        (0, 9, 1f), (9, 10, 1f), (10, 11, 1f),
+        (0, 12, 1f), (12, 13, 1f), (13, 14, 1f),
+        (3, 6, 0.42f), (9, 12, 0.42f),
+        (3, 12, 0.24f), (6, 9, 0.24f)
+    ];
+
+    private static readonly (int A, int Joint, int C, float BendSign)[] PoleDefinitions =
+    [
+        (9, 10, 11, -1f), (12, 13, 14, -1f),
+        (3, 4, 5, 1f), (6, 7, 8, 1f)
+    ];
+
+    private static readonly int[] GrabbableNodes = [1, 5, 8];
+
+    private readonly VerletNode[] _nodes = new VerletNode[NodeCount];
+    private readonly DistanceConstraint[] _distanceConstraints =
+        new DistanceConstraint[ConstraintDefinitions.Length];
+    private readonly PoleConstraint[] _poleConstraints =
+        new PoleConstraint[PoleDefinitions.Length];
+
+    private bool _initialized;
+    private bool _sleeping;
+    private float _sleepTimer;
+    private int _grabNodeIndex = -1;
+    private Vector3 _grabTarget;
+    private Vector3 _initialForward = Vector3.UnitZ;
+
+    public bool IsInitialized => _initialized;
+    public bool IsSleeping => _sleeping;
+    public float SleepTimer => _sleepTimer;
+    public ReadOnlySpan<VerletNode> Nodes => _nodes;
+
+    public Vector3 GetNodePosition(int index) =>
+        (uint)index < NodeCount ? _nodes[index].Position : Vector3.Zero;
+
+    public void Initialize(
+        ReadOnlySpan<Vector3> currentWorldPositions,
+        ReadOnlySpan<Vector3> bindPoseWorldPositions,
+        Vector3 initialVelocity,
+        float initialDeltaTime,
+        Quaternion bodyRotation)
+    {
+        if (currentWorldPositions.Length != NodeCount ||
+            bindPoseWorldPositions.Length != NodeCount)
+            throw new ArgumentException(
+                $"Verlet ragdoll requires {NodeCount} current and bind-pose joint positions.");
+
+        if (!IsFinite(initialVelocity))
+            initialVelocity = Vector3.Zero;
+        float step = Math.Clamp(
+            float.IsFinite(initialDeltaTime) ? initialDeltaTime : 1f / 60f,
+            1f / 240f,
+            0.05f);
+
+        bodyRotation = bodyRotation.LengthSquared() > 1e-8f
+            ? Quaternion.Normalize(bodyRotation)
+            : Quaternion.Identity;
+        _initialForward = NormalizeOr(
+            Vector3.Transform(Vector3.UnitZ, bodyRotation),
+            Vector3.UnitZ);
+
+        ReadOnlySpan<float> radii =
+        [
+            0.16f, 0.15f, 0.13f,
+            0.09f, 0.075f, 0.06f,
+            0.09f, 0.075f, 0.06f,
+            0.115f, 0.095f, 0.09f,
+            0.115f, 0.095f, 0.09f
+        ];
+
+        for (int i = 0; i < NodeCount; i++)
+        {
+            Vector3 position = currentWorldPositions[i];
+            if (!IsFinite(position))
+                throw new ArgumentException($"Verlet joint position {i} is not finite.");
+
+            _nodes[i] = new VerletNode
+            {
+                Position = position,
+                PrevPosition = position - initialVelocity * step,
+                Radius = radii[i],
+                PinWeight = 0f
+            };
+        }
+
+        for (int i = 0; i < ConstraintDefinitions.Length; i++)
+        {
+            (int a, int b, float stiffness) = ConstraintDefinitions[i];
+            float restLength = Vector3.Distance(
+                bindPoseWorldPositions[a], bindPoseWorldPositions[b]);
+            if (!float.IsFinite(restLength) || restLength < 0.005f)
+                restLength = Vector3.Distance(
+                    currentWorldPositions[a], currentWorldPositions[b]);
+            _distanceConstraints[i] = new DistanceConstraint(
+                a, b, MathF.Max(0.005f, restLength), stiffness);
+        }
+
+        for (int i = 0; i < PoleDefinitions.Length; i++)
+        {
+            (int a, int joint, int c, float bendSign) = PoleDefinitions[i];
+            Vector3 axis = NormalizeOr(
+                bindPoseWorldPositions[c] - bindPoseWorldPositions[a],
+                Vector3.UnitY);
+            Vector3 projected = bindPoseWorldPositions[a] +
+                axis * Vector3.Dot(bindPoseWorldPositions[joint] - bindPoseWorldPositions[a], axis);
+            Vector3 bend = bindPoseWorldPositions[joint] - projected;
+
+            Vector3 preferred = _initialForward * bendSign;
+            preferred -= axis * Vector3.Dot(preferred, axis);
+            preferred = NormalizeOr(preferred, _initialForward * bendSign);
+            if (bend.LengthSquared() > 0.0025f)
+            {
+                Vector3 bindBend = Vector3.Normalize(bend);
+                if (Vector3.Dot(bindBend, preferred) < 0f)
+                    bindBend = -bindBend;
+                preferred = NormalizeOr(
+                    bindBend + preferred * 0.35f,
+                    preferred);
+            }
+
+            float bendLength = Math.Clamp(
+                bend.Length(), 0.08f, 0.20f);
+            _poleConstraints[i] = new PoleConstraint(
+                a, joint, c, preferred, bendLength, bendSign);
+        }
+
+        _grabNodeIndex = -1;
+        _grabTarget = Vector3.Zero;
+        _sleepTimer = 0f;
+        _sleeping = false;
+        _initialized = true;
+    }
+
+    public void Clear()
+    {
+        ReleaseGrab();
+        Array.Clear(_nodes);
+        Array.Clear(_distanceConstraints);
+        Array.Clear(_poleConstraints);
+        _initialized = false;
+        _sleeping = false;
+        _sleepTimer = 0f;
+    }
+
+    public void Wake()
+    {
+        if (!_initialized)
+            return;
+        _sleeping = false;
+        _sleepTimer = 0f;
+    }
+
+    public void ApplyImpulse(
+        Vector3 impulse,
+        Vector3 hitPosition,
+        float radiusMeters,
+        float deltaTime = 1f / 60f)
+    {
+        if (!_initialized || !IsFinite(impulse))
+            return;
+        Wake();
+
+        float radius = MathF.Max(0.05f, float.IsFinite(radiusMeters) ? radiusMeters : 1f);
+        float radiusSquared = radius * radius;
+        float step = Math.Clamp(float.IsFinite(deltaTime) ? deltaTime : 1f / 60f, 1f / 240f, 0.05f);
+        for (int i = 0; i < NodeCount; i++)
+        {
+            float distanceSquared = Vector3.DistanceSquared(_nodes[i].Position, hitPosition);
+            float weight = float.IsFinite(distanceSquared)
+                ? 1f - Math.Clamp(distanceSquared / radiusSquared, 0f, 1f)
+                : 0f;
+            if (weight <= 0f)
+                continue;
+            VerletNode node = _nodes[i];
+            node.PrevPosition -= impulse * (step * weight);
+            _nodes[i] = node;
+        }
+    }
+
+    public bool TryFindClosestGrabbable(
+        Vector3 handPosition,
+        float maximumDistance,
+        out int nodeIndex,
+        out float distanceSquared)
+    {
+        nodeIndex = -1;
+        distanceSquared = maximumDistance * maximumDistance;
+        if (!_initialized || !IsFinite(handPosition) ||
+            !float.IsFinite(maximumDistance) || maximumDistance <= 0f)
+            return false;
+
+        for (int i = 0; i < GrabbableNodes.Length; i++)
+        {
+            int candidate = GrabbableNodes[i];
+            float distance = Vector3.DistanceSquared(
+                _nodes[candidate].Position, handPosition);
+            if (distance >= distanceSquared)
+                continue;
+            distanceSquared = distance;
+            nodeIndex = candidate;
+        }
+
+        return nodeIndex >= 0;
+    }
+
+    public bool BeginGrab(int nodeIndex, Vector3 target)
+    {
+        if (!_initialized || (uint)nodeIndex >= NodeCount || !IsFinite(target))
+            return false;
+
+        ReleaseGrab();
+        _grabNodeIndex = nodeIndex;
+        _grabTarget = target;
+        VerletNode node = _nodes[nodeIndex];
+        node.PinWeight = 0.92f;
+        _nodes[nodeIndex] = node;
+        Wake();
+        return true;
+    }
+
+    public void UpdateGrabTarget(Vector3 target)
+    {
+        if (_grabNodeIndex < 0 || !IsFinite(target))
+            return;
+        _grabTarget = target;
+        Wake();
+    }
+
+    public void ReleaseGrab()
+    {
+        if (_grabNodeIndex >= 0)
+        {
+            VerletNode node = _nodes[_grabNodeIndex];
+            node.PinWeight = 0f;
+            _nodes[_grabNodeIndex] = node;
+        }
+        _grabNodeIndex = -1;
+        _grabTarget = Vector3.Zero;
+        Wake();
+    }
+
+    public void Update(
+        float deltaTime,
+        Vector3 gravity,
+        FootholdQuery footholds,
+        CubeGridSystem? cubeGrids)
+    {
+        if (!_initialized || _sleeping)
+            return;
+
+        float dt = Math.Clamp(
+            float.IsFinite(deltaTime) ? deltaTime : 0f, 0f, 0.05f);
+        if (dt <= 0f)
+            return;
+
+        if (!IsFinite(gravity))
+            gravity = new Vector3(0f, -9.81f, 0f);
+
+        // Verlet integration: velocity is encoded by the position delta.
+        float gravityScale = dt * dt;
+        for (int i = 0; i < NodeCount; i++)
+        {
+            VerletNode node = _nodes[i];
+            float inverseMass = 1f - Math.Clamp(node.PinWeight, 0f, 1f);
+            if (inverseMass <= 0.001f)
+            {
+                node.Position = _grabTarget;
+                node.PrevPosition = _grabTarget;
+            }
+            else
+            {
+                Vector3 velocity = (node.Position - node.PrevPosition) * Damping;
+                node.PrevPosition = node.Position;
+                node.Position += velocity + gravity * gravityScale;
+            }
+            _nodes[i] = node;
+        }
+
+        for (int iteration = 0; iteration < SolverIterations; iteration++)
+        {
+            SatisfyDistanceConstraints();
+            SatisfyPoleConstraints();
+
+            if (_grabNodeIndex >= 0)
+                ApplyGrabTarget();
+
+            for (int i = 0; i < NodeCount; i++)
+            {
+                ref VerletNode node = ref _nodes[i];
+                if (footholds.TrySampleRenderedSdf(node.Position, out float sdf) &&
+                    sdf < node.Radius)
+                {
+                    Vector3 normal = NormalizeOr(
+                        footholds.SampleRenderedSdfNormal(node.Position),
+                        Vector3.UnitY);
+                    node.Position += normal * (node.Radius - sdf);
+                    ApplySurfaceFriction(ref node, normal);
+                }
+
+                if (cubeGrids is not null &&
+                    cubeGrids.ResolveVerletParticle(
+                        ref node.Position, node.Radius, out Vector3 blockNormal))
+                {
+                    ApplySurfaceFriction(ref node, NormalizeOr(blockNormal, Vector3.UnitY));
+                }
+            }
+        }
+
+        float maximumMotion = 0f;
+        for (int i = 0; i < NodeCount; i++)
+        {
+            float motion = Vector3.Distance(_nodes[i].Position, _nodes[i].PrevPosition);
+            if (motion > maximumMotion)
+                maximumMotion = motion;
+        }
+
+        if (_grabNodeIndex >= 0 || maximumMotion >= SleepMotionThreshold)
+        {
+            _sleepTimer = 0f;
+            return;
+        }
+
+        _sleepTimer += dt;
+        if (_sleepTimer < SleepDuration)
+            return;
+
+        _sleeping = true;
+        for (int i = 0; i < NodeCount; i++)
+        {
+            VerletNode node = _nodes[i];
+            node.PrevPosition = node.Position;
+            _nodes[i] = node;
+        }
+    }
+
+    private void SatisfyDistanceConstraints()
+    {
+        for (int i = 0; i < _distanceConstraints.Length; i++)
+        {
+            DistanceConstraint constraint = _distanceConstraints[i];
+            ref VerletNode a = ref _nodes[constraint.A];
+            ref VerletNode b = ref _nodes[constraint.B];
+
+            Vector3 delta = b.Position - a.Position;
+            float lengthSquared = delta.LengthSquared();
+            if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-10f)
+                continue;
+
+            float length = MathF.Sqrt(lengthSquared);
+            float correctionScale =
+                (length - constraint.RestLength) / length * constraint.Stiffness;
+            Vector3 correction = delta * correctionScale;
+
+            float weightA = 1f - Math.Clamp(a.PinWeight, 0f, 1f);
+            float weightB = 1f - Math.Clamp(b.PinWeight, 0f, 1f);
+            float totalWeight = weightA + weightB;
+            if (totalWeight <= 1e-5f)
+                continue;
+
+            a.Position += correction * (weightA / totalWeight);
+            b.Position -= correction * (weightB / totalWeight);
+        }
+    }
+
+    private void SatisfyPoleConstraints()
+    {
+        Vector3 up = NormalizeOr(_nodes[1].Position - _nodes[0].Position, Vector3.UnitY);
+        Vector3 right = (_nodes[6].Position - _nodes[3].Position) +
+                        (_nodes[12].Position - _nodes[9].Position) * 0.65f;
+        right -= up * Vector3.Dot(right, up);
+        right = NormalizeOr(right, Vector3.UnitX);
+        Vector3 forward = NormalizeOr(Vector3.Cross(right, up), _initialForward);
+
+        for (int i = 0; i < _poleConstraints.Length; i++)
+        {
+            PoleConstraint pole = _poleConstraints[i];
+            ref VerletNode a = ref _nodes[pole.A];
+            ref VerletNode joint = ref _nodes[pole.Joint];
+            ref VerletNode c = ref _nodes[pole.C];
+
+            Vector3 axis = NormalizeOr(c.Position - a.Position, up);
+            Vector3 projected = a.Position +
+                axis * Vector3.Dot(joint.Position - a.Position, axis);
+            Vector3 preferred = forward * pole.BendSign;
+            preferred -= axis * Vector3.Dot(preferred, axis);
+            preferred = NormalizeOr(preferred, pole.BindBendDirection);
+
+            float inverseMass = 1f - Math.Clamp(joint.PinWeight, 0f, 1f);
+            if (inverseMass <= 0.001f)
+                continue;
+
+            Vector3 target = projected + preferred * pole.BendLength;
+            joint.Position += (target - joint.Position) * (PoleStiffness * inverseMass);
+        }
+    }
+
+    private void ApplyGrabTarget()
+    {
+        if ((uint)_grabNodeIndex >= NodeCount)
+            return;
+
+        ref VerletNode node = ref _nodes[_grabNodeIndex];
+        node.Position = Vector3.Lerp(node.Position, _grabTarget, GrabStiffness);
+        node.PrevPosition = Vector3.Lerp(node.PrevPosition, _grabTarget, GrabStiffness);
+    }
+
+    private static void ApplySurfaceFriction(ref VerletNode node, Vector3 normal)
+    {
+        Vector3 velocity = node.Position - node.PrevPosition;
+        float normalVelocity = Vector3.Dot(velocity, normal);
+        Vector3 tangentVelocity = velocity - normal * normalVelocity;
+        tangentVelocity *= 1f - SurfaceFriction;
+        // Remove both inward and outward normal velocity: the SDF contact is
+        // non-bouncy and the remaining tangential motion is strongly damped.
+        node.PrevPosition = node.Position - tangentVelocity;
+    }
+
+    private static Vector3 NormalizeOr(Vector3 value, Vector3 fallback)
+    {
+        float lengthSquared = value.LengthSquared();
+        if (float.IsFinite(lengthSquared) && lengthSquared > 1e-10f)
+            return value / MathF.Sqrt(lengthSquared);
+        float fallbackLengthSquared = fallback.LengthSquared();
+        return float.IsFinite(fallbackLengthSquared) && fallbackLengthSquared > 1e-10f
+            ? fallback / MathF.Sqrt(fallbackLengthSquared)
+            : Vector3.UnitY;
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) &&
+        float.IsFinite(value.Y) &&
+        float.IsFinite(value.Z);
+
+    private readonly record struct DistanceConstraint(
+        int A,
+        int B,
+        float RestLength,
+        float Stiffness);
+
+    private readonly record struct PoleConstraint(
+        int A,
+        int Joint,
+        int C,
+        Vector3 BindBendDirection,
+        float BendLength,
+        float BendSign);
+
+    public static int GetNodeIndexForPart(HumanoidBodyPart part) => part switch
+    {
+        HumanoidBodyPart.Torso => 1,
+        HumanoidBodyPart.Head => 2,
+        HumanoidBodyPart.LeftArm => 3,
+        HumanoidBodyPart.RightArm => 6,
+        HumanoidBodyPart.LeftHand => 5,
+        HumanoidBodyPart.RightHand => 8,
+        HumanoidBodyPart.LeftLeg => 9,
+        HumanoidBodyPart.RightLeg => 12,
+        _ => -1
+    };
+}

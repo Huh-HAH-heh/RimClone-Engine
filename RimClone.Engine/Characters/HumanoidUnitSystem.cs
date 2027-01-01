@@ -1,8 +1,7 @@
 using System.Numerics;
 using Arch.Core;
-using Brutal.JoltApi;
-using Brutal.Numerics;
 using RimClone.Engine.Diagnostics;
+using RimClone.Engine.Gameplay;
 using RimClone.Engine.Navigation;
 using RimClone.Engine.Terrain;
 
@@ -53,7 +52,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public Vector3 Velocity;
         public bool IsRagdoll;
         public bool IsUnconscious;
-        public Ragdoll Ragdoll;
+        public VerletSdfRagdollSolver Verlet = new();
         public HumanoidPoseEvaluator Pose = null!;
         public Matrix4x4[] SkinMatrices = [];
         public SporeGaitSolver Gait = new();
@@ -90,12 +89,11 @@ internal sealed class HumanoidUnitSystem : IDisposable
         public float BodyRollVelocity;
         public Vector3 CurrentUp = Vector3.UnitY;
         public bool MagBootsEngaged;
-        public bool RagdollZeroGravity;
         public Vector3 EvaLinearVelocity;
         public Vector3 EvaAngularVelocity;
         public float EvaThrusterFlash;
-        public Vector3 RagdollModelRootWorld;
-        public bool HasRagdollModelRootWorld;
+        public Vector3 VerletModelRootWorld;
+        public bool HasVerletModelRootWorld;
         public Vector3 MoveTarget;
         public Vector3 MoveRouteEnd;
         public bool HasMoveTarget;
@@ -107,6 +105,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
     }
 
     private readonly TerrainPhysicsWorld _physics;
+    private readonly CubeGridSystem _cubeGrids;
     private readonly World _entities;
     private readonly FootholdQuery _footholdQuery;
     private readonly Unit?[] _units = new Unit[MaximumUnits];
@@ -121,6 +120,10 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private int _count;
     private int _nextId;
     private bool _disposed;
+    private float _lastFrameDeltaTime = 1f / 60f;
+    private int _activeRagdollGrabUnitIndex = -1;
+    private int _activeRagdollGrabNodeIndex = -1;
+    private int _activeRagdollGrabberUnitIndex = -1;
     private readonly byte[] _navWalkability = new byte[NavigationNodeCapacity];
     private readonly byte[] _navSearchState = new byte[NavigationNodeCapacity];
     private readonly int[] _navParents = new int[NavigationNodeCapacity];
@@ -151,7 +154,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
     public bool MagBoots => _magBoots;
     public bool IsRagdoll => _count > 0 && _units[0]!.IsRagdoll;
     public bool IsUnconscious => _count > 0 && _units[0]!.IsUnconscious;
-    public bool IsGrabbed => _physics.HasHumanoidGrab;
+    public bool IsGrabbed => _physics.HasHumanoidGrab || _activeRagdollGrabUnitIndex >= 0;
     public bool WardrobeEnabled
     {
         get => _gearPreset != WardrobePreset.None;
@@ -170,9 +173,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
         _count > 0 ? _units[0]!.Hands.ActiveItem : HumanoidHeldItem.None;
     public string Status => _rig is null ? "loading rig" : $"{_count}/{MaximumUnits}";
 
-    public HumanoidUnitSystem(TerrainPhysicsWorld physics, World entities)
+    public HumanoidUnitSystem(
+        TerrainPhysicsWorld physics,
+        CubeGridSystem cubeGrids,
+        World entities)
     {
         _physics = physics ?? throw new ArgumentNullException(nameof(physics));
+        _cubeGrids = cubeGrids ?? throw new ArgumentNullException(nameof(cubeGrids));
         _entities = entities ?? throw new ArgumentNullException(nameof(entities));
         _footholdQuery = new FootholdQuery(_physics);
     }
@@ -277,18 +284,24 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return;
 
         float dt = Math.Clamp(float.IsFinite(deltaTime) ? deltaTime : 0f, 0f, 0.05f);
+        if (dt > 0f)
+            _lastFrameDeltaTime = dt;
         _footholdQuery.BeginFrame();
         for (int i = 0; i < _count; i++)
         {
             Unit unit = _units[i]!;
             if (unit.IsRagdoll)
             {
-                if (unit.RagdollZeroGravity != _zeroG)
-                {
-                    _physics.SetHumanoidRagdollGravity(unit.Ragdoll, zeroGravity: _zeroG);
-                    unit.RagdollZeroGravity = _zeroG;
-                }
-                UpdateRagdollUnit(unit);
+                if (_physics.TryConsumeTerrainEditNear(
+                        unit.Position, ref unit.LastTerrainEditVersion, radiusMeters: 4f))
+                    unit.Verlet.Wake();
+
+                if (_activeRagdollGrabUnitIndex == i &&
+                    (uint)_activeRagdollGrabberUnitIndex < (uint)_count)
+                    unit.Verlet.UpdateGrabTarget(
+                        GetActiveHandPosition(_units[_activeRagdollGrabberUnitIndex]!));
+
+                UpdateRagdollUnit(unit, dt);
                 _physics.UpdateHumanoidGrab(GetActiveHandPosition(unit), dt);
                 continue;
             }
@@ -584,65 +597,77 @@ internal sealed class HumanoidUnitSystem : IDisposable
         }
     }
 
-    private void UpdateRagdollUnit(Unit unit)
+    private void UpdateRagdollUnit(Unit unit, float deltaTime)
     {
-        if (unit.Ragdoll.IsNull() || _rig is null)
+        if (!unit.Verlet.IsInitialized || _rig is null)
             return;
 
-        unit.Ragdoll.GetRootTransform(
-            out float3 rawRootPosition,
-            out floatQuat rawRootRotation);
-        Quaternion rootRotation = new(
-            rawRootRotation.X,
-            rawRootRotation.Y,
-            rawRootRotation.Z,
-            rawRootRotation.W);
-        float rotationLengthSquared = rootRotation.LengthSquared();
-        rootRotation = float.IsFinite(rotationLengthSquared) && rotationLengthSquared > 1e-8f
-            ? Quaternion.Normalize(rootRotation)
-            : Quaternion.Identity;
+        unit.Verlet.Update(
+            deltaTime,
+            _zeroG ? Vector3.Zero : new Vector3(0f, -9.81f, 0f),
+            _footholdQuery,
+            _cubeGrids);
 
-        unit.BodyRotation = rootRotation;
-        unit.CurrentUp = Vector3.Transform(Vector3.UnitY, rootRotation);
-        Vector3 rootForward = Vector3.Transform(Vector3.UnitZ, rootRotation);
-        unit.Yaw = MathF.Atan2(rootForward.X, rootForward.Z);
+        Vector3 hips = unit.Verlet.GetNodePosition(0);
+        Vector3 chest = unit.Verlet.GetNodePosition(1);
+        Vector3 leftShoulder = unit.Verlet.GetNodePosition(3);
+        Vector3 rightShoulder = unit.Verlet.GetNodePosition(6);
+        Vector3 leftHip = unit.Verlet.GetNodePosition(9);
+        Vector3 rightHip = unit.Verlet.GetNodePosition(12);
 
-        Vector3 hipWorld = new(rawRootPosition.X, rawRootPosition.Y, rawRootPosition.Z);
-        Vector3 modelRoot = hipWorld - Vector3.Transform(
-            unit.Pose.GetBindPoseBonePosition(HumanoidBone.Hips) * unit.ModelScale,
-            rootRotation);
-        unit.RagdollModelRootWorld = modelRoot;
-        unit.HasRagdollModelRootWorld = true;
+        Vector3 up = NormalizeOr(chest - hips, unit.CurrentUp);
+        Vector3 right = (rightShoulder - leftShoulder) +
+                        (rightHip - leftHip) * 0.65f;
+        right -= up * Vector3.Dot(right, up);
+        right = NormalizeOr(right, Vector3.Transform(Vector3.UnitX, unit.BodyRotation));
+        Vector3 forward = NormalizeOr(
+            Vector3.Cross(right, up),
+            Vector3.Transform(Vector3.UnitZ, unit.BodyRotation));
+        right = NormalizeOr(Vector3.Cross(up, forward), right);
+
+        Matrix4x4 bodyBasis = new(
+            right.X, right.Y, right.Z, 0f,
+            up.X, up.Y, up.Z, 0f,
+            forward.X, forward.Y, forward.Z, 0f,
+            0f, 0f, 0f, 1f);
+        unit.BodyRotation = Quaternion.Normalize(
+            Quaternion.CreateFromRotationMatrix(bodyBasis));
+        unit.CurrentUp = up;
+        unit.Yaw = MathF.Atan2(forward.X, forward.Z);
+
+        Vector3 bindHips = unit.Pose.GetBindPoseBonePosition(HumanoidBone.Hips) * unit.ModelScale;
+        Vector3 modelRoot = hips - Vector3.Transform(bindHips, unit.BodyRotation);
+        unit.VerletModelRootWorld = modelRoot;
+        unit.HasVerletModelRootWorld = true;
         unit.Position = modelRoot + Vector3.Transform(
-            new Vector3(0f, _rig.BindPoseMinY * unit.ModelScale +
-                unit.CapsuleHeight * 0.5f, 0f),
-            rootRotation);
-        unit.Pose.ApplyRagdollPose(
-            unit.Ragdoll,
+            new Vector3(
+                0f,
+                _rig.BindPoseMinY * unit.ModelScale + unit.CapsuleHeight * 0.5f,
+                0f),
+            unit.BodyRotation);
+
+        unit.Pose.ApplyVerletRagdollPose(
+            unit.Verlet,
+            modelRoot,
+            unit.ModelScale,
             unit.BodyRotation,
-            unit.SkinMatrices);
-        unit.LeftHandSocketWorld = unit.Pose.GetBoneWorldMatrix(
-            HumanoidBone.LeftHand, GetModelRootWorld(unit), unit.ModelScale, unit.BodyRotation);
-        unit.RightHandSocketWorld = unit.Pose.GetBoneWorldMatrix(
-            HumanoidBone.RightHand, GetModelRootWorld(unit), unit.ModelScale, unit.BodyRotation);
+            unit.SkinMatrices,
+            out unit.LeftHandSocketWorld,
+            out unit.RightHandSocketWorld);
+        unit.ActualSpeed = 0f;
+        unit.Speed = 0f;
+        unit.Velocity = Vector3.Zero;
     }
 
     private void FinishRagdollRecovery(Unit unit)
     {
-        unit.Ragdoll.GetRootTransform(
-            out float3 rawRootPosition,
-            out floatQuat rawRootRotation);
-        Quaternion ragdollRotation = new(
-            rawRootRotation.X,
-            rawRootRotation.Y,
-            rawRootRotation.Z,
-            rawRootRotation.W);
-        Vector3 forward = Vector3.Transform(Vector3.UnitZ, ragdollRotation);
+        Vector3 hips = unit.Verlet.GetNodePosition(0);
+        Vector3 forward = Vector3.Transform(Vector3.UnitZ, unit.BodyRotation);
         unit.Yaw = MathF.Atan2(forward.X, forward.Z);
 
-        Vector3 modelRoot = unit.HasRagdollModelRootWorld
-            ? unit.RagdollModelRootWorld
-            : ToVector3(rawRootPosition);
+        Vector3 modelRoot = unit.HasVerletModelRootWorld
+            ? unit.VerletModelRootWorld
+            : hips;
         unit.CapsuleHeight = 1.80f;
         unit.BodyRotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw);
         unit.CurrentUp = Vector3.UnitY;
@@ -664,19 +689,22 @@ internal sealed class HumanoidUnitSystem : IDisposable
             capsulePosition = support.Position + normal * (supportExtent + 0.04f);
         }
 
+        if (_activeRagdollGrabUnitIndex >= 0 &&
+            _activeRagdollGrabUnitIndex < _count &&
+            ReferenceEquals(_units[_activeRagdollGrabUnitIndex], unit))
+            ReleaseVerletGrab();
+
         _physics.ReleaseHumanoidGrab();
-        _physics.RemoveHumanoidRagdoll(unit.Ragdoll);
-        unit.Ragdoll = default;
+        unit.Verlet.Clear();
         unit.IsRagdoll = false;
         unit.IsUnconscious = false;
-        unit.HasRagdollModelRootWorld = false;
+        unit.HasVerletModelRootWorld = false;
         unit.Position = capsulePosition;
         unit.Velocity = Vector3.Zero;
         unit.SpawnPosition = capsulePosition;
         unit.EvaLinearVelocity = Vector3.Zero;
         unit.EvaAngularVelocity = Vector3.Zero;
         unit.MagBootsEngaged = false;
-        unit.RagdollZeroGravity = false;
         unit.UnsupportedTime = 0f;
         unit.ActualSpeed = 0f;
         unit.GaitPhase = 0f;
@@ -709,12 +737,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
             unit.EvaLinearVelocity = Vector3.Zero;
             unit.EvaAngularVelocity = Vector3.Zero;
             if (unit.IsRagdoll)
-            {
-                _physics.SetHumanoidRagdollGravity(unit.Ragdoll, _zeroG);
-                unit.RagdollZeroGravity = _zeroG;
-            }
-            else
-                unit.Velocity = Vector3.Zero;
+                unit.Verlet.Wake();
+            unit.Velocity = Vector3.Zero;
         }
         TerrainDiagnostics.Sim($"[UNIT] ZERO_G enabled={_zeroG} magBoots={_magBoots}");
     }
@@ -803,11 +827,16 @@ internal sealed class HumanoidUnitSystem : IDisposable
             if (distance < nearestDistance) { nearestDistance = distance; nearest = candidate; }
         }
         if (nearest is null || nearestDistance > (explosive ? 25f : 9f)) return false;
+        Vector3 impactImpulse = ImpactImpulse(nearest, worldPosition, explosive);
         if (!nearest.IsRagdoll)
             EnableRagdoll(
                 nearest,
                 explosive ? "sandbox-explosion" : "sandbox-weapon-hit",
-                ImpactImpulse(nearest, worldPosition, explosive));
+                impactImpulse,
+                worldPosition);
+        else
+            nearest.Verlet.ApplyImpulse(
+                impactImpulse, worldPosition, explosive ? 5f : 3f, _lastFrameDeltaTime);
 
         HumanoidBodyPart part = FindClosestBodyPart(nearest, worldPosition, out Vector3 partPosition);
         HumanoidBodyPartState state = nearest.BodyParts[(int)part];
@@ -829,7 +858,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
         if (critical)
         {
             nearest.IsUnconscious = true;
-            EnableRagdoll(nearest, "critical-trauma", ImpactImpulse(nearest, partPosition, explosive));
+            EnableRagdoll(nearest, "critical-trauma", ImpactImpulse(nearest, partPosition, explosive), partPosition);
         }
         return true;
     }
@@ -844,99 +873,169 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
     public void ToggleGrabNearest()
     {
-        if (_count == 0) return;
-        Unit unit = _units[0]!;
+        if (_count == 0)
+            return;
+
+        if (_activeRagdollGrabUnitIndex >= 0)
+        {
+            ReleaseVerletGrab();
+            return;
+        }
+
+        Unit puller = _units[0]!;
         if (_physics.HasHumanoidGrab)
         {
             _physics.ReleaseHumanoidGrab();
-            TerrainDiagnostics.Sim($"[UNIT] HAND_INTERACT unit={unit.Id} action=release");
+            TerrainDiagnostics.Sim(
+                $"[UNIT] HAND_INTERACT unit={puller.Id} action=release-physics");
             return;
+        }
+
+        Vector3 handPosition = GetActiveHandPosition(puller);
+        int closestUnit = -1;
+        int closestNode = -1;
+        float closestDistanceSquared = 2.2f * 2.2f;
+        for (int i = 1; i < _count; i++)
+        {
+            Unit candidate = _units[i]!;
+            if (!candidate.IsRagdoll ||
+                !candidate.Verlet.TryFindClosestGrabbable(
+                    handPosition, 2.2f, out int nodeIndex, out float distanceSquared))
+                continue;
+            if (distanceSquared >= closestDistanceSquared)
+                continue;
+            closestDistanceSquared = distanceSquared;
+            closestUnit = i;
+            closestNode = nodeIndex;
+        }
+
+        if (closestUnit >= 0)
+        {
+            Unit target = _units[closestUnit]!;
+            if (target.Verlet.BeginGrab(closestNode, handPosition))
+            {
+                _activeRagdollGrabUnitIndex = closestUnit;
+                _activeRagdollGrabNodeIndex = closestNode;
+                _activeRagdollGrabberUnitIndex = 0;
+                TerrainDiagnostics.Sim(
+                    $"[UNIT] VERLET_DRAG started puller={puller.Id} target={target.Id} " +
+                    $"node={closestNode} distance={MathF.Sqrt(closestDistanceSquared):0.##}m");
+                return;
+            }
         }
 
         if (!_hasInteractionTarget)
         {
-            TerrainDiagnostics.Sim($"[UNIT] HAND_INTERACT unit={unit.Id} action=grab rejected=no-target");
+            TerrainDiagnostics.Sim(
+                $"[UNIT] HAND_INTERACT unit={puller.Id} action=grab rejected=no-target");
             return;
         }
 
-        Vector3 handPosition = GetActiveHandPosition(unit);
-        if (_physics.TryGrabHumanoidNearest(handPosition, _interactionTarget, 2.2f, out uint bodyId))
+        if (_physics.TryGrabHumanoidNearest(
+                handPosition, _interactionTarget, 2.2f, out uint bodyId))
             TerrainDiagnostics.Sim(
-                $"[UNIT] HAND_INTERACT unit={unit.Id} action=grab body={bodyId} hand={unit.Hands.ActiveHand}");
+                $"[UNIT] HAND_INTERACT unit={puller.Id} action=grab body={bodyId} hand={puller.Hands.ActiveHand}");
         else
             TerrainDiagnostics.Sim(
-                $"[UNIT] HAND_INTERACT unit={unit.Id} action=grab rejected=no-dynamic-body");
+                $"[UNIT] HAND_INTERACT unit={puller.Id} action=grab rejected=no-dynamic-body-or-ragdoll");
     }
 
-    private bool EnableRagdoll(Unit unit, string reason, Vector3 impulse)
+    private void ReleaseVerletGrab()
+    {
+        if (_activeRagdollGrabUnitIndex >= 0 &&
+            _activeRagdollGrabUnitIndex < _count)
+            _units[_activeRagdollGrabUnitIndex]!.Verlet.ReleaseGrab();
+
+        TerrainDiagnostics.Sim(
+            $"[UNIT] VERLET_DRAG ended targetIndex={_activeRagdollGrabUnitIndex} node={_activeRagdollGrabNodeIndex}");
+        _activeRagdollGrabUnitIndex = -1;
+        _activeRagdollGrabNodeIndex = -1;
+        _activeRagdollGrabberUnitIndex = -1;
+    }
+
+    private bool EnableRagdoll(
+        Unit unit,
+        string reason,
+        Vector3 impulse,
+        Vector3? impulsePosition = null)
     {
         if (unit.IsRagdoll || _rig is null)
             return unit.IsRagdoll;
 
         Vector3 initialVelocity = unit.Velocity;
-        float initialSpeedSquared = initialVelocity.LengthSquared();
-        if (initialSpeedSquared > 12f * 12f)
-            initialVelocity *= 12f / MathF.Sqrt(initialSpeedSquared);
+        float speedSquared = initialVelocity.LengthSquared();
+        if (speedSquared > 12f * 12f)
+            initialVelocity *= 12f / MathF.Sqrt(speedSquared);
+
         _physics.ReleaseHumanoidGrab();
         EvaluatePose(unit);
-        Vector3 supportUp = unit.CurrentUp;
-        float upLengthSquared = supportUp.LengthSquared();
-        supportUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-6f
-            ? supportUp / MathF.Sqrt(upLengthSquared)
-            : Vector3.UnitY;
-        Vector3 supportProbe = unit.Position -
-            supportUp * MathF.Max(0f, unit.CapsuleHeight * 0.5f - 0.12f);
-        bool hasSupport = _footholdQuery.FindBestFoothold(
-            supportProbe, supportUp, out FootholdContact support);
-        if (hasSupport)
-            supportUp = support.Normal;
-        Vector3 spawnOffset = supportUp * 0.08f;
-        Vector3 ragdollModelRoot = GetModelRootWorld(unit) + spawnOffset;
+        Vector3 modelRoot = GetModelRootWorld(unit);
 
-        SkeletonPose pose = _physics.CreateHumanoidSkeletonPose(_rig, unit.ModelScale);
-        Ragdoll ragdoll = default;
-        try
+        ReadOnlySpan<HumanoidBone> bones =
+        [
+            HumanoidBone.Hips,
+            HumanoidBone.Spine2,
+            HumanoidBone.Head,
+            HumanoidBone.LeftArm,
+            HumanoidBone.LeftForeArm,
+            HumanoidBone.LeftHand,
+            HumanoidBone.RightArm,
+            HumanoidBone.RightForeArm,
+            HumanoidBone.RightHand,
+            HumanoidBone.LeftUpLeg,
+            HumanoidBone.LeftLeg,
+            HumanoidBone.LeftFoot,
+            HumanoidBone.RightUpLeg,
+            HumanoidBone.RightLeg,
+            HumanoidBone.RightFoot
+        ];
+        Span<Vector3> currentWorld = stackalloc Vector3[VerletSdfRagdollSolver.NodeCount];
+        Span<Vector3> bindWorld = stackalloc Vector3[VerletSdfRagdollSolver.NodeCount];
+        for (int i = 0; i < VerletSdfRagdollSolver.NodeCount; i++)
         {
-            unit.Pose.WriteRagdollPose(
-                pose, unit.ModelScale, unit.BodyRotation, ragdollModelRoot);
-            ragdoll = _physics.CreateHumanoidRagdoll(
-                pose, checked((uint)(unit.Id + 1)), checked((ulong)unit.Id));
-            pose.Dispose();
-            pose = default;
-
-            ragdoll.SetLinearVelocity(ToFloat3(initialVelocity));
-            if (impulse.LengthSquared() > 1e-6f)
-                ragdoll.AddImpulse(ToFloat3(impulse));
-            _physics.SetHumanoidRagdollGravity(ragdoll, _zeroG);
-
-            unit.RagdollModelRootWorld = ragdollModelRoot;
-            unit.HasRagdollModelRootWorld = true;
-            unit.Position += spawnOffset;
-            unit.Velocity = Vector3.Zero;
-            unit.Ragdoll = ragdoll;
-            unit.IsRagdoll = true;
-            unit.RagdollZeroGravity = _zeroG;
-            unit.UnsupportedTime = 0f;
-            TerrainDiagnostics.Sim(
-                $"[UNIT] RAGDOLL_SPAWN_OFFSET unit={unit.Id} distance=0.08 support={hasSupport} normal={supportUp}");
-            TerrainDiagnostics.Sim(
-                $"[UNIT] RAGDOLL_STATE changed=true unit={unit.Id} reason={reason} bodies={ragdoll.GetBodyCount()}");
-            return true;
+            HumanoidBone bone = bones[i];
+            currentWorld[i] = unit.Pose.GetBoneWorldPosition(
+                bone, modelRoot, unit.ModelScale, unit.BodyRotation);
+            Vector3 bindLocal = unit.Pose.GetBindPoseBonePosition(bone) * unit.ModelScale;
+            bindWorld[i] = modelRoot + Vector3.Transform(bindLocal, unit.BodyRotation);
         }
-        catch
-        {
-            if (!ragdoll.IsNull())
-                _physics.RemoveHumanoidRagdoll(ragdoll);
-            if (!pose.IsNull())
-                pose.Dispose();
-            throw;
-        }
+
+        unit.Verlet.Initialize(
+            currentWorld,
+            bindWorld,
+            initialVelocity,
+            _lastFrameDeltaTime,
+            unit.BodyRotation);
+        if (impulse.LengthSquared() > 1e-8f)
+            unit.Verlet.ApplyImpulse(
+                impulse,
+                impulsePosition ?? unit.Position,
+                reason.Contains("explosion", StringComparison.Ordinal) ? 5f : 3f,
+                _lastFrameDeltaTime);
+        unit.VerletModelRootWorld = modelRoot;
+        unit.HasVerletModelRootWorld = true;
+        unit.IsRagdoll = true;
+        unit.Position = currentWorld[0] + Vector3.Transform(
+            new Vector3(
+                0f,
+                _rig.BindPoseMinY * unit.ModelScale + unit.CapsuleHeight * 0.5f,
+                0f),
+            unit.BodyRotation);
+        unit.Velocity = Vector3.Zero;
+        unit.UnsupportedTime = 0f;
+
+        TerrainDiagnostics.Sim(
+            $"[UNIT] RAGDOLL_STATE changed=true unit={unit.Id} reason={reason} " +
+            $"solver=VerletSDF particles={VerletSdfRagdollSolver.NodeCount} " +
+            $"distanceConstraints=18 iterations={VerletSdfRagdollSolver.SolverIterations}");
+        return true;
     }
 
     private bool SeverBodyPart(Unit unit, HumanoidBodyPart part, Vector3 partPosition, bool explosive)
     {
         HumanoidBodyPartState state = unit.BodyParts[(int)part];
-        if (state.Status == HumanoidBodyPartStatus.Severed) return false;
+        if (state.Status == HumanoidBodyPartStatus.Severed)
+            return false;
 
         state.Hp = 0f;
         state.Status = HumanoidBodyPartStatus.Severed;
@@ -946,70 +1045,27 @@ internal sealed class HumanoidUnitSystem : IDisposable
         if (part is HumanoidBodyPart.Head or HumanoidBodyPart.Torso)
             unit.IsUnconscious = true;
 
-        bool needsRagdoll = HumanoidRagdollDefinition.GetJointForPart(part) >= 0;
+        bool needsRagdoll = VerletSdfRagdollSolver.GetNodeIndexForPart(part) >= 0;
         if (needsRagdoll && !unit.IsRagdoll)
-            EnableRagdoll(unit, $"body-part-severed:{part}", ImpactImpulse(unit, partPosition, explosive));
-
-        bool detached = unit.IsRagdoll && _physics.SeverHumanoidRagdollPart(unit.Ragdoll, part);
-        if (!detached)
-        {
-            (float radius, float halfHeight) = GetFragmentDimensions(part);
-            _physics.SpawnHumanoidLimbFragment(
-                partPosition, ImpactImpulse(unit, partPosition, explosive), radius, halfHeight);
-        }
+            EnableRagdoll(unit, $"body-part-severed:{part}", ImpactImpulse(unit, partPosition, explosive), partPosition);
 
         if (part is HumanoidBodyPart.LeftLeg or HumanoidBodyPart.RightLeg)
         {
             SetStanceHeight(0f);
             unit.CurrentStanceHeight = 0f;
             if (!unit.IsRagdoll)
-                EnableRagdoll(unit, $"lost-leg:{part}", ImpactImpulse(unit, partPosition, explosive));
+                EnableRagdoll(unit, $"lost-leg:{part}", ImpactImpulse(unit, partPosition, explosive), partPosition);
         }
         else if (part is HumanoidBodyPart.Head or HumanoidBodyPart.Torso)
         {
             if (!unit.IsRagdoll)
-                EnableRagdoll(unit, $"critical-part:{part}", ImpactImpulse(unit, partPosition, explosive));
+                EnableRagdoll(unit, $"critical-part:{part}", ImpactImpulse(unit, partPosition, explosive), partPosition);
         }
 
         TerrainDiagnostics.Sim(
-            $"[UNIT] BODY_PART_SEVERED unit={unit.Id} part={part} hp=0 damage={state.DamageType} ragdoll={unit.IsRagdoll} unconscious={unit.IsUnconscious}");
+            $"[UNIT] BODY_PART_SEVERED unit={unit.Id} part={part} hp=0 damage={state.DamageType} " +
+            $"ragdoll={unit.IsRagdoll} unconscious={unit.IsUnconscious}");
         return true;
-    }
-
-    private HumanoidBodyPart FindClosestBodyPart(Unit unit, Vector3 target, out Vector3 partPosition)
-    {
-        ReadOnlySpan<HumanoidBone> bones =
-        [
-            HumanoidBone.Head, HumanoidBone.Hips,
-            HumanoidBone.LeftArm, HumanoidBone.RightArm,
-            HumanoidBone.LeftHand, HumanoidBone.RightHand,
-            HumanoidBone.LeftUpLeg, HumanoidBone.RightUpLeg
-        ];
-        ReadOnlySpan<HumanoidBodyPart> parts =
-        [
-            HumanoidBodyPart.Head, HumanoidBodyPart.Torso,
-            HumanoidBodyPart.LeftArm, HumanoidBodyPart.RightArm,
-            HumanoidBodyPart.LeftHand, HumanoidBodyPart.RightHand,
-            HumanoidBodyPart.LeftLeg, HumanoidBodyPart.RightLeg
-        ];
-
-        Vector3 modelRoot = GetModelRootWorld(unit);
-        HumanoidBodyPart bestPart = HumanoidBodyPart.Torso;
-        partPosition = unit.Position;
-        float bestDistance = float.PositiveInfinity;
-        for (int i = 0; i < bones.Length; i++)
-        {
-            Vector3 bonePosition = unit.Pose.GetBoneWorldPosition(
-                bones[i], modelRoot, unit.ModelScale, unit.BodyRotation);
-            float distance = Vector3.DistanceSquared(bonePosition, target);
-            if (distance < bestDistance)
-            {
-                bestDistance = distance;
-                bestPart = parts[i];
-                partPosition = bonePosition;
-            }
-        }
-        return bestPart;
     }
 
     private static Vector3 ImpactImpulse(Unit unit, Vector3 partPosition, bool explosive)
@@ -1019,16 +1075,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
         return away * (explosive ? 16f : 7f) + Vector3.UnitY * (explosive ? 8f : 2f);
     }
 
-    private static (float Radius, float HalfHeight) GetFragmentDimensions(HumanoidBodyPart part) =>
-        part switch
-        {
-            HumanoidBodyPart.Head => (0.12f, 0.10f),
-            HumanoidBodyPart.Torso => (0.16f, 0.18f),
-            HumanoidBodyPart.LeftArm or HumanoidBodyPart.RightArm => (0.07f, 0.14f),
-            HumanoidBodyPart.LeftHand or HumanoidBodyPart.RightHand => (0.055f, 0.06f),
-            _ => (0.085f, 0.18f)
-        };
-
     private static Vector3 GetActiveHandPosition(Unit unit)
     {
         Matrix4x4 socket = unit.Hands.ActiveHand == HumanoidHandSide.Left
@@ -1036,8 +1082,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
             : unit.RightHandSocketWorld;
         return new Vector3(socket.M41, socket.M42, socket.M43);
     }
-
-    private static float3 ToFloat3(Vector3 value) => new(value.X, value.Y, value.Z);
 
     public void SetLookTarget(Vector3 worldPosition, bool enabled)
     {
@@ -1855,8 +1899,8 @@ internal sealed class HumanoidUnitSystem : IDisposable
     private Vector3 GetModelRootWorld(Unit unit)
     {
         Vector3 capsuleBase = GetCapsuleBaseWorld(unit);
-        if (unit.IsRagdoll && unit.HasRagdollModelRootWorld)
-            return unit.RagdollModelRootWorld;
+        if (unit.IsRagdoll && unit.HasVerletModelRootWorld)
+            return unit.VerletModelRootWorld;
         capsuleBase -= unit.CurrentUp * (_rig!.BindPoseMinY * unit.ModelScale);
         return capsuleBase;
     }
@@ -1872,6 +1916,17 @@ internal sealed class HumanoidUnitSystem : IDisposable
         Quaternion alignUp = FromTo(Vector3.UnitY, unit.CurrentUp);
         Quaternion localYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, unit.Yaw);
         return Quaternion.Normalize(alignUp * localYaw);
+    }
+
+    private static Vector3 NormalizeOr(Vector3 value, Vector3 fallback)
+    {
+        float lengthSquared = value.LengthSquared();
+        if (float.IsFinite(lengthSquared) && lengthSquared > 1e-10f)
+            return value / MathF.Sqrt(lengthSquared);
+        float fallbackLengthSquared = fallback.LengthSquared();
+        return float.IsFinite(fallbackLengthSquared) && fallbackLengthSquared > 1e-10f
+            ? fallback / MathF.Sqrt(fallbackLengthSquared)
+            : Vector3.UnitY;
     }
 
     private static void GetAxes(Quaternion rotation, out Vector3 right, out Vector3 forward)
@@ -1943,7 +1998,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             {
                 HumanoidBodyPart part = (HumanoidBodyPart)partIndex;
                 if (unit.BodyParts[partIndex].Status == HumanoidBodyPartStatus.Severed &&
-                    HumanoidRagdollDefinition.GetJointForPart(part) >= 0)
+                    VerletSdfRagdollSolver.GetNodeIndexForPart(part) >= 0)
                     requiredInstances++;
             }
         }
@@ -1999,7 +2054,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             {
                 HumanoidBodyPart part = (HumanoidBodyPart)partIndex;
                 if (unit.BodyParts[partIndex].Status != HumanoidBodyPartStatus.Severed ||
-                    HumanoidRagdollDefinition.GetJointForPart(part) < 0)
+                    VerletSdfRagdollSolver.GetNodeIndexForPart(part) < 0)
                     continue;
 
                 instances[instanceIndex++] = new HumanoidRenderInstance
@@ -2020,9 +2075,6 @@ internal sealed class HumanoidUnitSystem : IDisposable
 
         return instanceIndex;
     }
-
-    private static Vector3 ToVector3(float3 value) =>
-        new(value.X, value.Y, value.Z);
 
     private static Vector3 ProjectOnPlane(Vector3 value, Vector3 normal)
     {
@@ -2055,12 +2107,13 @@ internal sealed class HumanoidUnitSystem : IDisposable
             return;
         _disposed = true;
 
+        if (_activeRagdollGrabUnitIndex >= 0)
+            ReleaseVerletGrab();
         _physics.ReleaseHumanoidGrab();
         for (int i = _count - 1; i >= 0; i--)
         {
             Unit unit = _units[i]!;
-            if (unit.IsRagdoll)
-                _physics.RemoveHumanoidRagdoll(unit.Ragdoll);
+            unit.Verlet.Clear();
             _entities.Destroy(unit.Entity);
             _units[i] = null;
         }

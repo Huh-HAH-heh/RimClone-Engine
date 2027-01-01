@@ -79,6 +79,7 @@ internal sealed class CubeGrid
     public Dictionary<Vector3I, GridBlock> Blocks { get; }
     public Entity RootEntity { get; }
     public Vector3 LastPinnedPosition { get; set; }
+    public float LocalBoundsRadius { get; private set; }
 
     public CubeGrid(
         int id,
@@ -94,6 +95,26 @@ internal sealed class CubeGrid
         Blocks = blocks;
         RootEntity = rootEntity;
         LastPinnedPosition = rootPosition;
+        RefreshLocalBounds();
+    }
+
+    public void RefreshLocalBounds()
+    {
+        float maximumRadius = 0f;
+        foreach ((Vector3I cell, GridBlock block) in Blocks)
+        {
+            Vector3 center = cell.ToVector3() * CubeGridSystem.CellSize + block.LocalOffset;
+            Vector3 half = block.HalfExtents;
+            if (half.X <= 0f || half.Y <= 0f || half.Z <= 0f ||
+                !float.IsFinite(half.X) || !float.IsFinite(half.Y) || !float.IsFinite(half.Z))
+                half = new Vector3(CubeGridSystem.CellSize * 0.5f);
+
+            float radius = center.Length() + half.Length();
+            if (float.IsFinite(radius) && radius > maximumRadius)
+                maximumRadius = radius;
+        }
+
+        LocalBoundsRadius = maximumRadius;
     }
 }
 
@@ -137,6 +158,116 @@ internal sealed class CubeGridSystem : IDisposable
                 total += _grids[i].Blocks.Count;
             return total;
         }
+    }
+
+    public bool ResolveVerletParticle(
+        ref Vector3 worldPosition,
+        float particleRadius,
+        out Vector3 worldNormal)
+    {
+        worldNormal = Vector3.UnitY;
+        if (!float.IsFinite(worldPosition.X) ||
+            !float.IsFinite(worldPosition.Y) ||
+            !float.IsFinite(worldPosition.Z) ||
+            !float.IsFinite(particleRadius) || particleRadius <= 0f ||
+            _grids.Count == 0)
+            return false;
+
+        float bestPenetration = 0f;
+        Vector3 bestPosition = worldPosition;
+        Vector3 bestNormal = Vector3.UnitY;
+
+        for (int gridIndex = 0; gridIndex < _grids.Count; gridIndex++)
+        {
+            CubeGrid grid = _grids[gridIndex];
+            GetGridTransform(grid, out Vector3 rootPosition, out Quaternion rootRotation);
+            float broadphaseRadius = grid.LocalBoundsRadius + particleRadius;
+            if (Vector3.DistanceSquared(worldPosition, rootPosition) >
+                broadphaseRadius * broadphaseRadius)
+                continue;
+
+            Quaternion inverseRotation = Quaternion.Inverse(rootRotation);
+            Vector3 localPosition = Vector3.Transform(
+                worldPosition - rootPosition, inverseRotation);
+
+            foreach ((Vector3I cell, GridBlock block) in grid.Blocks)
+            {
+                if (block.BuildProgress < 0.5f)
+                    continue;
+
+                Vector3 center = GetBlockLocalCenter(cell, block);
+                Vector3 half = GetBlockHalfExtents(block);
+                Quaternion blockLocalRotation =
+                    (block.Type == GridBlockType.Wedge ||
+                     block.Type == GridBlockType.ArmorWedge) &&
+                    block.Facing != default
+                        ? RotationFromForward(block.Facing.ToVector3())
+                        : Quaternion.Identity;
+                Quaternion inverseBlockRotation = Quaternion.Inverse(blockLocalRotation);
+                Vector3 relative = Vector3.Transform(
+                    localPosition - center, inverseBlockRotation);
+                Vector3 closest = Vector3.Clamp(relative, -half, half);
+                Vector3 delta = relative - closest;
+                float distanceSquared = delta.LengthSquared();
+                Vector3 localNormal;
+                Vector3 correctedLocal;
+                float penetration;
+
+                if (distanceSquared > 1e-8f)
+                {
+                    float distance = MathF.Sqrt(distanceSquared);
+                    penetration = particleRadius - distance;
+                    if (penetration <= bestPenetration)
+                        continue;
+                    localNormal = delta / distance;
+                    correctedLocal = closest + localNormal * particleRadius;
+                }
+                else
+                {
+                    float faceX = half.X - MathF.Abs(relative.X);
+                    float faceY = half.Y - MathF.Abs(relative.Y);
+                    float faceZ = half.Z - MathF.Abs(relative.Z);
+                    if (faceX <= faceY && faceX <= faceZ)
+                    {
+                        float sign = relative.X >= 0f ? 1f : -1f;
+                        localNormal = new Vector3(sign, 0f, 0f);
+                        correctedLocal = new Vector3(sign * (half.X + particleRadius), relative.Y, relative.Z);
+                        penetration = faceX + particleRadius;
+                    }
+                    else if (faceY <= faceZ)
+                    {
+                        float sign = relative.Y >= 0f ? 1f : -1f;
+                        localNormal = new Vector3(0f, sign, 0f);
+                        correctedLocal = new Vector3(relative.X, sign * (half.Y + particleRadius), relative.Z);
+                        penetration = faceY + particleRadius;
+                    }
+                    else
+                    {
+                        float sign = relative.Z >= 0f ? 1f : -1f;
+                        localNormal = new Vector3(0f, 0f, sign);
+                        correctedLocal = new Vector3(relative.X, relative.Y, sign * (half.Z + particleRadius));
+                        penetration = faceZ + particleRadius;
+                    }
+
+                    if (penetration <= bestPenetration)
+                        continue;
+                }
+
+                bestPenetration = penetration;
+                Vector3 gridNormal = Vector3.Transform(localNormal, blockLocalRotation);
+                bestNormal = Vector3.Normalize(Vector3.Transform(gridNormal, rootRotation));
+                Vector3 gridCorrected = center +
+                    Vector3.Transform(correctedLocal, blockLocalRotation);
+                bestPosition = rootPosition + Vector3.Transform(gridCorrected, rootRotation);
+            }
+        }
+
+        if (bestPenetration <= 0f)
+            return false;
+
+        worldPosition = bestPosition;
+        worldNormal = bestNormal;
+        return true;
     }
 
     public CubeGrid SpawnStarterShip(Vector3 surfacePosition, Vector3 surfaceNormal) =>
@@ -257,6 +388,7 @@ internal sealed class CubeGridSystem : IDisposable
         grid.Blocks.Add(
             targetCell,
             new GridBlock(GridBlockType.FrameScaffold, 100f, 0f, shapeIndex));
+        grid.RefreshLocalBounds();
         TerrainDiagnostics.Grid($"BLOCK_PLACED grid={grid.Id} cell={targetCell} type=FrameScaffold " +
             $"progress=0 shapeIndex={shapeIndex}");
         return true;
@@ -675,6 +807,7 @@ internal sealed class CubeGridSystem : IDisposable
             return;
 
         grid.Blocks.Remove(cell);
+        grid.RefreshLocalBounds();
         foreach (Vector3I key in grid.Blocks.Keys.ToArray())
         {
             GridBlock item = grid.Blocks[key];
