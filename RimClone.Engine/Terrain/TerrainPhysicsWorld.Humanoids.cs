@@ -97,14 +97,24 @@ internal sealed partial class TerrainPhysicsWorld
 
         // An unresident terrain chunk still has an authoritative versioned SDF.
         // This fallback is terrain-only; it never invents CubeGrid contacts.
-        if (Vector3.Dot(supportUp, Vector3.UnitY) > 0.985f &&
-            TryFindTerrainDensityFoothold(
-                referencePosition,
-                castLift,
-                castDistance - castLift,
-                out surfacePosition,
-                out surfaceNormal))
-            return true;
+        if (Vector3.Dot(supportUp, Vector3.UnitY) > 0.985f)
+        {
+            TerrainDensitySnapshot source = _world.CaptureDensitySnapshot();
+            SparseBrickPhysicsState? sparseState = Volatile.Read(ref _sparseBrickState);
+            uint[]? pageTable = sparseState is not null &&
+                               sparseState.SourceVersion == source.Version
+                ? sparseState.PageTable
+                : null;
+            if (TryFindTerrainDensityFoothold(
+                    source,
+                    pageTable,
+                    referencePosition,
+                    castLift,
+                    castDistance - castLift,
+                    out surfacePosition,
+                    out surfaceNormal))
+                return true;
+        }
 
         return false;
     }
