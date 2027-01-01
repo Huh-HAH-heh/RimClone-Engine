@@ -1068,6 +1068,57 @@ internal sealed class HumanoidUnitSystem : IDisposable
         return true;
     }
 
+    private HumanoidBodyPart FindClosestBodyPart(
+        Unit unit,
+        Vector3 worldPosition,
+        out Vector3 partPosition)
+    {
+        bool useVerlet = unit.IsRagdoll && unit.Verlet.IsInitialized;
+        Vector3 modelRoot = GetModelRootWorld(unit);
+        float closestDistanceSquared = float.PositiveInfinity;
+        HumanoidBodyPart closestPart = HumanoidBodyPart.Torso;
+        partPosition = worldPosition;
+
+        for (int i = 0; i < (int)HumanoidBodyPart.Count; i++)
+        {
+            HumanoidBodyPart part = (HumanoidBodyPart)i;
+            int nodeIndex = VerletSdfRagdollSolver.GetNodeIndexForPart(part);
+            if (nodeIndex < 0)
+                continue;
+
+            Vector3 candidatePosition = useVerlet
+                ? unit.Verlet.GetNodePosition(nodeIndex)
+                : unit.Pose.GetBoneWorldPosition(
+                    GetBodyPartBone(part),
+                    modelRoot,
+                    unit.ModelScale,
+                    unit.BodyRotation);
+
+            float distanceSquared = Vector3.DistanceSquared(candidatePosition, worldPosition);
+            if (!float.IsFinite(distanceSquared) || distanceSquared >= closestDistanceSquared)
+                continue;
+
+            closestDistanceSquared = distanceSquared;
+            closestPart = part;
+            partPosition = candidatePosition;
+        }
+
+        return closestPart;
+    }
+
+    private static HumanoidBone GetBodyPartBone(HumanoidBodyPart part) => part switch
+    {
+        HumanoidBodyPart.Head => HumanoidBone.Head,
+        HumanoidBodyPart.Torso => HumanoidBone.Spine2,
+        HumanoidBodyPart.LeftArm => HumanoidBone.LeftArm,
+        HumanoidBodyPart.RightArm => HumanoidBone.RightArm,
+        HumanoidBodyPart.LeftHand => HumanoidBone.LeftHand,
+        HumanoidBodyPart.RightHand => HumanoidBone.RightHand,
+        HumanoidBodyPart.LeftLeg => HumanoidBone.LeftUpLeg,
+        HumanoidBodyPart.RightLeg => HumanoidBone.RightUpLeg,
+        _ => HumanoidBone.Hips
+    };
+
     private static Vector3 ImpactImpulse(Unit unit, Vector3 partPosition, bool explosive)
     {
         Vector3 away = partPosition - unit.Position;
