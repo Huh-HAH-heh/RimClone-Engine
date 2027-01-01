@@ -1008,27 +1008,35 @@ equipment without discarding clothing geometry or visor glow.
 
 ## Jolt Active Ragdoll
 
-Y, T, Shift+T and confirmed free fall activate the physical ragdoll. Capsule
-radii are scaled to 0.90× their base value to reduce overlap at activation.
-Current pose matrices feed `DisableParentChildCollisions` before creation
-and `Stabilize()` is checked before `CreateRagdoll`. Swing/twist spring
-settings remain configured, but both motors start in `Off` with zero maximum
-torque while the ragdoll is Fallen. During the short Recover phase, the runtime
-restores bounded torque and passes the current and upright poses to
+Y, T, Shift+T and confirmed free fall activate the physical ragdoll.
+Capsules use their full nominal radius; forearms and lower legs are 0.16 m
+longer overall. Every body uses `MotionQuality.LinearCast`, friction 0.90,
+restitution 0.05, linear damping 0.45 and angular damping 0.75. Current pose
+matrices feed `DisableParentChildCollisions` before creation and
+`Stabilize()` is checked before `CreateRagdoll`.
+
+BindPose directions define the local joint frames: twist axes follow the
+parent-to-child bone vector, and plane axes are projected from the anatomical
+forward/back direction into the perpendicular bend plane. Shoulders/hips use
+Pyramid swing limits of 55°/45° and ±25° twist; chest/head use 25°/20° and
+±20° twist. Elbows and knees use one-sided Hinge constraints: 0°..140° for
+elbows and 0°..135° for knees. Their remaining axial rotation is locked rather
+than allowed to reverse the joint. In Fallen, all hinge and swing/twist motors
+start Off with zero torque; only the 0.55 s Recover phase restores bounded
+motor torque and calls
 `Ragdoll.DriveToPoseUsingMotors(prevPose, targetPose, dt)`.
 
 
 ### Fallen/Recover motor and skinning invariants
 
-In Fallen, all swing/twist motors are explicitly Off and their maximum torque
-limits are zero. CharacterVirtual is synchronously released before the Jolt
-ragdoll continues under gravity. Motors are restored only in the short
-0.55 s Recover phase, where `DriveToPoseUsingMotors` is the only code path
-that drives the joints. After `Ragdoll.GetPose`, the runtime calls
+In Fallen, hinge and swing/twist motors are explicitly Off and their
+maximum torque limits are zero. CharacterVirtual is synchronously released
+before the Jolt ragdoll continues under gravity. Motors are restored only in
+the short 0.55 s Recover phase. After `Ragdoll.GetPose`, the runtime calls
 `CalculateJointStates` before reading local joint transforms. The skinned
-pose is rebuilt from BindPose, mapped relative to the Hips bind-root transform,
-and copied into the existing Vulkan bone palette without rebuilding GPU
-geometry.
+pose is rebuilt from BindPose; hand, foot and toe child rotations are restored
+to their imported local BindPose values before the existing Vulkan bone
+palette is written. No mesh or GPU geometry is rebuilt.
 
 ### Right-click humanoid movement
 

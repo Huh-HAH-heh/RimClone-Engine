@@ -403,7 +403,23 @@ internal sealed class HumanoidPoseEvaluator
             }
         }
 
+        // Hands, feet and toes are not physical ragdoll bodies. Restore their
+        // local bind rotations so they inherit the forearm/shin orientation
+        // without accumulating a second wrist/ankle twist.
+        RestoreBindLocalRotation(HumanoidBone.LeftHand);
+        RestoreBindLocalRotation(HumanoidBone.RightHand);
+        RestoreBindLocalRotation(HumanoidBone.LeftFoot);
+        RestoreBindLocalRotation(HumanoidBone.RightFoot);
+        RestoreBindLocalRotation(HumanoidBone.LeftToeBase);
+        RestoreBindLocalRotation(HumanoidBone.RightToeBase);
+        RebuildWorldMatrices();
         WriteSkinMatrices(skinningMatrices);
+    }
+
+    private void RestoreBindLocalRotation(HumanoidBone bone)
+    {
+        if (_rig.TryGetBoneNodeIndex(bone, out int nodeIndex))
+            _nodeLocalRotations[nodeIndex] = _rig.RigNodes[nodeIndex].BaseRotation;
     }
 
     private void SolveLeg(

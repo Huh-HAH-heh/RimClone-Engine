@@ -78,24 +78,36 @@ internal sealed partial class TerrainPhysicsWorld
         MotorState state = enabled ? MotorState.Position : MotorState.Off;
         float swingTorqueLimit = enabled ? 70f : 0f;
         float twistTorqueLimit = enabled ? 55f : 0f;
+        float hingeTorqueLimit = enabled ? 55f : 0f;
         int constraintCount = (int)ragdoll.GetConstraintCount();
 
         for (int i = 0; i < constraintCount; i++)
         {
             using TwoBodyConstraint baseConstraint = ragdoll.GetConstraint(i);
-            if (baseConstraint.GetSubType() != ConstraintSubType.SwingTwist)
-                continue;
+            ConstraintSubType subtype = baseConstraint.GetSubType();
 
-            SwingTwistConstraint constraint =
-                Unsafe.BitCast<TwoBodyConstraint, SwingTwistConstraint>(baseConstraint);
-            MotorSettings swingMotor = constraint.GetSwingMotorSettings();
-            MotorSettings twistMotor = constraint.GetTwistMotorSettings();
+            if (subtype == ConstraintSubType.SwingTwist)
+            {
+                SwingTwistConstraint constraint =
+                    Unsafe.BitCast<TwoBodyConstraint, SwingTwistConstraint>(baseConstraint);
+                MotorSettings swingMotor = constraint.GetSwingMotorSettings();
+                MotorSettings twistMotor = constraint.GetTwistMotorSettings();
 
-            swingMotor.SetMaxTorqueLimit(swingTorqueLimit);
-            twistMotor.SetMaxTorqueLimit(twistTorqueLimit);
-            constraint.SetSwingMotorState(state);
-            constraint.SetTwistMotorState(state);
-            constraint.ResetWarmStart();
+                swingMotor.SetMaxTorqueLimit(swingTorqueLimit);
+                twistMotor.SetMaxTorqueLimit(twistTorqueLimit);
+                constraint.SetSwingMotorState(state);
+                constraint.SetTwistMotorState(state);
+                constraint.ResetWarmStart();
+            }
+            else if (subtype == ConstraintSubType.Hinge)
+            {
+                HingeConstraint constraint =
+                    Unsafe.BitCast<TwoBodyConstraint, HingeConstraint>(baseConstraint);
+                MotorSettings motor = constraint.GetMotorSettings();
+                motor.SetMaxTorqueLimit(hingeTorqueLimit);
+                constraint.SetMotorState(state);
+                constraint.ResetWarmStart();
+            }
         }
     }
 
@@ -187,9 +199,11 @@ internal sealed partial class TerrainPhysicsWorld
                 body.SetShape(shape);
                 body.SetMotionType(MotionType.Dynamic);
                 body.SetObjectLayer(DynamicObjectLayer);
-                body.SetFriction(0.65f);
-                body.SetLinearDamping(0.08f);
-                body.SetAngularDamping(0.22f);
+                body.SetMotionQuality(MotionQuality.LinearCast);
+                body.SetFriction(0.90f);
+                body.SetRestitution(0.05f);
+                body.SetLinearDamping(0.45f);
+                body.SetAngularDamping(0.75f);
 
                 int parentIndex = parents[i];
                 if (parentIndex < 0)
@@ -203,36 +217,98 @@ internal sealed partial class TerrainPhysicsWorld
                 Matrix4x4 childWorld = rig.GetBindPoseNodeWorldMatrix(childNode);
                 Matrix4x4 parentWorld = rig.GetBindPoseNodeWorldMatrix(parentNode);
                 if (!Matrix4x4.Invert(parentWorld, out Matrix4x4 inverseParent) ||
+                    !Matrix4x4.Decompose(parentWorld, out _, out Quaternion parentRotation, out Vector3 parentPosition) ||
+                    !Matrix4x4.Decompose(childWorld, out _, out Quaternion childRotation, out Vector3 childPosition) ||
                     !Matrix4x4.Decompose(
                         childWorld * inverseParent,
-                        out _,
-                        out _,
-                        out Vector3 childOffset))
-                    throw new InvalidDataException($"Invalid ragdoll rest transform for {bones[i]}.");
+                        out _, out _, out Vector3 childOffset))
+                    throw new InvalidDataException($"Invalid bind-pose constraint frame for {bones[i]}.");
 
-                using var constraint = SwingTwistConstraintSettings.Create();
-                constraint.SetSpace(ConstraintSpace.LocalToBodyCOM);
-                constraint.SetPosition1(ToFloat3(childOffset * modelScale));
-                constraint.SetPosition2(default);
-                constraint.SetNormalHalfConeAngle(0.82f);
-                constraint.SetPlaneHalfConeAngle(0.82f);
-                constraint.SetTwistMinAngle(-0.90f);
-                constraint.SetTwistMaxAngle(0.90f);
-                constraint.SetMaxFrictionTorque(1.2f);
+                HumanoidJointProfile profile = HumanoidRagdollDefinition.GetProfile(bones[i]);
+                if (profile.Kind == HumanoidJointConstraintKind.None)
+                    throw new InvalidDataException($"Missing ragdoll joint profile for {bones[i]}.");
 
-                using var swingMotor = MotorSettings.Create(
-                    frequency: 3.0f,
-                    damping: 0.92f,
-                    forceLimit: 70f,
-                    torqueLimit: 70f);
-                using var twistMotor = MotorSettings.Create(
-                    frequency: 2.6f,
-                    damping: 0.95f,
-                    forceLimit: 55f,
-                    torqueLimit: 55f);
-                constraint.SetSwingMotorSettings(swingMotor);
-                constraint.SetTwistMotorSettings(twistMotor);
-                settings.SetPartToParent(i, constraint);
+                Vector3 boneAxisModel = childPosition - parentPosition;
+                float boneLengthSquared = boneAxisModel.LengthSquared();
+                if (!float.IsFinite(boneLengthSquared) || boneLengthSquared < 1e-8f)
+                    throw new InvalidDataException($"Invalid bind-pose bone direction for {bones[i]}.");
+                boneAxisModel /= MathF.Sqrt(boneLengthSquared);
+
+                Vector3 bendDirectionModel = profile.BendDirection -
+                    boneAxisModel * Vector3.Dot(profile.BendDirection, boneAxisModel);
+                float bendLengthSquared = bendDirectionModel.LengthSquared();
+                if (!float.IsFinite(bendLengthSquared) || bendLengthSquared < 1e-8f)
+                    throw new InvalidDataException($"Invalid anatomical bend plane for {bones[i]}.");
+                bendDirectionModel /= MathF.Sqrt(bendLengthSquared);
+
+                // Constraint vectors are specified in each body's local COM frame.
+                // Transforming the same BindPose directions into both body frames
+                // keeps the two reference frames aligned at the physical rest pose.
+                Vector3 twistAxis1 = ToLocalDirection(boneAxisModel, parentRotation);
+                Vector3 twistAxis2 = ToLocalDirection(boneAxisModel, childRotation);
+                Vector3 planeAxis1 = ToLocalDirection(bendDirectionModel, parentRotation);
+                Vector3 planeAxis2 = ToLocalDirection(bendDirectionModel, childRotation);
+                Vector3 hingeAxisModel = Vector3.Normalize(
+                    Vector3.Cross(boneAxisModel, bendDirectionModel));
+
+                if (profile.Kind == HumanoidJointConstraintKind.Hinge)
+                {
+                    // Knees and elbows are true one-way hinges. Jolt's SwingTwist
+                    // cone exposes symmetric half angles only; a hinge gives the
+                    // exact [0, max] flexion range and locks reverse bending/twist.
+                    using var constraint = HingeConstraintSettings.Create();
+                    constraint.SetSpace(ConstraintSpace.LocalToBodyCOM);
+                    constraint.SetPoint1(ToFloat3(childOffset * modelScale));
+                    constraint.SetPoint2(default);
+                    constraint.SetHingeAxis1(ToFloat3(
+                        ToLocalDirection(hingeAxisModel, parentRotation)));
+                    constraint.SetHingeAxis2(ToFloat3(
+                        ToLocalDirection(hingeAxisModel, childRotation)));
+                    constraint.SetNormalAxis1(ToFloat3(twistAxis1));
+                    constraint.SetNormalAxis2(ToFloat3(twistAxis2));
+                    constraint.SetLimitsMin(0f);
+                    constraint.SetLimitsMax(profile.HingeMaxAngleRadians);
+                    constraint.SetMaxFrictionTorque(1.2f);
+
+                    using var hingeMotor = MotorSettings.Create(
+                        frequency: 2.6f,
+                        damping: 0.95f,
+                        forceLimit: 55f,
+                        torqueLimit: 55f);
+                    constraint.SetMotorSettings(hingeMotor);
+                    settings.SetPartToParent(i, constraint);
+                }
+                else
+                {
+                    using var constraint = SwingTwistConstraintSettings.Create();
+                    constraint.SetSpace(ConstraintSpace.LocalToBodyCOM);
+                    constraint.SetPosition1(ToFloat3(childOffset * modelScale));
+                    constraint.SetPosition2(default);
+                    constraint.SetTwistAxis1(ToFloat3(twistAxis1));
+                    constraint.SetTwistAxis2(ToFloat3(twistAxis2));
+                    constraint.SetPlaneAxis1(ToFloat3(planeAxis1));
+                    constraint.SetPlaneAxis2(ToFloat3(planeAxis2));
+                    constraint.SetSwingType(SwingType.Pyramid);
+                    constraint.SetNormalHalfConeAngle(profile.NormalHalfConeRadians);
+                    constraint.SetPlaneHalfConeAngle(profile.PlaneHalfConeRadians);
+                    constraint.SetTwistMinAngle(-profile.TwistLimitRadians);
+                    constraint.SetTwistMaxAngle(profile.TwistLimitRadians);
+                    constraint.SetMaxFrictionTorque(1.2f);
+
+                    using var swingMotor = MotorSettings.Create(
+                        frequency: 3.0f,
+                        damping: 0.92f,
+                        forceLimit: 70f,
+                        torqueLimit: 70f);
+                    using var twistMotor = MotorSettings.Create(
+                        frequency: 2.6f,
+                        damping: 0.95f,
+                        forceLimit: 55f,
+                        torqueLimit: 55f);
+                    constraint.SetSwingMotorSettings(swingMotor);
+                    constraint.SetTwistMotorSettings(twistMotor);
+                    settings.SetPartToParent(i, constraint);
+                }
             }
 
             settings.CalculateBodyIndexToConstraintIndex();
@@ -251,6 +327,16 @@ internal sealed partial class TerrainPhysicsWorld
                 skeleton.Dispose();
             }
         }
+    }
+
+    private static Vector3 ToLocalDirection(Vector3 modelDirection, Quaternion bindWorldRotation)
+    {
+        Vector3 local = Vector3.Transform(
+            modelDirection, Quaternion.Inverse(Quaternion.Normalize(bindWorldRotation)));
+        float lengthSquared = local.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-8f)
+            throw new InvalidDataException("Invalid local humanoid ragdoll constraint axis.");
+        return local / MathF.Sqrt(lengthSquared);
     }
 
     internal void SpawnHumanoidLimbFragment(
