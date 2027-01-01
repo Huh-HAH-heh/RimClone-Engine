@@ -77,7 +77,7 @@ internal static class HumanoidRagdollDefinition
             new(
                 HumanoidJointConstraintKind.Hinge,
                 0f, 0f, 0f,
-                135f * DegreesToRadians,
+                130f * DegreesToRadians,
                 -Vector3.UnitZ),
 
         // Shoulders and hips: broad but anatomical swing, limited axial twist.
@@ -85,9 +85,9 @@ internal static class HumanoidRagdollDefinition
         HumanoidBone.LeftUpLeg or HumanoidBone.RightUpLeg =>
             new(
                 HumanoidJointConstraintKind.SwingTwist,
-                55f * DegreesToRadians,
-                45f * DegreesToRadians,
-                25f * DegreesToRadians,
+                105f * DegreesToRadians,
+                95f * DegreesToRadians,
+                40f * DegreesToRadians,
                 0f,
                 Vector3.UnitZ),
 

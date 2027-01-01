@@ -30,6 +30,7 @@ internal sealed class FootholdQuery : IDisposable
 
     private readonly TerrainPhysicsWorld _physics;
     private readonly Shape _sphere;
+    private readonly Shape _movementSphere;
     private readonly ShapeCastSettings _settings;
     private TerrainDensitySnapshot? _source;
     private uint[]? _pageTable;
@@ -40,6 +41,8 @@ internal sealed class FootholdQuery : IDisposable
         _physics = physics ?? throw new ArgumentNullException(nameof(physics));
         using SphereShapeSettings sphereSettings = SphereShapeSettings.Create(SphereRadius);
         _sphere = sphereSettings.CreateShape();
+        using SphereShapeSettings movementSphereSettings = SphereShapeSettings.Create(0.20f);
+        _movementSphere = movementSphereSettings.CreateShape();
         _settings = ShapeCastSettings.Create();
         _settings.SetBackFaceMode(BackFaceMode.CollideWithBackFaces);
     }
@@ -104,6 +107,73 @@ internal sealed class FootholdQuery : IDisposable
         }
 
         return false;
+    }
+
+    internal Vector3 ClipMovement(
+        Vector3 capsuleCenter,
+        Vector3 displacement,
+        float capsuleHeight,
+        Vector3 capsuleUp)
+    {
+        float lengthSquared = displacement.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-8f ||
+            !IsFinite(capsuleCenter) || !float.IsFinite(capsuleHeight) || capsuleHeight <= 0f ||
+            !_physics.HasHumanoidPhysicsSupportBodies)
+            return displacement;
+
+        float upLengthSquared = capsuleUp.LengthSquared();
+        capsuleUp = float.IsFinite(upLengthSquared) && upLengthSquared > 1e-8f
+            ? capsuleUp / MathF.Sqrt(upLengthSquared)
+            : Vector3.UnitY;
+
+        const float radius = 0.20f;
+        float segmentHalfHeight = MathF.Max(0f, capsuleHeight * 0.5f - radius);
+        float nearestFraction = 1f;
+        float length = MathF.Sqrt(lengthSquared);
+        NarrowPhaseQuery query = _physics.GetFootholdNarrowPhaseQuery();
+        Span<ShapeCastResult> hits = stackalloc ShapeCastResult[MaximumHits];
+
+        // Three spheres sweep the capsule axis. The persistent body filter
+        // excludes terrain MeshShapes and leaves CubeGrid/dynamic blockers.
+        for (int level = -1; level <= 1; level++)
+        {
+            Vector3 startPosition = capsuleCenter + capsuleUp * (segmentHalfHeight * level);
+            Vector3 endPosition = startPosition + displacement;
+            float3 start = new(startPosition.X, startPosition.Y, startPosition.Z);
+            AABox bounds = AABox.Create(start, radius);
+            AABox endBounds = AABox.Create(
+                new float3(endPosition.X, endPosition.Y, endPosition.Z), radius);
+            bounds.Encapsulate(in endBounds);
+            RShapeCast cast = new()
+            {
+                Shape = _movementSphere,
+                Scale = new float3(1f, 1f, 1f),
+                CenterOfMassStart = float4x4.CreateTranslation(start),
+                Direction = new float3(displacement.X, displacement.Y, displacement.Z),
+                ShapeWorldBounds = bounds
+            };
+
+            uint written = query.CastShape(
+                in cast, _settings, default, hits, out _,
+                bodyFilter: _physics.HumanoidCollisionBodyFilter);
+            for (int i = 0; i < (int)written; i++)
+            {
+                ShapeCastResult hit = hits[i];
+                if (hit.BodyID2 == uint.MaxValue ||
+                    !float.IsFinite(hit.Fraction) ||
+                    hit.Fraction < 0f || hit.Fraction > 1f ||
+                    hit.Fraction >= nearestFraction ||
+                    !_physics.IsHumanoidPhysicsSupportBody(hit.BodyID2))
+                    continue;
+                nearestFraction = hit.Fraction;
+            }
+        }
+
+        if (nearestFraction >= 1f)
+            return displacement;
+        float allowedFraction = Math.Clamp(
+            nearestFraction - 0.025f / MathF.Max(length, 0.025f), 0f, 1f);
+        return displacement * allowedFraction;
     }
 
     private bool TryFindPhysicsSupport(
@@ -198,6 +268,7 @@ internal sealed class FootholdQuery : IDisposable
             return;
         _disposed = true;
         _settings.Dispose();
+        _movementSphere.Dispose();
         _sphere.Dispose();
         _source = null;
         _pageTable = null;

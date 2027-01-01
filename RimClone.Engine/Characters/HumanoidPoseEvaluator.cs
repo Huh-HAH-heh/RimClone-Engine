@@ -19,8 +19,10 @@ internal sealed class HumanoidPoseEvaluator
     private readonly Vector3[] _nodeTranslations;
     private readonly float _leftFootSoleOffset;
     private readonly float _rightFootSoleOffset;
-    private readonly Matrix4x4[] _ragdollJointWorldMatrices =
-        new Matrix4x4[HumanoidRagdollDefinition.Bones.Length];
+    private readonly float4x4[] _ragdollJointWorldMatrices =
+        new float4x4[HumanoidRagdollDefinition.Bones.Length];
+    private readonly Quaternion[] _ragdollBindCorrectionRotations =
+        new Quaternion[HumanoidRagdollDefinition.Bones.Length];
     private readonly ProceduralHumanoidAnimator _procedural;
 
     public HumanoidPoseEvaluator(HumanoidRigAsset rig)
@@ -44,6 +46,20 @@ internal sealed class HumanoidPoseEvaluator
         }
         _nodeLocalRotations = new Quaternion[nodeCount];
         _nodeTranslations = new Vector3[nodeCount];
+        ReadOnlySpan<HumanoidBone> ragdollBones = HumanoidRagdollDefinition.Bones;
+        for (int i = 0; i < ragdollBones.Length; i++)
+        {
+            if (!rig.TryGetBoneNodeIndex(ragdollBones[i], out int nodeIndex))
+                continue;
+            int parentNode = rig.GetNodeParentIndex(nodeIndex);
+            Quaternion parentBindWorld = parentNode >= 0
+                ? _bindPoseWorldRotations[parentNode]
+                : Quaternion.Identity;
+            _ragdollBindCorrectionRotations[i] = Quaternion.Normalize(
+                Quaternion.Inverse(_bindPoseWorldRotations[nodeIndex]) *
+                parentBindWorld *
+                rig.RigNodes[nodeIndex].BaseRotation);
+        }
         _leftFootSoleOffset = MathF.Max(
             0f, GetBindPoseBonePosition(HumanoidBone.LeftFoot).Y - rig.BindPoseMinY);
         _rightFootSoleOffset = MathF.Max(
@@ -326,20 +342,21 @@ internal sealed class HumanoidPoseEvaluator
     }
 
     public void ApplyRagdollPose(
-        SkeletonPose pose,
-        float modelScale,
+        Ragdoll ragdoll,
         Quaternion bodyRotation,
         Span<Matrix4x4> skinningMatrices)
     {
-        // Ragdoll.GetPose writes joint matrices and RootOffset; it does not
-        // refresh JointState. Rebuild the local states before reading the pose.
-        pose.CalculateJointStates();
-        ReadOnlySpan<SkeletalAnimation.JointState> states = pose.GetJoints();
+        if (ragdoll.IsNull())
+            throw new ArgumentException("Ragdoll handle is null.", nameof(ragdoll));
+        ValidatePalette(skinningMatrices);
+
+        // Jolt supplies actual world transforms for all eleven physical
+        // capsules; do not reconstruct them from local SkeletonPose states.
+        ragdoll.GetPose(out _, _ragdollJointWorldMatrices);
         ReadOnlySpan<HumanoidBone> bones = HumanoidRagdollDefinition.Bones;
-        ReadOnlySpan<int> parents = HumanoidRagdollDefinition.ParentIndices;
-        if (states.Length != bones.Length)
+        if (bones.Length != _ragdollJointWorldMatrices.Length)
             throw new InvalidOperationException(
-                $"Jolt ragdoll pose has {states.Length} joints; expected {bones.Length}.");
+                $"Jolt ragdoll returned {_ragdollJointWorldMatrices.Length} matrices; expected {bones.Length}.");
 
         ReadOnlySpan<HumanoidRigNode> nodes = _rig.RigNodes;
         for (int i = 0; i < nodes.Length; i++)
@@ -350,68 +367,51 @@ internal sealed class HumanoidPoseEvaluator
         }
         RebuildWorldMatrices();
 
-        if (!_rig.TryGetBoneNodeIndex(HumanoidBone.Hips, out int rootNodeIndex))
-            throw new InvalidDataException("Rig is missing the ragdoll root Hips bone.");
-        Matrix4x4 bindRootWorld = _rig.GetBindPoseNodeWorldMatrix(rootNodeIndex);
-
         bodyRotation = bodyRotation.LengthSquared() > 1e-6f
             ? Quaternion.Normalize(bodyRotation)
             : Quaternion.Identity;
-        Matrix4x4 inverseYawMatrix =
-            Matrix4x4.CreateFromQuaternion(Quaternion.Inverse(bodyRotation));
+        Quaternion inverseBodyRotation = Quaternion.Inverse(bodyRotation);
+
         for (int i = 0; i < bones.Length; i++)
         {
             if (!_rig.TryGetBoneNodeIndex(bones[i], out int nodeIndex))
                 continue;
+            if (!float4x4.Decompose(
+                    _ragdollJointWorldMatrices[i],
+                    out _,
+                    out floatQuat rawCapsuleRotation,
+                    out _))
+                continue;
 
-            SkeletalAnimation.JointState state = states[i];
-            Quaternion rotation = Quaternion.Normalize(new Quaternion(
-                state.Rotation.X, state.Rotation.Y, state.Rotation.Z, state.Rotation.W));
-            Vector3 translation = new(
-                state.Translation.X / MathF.Max(modelScale, 1e-4f),
-                state.Translation.Y / MathF.Max(modelScale, 1e-4f),
-                state.Translation.Z / MathF.Max(modelScale, 1e-4f));
-            Matrix4x4 ragdollLocal =
-                Matrix4x4.CreateFromQuaternion(rotation) *
-                Matrix4x4.CreateTranslation(translation);
+            Quaternion capsuleWorldRotation = new(
+                rawCapsuleRotation.X,
+                rawCapsuleRotation.Y,
+                rawCapsuleRotation.Z,
+                rawCapsuleRotation.W);
+            float rotationLengthSquared = capsuleWorldRotation.LengthSquared();
+            if (!float.IsFinite(rotationLengthSquared) || rotationLengthSquared < 1e-8f)
+                continue;
+            capsuleWorldRotation = Quaternion.Normalize(capsuleWorldRotation);
 
-            // The instance carries yaw in world space. Remove it from the
-            // ragdoll's accumulated transforms before converting back to rig locals.
-            int parentJoint = parents[i];
-            Matrix4x4 ragdollWorld = parentJoint >= 0
-                ? ragdollLocal * _ragdollJointWorldMatrices[parentJoint]
-                : ragdollLocal;
-            _ragdollJointWorldMatrices[i] = ragdollWorld;
-            // The root body's translation lives in RootOffset. Re-attach the
-            // imported Hips bind transform after removing the instance rotation.
-            Matrix4x4 desiredRigWorld =
-                ragdollWorld * inverseYawMatrix * bindRootWorld;
+            // Remove entity/root rotation, then convert the actual capsule
+            // orientation into the SS3D parent-local frame with bind correction.
+            Quaternion capsuleRigWorldRotation = Quaternion.Normalize(
+                inverseBodyRotation * capsuleWorldRotation);
+            int parentNode = _rig.GetNodeParentIndex(nodeIndex);
+            Quaternion parentWorldRotation = parentNode >= 0
+                ? _nodeWorldRotations[parentNode]
+                : Quaternion.Identity;
+            Quaternion localRotation = Quaternion.Normalize(
+                Quaternion.Inverse(parentWorldRotation) *
+                capsuleRigWorldRotation *
+                _ragdollBindCorrectionRotations[i]);
 
-            int rigParent = _rig.GetNodeParentIndex(nodeIndex);
-            Matrix4x4 rigLocal = desiredRigWorld;
-            if (rigParent >= 0)
-            {
-                if (!Matrix4x4.Invert(_nodeWorldMatrices[rigParent], out Matrix4x4 inverseRigParent))
-                    continue;
-                rigLocal *= inverseRigParent;
-            }
-
-            if (Matrix4x4.Decompose(
-                    rigLocal,
-                    out Vector3 scale,
-                    out Quaternion localRotation,
-                    out Vector3 localTranslation))
-            {
-                _nodeScales[nodeIndex] = scale;
-                _nodeLocalRotations[nodeIndex] = Quaternion.Normalize(localRotation);
-                _nodeTranslations[nodeIndex] = localTranslation;
-                RebuildWorldMatrices();
-            }
+            _nodeLocalRotations[nodeIndex] = localRotation;
+            RebuildWorldMatrices();
         }
 
-        // Hands, feet and toes are not physical ragdoll bodies. Restore their
-        // local bind rotations so they inherit the forearm/shin orientation
-        // without accumulating a second wrist/ankle twist.
+        // These limbs have no physical capsules; keep the imported local bind
+        // rotations so they inherit forearm/shin motion without extra bends.
         RestoreBindLocalRotation(HumanoidBone.LeftHand);
         RestoreBindLocalRotation(HumanoidBone.RightHand);
         RestoreBindLocalRotation(HumanoidBone.LeftFoot);

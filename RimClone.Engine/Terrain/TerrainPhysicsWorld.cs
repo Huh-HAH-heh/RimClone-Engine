@@ -51,9 +51,9 @@ internal sealed partial class TerrainPhysicsWorld : IDisposable
     private readonly HashSet<uint> _reportedFellThroughBodies = new(64);
     private SparseBrickPhysicsState? _sparseBrickState;
     private const int MaximumWireframeSegments = 48_000;
-    private const int MaximumChunkBuildBatchSize = 4;
+    private const int MaximumChunkBuildBatchSize = 2;
     private const int MaximumSynchronousCoverageBuildsPerFrame = 2;
-    private const int MaximumSynchronousEditChunkBuilds = 16;
+    private const int MaximumSynchronousEditChunkBuilds = 2;
     private HashSet<TerrainPhysicsChunkCoord> _desiredChunks = new();
     private HashSet<TerrainPhysicsChunkCoord> _nextDesiredChunks = new();
     private readonly HashSet<TerrainPhysicsChunkCoord> _queuedChunks = new();

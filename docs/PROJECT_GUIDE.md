@@ -503,9 +503,8 @@ the rest-pose hierarchy, evaluates each joint matrix using the inverse-bind
 matrices, and measures the weighted skinned vertex bounds. The model scale is
 `1.80 / BindPoseHeight`; the render pivot uses the measured bind-pose minimum
 Y, so the nominal sole plane is at the sampled ground contact rather than a
-fixed capsule-center offset. The render pivot is the physical lower plane of
-CharacterVirtual (center position minus half the current capsule height),
-shifted by BindPoseMinY. Terrain elevation affects only
+fixed capsule-center offset. The render pivot is the live unit's lower support plane (center position
+minus half the current stance capsule height), shifted by BindPoseMinY. Terrain elevation affects only
 HumanoidRenderInstance.Position; it is removed before pelvis/IK math and never
 enters local Hips translation or the skinning palette. The 67-joint rig fits
 the 128-joint palette limit.
@@ -559,11 +558,11 @@ body pitch/roll; the head and upper chest track the sandbox
 cursor with `LookAt`, and nearby targets activate arm reach IK. The prone
 pose lays the spine forward and adds a crawl arm cycle.
 
-Each mannequin owns a Jolt `CharacterVirtual`; its shape is selected from a
-cached 64-level capsule ramp between 0.55 m and 1.80 m. The exact transition
-landmarks are 0.55 m prone, 1.05 m at the crouch boundary, and 1.80 m standing.
-Capsule shape changes preserve the lower contact plane and use Jolt's
-penetration check.
+Living mannequins own no Jolt `CharacterVirtual`. HumanoidUnitSystem advances
+their position and velocity directly, using the continuous SDF zero crossing
+and gradient for vertical support. Stance changes update only the kinematic
+capsule height and preserve its lower support plane; short Jolt sphere sweeps
+clip movement against CubeGrid and non-terrain dynamic bodies.
 
 In Entity Sandbox, `Spawn Humanoid (U)` or hotkey `U` spawns at the current
 `SandboxTargetPos`. The mannequin then patrols around its spawn point.
@@ -573,8 +572,8 @@ The panel exposes Stance Height, Lean and the tactical wardrobe toggle.
 
 Jolt Ragdoll is connected to humanoid hit/explosion events. Y activates it
 manually, while T and Shift+T activate it after a valid point hit or explosion.
-Automatic ragdoll is limited to confirmed free fall: CharacterVirtual must be
-unsupported for at least 0.40 s and have vertical velocity below -6.0 m/s.
+Automatic ragdoll is limited to confirmed free fall: the direct-SDF unit must
+be unsupported for at least 0.40 s and have vertical velocity below -6.0 m/s.
 Running down a slope or missing a foothold probe alone never activates it.
 The humanoid limit is 24 units.
 
@@ -697,8 +696,8 @@ QuadrupedDrone. Для humanoid `C` задаёт присед, `Z` — prone, `Q
 
 A geometry edit is committed to `TerrainStorageBlock`; the SparseBrick page patch/page table is committed before Jolt sees that source version. The Jolt cook bounds may expand to newly allocated 32 m pages, but the per-unit 8 m reseat notification uses only the exact changed density-sample bounds, not the page-allocation envelope. A 16 m chunk is meshed as 16 × 16 × 16 cells with 17 nodes per axis at `chunkMin + (x,y,z) × 1 m`, including both boundary node planes. Adjacent chunks use identical global samples and therefore share the seam plane. The mesher reads the committed density snapshot (so Carve and Raise deltas are included) and the same Q8 trilinear field as the visible shader. `AirPageIndex`/`SolidPageIndex` remain constant-time fast paths only when no stored source block intersects the Q8 sample; a committed density override bypasses the old sentinel and is re-encoded from `TerrainDensitySnapshot` before meshing. Triangle winding is checked against the central-difference field gradient at the centroid, with solid/air fallback only for a degenerate gradient. Jolt's physical `MeshShape` contacts are one-sided; ray-query backface flags do not change rigid-body contacts. Support recovery rays and `FootholdQuery` filter hits to resident terrain/CubeGrid bodies and request backface hits for query accuracy. `F6` and the HUD checkbox draw cached resident Jolt triangle edges and the B-test cube outline. `B`, toggling `F6`, and every geometry brush stroke run a terrain-only Jolt `CastRay` (brush checks use the actual brush center, even with the wireframe overlay hidden); inspect measured `deltaY` in `PHYSICS_SDF_ALIGNMENT_CHECK`; only colliders with the exact active `sourceVersion` are considered, and `aligned05cm=true` means `abs(deltaY) < 0.05 m`.
 
-When a rebuilt static terrain mesh has triangles, the old static Jolt body is removed and destroyed and a new static body is created from the new `MeshShape`. The updated chunk AABB is expanded by 4 m and passed to `ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result removes the previous collider. Dynamic rigid bodies use `MotionQuality.LinearCast`. Before each Jolt step, active Dynamic bodies share a global synchronous coverage budget of two critical chunk builds per physics update (center and lower-Y support); the remaining chunks in current and predicted `position + velocity × 0.2 s` 3×3×3 coverage are queued for background cooking. A chunk is current-version resident when it has either a live Jolt `MeshShape` or an explicit empty evaluation (`TriangleCount == 0`, `EvaluatedSourceVersion == source.Version`); empty air/solid chunks therefore count toward coverage without inventing a BodyID. `evaluatedEmptyChunks` is reported with residency failures. Brush edits process all affected required chunks in ascending priority by distance to the nearest active humanoid, then distance to the actual brush center. Up to 16 affected chunks are rebuilt synchronously in the edit frame (the 6 m brush plus 4 m halo normally fits); excess chunks are queued. The async worker still cooks batches of up to four off-thread, with up to four ready colliders installed on the main thread per frame. Every cook receives an immutable `TerrainDensitySnapshot` and the exact immutable `SparseBrickPhysicsState` captured together on the main thread; a worker never re-reads the latest page table after its source snapshot has been captured. `TerrainDensitySnapshot.GetDensity` reads committed Carve/Raise overrides before falling back to the cached procedural `TerrainDensitySource`. If the pair is already out of sync, the cook is deferred, `VERSION_SYNC_DEFERRED` is emitted, and affected chunks are requeued for the next frame; a version race never throws from the mesh worker. Worker results are rejected when their source version is stale or the chunk is no longer desired. Existing colliders may remain as temporary support while a fresh version cooks, but are not reported as current-version coverage. Dynamic body spawn paths for test bodies, blueprint bodies and CubeGrids prepare their critical support before adding the body; static-to-dynamic transitions do the same. Sleeping bodies do not keep distant terrain pinned.
-Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` (including `evaluatedEmptyChunks`), `BODY_FELL_THROUGH_TERRAIN`, `PHYSICS_DIRTY_EDIT`, `PHYSICS_ON_TERRAIN_EDIT` (`scheduledChunks`, `immediateAttempts`, `maxSyncChunks=16`, and brush center), `PHYSICS_CHUNK_BATCH_STARTED`, `PHYSICS_CHUNK_BATCH_COMPLETE`, `PHYSICS_CHUNK_ACTIVATION`, `PHYSICS_CHUNK_INSTALLED`, `TERRAIN_EDIT_PENETRATION_EJECT`, `TERRAIN_COLLAPSE_RAGDOLL_TRIGGER`, and `GRID_SUPPORT_LOST`.
+When a rebuilt static terrain mesh has triangles, the old static Jolt body is removed and destroyed and a new static body is created from the new `MeshShape`. The updated chunk AABB is expanded by 4 m and passed to `ActivateBodiesInAABox` after the new body enters BroadPhase. An empty result removes the previous collider. Dynamic rigid bodies use `MotionQuality.LinearCast`. Before each Jolt step, active Dynamic bodies share a global synchronous coverage budget of two critical chunk builds per physics update (center and lower-Y support); the remaining chunks in current and predicted `position + velocity × 0.2 s` 3×3×3 coverage are queued for background cooking. A chunk is current-version resident when it has either a live Jolt `MeshShape` or an explicit empty evaluation (`TriangleCount == 0`, `EvaluatedSourceVersion == source.Version`); empty air/solid chunks therefore count toward coverage without inventing a BodyID. `evaluatedEmptyChunks` is reported with residency failures. Brush edits process all affected required chunks in ascending priority by distance to the nearest active humanoid, then distance to the actual brush center. Up to two nearest affected chunks (prioritized by active actor/ragdoll distance and brush center) are rebuilt synchronously in the edit frame; all remaining chunks are queued for background cooking. The worker cooks batches of up to two off-thread, and no more than two completed colliders are installed on the main thread per frame. Every cook receives an immutable `TerrainDensitySnapshot` and the exact immutable `SparseBrickPhysicsState` captured together on the main thread; a worker never re-reads the latest page table after its source snapshot has been captured. `TerrainDensitySnapshot.GetDensity` reads committed Carve/Raise overrides before falling back to the cached procedural `TerrainDensitySource`. If the pair is already out of sync, the cook is deferred, `VERSION_SYNC_DEFERRED` is emitted, and affected chunks are requeued for the next frame; a version race never throws from the mesh worker. Worker results are rejected when their source version is stale or the chunk is no longer desired. Existing colliders may remain as temporary support while a fresh version cooks, but are not reported as current-version coverage. Dynamic body spawn paths for test bodies, blueprint bodies and CubeGrids prepare their critical support before adding the body; static-to-dynamic transitions do the same. Sleeping bodies do not keep distant terrain pinned.
+Useful events include `PHYSICS_BODY_TERRAIN_COVERAGE`, `PHYSICS_BODY_TERRAIN_RESIDENCY_FAILED` (including `evaluatedEmptyChunks`), `BODY_FELL_THROUGH_TERRAIN`, `PHYSICS_DIRTY_EDIT`, `PHYSICS_ON_TERRAIN_EDIT` (`scheduledChunks`, `immediateAttempts`, `maxSyncChunks=2`, and brush center), `PHYSICS_CHUNK_BATCH_STARTED`, `PHYSICS_CHUNK_BATCH_COMPLETE`, `PHYSICS_CHUNK_ACTIVATION`, `PHYSICS_CHUNK_INSTALLED`, `TERRAIN_EDIT_PENETRATION_EJECT`, `TERRAIN_COLLAPSE_RAGDOLL_TRIGGER`, and `GRID_SUPPORT_LOST`.
 
 
 ### Cook-Torrance entity rendering
@@ -824,17 +823,17 @@ fragments cannot glow cyan.
 
 ## Jolt humanoid ragdolls, severing, Zero-G and drag
 
-The SS3D unit system uses Jolt CharacterVirtual while upright for collisions
-with CubeGrid and dynamic objects. Terrain is not a CharacterVirtual collision
-body: capsule support and both planted/swinging foot queries come directly from
-the continuous terrain SDF. A confirmed free fall requires neither Jolt
-physical support nor a valid local SDF foothold for at least 0.40 s, with
-world vertical velocity below -6.0 m/s. There is no height-drop or
-steep-slope auto-trigger. On a manual action, hit, explosion or confirmed fall,
-HumanoidUnitSystem copies the current procedural SS3D pose into SkeletonPose,
-creates the 11-body Jolt Ragdoll in the same PhysicsSystem, then disposes
-CharacterVirtual. The inherited capsule velocity is capped at 12 m/s before
-transfer to ragdoll bodies.
+Living SS3D units never create or update Jolt CharacterVirtual. HumanoidUnitSystem
+advances their position and velocity directly; continuous SparseBrick SDF
+zero-crossings and gradients provide terrain support, while short Jolt sphere
+sweeps are used only to clip movement against CubeGrid and non-terrain dynamic
+bodies. Confirmed free fall requires neither physical support nor a valid local
+SDF foothold for at least 0.40 s, with world vertical velocity below -6.0 m/s.
+There is no height-drop or steep-slope auto-trigger. On a manual action, hit,
+explosion or confirmed fall, the current procedural SS3D pose is copied into
+SkeletonPose and the 11-body Jolt Ragdoll is created in the same PhysicsSystem.
+The live unit has no Jolt character to dispose; its kinematic velocity is capped
+at 12 m/s and transferred to ragdoll bodies.
 
 
 
@@ -845,24 +844,24 @@ Hips, Spine2, Head, left/right upper arm and forearm, and left/right thigh
 and shin. Each body is a capsule, with parent-first joints and
 SwingTwistConstraintSettings limits in LocalToBodyCOM space. The shared
 Skeleton and RagdollSettings are created once per TerrainPhysicsWorld; every
-unit owns its own Ragdoll and SkeletonPose. Ragdoll bodies use the existing
+unit's activation SkeletonPose is only a creation input; runtime skinning is
+read from the live Jolt capsule matrices. Ragdoll bodies use the existing
 DynamicObject layer and collide with terrain and dynamic objects. Before each
 ragdoll is activated, `PinHumanoidRagdollTerrain` synchronously cooks the local
 resident terrain chunks around the fall zone. The 11 capsule centerlines
 (head, chest, pelvis, shoulders/forearms and thighs/shins) are sampled against
 the same versioned SparseBrick SDF as the renderer. Any sample with
-`sdf < capsuleRadius + 0.06 m` moves the capsule outward along the SDF gradient;
-the pass is repeated until all centerline samples have clearance. Only then
-does the ragdoll enter the Jolt world. A throttled post-activation pass handles
-later terrain contacts, and the ragdoll's local chunk pins are released when it
-is removed.
+`sdf < capsuleRadius + 0.06 m` moves the capsule outward along the SDF gradient.
+This projection runs exactly once before insertion into the Jolt world; there
+is no periodic post-activation repositioning. The ragdoll's local chunk pins
+are released when it is removed.
 
 Before each CreateRagdoll, the current SkeletonPose joint matrices are passed to
 `RagdollSettings.DisableParentChildCollisions`; Brutal.Jolt creates and assigns
 a GroupFilterTable, disables parent/child pairs and filters currently
 overlapping capsule pairs. `Stabilize()` is checked immediately before native
-ragdoll creation. CharacterVirtual is disposed only after the ragdoll has been
-created, posed and added to the same Jolt PhysicsSystem.
+ragdoll creation. All joint motors start Off with `MaxTorque = 0`; living
+units do not own a CharacterVirtual lifecycle.
 
 
 GetParts() is a borrowed NativeHandleSpan: part handles are edited in place
@@ -899,15 +898,15 @@ BODY_PART_SEVERED and RAGDOLL_STATE transitions.
 
 ### Zero-G, magnetic boots and EVA
 
-Zero-G disables CharacterVirtual gravity by sending a zero gravity vector to
-ExtendedUpdate. The EVA impulse controls modify a damped six-axis velocity
-state (translation and angular pitch/yaw/roll); in ragdoll mode the same
-world applies a zero gravity factor to every Jolt body. Magnetic boots scan
+Zero-G disables gravity in the direct-SDF kinematic update. The EVA impulse
+controls modify a damped six-axis velocity state (translation and angular
+pitch/yaw/roll); in ragdoll mode the same world applies a zero gravity factor
+to every Jolt body. Magnetic boots scan
 the six cardinal support directions for resident CubeGrid physics bodies.
-When a grid surface is found, CharacterVirtual up is aligned to its support
-normal, movement and foot-step targets are projected into that surface
-plane, and the skinned rig root is rotated to match it. Grid contacts use
-the Jolt character controller; ordinary ground support remains on the direct
+When a grid surface is found, the live unit up vector is aligned to its support
+normal, movement and foot-step targets are projected into that surface plane,
+and the skinned rig root is rotated to match it. Grid contact uses short
+non-terrain Jolt sphere casts; ordinary ground support remains on the direct
 SparseBrick SDF. When no grid is attached, the unit is in free EVA flight and
 thruster impulses remain available even when the MagBoots toggle is on.
 
@@ -971,12 +970,10 @@ normal with the same 0.75-voxel central-difference gradient as
 by the GPU raymarch, so a living foot does not switch between an SDF surface
 and a separate Jolt triangle approximation.
 
-Jolt `SphereShape` casts remain only for physical support from CubeGrid and
-other non-terrain bodies. The persistent `ManagedBodyFilter` excludes every
-resident terrain `MeshShape` before narrow phase; the same filter is passed to
-CharacterVirtual `ExtendedUpdate`, `RefreshContacts`, `SetShape` and magnetic
-Grid support rays. If no physical bodies are present, a foot query does no
-Jolt cast at all. Living units do not call `EnsureTerrainCollidersAt` and do
+Jolt `SphereShape` casts remain only for physical support and horizontal
+movement clipping against CubeGrid and other non-terrain bodies. The persistent
+`ManagedBodyFilter` excludes every resident terrain `MeshShape` before narrow
+phase. If no physical bodies are present, a foot query does no Jolt cast at all. Living units do not call `EnsureTerrainCollidersAt` and do
 not pin the 16 m terrain chunk window as they walk.
 
 `SporeGaitSolver` consumes the unit's single distance-driven gait phase.
@@ -987,8 +984,8 @@ if it lies outside the thigh's reachable radius it is rejected rather than
 clamped off the zero surface. The live capsule is corrected against the same
 continuous SDF and inward normal velocity is removed at the support plane.
 Terrain edit notifications are source-versioned per unit, so a given edit is
-consumed once. `[NAV] FOOTHOLD_MISS reason=no-local-stride-support` is
-rate-limited to one per five seconds per gait solver. F7 shows support rings,
+consumed once. A missed local foot probe never scales down unit movement;
+the continuous SDF remains the terrain support authority on slopes. F7 shows support rings,
 surface normals, and the trajectory arc from the planted foot to its next
 target.
 
@@ -1003,7 +1000,7 @@ Every pose starts from the imported BindPose. Both upper arms are rotated
 from their upper-arm-to-forearm bind vectors to a 72-degree-down orientation
 with a small forward bias. The forearms receive a 16-degree forward bend.
 Arms swing in opposition to the legs, with amplitude scaled by actual
-horizontal CharacterVirtual movement.
+horizontal direct-SDF movement.
 
 The gait phase advances only by `planarCapsuleDisplacement / 0.78 m`.
 Below 0.08 m/s it exponentially settles to the neutral stance, so a unit
@@ -1029,13 +1026,12 @@ equipment without discarding clothing geometry or visor glow.
 Y, T, Shift+T and confirmed free fall activate the physical ragdoll.
 Immediately before creation, the current direct-SDF foot support is queried
 and the complete pose/root offset is raised by 0.08 m along its contact normal;
-when no support is found, the normalized CharacterVirtual up vector is used.
-This translates all eleven capsule bodies together without changing their
-relative pose. Upright CharacterVirtual does not cast against terrain
-triangles: every frame its capsule foot gap is evaluated against the continuous
-SparseBrick SDF, and a capsule within 0.10 m of the support plane is corrected
-to a 0.04 m clearance while inward normal velocity is removed. Jolt contacts
-remain active for Grid and dynamic objects only.
+when no support is found, the normalized live-unit up vector is used. This
+translates all eleven capsule bodies together without changing their relative
+pose. The live kinematic capsule foot gap is evaluated against the continuous
+SparseBrick SDF, and a capsule within 0.12 m of the support plane is corrected
+to a 0.04 m clearance while inward normal velocity is removed. Jolt casts clip
+movement against Grid and dynamic objects only.
 
 After a geometry brush within 8 m of an upright unit, terrain-edit reconciliation
 uses the same versioned trilinear SDF as the renderer. A foot gap below -0.02 m
@@ -1047,32 +1043,34 @@ the unit immediately activates Jolt ragdoll with reason `terrain-collapse`,
 preserving its current pose and velocity so it falls into the newly carved
 space. Zero-G ragdolls skip terrain recovery. Capsules use their full nominal radius;
 forearms and lower legs are 0.16 m longer overall. Every body uses
-`MotionQuality.LinearCast`, friction 0.90,
-restitution 0.05, linear damping 0.45 and angular damping 0.75. Current pose
+`MotionQuality.LinearCast`, friction 0.92,
+restitution 0.02, linear damping 0.55 and angular damping 0.85. Current pose
 matrices feed `DisableParentChildCollisions` before creation and
 `Stabilize()` is checked before `CreateRagdoll`.
 
 BindPose directions define the local joint frames: twist axes follow the
 parent-to-child bone vector, and plane axes are projected from the anatomical
 forward/back direction into the perpendicular bend plane. Shoulders/hips use
-Pyramid swing limits of 55°/45° and ±25° twist; chest/head use 25°/20° and
-±20° twist. Elbows and knees use one-sided Hinge constraints with a 0°..135° flexion range. While the hinge blocks reverse bending, it also locks axial twist instead of permitting a separate ±10° range. Their remaining axial rotation is locked rather
-than allowed to reverse the joint. In Fallen, all hinge and swing/twist motors
-start Off with zero torque; only the 0.55 s Recover phase restores bounded
-motor torque and calls
-`Ragdoll.DriveToPoseUsingMotors(prevPose, targetPose, dt)`.
+Pyramid swing limits of 105°/95° and ±40° twist let shoulders and hips fold
+under body weight; chest/head use 25°/20° and ±20° twist. Elbows and knees use
+one-sided Hinge constraints with elbow flexion at 0°..135° and rearward knee
+flexion at 0°..130°. Every hinge and swing/twist motor remains Off with zero
+maximum torque while the ragdoll falls, lies on the ground and sleeps.
 
 
-### Fallen/Recover motor and skinning invariants
+### Fallen ragdoll and direct SDF skinning invariants
 
-In Fallen, hinge and swing/twist motors are explicitly Off and their
-maximum torque limits are zero. CharacterVirtual is synchronously released
-before the Jolt ragdoll continues under gravity. Motors are restored only in
-the short 0.55 s Recover phase. After `Ragdoll.GetPose`, the runtime calls
-`CalculateJointStates` before reading local joint transforms. The skinned
-pose is rebuilt from BindPose; hand, foot and toe child rotations are restored
-to their imported local BindPose values before the existing Vulkan bone
-palette is written. No mesh or GPU geometry is rebuilt.
+Joint motors remain Off with zero maximum torque for the entire physical
+ragdoll lifetime. There is no motorized Recover phase and no periodic
+post-activation SDF capsule projection: the only +0.06 m projection occurs
+once before the ragdoll enters Jolt. Friction 0.92, restitution 0.02, linear
+damping 0.55 and angular damping 0.85 let the bodies settle and sleep in Jolt.
+Ragdoll.GetPose(out rootOffset, Span<float4x4>) supplies the actual world
+capsule matrices each render update. The pose evaluator removes the entity
+rotation, converts each capsule world rotation into its SS3D parent-local
+rotation with the precomputed bind correction, and keeps non-physical hands,
+feet and toes at their imported local BindPose rotations. The existing Vulkan
+bone palette and immutable mesh buffers are reused.
 
 ### Right-click humanoid movement
 

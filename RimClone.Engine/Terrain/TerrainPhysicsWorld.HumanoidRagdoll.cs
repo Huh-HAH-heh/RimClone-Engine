@@ -68,7 +68,7 @@ internal sealed partial class TerrainPhysicsWorld
                     "Could not synchronously pin terrain colliders around the humanoid ragdoll.");
             int projectedCapsules = ProjectHumanoidRagdollCapsules(
                 ragdoll, Activation.DontActivate, clearanceMeters: 0.06f);
-            SetHumanoidRagdollMotors(ragdoll, enabled: false);
+            SetHumanoidRagdollMotors(ragdoll);
             ragdoll.ResetWarmStart();
             ragdoll.AddToPhysicsSystem(Activation.Activate);
             TerrainDiagnostics.Engine(
@@ -85,33 +85,26 @@ internal sealed partial class TerrainPhysicsWorld
         }
     }
 
-    internal void SetHumanoidRagdollMotors(Ragdoll ragdoll, bool enabled)
+    internal void SetHumanoidRagdollMotors(Ragdoll ragdoll)
     {
         if (ragdoll.IsNull())
             return;
 
-        MotorState state = enabled ? MotorState.Position : MotorState.Off;
-        float swingTorqueLimit = enabled ? 70f : 0f;
-        float twistTorqueLimit = enabled ? 55f : 0f;
-        float hingeTorqueLimit = enabled ? 55f : 0f;
         int constraintCount = (int)ragdoll.GetConstraintCount();
-
         for (int i = 0; i < constraintCount; i++)
         {
             using TwoBodyConstraint baseConstraint = ragdoll.GetConstraint(i);
             ConstraintSubType subtype = baseConstraint.GetSubType();
-
             if (subtype == ConstraintSubType.SwingTwist)
             {
                 SwingTwistConstraint constraint =
                     Unsafe.BitCast<TwoBodyConstraint, SwingTwistConstraint>(baseConstraint);
                 MotorSettings swingMotor = constraint.GetSwingMotorSettings();
                 MotorSettings twistMotor = constraint.GetTwistMotorSettings();
-
-                swingMotor.SetMaxTorqueLimit(swingTorqueLimit);
-                twistMotor.SetMaxTorqueLimit(twistTorqueLimit);
-                constraint.SetSwingMotorState(state);
-                constraint.SetTwistMotorState(state);
+                swingMotor.SetMaxTorqueLimit(0f);
+                twistMotor.SetMaxTorqueLimit(0f);
+                constraint.SetSwingMotorState(MotorState.Off);
+                constraint.SetTwistMotorState(MotorState.Off);
                 constraint.ResetWarmStart();
             }
             else if (subtype == ConstraintSubType.Hinge)
@@ -119,8 +112,8 @@ internal sealed partial class TerrainPhysicsWorld
                 HingeConstraint constraint =
                     Unsafe.BitCast<TwoBodyConstraint, HingeConstraint>(baseConstraint);
                 MotorSettings motor = constraint.GetMotorSettings();
-                motor.SetMaxTorqueLimit(hingeTorqueLimit);
-                constraint.SetMotorState(state);
+                motor.SetMaxTorqueLimit(0f);
+                constraint.SetMotorState(MotorState.Off);
                 constraint.ResetWarmStart();
             }
         }
@@ -145,14 +138,6 @@ internal sealed partial class TerrainPhysicsWorld
         float gravityFactor = zeroGravity ? 0f : 1f;
         for (int i = 0; i < bodyIds.Length; i++)
             _bodyInterface.SetGravityFactor(bodyIds[i], gravityFactor);
-    }
-
-    internal int RecoverHumanoidRagdollPenetrations(Ragdoll ragdoll)
-    {
-        if (ragdoll.IsNull())
-            return 0;
-        return ProjectHumanoidRagdollCapsules(
-            ragdoll, Activation.Activate, clearanceMeters: 0.06f);
     }
 
     private bool PinHumanoidRagdollTerrain(
@@ -445,10 +430,10 @@ internal sealed partial class TerrainPhysicsWorld
                 body.SetMotionType(MotionType.Dynamic);
                 body.SetObjectLayer(DynamicObjectLayer);
                 body.SetMotionQuality(MotionQuality.LinearCast);
-                body.SetFriction(0.90f);
-                body.SetRestitution(0.05f);
-                body.SetLinearDamping(0.45f);
-                body.SetAngularDamping(0.75f);
+                body.SetFriction(0.92f);
+                body.SetRestitution(0.02f);
+                body.SetLinearDamping(0.55f);
+                body.SetAngularDamping(0.85f);
 
                 int parentIndex = parents[i];
                 if (parentIndex < 0)
@@ -519,7 +504,7 @@ internal sealed partial class TerrainPhysicsWorld
                         frequency: 2.6f,
                         damping: 0.95f,
                         forceLimit: 55f,
-                        torqueLimit: 55f);
+                        torqueLimit: 0f);
                     constraint.SetMotorSettings(hingeMotor);
                     settings.SetPartToParent(i, constraint);
                 }
@@ -544,12 +529,12 @@ internal sealed partial class TerrainPhysicsWorld
                         frequency: 3.0f,
                         damping: 0.92f,
                         forceLimit: 70f,
-                        torqueLimit: 70f);
+                        torqueLimit: 0f);
                     using var twistMotor = MotorSettings.Create(
                         frequency: 2.6f,
                         damping: 0.95f,
                         forceLimit: 55f,
-                        torqueLimit: 55f);
+                        torqueLimit: 0f);
                     constraint.SetSwingMotorSettings(swingMotor);
                     constraint.SetTwistMotorSettings(twistMotor);
                     settings.SetPartToParent(i, constraint);

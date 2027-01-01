@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Numerics;
-using RimClone.Engine.Diagnostics;
 using RimClone.Engine.Navigation;
 
 namespace RimClone.Engine.Characters;
@@ -38,13 +36,11 @@ internal sealed class SporeGaitSolver
     private Vector3 _supportUp = Vector3.UnitY;
     private SporeFootPose _left;
     private SporeFootPose _right;
-    private long _lastMissLogTimestamp;
     private float _gaitPhase;
-    private float _movementScale = 1f;
 
     public float GaitPhase => _gaitPhase;
-    public float MovementScale => _movementScale;
-    public bool IsBlocked => _movementScale < 0.98f;
+    public float MovementScale => 1f;
+    public bool IsBlocked => false;
     public bool LandedThisUpdate { get; private set; }
     public SporeFootPose Left => _left;
     public SporeFootPose Right => _right;
@@ -66,7 +62,6 @@ internal sealed class SporeGaitSolver
         right = NormalizeOnPlane(right, _supportUp, Vector3.UnitX);
         forward = NormalizeOnPlane(forward, _supportUp, Vector3.UnitZ);
         _gaitPhase = 0f;
-        _lastMissLogTimestamp = 0;
         LandedThisUpdate = false;
 
         _left = BuildFoot(
@@ -75,7 +70,6 @@ internal sealed class SporeGaitSolver
         _right = BuildFoot(
             1f, 0.5f, hipWorld, rightThighWorld, right, forward,
             footholds, maxLegLength);
-        _movementScale = HasSupport ? 1f : 0f;
     }
 
     public void Update(
@@ -116,26 +110,8 @@ internal sealed class SporeGaitSolver
             (leftWasSwinging && _left.IsPlanted) ||
             (rightWasSwinging && _right.IsPlanted);
 
-        bool blocked = !HasSupport;
-        if (blocked)
-        {
-            long now = Stopwatch.GetTimestamp();
-            if (_lastMissLogTimestamp == 0 ||
-                now - _lastMissLogTimestamp >= Stopwatch.Frequency * 5)
-            {
-                TerrainDiagnostics.Sim(
-                    "[NAV] FOOTHOLD_MISS reason=no-local-stride-support hip=" + hipWorld);
-                _lastMissLogTimestamp = now;
-            }
-        }
-
-        float targetScale = blocked ? 0f : 1f;
-        float response = blocked ? 10f : 4f;
-        float blend = 1f - MathF.Exp(-deltaTime * response);
-        _movementScale = Math.Clamp(
-            _movementScale + (targetScale - _movementScale) * blend,
-            0f,
-            1f);
+        // A local foot probe miss never brakes the live unit: continuous SDF
+        // support remains authoritative, including on steep terrain.
         _gaitPhase = Fraction(cycle) * MathF.Tau;
     }
 
