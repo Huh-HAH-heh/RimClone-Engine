@@ -1036,8 +1036,13 @@ signed-distance gradient and particle radius. Both SDF and CubeGrid contacts
 apply a 0.45 Position-Based damping blend to PrevPosition after depenetration.
 CubeGrid collision is a direct oriented-block test against each grid's local
 block centers and half-extents; the particle is expelled through its nearest
-box face. Each frame has six deterministic passes ordered as distance
-constraints, grab target, anatomical limits, and finally world contacts.
+box face. In every pass, after the 15 node contacts, five additional SDF probes
+cover the Hips-Chest torso segment (0.155 m), both upper legs (0.095 m) and
+both upper arms (0.085 m). A penetrating midpoint moves both endpoints by the
+same gradient correction, preserving segment length exactly; both endpoint
+velocities receive contact damping. Each frame has six deterministic passes
+ordered as distance constraints, grab target, anatomical limits, and finally
+world contacts.
 
 The solver uses 23 distance constraints (including the 0.65-stiffness
 Hips-to-Head spine brace, two 0.65-stiffness Chest-to-Arm braces and four
@@ -1057,8 +1062,12 @@ clears its particle and constraint arrays.
 HumanoidPoseEvaluator builds the SS3D pose from 10 parent-child directions
 in the 15-node graph. It aligns each BindPose bone direction to its current
 Verlet direction, applies a twist correction against the live torso forward/up
-reference frame, converts the result to parent-local rotation and writes the
-existing GPU skinning palette. The torso basis is derived only from the live
+reference frame, and switches the roll reference to the limb bend-plane normal
+when the normalized upper/lower direction cross product squared exceeds 0.06
+(about a 15-degree bend). Both thigh/lower-leg and upper-arm/forearm bones
+therefore share their joint's bend plane instead of depending on a near-singular
+torso-forward projection. It then converts the result to parent-local rotation
+and writes the existing GPU skinning palette. The torso basis is derived only from the live
 particle positions: hips-to-chest Up and the combined left/right shoulder and
 hip spans for Right, then Cross(Up, Right) for Forward. It is not sign-aligned
 to BindPose or spawn forward, so a ragdoll may lie facing either direction.

@@ -27,6 +27,15 @@ internal sealed class VerletSdfRagdollSolver
     private const float AnatomicalLimitStiffness = 0.25f;
     private const float GrabStiffness = 0.82f;
 
+    private static readonly (int A, int B, float Radius)[] MidSegmentCollisionDefinitions =
+    [
+        (0, 1, 0.155f),
+        (9, 10, 0.095f),
+        (12, 13, 0.095f),
+        (3, 4, 0.085f),
+        (6, 7, 0.085f)
+    ];
+
     private static readonly (int A, int B, float Stiffness)[] ConstraintDefinitions =
     [
         (0, 1, 1f), (1, 2, 1f),
@@ -310,6 +319,8 @@ internal sealed class VerletSdfRagdollSolver
                     ApplyContactDamping(ref node);
                 }
             }
+
+            SatisfyMidSegmentSdfCollisions(footholds);
         }
 
         float deadzoneSquared = VelocityDeadzone * VelocityDeadzone;
@@ -481,6 +492,30 @@ internal sealed class VerletSdfRagdollSolver
         ref VerletNode node = ref _nodes[_grabNodeIndex];
         node.Position = Vector3.Lerp(node.Position, _grabTarget, GrabStiffness);
         node.PrevPosition = Vector3.Lerp(node.PrevPosition, _grabTarget, GrabStiffness);
+    }
+
+    private void SatisfyMidSegmentSdfCollisions(FootholdQuery footholds)
+    {
+        for (int i = 0; i < MidSegmentCollisionDefinitions.Length; i++)
+        {
+            (int aIndex, int bIndex, float radius) = MidSegmentCollisionDefinitions[i];
+            ref VerletNode a = ref _nodes[aIndex];
+            ref VerletNode b = ref _nodes[bIndex];
+            Vector3 midpoint = (a.Position + b.Position) * 0.5f;
+
+            if (!footholds.TrySampleRenderedSdf(midpoint, out float sdf) ||
+                sdf >= radius)
+                continue;
+
+            Vector3 normal = NormalizeOr(
+                footholds.SampleRenderedSdfNormal(midpoint),
+                Vector3.UnitY);
+            Vector3 correction = normal * (radius - sdf);
+            a.Position += correction;
+            b.Position += correction;
+            ApplyContactDamping(ref a);
+            ApplyContactDamping(ref b);
+        }
     }
 
     private static void ApplyContactDamping(ref VerletNode node)

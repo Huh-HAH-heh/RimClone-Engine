@@ -394,11 +394,16 @@ internal sealed class HumanoidPoseEvaluator
             if (currentDirection.LengthSquared() < 1e-8f)
                 continue;
 
+            Vector3 limbRollReference = ResolveLimbBendReference(
+                binding.StartNode,
+                binding.EndNode,
+                localPositions,
+                torsoForward);
             Quaternion desiredWorldRotation = AlignBoneWithTorsoFrame(
                 binding.BindDirection,
                 currentDirection,
                 binding.BindWorldRotation,
-                torsoForward,
+                limbRollReference,
                 torsoUp,
                 torsoRight);
             Quaternion parentWorldRotation = binding.ParentNode >= 0
@@ -552,11 +557,62 @@ internal sealed class HumanoidPoseEvaluator
         RebuildWorldMatrices();
     }
 
+    private static Vector3 ResolveLimbBendReference(
+        int startNode,
+        int endNode,
+        ReadOnlySpan<Vector3> positions,
+        Vector3 torsoForward)
+    {
+        int upperStart;
+        int joint;
+        int lowerEnd;
+        if ((startNode == 3 && endNode == 4) || (startNode == 4 && endNode == 5))
+        {
+            upperStart = 3;
+            joint = 4;
+            lowerEnd = 5;
+        }
+        else if ((startNode == 6 && endNode == 7) || (startNode == 7 && endNode == 8))
+        {
+            upperStart = 6;
+            joint = 7;
+            lowerEnd = 8;
+        }
+        else if ((startNode == 9 && endNode == 10) || (startNode == 10 && endNode == 11))
+        {
+            upperStart = 9;
+            joint = 10;
+            lowerEnd = 11;
+        }
+        else if ((startNode == 12 && endNode == 13) || (startNode == 13 && endNode == 14))
+        {
+            upperStart = 12;
+            joint = 13;
+            lowerEnd = 14;
+        }
+        else
+        {
+            return torsoForward;
+        }
+
+        Vector3 upperDirection = NormalizeOr(
+            positions[joint] - positions[upperStart],
+            Vector3.UnitY);
+        Vector3 lowerDirection = NormalizeOr(
+            positions[lowerEnd] - positions[joint],
+            upperDirection);
+        Vector3 bendNormal = Vector3.Cross(upperDirection, lowerDirection);
+        float bendLengthSquared = bendNormal.LengthSquared();
+        return float.IsFinite(bendLengthSquared) && bendLengthSquared > 0.06f
+            ? bendNormal / MathF.Sqrt(bendLengthSquared)
+            : torsoForward;
+    }
+
     private static Quaternion AlignBoneWithTorsoFrame(
         Vector3 bindDirection,
         Vector3 currentDirection,
         Quaternion bindWorldRotation,
-        Vector3 torsoForward,
+        Vector3 rollReference,
         Vector3 torsoUp,
         Vector3 torsoRight)
     {
@@ -568,7 +624,7 @@ internal sealed class HumanoidPoseEvaluator
         Vector3 targetReference;
         if (!TryProjectRollReference(
                 Vector3.Transform(Vector3.UnitZ, bindWorldRotation),
-                torsoForward, from, to,
+                rollReference, from, to,
                 out sourceReference, out targetReference) &&
             !TryProjectRollReference(
                 Vector3.Transform(Vector3.UnitY, bindWorldRotation),
