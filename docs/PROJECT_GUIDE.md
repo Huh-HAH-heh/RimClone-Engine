@@ -840,10 +840,12 @@ The particle graph has 15 world-space points, with no rotational inertia:
 0 Hips, 1 Chest, 2 Head; 3/4/5 LeftArm/LeftForeArm/LeftHand;
 6/7/8 RightArm/RightForeArm/RightHand; 9/10/11 LeftUpLeg/LeftLeg/LeftFoot;
 12/13/14 RightUpLeg/RightLeg/RightFoot. Each VerletNode stores Position,
-PrevPosition, Radius and PinWeight. The solver captures its initial positions
-from the current SS3D pose; every DistanceConstraint.RestLength is measured
-from the corresponding pair of BindPose world points, so the relaxed body
-starts from imported proportions rather than arbitrary target lengths.
+PrevPosition, Radius and PinWeight. Particle radii follow the visible body
+envelope: Hips/Chest 0.16 m, Head/UpperArms/Thighs 0.10 m, Forearms/Knees
+0.075 m and Hands/Feet 0.05 m. The solver captures initial positions from the
+current SS3D pose; every DistanceConstraint.RestLength is measured from the
+corresponding pair of BindPose world points, so the relaxed body starts from
+imported proportions rather than arbitrary target lengths.
 Twenty-three structural and cross-body distance constraints preserve the torso,
 arms and legs. Chest-to-shoulder links and the direct Hips-to-Head spine brace
 use 0.65 stiffness, avoiding a rigid frame that fights terrain contact. Four
@@ -883,12 +885,14 @@ HumanoidPoseEvaluator.ApplyVerletRagdollPose maps each parent-child particle
 direction to the corresponding SS3D bone from its BindPose direction. It first
 aligns the segment axis, then removes twist ambiguity by matching a projected
 BindPose forward/up/right reference to the live torso forward/up/right frame.
-That reference frame is reconstructed from the hips-to-chest axis, shoulder
-span and hip span, preserving live torso roll while preventing axial bone
-flips.
-Hand, foot and toe local BindPose rotations are retained while inheriting
-their forearm/shin directions. The existing skinning palette, immutable mesh buffers
-and wardrobe geometry remain unchanged.
+The torso frame comes directly from current particle hips/chest, shoulder and
+hip spans; its Forward is Cross(Up, Right), without a sign flip against the
+spawn pose. Only the Hips node translation follows particle 0 (converted into
+its parent-local space). Every child bone retains its imported BindPose
+LocalTranslation, so spine, chest, head and limb bone lengths cannot stretch
+during pose reconstruction. Shoulder, hand, foot, toe and finger rotations
+remain at BindPose. The existing skinning palette, immutable mesh buffers and
+wardrobe geometry remain unchanged.
 
 The eight BodyPart records retain Hp/MaxHp, DamageType and
 Attached/Severed/Prosthetic state. A severe impact still updates the visible
@@ -1041,7 +1045,8 @@ Hips-to-Head spine brace, two 0.65-stiffness Chest-to-Arm braces and four
 0.25 positional stiffness, and no pole or hip-flex minimum-distance impulses.
 Contact is always the final operation in each of the six passes; the 0.0025 m
 velocity deadzone removes micro-motion. Verlet integration clamps dt to
-0.001-0.02 s to bound gravity's quadratic contribution. Besides ordinary low-motion sleep, the solver forcibly sleeps
+0.001-0.02 s to bound gravity's quadratic contribution. Particle collision
+radii use the same 0.16/0.10/0.075/0.05 m anatomical envelope documented above. Besides ordinary low-motion sleep, the solver forcibly sleeps
 after 3.0 s once Hips has moved less than 0.05 m in a 0.5 s window, snapping all
 PrevPosition values to Position. TryConsumeTerrainEditNear checks the terrain
 source version and wakes the solver if a brush edit overlaps the ragdoll

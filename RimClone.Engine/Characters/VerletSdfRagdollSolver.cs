@@ -83,13 +83,14 @@ internal sealed class VerletSdfRagdollSolver
             1f / 240f,
             0.05f);
 
+        // Particle radii approximate the visible anatomical envelope.
         ReadOnlySpan<float> radii =
         [
-            0.16f, 0.15f, 0.13f,
-            0.09f, 0.075f, 0.06f,
-            0.09f, 0.075f, 0.06f,
-            0.115f, 0.095f, 0.09f,
-            0.115f, 0.095f, 0.09f
+            0.16f, 0.16f, 0.10f,
+            0.10f, 0.075f, 0.05f,
+            0.10f, 0.075f, 0.05f,
+            0.10f, 0.075f, 0.05f,
+            0.10f, 0.075f, 0.05f
         ];
 
         for (int i = 0; i < NodeCount; i++)

@@ -362,7 +362,27 @@ internal sealed class HumanoidPoseEvaluator
             Vector3.Cross(torsoUp, torsoRight),
             Vector3.UnitZ);
 
+        // Build BindPose parent transforms first. Hips is the only joint whose
+        // translation follows the particle graph; child offsets remain intact.
         RebuildWorldMatrices();
+        if (_rig.TryGetBoneNodeIndex(HumanoidBone.Hips, out int hipsNodeIndex))
+        {
+            int hipsParentIndex = _rig.GetNodeParentIndex(hipsNodeIndex);
+            Vector3 hipsTranslation = localPositions[0];
+            if (hipsParentIndex >= 0)
+            {
+                if (!Matrix4x4.Invert(
+                        _nodeWorldMatrices[hipsParentIndex],
+                        out Matrix4x4 inverseParent))
+                    throw new InvalidOperationException(
+                        "Humanoid Hips parent transform is not invertible.");
+                hipsTranslation = Vector3.Transform(hipsTranslation, inverseParent);
+            }
+
+            _nodeTranslations[hipsNodeIndex] = hipsTranslation;
+        }
+        RebuildWorldMatrices();
+
         for (int i = 0; i < _verletBindings.Length; i++)
         {
             VerletBoneBinding binding = _verletBindings[i];
@@ -389,8 +409,10 @@ internal sealed class HumanoidPoseEvaluator
             RebuildWorldMatrices();
         }
 
-        // Hands/toes keep their BindPose roll and inherit forearm/shin direction.
-        // Body roll is carried by the shoulder/hip basis computed by UnitSystem.
+        // Auxiliary joints retain their clean BindPose rotations. Shoulder
+        // and finger nodes are not part of _verletBindings and remain untouched.
+        RestoreBindLocalRotation(HumanoidBone.LeftShoulder);
+        RestoreBindLocalRotation(HumanoidBone.RightShoulder);
         RestoreBindLocalRotation(HumanoidBone.LeftHand);
         RestoreBindLocalRotation(HumanoidBone.RightHand);
         RestoreBindLocalRotation(HumanoidBone.LeftFoot);
