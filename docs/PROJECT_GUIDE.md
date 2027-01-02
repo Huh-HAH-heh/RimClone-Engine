@@ -139,7 +139,7 @@ F5 вызывает `SpawnTestPair`: рядом с камерой создают
 | `RimClone.Engine/Terrain/RaiseTerrainBrush.cs`, `LowerTerrainBrush.cs`, `CarveTerrainBrush.cs`, `FillTerrainBrush.cs`, `SmoothTerrainBrush.cs`, `FlattenTerrainBrush.cs`, `PaintTerrainBrush.cs` | Отдельные небольшие реализации пользовательских кистей, каждая делегирует соответствующей операции мира. |
 | `RimClone.Engine/Terrain/TerrainPhysicsWorld.cs`, `TerrainPhysicsWorld.HumanoidInteraction.cs` | Общий Jolt world для colliders/сущностей и helpers поддержки CubeGrid/захвата обычных динамических тел; humanoid Verlet ragdoll не создаёт Jolt bodies. |
 | `RimClone.Engine/Simulation/EntityComponents.cs`, `EntitySimulation.cs` | Arch.Core ECS: unmanaged transforms, Jolt body links, structural graph refs и дочерние render-module entities. |
-| `RimClone.Engine/Characters/VerletSdfRagdollSolver.cs` | 15 Verlet-частиц, BindPose DistanceConstraints, pole/anti-collapse связи, шесть циклов релаксации, SparseBrick SDF/CubeGrid collision, sleep/wake и particle drag. |
+| `RimClone.Engine/Characters/VerletSdfRagdollSolver.cs` | 15 Verlet-частиц, BindPose DistanceConstraints, мягкие knee/elbow half-space limits, шесть циклов релаксации, SparseBrick SDF/CubeGrid collision, sleep/wake и particle drag. |
 | `RimClone.Engine/Characters/HumanoidUnitSystem.cs`, `HumanoidPoseEvaluator.cs` | Переключение direct-SDF/Verlet state, инициализация от мирового SS3D pose, reconstruction bone directions и GPU skinning palette. |
 | `RimClone.Engine/Navigation/FootholdQuery.cs`, `RimClone.Engine/Gameplay/CubeGridSystem.cs` | Q8 rendered-SDF sampling/normal и прямое разрешение пересечения частицы с ориентированными блоками CubeGrid. |
 | `RimClone.Engine/Blueprints/EntityBlueprint.cs`, `StructureBlueprintGenerator.cs`, `UnitBlueprintGenerator.cs`, `BlueprintSpawner.cs` | Декларативные blueprint nodes/links, socket-based сборка мехов/аванпоста, compound-body spawning с точным выравниванием по SDF. |
@@ -848,19 +848,19 @@ Twenty-three structural and cross-body distance constraints preserve the torso,
 arms and legs. Chest-to-shoulder links and the direct Hips-to-Head spine brace
 use 0.65 stiffness, avoiding a rigid frame that fights terrain contact. Four
 torso-bracing diagonals connect Chest to both upper legs and Hips to both upper
-arms at 0.85 stiffness. Four soft pole constraints bias knees and elbows toward
-the back. A one-sided bend limit projects knees behind their hip-foot axes and
-elbows behind their shoulder-hand axes with 0.35 correction per pass; each
+arms at 0.85 stiffness. No pole constraints inject additional joint impulses.
+A one-sided bend limit softly projects knees behind their hip-foot axes and
+elbows behind their shoulder-hand axes with 0.25 correction per pass; each
 projection moves Position and PrevPosition together so it does not inject
-artificial Verlet velocity. An additional 0.68 m minimum-distance envelope
-keeps both knees and feet away from Chest and Head, preventing the legs from
-folding back through the torso.
+artificial Verlet velocity. Natural knee and foot flexion is not restricted by
+an artificial minimum distance to Chest or Head.
 
 Each frame integrates (Position - PrevPosition) * 0.985 plus gravity times
-dt squared, then runs six relaxation iterations. Every pass solves distance
-and pole constraints, applies the current particle-grab target, then resolves
-anatomical limits. SDF plus CubeGrid collision is the final positional
-operation, so world surfaces always outrank internal braces. A penetrating SDF
+dt squared with a bounded integration step of 0.001-0.02 s, then runs six
+relaxation iterations. Every pass solves distance constraints, applies the
+current particle-grab target, then resolves anatomical limits. SDF plus
+CubeGrid collision is the final positional operation, so world surfaces always
+outrank internal braces. A penetrating SDF
 particle is pushed out along the sampled gradient by Radius - sdf; CubeGrid
 blocks are tested as oriented occupied cells in grid-local space and expel an
 enclosed particle through its nearest face. Ground and block contact both
@@ -1032,16 +1032,16 @@ signed-distance gradient and particle radius. Both SDF and CubeGrid contacts
 apply a 0.45 Position-Based damping blend to PrevPosition after depenetration.
 CubeGrid collision is a direct oriented-block test against each grid's local
 block centers and half-extents; the particle is expelled through its nearest
-box face. Each frame has six deterministic passes ordered as distance/pole
+box face. Each frame has six deterministic passes ordered as distance
 constraints, grab target, anatomical limits, and finally world contacts.
 
 The solver uses 23 distance constraints (including the 0.65-stiffness
 Hips-to-Head spine brace, two 0.65-stiffness Chest-to-Arm braces and four
-0.85-stiffness torso braces), four soft backward pole constraints,
-per-iteration knee/elbow half-space limits with 0.35 positional stiffness, and
-a 0.68 m knee/foot clearance from Chest and Head. Contact is always the final
-operation in each of the six passes; the 0.0025 m velocity deadzone removes
-micro-motion. Besides ordinary low-motion sleep, the solver forcibly sleeps
+0.85-stiffness torso braces), per-iteration knee/elbow half-space limits with
+0.25 positional stiffness, and no pole or hip-flex minimum-distance impulses.
+Contact is always the final operation in each of the six passes; the 0.0025 m
+velocity deadzone removes micro-motion. Verlet integration clamps dt to
+0.001-0.02 s to bound gravity's quadratic contribution. Besides ordinary low-motion sleep, the solver forcibly sleeps
 after 3.0 s once Hips has moved less than 0.05 m in a 0.5 s window, snapping all
 PrevPosition values to Position. TryConsumeTerrainEditNear checks the terrain
 source version and wakes the solver if a brush edit overlaps the ragdoll
@@ -1053,12 +1053,14 @@ HumanoidPoseEvaluator builds the SS3D pose from 10 parent-child directions
 in the 15-node graph. It aligns each BindPose bone direction to its current
 Verlet direction, applies a twist correction against the live torso forward/up
 reference frame, converts the result to parent-local rotation and writes the
-existing GPU skinning palette. The torso frame is built from Up x Right and
-its sign is resolved against a forward vector measured from the rig's BindPose;
-the world-space solver independently resolves Up x Right against the unit's
-spawn-time _initialForward before deriving the back-facing joint pole vectors. The torso basis uses both shoulder and hip
-spans to preserve live body roll. Hand/foot/toe rotations remain at BindPose
-and inherit parent limb rotation.
+existing GPU skinning palette. The torso basis is derived only from the live
+particle positions: hips-to-chest Up and the combined left/right shoulder and
+hip spans for Right, then Cross(Up, Right) for Forward. It is not sign-aligned
+to BindPose or spawn forward, so a ragdoll may lie facing either direction.
+The solver uses the same live torso frame for knee/elbow half-space limits and
+does not run pole constraints or impose a minimum knee/foot distance from the
+torso. Hand/foot/toe rotations remain at BindPose and inherit parent limb
+rotation.
 
 ### Right-click humanoid movement### Right-click humanoid movement
 

@@ -1004,8 +1004,7 @@ internal sealed class HumanoidUnitSystem : IDisposable
             currentWorld,
             bindWorld,
             initialVelocity,
-            _lastFrameDeltaTime,
-            unit.BodyRotation);
+            _lastFrameDeltaTime);
         if (impulse.LengthSquared() > 1e-8f)
             unit.Verlet.ApplyImpulse(
                 impulse,
