@@ -18,9 +18,13 @@ internal sealed class VerletSdfRagdollSolver
     public const int SolverIterations = 6;
 
     private const float Damping = 0.985f;
-    private const float SurfaceFriction = 0.85f;
     private const float SleepMotionThreshold = 0.0015f;
     private const float SleepDuration = 0.5f;
+    private const float VelocityDeadzone = 0.0025f;
+    private const float HipSleepWindow = 0.5f;
+    private const float HipSleepDistanceThreshold = 0.05f;
+    private const float ForcedSleepAge = 3f;
+    private const float AnatomicalLimitStiffness = 0.35f;
     private const float PoleStiffness = 0.18f;
     private const float GrabStiffness = 0.82f;
     private const float MinimumHipFlexDistance = 0.68f;
@@ -28,16 +32,16 @@ internal sealed class VerletSdfRagdollSolver
     private static readonly (int A, int B, float Stiffness)[] ConstraintDefinitions =
     [
         (0, 1, 1f), (1, 2, 1f),
-        (1, 3, 1f), (3, 4, 1f), (4, 5, 1f),
-        (1, 6, 1f), (6, 7, 1f), (7, 8, 1f),
-        // Rigid chest-to-shoulder links are the upper torso's lateral braces.
+        (1, 3, 0.65f), (3, 4, 1f), (4, 5, 1f),
+        (1, 6, 0.65f), (6, 7, 1f), (7, 8, 1f),
+        // Softened chest-to-shoulder links remain lateral braces without locking the torso.
         (0, 9, 1f), (9, 10, 1f), (10, 11, 1f),
         (0, 12, 1f), (12, 13, 1f), (13, 14, 1f),
         (3, 6, 0.42f), (9, 12, 0.42f),
         (3, 12, 0.24f), (6, 9, 0.24f),
         (1, 9, 0.85f), (1, 12, 0.85f),
         (0, 3, 0.85f), (0, 6, 0.85f),
-        (0, 2, 1f) // Direct Hips-to-Head spine brace prevents torso folding.
+        (0, 2, 0.65f) // Soft Hips-to-Head spine brace prevents torso folding without overconstraining it.
     ];
 
     private static readonly (int A, int Joint, int C, float BendSign)[] PoleDefinitions =
@@ -57,6 +61,9 @@ internal sealed class VerletSdfRagdollSolver
     private bool _initialized;
     private bool _sleeping;
     private float _sleepTimer;
+    private float _ragdollAge;
+    private float _hipSleepSampleTimer;
+    private Vector3 _hipSleepSamplePosition;
     private int _grabNodeIndex = -1;
     private Vector3 _grabTarget;
     private Vector3 _initialForward = Vector3.UnitZ;
@@ -163,6 +170,9 @@ internal sealed class VerletSdfRagdollSolver
         _grabNodeIndex = -1;
         _grabTarget = Vector3.Zero;
         _sleepTimer = 0f;
+        _ragdollAge = 0f;
+        _hipSleepSampleTimer = 0f;
+        _hipSleepSamplePosition = _nodes[0].Position;
         _sleeping = false;
         _initialized = true;
     }
@@ -176,6 +186,9 @@ internal sealed class VerletSdfRagdollSolver
         _initialized = false;
         _sleeping = false;
         _sleepTimer = 0f;
+        _ragdollAge = 0f;
+        _hipSleepSampleTimer = 0f;
+        _hipSleepSamplePosition = Vector3.Zero;
     }
 
     public void Wake()
@@ -184,6 +197,8 @@ internal sealed class VerletSdfRagdollSolver
             return;
         _sleeping = false;
         _sleepTimer = 0f;
+        _hipSleepSamplePosition = _nodes[0].Position;
+        _hipSleepSampleTimer = 0f;
     }
 
     public void ApplyImpulse(
@@ -259,7 +274,8 @@ internal sealed class VerletSdfRagdollSolver
         if (_grabNodeIndex < 0 || !IsFinite(target))
             return;
         _grabTarget = target;
-        Wake();
+        if (_sleeping)
+            Wake();
     }
 
     public void ReleaseGrab()
@@ -320,6 +336,10 @@ internal sealed class VerletSdfRagdollSolver
             if (_grabNodeIndex >= 0)
                 ApplyGrabTarget();
 
+            SatisfyAnatomicalLimits();
+
+            // Contacts are deliberately the final positional operation in each
+            // pass: terrain and CubeGrid surfaces outrank all internal braces.
             for (int i = 0; i < NodeCount; i++)
             {
                 ref VerletNode node = ref _nodes[i];
@@ -330,20 +350,43 @@ internal sealed class VerletSdfRagdollSolver
                         footholds.SampleRenderedSdfNormal(node.Position),
                         Vector3.UnitY);
                     node.Position += normal * (node.Radius - sdf);
-                    ApplySurfaceFriction(ref node, normal);
+                    ApplyContactDamping(ref node);
                 }
 
                 if (cubeGrids is not null &&
                     cubeGrids.ResolveVerletParticle(
-                        ref node.Position, node.Radius, out Vector3 blockNormal))
+                        ref node.Position, node.Radius, out _))
                 {
-                    ApplySurfaceFriction(ref node, NormalizeOr(blockNormal, Vector3.UnitY));
+                    ApplyContactDamping(ref node);
                 }
             }
+        }
 
-            // Run after SDF and CubeGrid contact so the final frame cannot leave
-            // a knee or elbow on the forbidden forward side of its limb axis.
-            SatisfyAnatomicalLimits();
+        float deadzoneSquared = VelocityDeadzone * VelocityDeadzone;
+        for (int i = 0; i < NodeCount; i++)
+        {
+            ref VerletNode node = ref _nodes[i];
+            if (Vector3.DistanceSquared(node.Position, node.PrevPosition) < deadzoneSquared)
+                node.PrevPosition = node.Position;
+        }
+
+        _ragdollAge += dt;
+        _hipSleepSampleTimer += dt;
+        if (_hipSleepSampleTimer >= HipSleepWindow)
+        {
+            _hipSleepSampleTimer -= HipSleepWindow;
+            Vector3 hipsPosition = _nodes[0].Position;
+            float hipsMotionSquared = Vector3.DistanceSquared(
+                hipsPosition, _hipSleepSamplePosition);
+            bool hipsStable = float.IsFinite(hipsMotionSquared) &&
+                hipsMotionSquared < HipSleepDistanceThreshold * HipSleepDistanceThreshold;
+            _hipSleepSamplePosition = hipsPosition;
+
+            if (_ragdollAge >= ForcedSleepAge && hipsStable)
+            {
+                EnterSleepingState();
+                return;
+            }
         }
 
         float maximumMotion = 0f;
@@ -364,7 +407,13 @@ internal sealed class VerletSdfRagdollSolver
         if (_sleepTimer < SleepDuration)
             return;
 
+        EnterSleepingState();
+    }
+
+    private void EnterSleepingState()
+    {
         _sleeping = true;
+        _sleepTimer = SleepDuration;
         for (int i = 0; i < NodeCount; i++)
         {
             VerletNode node = _nodes[i];
@@ -559,7 +608,10 @@ internal sealed class VerletSdfRagdollSolver
         if (!float.IsFinite(forwardOffset) || forwardOffset <= 0.02f)
             return;
 
-        joint.Position += back * ((forwardOffset - 0.02f) * inverseMass);
+        Vector3 correction = back *
+            ((forwardOffset - 0.02f) * inverseMass * AnatomicalLimitStiffness);
+        joint.Position += correction;
+        joint.PrevPosition += correction;
     }
 
     private void ApplyGrabTarget()
@@ -572,15 +624,10 @@ internal sealed class VerletSdfRagdollSolver
         node.PrevPosition = Vector3.Lerp(node.PrevPosition, _grabTarget, GrabStiffness);
     }
 
-    private static void ApplySurfaceFriction(ref VerletNode node, Vector3 normal)
+    private static void ApplyContactDamping(ref VerletNode node)
     {
-        Vector3 velocity = node.Position - node.PrevPosition;
-        float normalVelocity = Vector3.Dot(velocity, normal);
-        Vector3 tangentVelocity = velocity - normal * normalVelocity;
-        tangentVelocity *= 1f - SurfaceFriction;
-        // Remove both inward and outward normal velocity: the SDF contact is
-        // non-bouncy and the remaining tangential motion is strongly damped.
-        node.PrevPosition = node.Position - tangentVelocity;
+        node.PrevPosition = Vector3.Lerp(
+            node.PrevPosition, node.Position, 0.45f);
     }
 
     private static Vector3 NormalizeOr(Vector3 value, Vector3 fallback)

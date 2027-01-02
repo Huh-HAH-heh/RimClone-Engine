@@ -845,31 +845,39 @@ from the current SS3D pose; every DistanceConstraint.RestLength is measured
 from the corresponding pair of BindPose world points, so the relaxed body
 starts from imported proportions rather than arbitrary target lengths.
 Twenty-three structural and cross-body distance constraints preserve the torso,
-arms and legs. Chest-to-shoulder links have 1.0 stiffness; a direct Hips-to-Head
-diagonal at 1.0 stiffness braces the spine against folding. Four torso-bracing
-diagonals connect Chest to both upper legs and Hips to both upper arms at
-0.85 stiffness. Four soft pole constraints bias knees and elbows toward the
-back. A hard one-sided bend limit projects knees behind their hip-foot axes and
-elbows behind their shoulder-hand axes. An additional 0.68 m minimum-distance
-envelope keeps both knees and feet away from Chest and Head, preventing the
-legs from folding back through the torso.
+arms and legs. Chest-to-shoulder links and the direct Hips-to-Head spine brace
+use 0.65 stiffness, avoiding a rigid frame that fights terrain contact. Four
+torso-bracing diagonals connect Chest to both upper legs and Hips to both upper
+arms at 0.85 stiffness. Four soft pole constraints bias knees and elbows toward
+the back. A one-sided bend limit projects knees behind their hip-foot axes and
+elbows behind their shoulder-hand axes with 0.35 correction per pass; each
+projection moves Position and PrevPosition together so it does not inject
+artificial Verlet velocity. An additional 0.68 m minimum-distance envelope
+keeps both knees and feet away from Chest and Head, preventing the legs from
+folding back through the torso.
 
 Each frame integrates (Position - PrevPosition) * 0.985 plus gravity times
-dt squared, then runs six relaxation iterations. Each iteration satisfies the
-distance and pole constraints, applies the current particle-grab target, samples
-the rendered Q8 SparseBrick SDF at every node and pushes penetrating particles
-out along the sampled gradient by Radius - sdf. The normal component of
-contact velocity is removed and the tangential component is reduced with
-surface friction 0.85, preventing rebound and damping sliding. CubeGrid blocks
-are tested as oriented occupied cells in grid-local space; a particle inside a
-block is moved to the nearest face plus its radius and receives the same
-friction response. No humanoid ragdoll collision body is added to Jolt.
+dt squared, then runs six relaxation iterations. Every pass solves distance
+and pole constraints, applies the current particle-grab target, then resolves
+anatomical limits. SDF plus CubeGrid collision is the final positional
+operation, so world surfaces always outrank internal braces. A penetrating SDF
+particle is pushed out along the sampled gradient by Radius - sdf; CubeGrid
+blocks are tested as oriented occupied cells in grid-local space and expel an
+enclosed particle through its nearest face. Ground and block contact both
+apply Position-Based Damping: PrevPosition is lerped 45% toward Position,
+reducing both normal and tangential velocity instead of allowing contact
+corrections to accumulate as bounce. After the six passes, a 0.0025 m velocity
+deadzone snaps PrevPosition to Position for nearly stationary particles. No
+humanoid ragdoll collision body is added to Jolt.
 
-A ragdoll sleeps when its maximum particle displacement remains below
-0.0015 m for more than 0.5 s. A geometry edit near the ragdoll consumes the
-new terrain source version and wakes it immediately; the next solve therefore
-uses the newly committed SDF, not a stale terrain contact. Zero-G sets solver
-gravity to zero and wakes the particle graph.
+The ordinary sleep rule remains 0.0015 m maximum particle displacement for
+0.5 s. In addition, after 3.0 s in ragdoll state, a Hips displacement below
+0.05 m across a 0.5 s sampling window forces the whole graph to sleep:
+every PrevPosition is snapped to Position, clearing residual limb oscillation.
+A geometry edit near the ragdoll consumes the new terrain source version and
+wakes it immediately; the next solve therefore uses the newly committed SDF,
+not a stale terrain contact. Zero-G sets solver gravity to zero and wakes the
+particle graph.
 
 HumanoidPoseEvaluator.ApplyVerletRagdollPose maps each parent-child particle
 direction to the corresponding SS3D bone from its BindPose direction. It first
@@ -1020,17 +1028,24 @@ The rendered-SDF query shares TerrainSparseBrickMesher.SampleSparseDistance
 and SampleSparseNormal Q8 routines when a page table is resident. Before
 SparseBrick page residency, it samples the authoritative density snapshot
 after the same Q8 distance encoding. Particle contact uses the outward
-signed-distance gradient, particle radius and 0.85 tangential friction.
+signed-distance gradient and particle radius. Both SDF and CubeGrid contacts
+apply a 0.45 Position-Based damping blend to PrevPosition after depenetration.
 CubeGrid collision is a direct oriented-block test against each grid's local
 block centers and half-extents; the particle is expelled through its nearest
-box face. Each frame has six deterministic constraint/contact passes.
+box face. Each frame has six deterministic passes ordered as distance/pole
+constraints, grab target, anatomical limits, and finally world contacts.
 
-The solver uses 23 distance constraints (including the 1.0-stiffness
-Hips-to-Head spine brace and four 0.85-stiffness torso braces), four soft
-backward pole constraints, per-iteration knee/elbow half-space limits and a
-0.68 m knee/foot clearance from Chest and Head. The solver sleeps after at least 0.5 s with maximum per-particle displacement
-below 0.0015 m. TryConsumeTerrainEditNear checks the terrain source version
-and wakes the solver if a brush edit overlaps the ragdoll neighborhood.
+The solver uses 23 distance constraints (including the 0.65-stiffness
+Hips-to-Head spine brace, two 0.65-stiffness Chest-to-Arm braces and four
+0.85-stiffness torso braces), four soft backward pole constraints,
+per-iteration knee/elbow half-space limits with 0.35 positional stiffness, and
+a 0.68 m knee/foot clearance from Chest and Head. Contact is always the final
+operation in each of the six passes; the 0.0025 m velocity deadzone removes
+micro-motion. Besides ordinary low-motion sleep, the solver forcibly sleeps
+after 3.0 s once Hips has moved less than 0.05 m in a 0.5 s window, snapping all
+PrevPosition values to Position. TryConsumeTerrainEditNear checks the terrain
+source version and wakes the solver if a brush edit overlaps the ragdoll
+neighborhood.
 The solver is fully managed and owns no Jolt body/constraint handles; disposal
 clears its particle and constraint arrays.
 
